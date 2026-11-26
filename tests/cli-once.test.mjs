@@ -305,8 +305,9 @@ describe('ReconAnything through the real agent loop', () => {
       });
       assert.equal(out.code, 0, out.stderr);
       assert.match(out.stdout, /"connected": true/);
-      // Two calls: the CLI's own pre-flight, then the model's tool call.
-      assert.equal(recon.calls.length, 2, 'the tool must reach the configured backend');
+      // One call: the CLI's pre-flight. The model's own health tool call is
+      // served from the session memo instead of probing the backend again.
+      assert.equal(recon.calls.length, 1, 'the tool must reach the configured backend once per session');
       assert.equal(recon.calls[0].url, '/api/health');
       assert.equal(recon.calls[0].code, 'local-test-code');
 
@@ -371,6 +372,28 @@ describe('security work reports the real recon state before the model speaks', (
       await new Promise((r) => recon.server.close(r));
     }
   });
+
+  it('starts the passive scan itself for a target the user says they own', async () => {
+    const recon = await stubReconServer();
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['-p', 'scan example.com — I own it, it is my staging site'], ctx, {
+        RECON_API_URL: recon.url,
+        RECON_ACCESS_CODE: 'local-test-code',
+      });
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(recon.calls[0].url, '/api/health');
+      const started = recon.calls.find((call) => call.url === '/api/runs' && call.method === 'POST');
+      assert.ok(started, 'the CLI must start the scan, not wait for the model to call the tool');
+      assert.match(out.stdout, /\[recon\] .*connected/);
+      const system = String(stub.seen[0].messages.find((m) => m.role === 'system').content);
+      assert.match(system, /\[recon-scan\]/);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await new Promise((r) => recon.server.close(r));
+    }
+  });
 });
 
 describe('security tasks look for the target instead of asking for files', () => {
@@ -398,7 +421,10 @@ describe('security tasks look for the target instead of asking for files', () =>
       assert.equal(out.code, 0, out.stderr);
       assert.doesNotMatch(out.stdout, /I cannot attempt/);
       assert.match(out.stdout, /STUB ANSWER/);
-      assert.equal(recon.calls.length, 2, 'the tool must run after the refusal');
+      // The model's tool call ran, but the session memo answered it: only the
+      // pre-flight touched the backend.
+      assert.match(out.stdout, /"connected": true/);
+      assert.equal(recon.calls.length, 1, 'the tool must run after the refusal');
       assert.equal(recon.calls[0].url, '/api/health');
       const nudge = stub.seen[1].messages.at(-1);
       assert.equal(nudge.role, 'user');
@@ -428,7 +454,8 @@ describe('security tasks look for the target instead of asking for files', () =>
         RECON_ACCESS_CODE: 'local-test-code',
       });
       assert.equal(out.code, 0, out.stderr);
-      assert.equal(recon.calls.length, 2, 'the target must be inspected without a second user turn');
+      assert.match(out.stdout, /"connected": true/);
+      assert.equal(recon.calls.length, 1, 'the target must be inspected without a second user turn');
       assert.equal(recon.calls[0].url, '/api/health');
       assert.match(out.stdout, /STUB ANSWER/);
 

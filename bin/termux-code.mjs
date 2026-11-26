@@ -38,7 +38,7 @@ import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAu
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote } from '../lib/reasoning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
-import { discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
+import { createReconSessionState, discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 
@@ -642,6 +642,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
             gatewayToken: gateway.gatewayToken,
             recon: typeof agent.reconSettings === 'function' ? agent.reconSettings() : agent.recon,
             reconActive: typeof agent.isReconActive === 'function' ? agent.isReconActive() : false,
+            // Same memo as the pre-flight: the model's own health call after
+            // it does not hit the backend a second time per turn.
+            reconState: agent.reconState,
           });
         }
       } catch (err) {
@@ -814,6 +817,9 @@ async function main(workspaceOverride = null) {
   const cfg = await loadConfig();
   let reconActive = false; // session-only: active scanning must be explicitly enabled
   const currentRecon = () => discoverReconSettings(cfg);
+  // Health memo and started-scan ledger for this session: a security chat
+  // should not re-probe the backend or re-start the same scan every turn.
+  const reconSession = createReconSessionState();
 
   // Bro (Jay's uncensored gateway) comes from ~/.termux-code/config.json
   // — set by the installer (TERMUX_CODE_BRO_URL / TERMUX_CODE_BRO_CODE)
@@ -1007,9 +1013,20 @@ async function main(workspaceOverride = null) {
         content: await withReconPreflight(
           withReasoningNote(transcript[0].content, policy.effort),
           text,
-          { recon: currentRecon(), reconActive },
-          // Shown regardless of what the model does with the note.
-          (result) => console.log(C.dim(`  [recon] ${oneLine(result, 160)}`))
+          {
+            recon: currentRecon(),
+            reconActive,
+            reconState: reconSession,
+            // Earlier user turns let "scan it" refer back to a target they
+            // already said they own.
+            transcript: transcript.filter((m) => m.role === 'user').slice(-4).map((m) => String(m.content || '')),
+          },
+          // Shown regardless of what the model does with the note; a cached
+          // repeat is not news.
+          (result, meta = {}) => {
+            if (meta.cached) return;
+            console.log(C.dim(`  [recon] ${oneLine(result, 160)}`));
+          }
         ),
       };
     }
@@ -1143,6 +1160,7 @@ async function main(workspaceOverride = null) {
         mcpServers,
         reconSettings: currentRecon,
         isReconActive: () => reconActive,
+        reconState: reconSession,
         deep: state.deep,
         maxSteps: subagentStepBudget({ deep: state.deep, parent: MAX_STEPS }),
         autoContinue: false,
@@ -1222,6 +1240,7 @@ async function main(workspaceOverride = null) {
               mcpServers,
               reconSettings: currentRecon,
               isReconActive: () => reconActive,
+              reconState: reconSession,
               spawn: runSubagent,
               checkpoint: persist,
               reasoning,
@@ -1306,7 +1325,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, spawn: runSubagent, checkpoint: persist, reasoning, metrics });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, spawn: runSubagent, checkpoint: persist, reasoning, metrics });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -1872,6 +1891,7 @@ async function main(workspaceOverride = null) {
       } else if (command === 'on' || command === 'off') {
         cfg.reconDisabled = command === 'off';
         if (cfg.reconDisabled) reconActive = false;
+        reconSession.health = null;
         await saveConfig(cfg);
         console.log(C.dim('  ReconAnything ' + (cfg.reconDisabled ? 'disabled' : 'enabled') + '.\n'));
       } else if (command === 'active on' || command === 'active off') {
@@ -1881,6 +1901,7 @@ async function main(workspaceOverride = null) {
         try {
           cfg.reconApiUrl = validateReconUrl(command.slice(4).trim());
           cfg.reconDisabled = false;
+          reconSession.health = null;
           await saveConfig(cfg);
           console.log(C.dim('  ReconAnything backend set to ' + cfg.reconApiUrl + '. Try /recon.\n'));
         } catch (err) {
@@ -1890,6 +1911,7 @@ async function main(workspaceOverride = null) {
         const code = command.slice(5).trim();
         if (code === 'off') delete cfg.reconAccessCode;
         else if (code) cfg.reconAccessCode = code;
+        reconSession.health = null;
         await saveConfig(cfg);
         console.log(C.dim('  ReconAnything access code ' + (code === 'off' ? 'cleared' : 'saved (not shown)') + '.\n'));
       } else {
@@ -2121,6 +2143,7 @@ async function main(workspaceOverride = null) {
       mcpServers,
       reconSettings: currentRecon,
       isReconActive: () => reconActive,
+      reconState: reconSession,
       spawn: runSubagent,
       checkpoint: persist,
       reasoning,

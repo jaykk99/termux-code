@@ -2,8 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
 import {
-  RECON_TOOL, discoverReconSettings, isReconIntent, reconPreflight, reconSettings, runReconTool, validateReconUrl,
-  withReconHint, withReconPreflight,
+  RECON_TOOL, createReconSessionState, discoverReconSettings, isReconIntent, ownedReconTargets, reconPreflight,
+  reconSettings, reconTargets, runReconTool, validateReconUrl, withReconHint, withReconPreflight,
 } from '../lib/recon.mjs';
 
 const recon = { enabled: true, url: 'http://127.0.0.1:8000', code: 'private-access-code' };
@@ -216,5 +216,131 @@ describe('ReconAnything routing', () => {
     assert.match(message, /ReconAnything unavailable/);
     assert.match(message, /linux-start\.sh/);
     assert.doesNotMatch(message, /private-access-code/);
+  });
+});
+
+function stubBackend(state, { healthy = true, runId = 'run-123' } = {}) {
+  const calls = [];
+  const fetch = async (url, options = {}) => {
+    calls.push({ url, method: options.method || 'GET', body: options.body });
+    if (url.endsWith('/api/health')) {
+      if (!healthy) throw new Error('ECONNREFUSED');
+      return ok({ ok: true, service: 'recon-anything' });
+    }
+    return ok({ run: { id: runId }, status: 'queued' });
+  };
+  return { calls, ctx: { recon, reconState: state, fetch } };
+}
+
+describe('ReconAnything pre-flight caching and owned-target scans', () => {
+  it('reuses a healthy check across security turns instead of probing every time', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    await reconPreflight('scan example.com', backend.ctx);
+    await reconPreflight('pentest example.com', backend.ctx);
+    assert.equal(backend.calls.length, 1, 'the second turn must use the memo');
+    assert.equal(backend.calls[0].url, 'http://127.0.0.1:8000/api/health');
+
+    // Expiry is what makes the memo safe: after the TTL a real check runs.
+    state.health.at -= state.healthTtlMs + 1;
+    await reconPreflight('scan example.com', backend.ctx);
+    assert.equal(backend.calls.length, 2);
+  });
+
+  it('re-probes when the backend URL changes and marks cached results as such', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    const seen = [];
+    await reconPreflight('scan example.com', backend.ctx, (result, meta) => seen.push(meta));
+    await reconPreflight('scan example.com', backend.ctx, (result, meta) => seen.push(meta));
+    assert.deepEqual(seen.map((meta) => meta.cached), [false, true]);
+
+    const moved = { ...backend.ctx, recon: { ...recon, url: 'http://127.0.0.1:9000' } };
+    await reconPreflight('scan example.com', moved);
+    assert.equal(backend.calls.at(-1).url, 'http://127.0.0.1:9000/api/health');
+  });
+
+  it('memoizes a failed check briefly so a down backend is not hammered', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state, { healthy: false });
+    await reconPreflight('scan example.com', backend.ctx);
+    await reconPreflight('pentest example.com', backend.ctx);
+    assert.equal(backend.calls.length, 1);
+    state.health.at -= state.healthFailureTtlMs + 1;
+    await reconPreflight('scan example.com', backend.ctx);
+    assert.equal(backend.calls.length, 2);
+  });
+
+  it('starts the passive scan itself when the user says they own the named host', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    const note = await reconPreflight('scan example.com — I own it, it is my staging site', backend.ctx);
+    assert.match(note, /\[recon-scan\]/);
+    assert.match(note, /run-123/);
+    const post = backend.calls.find((call) => call.method === 'POST');
+    assert.equal(post.url, 'http://127.0.0.1:8000/api/runs');
+    assert.deepEqual(JSON.parse(post.body), { targets: 'example.com', mode: 'passive', bounty: false });
+
+    // Re-running the same turn must not start a duplicate scan.
+    const again = await reconPreflight('scan example.com — I own it, it is my staging site', backend.ctx);
+    assert.match(again, /already started/);
+    assert.equal(backend.calls.filter((call) => call.method === 'POST').length, 1);
+  });
+
+  it('never scans a named host without an ownership claim', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    const note = await reconPreflight('scan example.com and find vulnerabilities', backend.ctx);
+    assert.doesNotMatch(note, /\[recon-scan\]/);
+    assert.equal(backend.calls.filter((call) => call.method === 'POST').length, 0);
+
+    // A claim about a different host does not authorize this one.
+    const other = stubBackend(createReconSessionState());
+    other.ctx.transcript = ['I own staging.example.com and it is mine'];
+    await reconPreflight('scan example.com', other.ctx);
+    assert.equal(other.calls.filter((call) => call.method === 'POST').length, 0);
+  });
+
+  it('starts the scan when "it" refers to a host the user already said they own', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    backend.ctx.transcript = ['my site is example.com and I own it'];
+    const note = await reconPreflight('scan it', backend.ctx);
+    assert.match(note, /\[recon-scan\]/);
+    const post = backend.calls.find((call) => call.method === 'POST');
+    assert.equal(JSON.parse(post.body).targets, 'example.com');
+  });
+
+  it('does not start a new scan when the user asks about one that already ran', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    const note = await reconPreflight('what did the last scan on example.com find? I own it', backend.ctx);
+    assert.doesNotMatch(note, /\[recon-scan\]/);
+    assert.equal(backend.calls.filter((call) => call.method === 'POST').length, 0);
+  });
+
+  it('reports a refused start instead of claiming a scan is running', async () => {
+    const state = createReconSessionState();
+    const calls = [];
+    const ctx = {
+      recon, reconState: state,
+      fetch: async (url, options = {}) => {
+        calls.push({ url, method: options.method || 'GET' });
+        if (url.endsWith('/api/health')) return ok({ ok: true });
+        return new Response('nope', { status: 500 });
+      },
+    };
+    const note = await reconPreflight('scan example.com, I own it', ctx);
+    assert.match(note, /starting the passive scan failed/);
+    assert.match(note, /ReconAnything unavailable/);
+  });
+
+  it('extracts hosts without mistaking filenames for targets', () => {
+    assert.deepEqual(reconTargets('scan https://example.com/login and 10.0.0.5 plus localhost:3000'),
+      ['example.com', '10.0.0.5', 'localhost:3000']);
+    assert.deepEqual(reconTargets('edit package.json and app.mjs, then read node.js docs'), []);
+    assert.deepEqual(ownedReconTargets(['build the app']), []);
+    assert.deepEqual(ownedReconTargets(['example.com is mine']), ['example.com']);
+    assert.deepEqual(ownedReconTargets(['I own example.com']), ['example.com']);
   });
 });
