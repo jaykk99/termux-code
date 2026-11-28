@@ -41,15 +41,19 @@ test('MCP tool uses injected servers instead of an undefined outer variable',asy
 test('coding task does not stop at a plan when no tools have run',async()=>{
   const messages=[{role:'system',content:'sys'},{role:'user',content:'Build a multi-file project'}];
   const names=[];
+  const metrics={};
   const r=await run(messages,[
     reply('I will write the files now.'),
     reply('',[call('project_map',{})]),
     reply('',[call('write_file',{path:'index.js',content:'ok'},'call-2')]),
     reply('Implemented the files.')
   ],{
+    metrics,
     toolRunner:async(name)=>{names.push(name);return name==='write_file'?'Wrote 1 lines to index.js.':'index.js\\npackage.json';}
   });
   assert.equal(r.result,'Implemented the files.');
+  assert.equal(metrics.verification,'not_run');
+  assert.equal(metrics.stopReason,'unverified_changes');
   assert.deepEqual(names,['project_map','write_file']);
   assert.ok(messages.some(m=>m.role==='user'&&String(m.content).includes('[Task completion check]')));
   assert.ok(r.checkpoints.length>=3);
