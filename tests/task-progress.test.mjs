@@ -73,7 +73,7 @@ test('continuation is bounded and preserves transcript', () => {
 
 test('a shell command that writes is implementation evidence too', () => {
   const state = createTaskProgress('make a marker file');
-  observeTaskTool(state,'bash',{command:'touch owned.txt'},'');
+  observeTaskTool(state,'bash',{command:'touch owned.txt'},'exit 0\n(no output)');
   assert.equal(state.changed,true);
   assert.equal(continuationInstruction(state),null);
 });
@@ -91,4 +91,13 @@ test('verification attempts are noted separately from changes', () => {
   observeTaskTool(state,'bash',{command:'npm test'},'exit code: 1');
   assert.equal(state.tested,true);
   assert.equal(state.changed,false);
+});
+
+
+test('failed or missing shell results cannot count as successful local edits', () => {
+  for (const result of ['', 'exit 1\npermission denied', 'exit 127\ncommand not found', 'I created the file']) {
+    const state = createTaskProgress('make a marker file');
+    observeTaskTool(state, 'bash', { command: 'touch owned.txt' }, result);
+    assert.equal(state.changed, false, result);
+  }
 });
