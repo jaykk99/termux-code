@@ -39,7 +39,7 @@ import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote } from '../lib/reasoning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
-import { startLocalRecon } from '../lib/recon-service.mjs';
+import { autoStartLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
@@ -817,6 +817,17 @@ async function main(workspaceOverride = null) {
   const cfg = await loadConfig();
   let reconActive = false; // session-only: active scanning must be explicitly enabled
   const currentRecon = () => discoverReconSettings(cfg);
+
+  // On normal interactive launch, start the owner's existing local backend.
+  // Never trigger this from one-shot automation or an internal workspace switch.
+  if (!oneShot && !workspaceOverride && process.stdin.isTTY) {
+    try {
+      const reconBoot = await autoStartLocalRecon(cfg);
+      if (reconBoot) console.log(C.dim('  [recon] ' + reconBoot.message + '\n'));
+    } catch (err) {
+      console.error(C.amber('  [recon] startup failed: ' + err.message + '\n'));
+    }
+  }
   // Health memo and started-scan ledger for this session: a security chat
   // should not re-probe the backend or re-start the same scan every turn.
   const reconSession = createReconSessionState();
