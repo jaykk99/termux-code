@@ -1040,6 +1040,7 @@ async function main(workspaceOverride = null) {
       });
       transcript[0] = { ...transcript[0], content: withPanelNote(transcript[0].content, panel) };
       if (panel.reviewers) console.log(C.dim(`  [planning panel] ${panel.reviewers} independent reviewer(s) · ${panel.checks.length} checks`));
+      else if (panel.source === 'local') console.log(C.dim(`  [planning panel] no reviewer available · ${panel.checks.length} local checklist items`));
       // Security work gets a real health result before the model speaks, so a
       // "here's how to access it legally" menu can no longer stand in for it.
       transcript[0] = {
