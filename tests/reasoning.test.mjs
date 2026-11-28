@@ -108,3 +108,15 @@ describe('adaptive planning panel', () => {
     }
   });
 });
+
+describe('adaptive reviewer scaling', () => {
+  it('consults up to six distinct providers for broad engineering tasks, three at a time', async () => {
+    const models = Array.from({length:8},(_,i)=>({provider:'p'+i,id:'m'+i,source:'direct',free:true,auth:'none'}));
+    let active=0, peak=0;
+    const result = await adaptivePanel({prompt:'refactor the app across multiple files',effort:'deep',models,primary:models[0],
+      advise:async()=>{active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,5));active--;return {text:'["tests"]'};}});
+    assert.equal(result.reviewers,6);
+    assert.equal(peak,3);
+    assert.equal(result.checks.length,1);
+  });
+});
