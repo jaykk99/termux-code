@@ -980,3 +980,24 @@ describe('callWithTransientRetry()', () => {
     assert.equal(calls, 1);
   });
 });
+
+describe('explicit provider quota', () => {
+  it('skips remaining routes on a limited provider and reopens only at reset', async () => {
+    let now = 1000;
+    const tracker = new FailureTracker({ now: () => now });
+    const models = [M('a','kilo','none'), M('b','kilo','none'), M('c','llm7','none')];
+    const seen = [];
+    const result = await completeWithFailover(models, [], async m => {
+      seen.push(m.id);
+      if (m.provider === 'kilo') throw Object.assign(new Error('429'), { status:429, retryAfterSeconds:90 });
+      return { text:'ok', toolCalls:[], assistantMessage:{role:'assistant',content:'ok'} };
+    }, tracker, { maxRetryDelayMs:0, maxAttempts:2 });
+    assert.deepEqual(seen, ['a','c']);
+    assert.equal(result.model.id,'c');
+    assert.equal(tracker.isQuotaBlocked('kilo'),true);
+    assert.deepEqual(buildFailoverPlan(models,tracker).map(m=>m.id),['c']);
+    now += 90000;
+    assert.equal(tracker.isQuotaBlocked('kilo'),false);
+    assert.equal(buildFailoverPlan(models,tracker).length,3);
+  });
+});
