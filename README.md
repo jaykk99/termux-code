@@ -654,3 +654,23 @@ hands it to you. `/verify off` turns it off, `/verify <cmd>` sets the command.
 ## Licence
 
 MIT.
+
+
+## Network and device privacy
+
+The Android device tool blocks GPS/network location, Wi-Fi connection metadata,
+and Wi-Fi scanning by default, including direct `/device` requests. The owner can
+explicitly opt in for a launch with `TERMUX_CODE_ALLOW_LOCATION=1 termux-code`;
+sensitive calls still require approval. This is a device-tool restriction, not
+a sandbox for arbitrary shell commands.
+
+For IP privacy, use a trusted Android VPN that covers Termux and any browser
+used by the agent. Keep up to three trusted connection profiles as alternatives;
+do not use unknown public proxy lists. In Android VPN settings enable Always-on
+VPN and Block connections without VPN, and avoid excluding Termux from the
+tunnel. An app-level HTTP proxy alone cannot guarantee coverage of shell tools,
+DNS, browsers, or native programs. Deny Location permission for both Termux
+and Termux:API in Android settings if no location access is wanted. Check the
+public egress IP and DNS with your VPN provider's test and confirm connectivity
+is blocked when the VPN is disconnected. This project does not provision or
+verify any VPN or proxy endpoint and cannot guarantee anonymity.
