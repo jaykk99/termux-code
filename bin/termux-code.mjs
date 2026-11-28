@@ -326,6 +326,13 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
       err.terminal = true;
       throw err;
     }
+    if (res.status === 429 && code === 'RATE_LIMIT') {
+      const err = new Error(data.error ? renderError(data.error) : 'Upstream 429 rate limit');
+      err.status = 429;
+      const retry = Number(res.headers.get('Retry-After'));
+      err.retryAfterSeconds = Number.isFinite(retry) && retry > 0 ? retry : 60;
+      throw err;
+    }
     throw new Error(data.error ? renderError(data.error) : `Gateway returned HTTP ${res.status}.`);
   }
   // The gateway reply must match local complete()'s shape: turn() pushes
