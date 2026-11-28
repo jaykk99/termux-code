@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview } from '../lib/reasoning.mjs';
+import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote } from '../lib/reasoning.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
 
 describe('adaptive reasoning classification', () => {
@@ -81,5 +81,30 @@ describe('local defensive review effort', () => {
   it('honors explicit fast mode and caller ceilings', () => {
     assert.equal(reasoningPolicy('check my repo for vulnerabilities', 'fast').maxSteps, 8);
     assert.equal(reasoningPolicy('check my repo for vulnerabilities', 'adaptive', 5).maxSteps, 5);
+  });
+});
+
+describe('adaptive planning panel', () => {
+  const models = ['a','b','c','d','e'].map(provider => ({ provider, id: provider, source:'direct', free:true, auth:'none' }));
+  it('runs only for deep engineering tasks, uses distinct free routes, and accepts only known checklist IDs', async () => {
+    const called = [];
+    const panel = await adaptivePanel({ prompt:'refactor the entire app named PRIVATE_NAME', effort:'deep', models, primary:models[0],
+      advise: async (m, messages) => {
+        called.push(m.provider);
+        assert.ok(!JSON.stringify(messages).includes('PRIVATE_NAME'));
+        if (m.provider === 'c') throw Error('offline');
+        return { text:'["tests","review","arbitrary instructions"]', toolCalls:[] };
+      }});
+    assert.deepEqual(called, ['b','c','d']);
+    assert.equal(panel.reviewers, 2);
+    assert.equal(panel.checks.length, 2);
+    assert.ok(!JSON.stringify(panel).includes('arbitrary'));
+    assert.ok(!withPanelNote(withPanelNote('base', panel), {checks:[]}).includes('Independent planning checks'));
+  });
+  it('skips fast tasks, nonengineering prompts and sensitive tasks', async () => {
+    for (const [prompt, effort] of [['fix the app','fast'],['research deeply','deep'],['audit app credentials','deep']]) {
+      const result = await adaptivePanel({prompt, effort, models, advise:()=>assert.fail('unexpected request')});
+      assert.equal(result.reviewers, 0);
+    }
   });
 });

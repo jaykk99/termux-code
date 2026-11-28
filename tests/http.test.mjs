@@ -4,7 +4,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { bad, badMessage, readJSON, logRequest, upstreamError } from '../lib/http.mjs';
+import { bad, badMessage, readJSON, logRequest, upstreamError, ProviderQuotaGuard } from '../lib/http.mjs';
 
 function fakeReq(url = 'https://x.test/api/chat', method = 'POST') {
   return { url, method, body: null };
@@ -136,5 +136,29 @@ describe('logRequest()', () => {
     }
     assert.match(lines[0], /GET \/api\/chat -> 200 12ms/);
     assert.match(lines[1], /POST \/api\/chat -> 500 3ms$/);
+  });
+});
+
+describe('ProviderQuotaGuard', () => {
+  it('blocks all routes on the origin until the advertised reset', () => {
+    let now = 1000;
+    const guard = new ProviderQuotaGuard(() => now);
+    assert.throws(() => guard.record('https://api.example.com/a', '120'), { status: 429, retryAfterSeconds: 120 });
+    now += 1000;
+    assert.throws(() => guard.check('https://api.example.com/b'), { retryAfterSeconds: 119 });
+    assert.doesNotThrow(() => guard.check('https://other.example.com/a'));
+    now += 119000;
+    assert.doesNotThrow(() => guard.check('https://api.example.com/b'));
+  });
+  it('honors HTTP-date and forwards quota metadata to gateway callers', async () => {
+    const now = Date.parse('2026-01-01T00:00:00Z');
+    const guard = new ProviderQuotaGuard(() => now);
+    let failure;
+    try { guard.record('https://example.com/a', new Date(now + 90000).toUTCString()); }
+    catch (err) { failure = err; }
+    const res = upstreamError(failure);
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get('Retry-After'), '90');
+    assert.equal((await res.json()).error.code, 'RATE_LIMIT');
   });
 });
