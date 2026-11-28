@@ -546,11 +546,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       if (!changed.size || !v?.enabled || !v.command) {
         metrics.stopReason = reply.text?.trim() ? 'model_answer' : 'empty_answer';
         if (!reply.text?.trim()) return null;
-        const answer = changed.size
-          ? 'Verification not run: changes are unverified. Model summary follows.\n\n' + reply.text
-          : reply.text;
-        console.log('\n' + renderMarkdown(answer, width() - 2));
-        return answer;
+        if (changed.size) {
+          metrics.stopReason = 'unverified_changes';
+          console.log(C.amber('  [verify] Verification not run: changes are unverified. Model summary follows.'));
+        }
+        console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        return reply.text;
       }
       const verifyLimit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
       if (verifyAttempts >= verifyLimit) {
@@ -565,9 +566,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           console.log(C.dim('  [verify] off for this session. /verify on to re-enable.'));
           metrics.verification = 'declined';
           metrics.stopReason = 'verification_declined';
-          const answer = 'Verification declined: changes are unverified. Model summary follows.\n\n' + (reply.text ?? '');
-          console.log('\n' + renderMarkdown(answer, width() - 2));
-          return answer;
+          console.log(C.amber('  [verify] Verification declined: changes are unverified. Model summary follows.'));
+          if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+          return reply.text ?? '';
         }
       }
       verifyAttempts++;
