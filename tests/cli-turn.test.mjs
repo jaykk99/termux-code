@@ -223,6 +223,23 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('withholds premature implementation claims while evidence is missing', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-evidence-'));
+    const claim = 'CLAIM: implementation complete and all tests passed';
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Build a multi-file web app and fix the repo' }],
+        null, root,
+        async () => ({ text: claim, toolCalls: [], assistantMessage: { role: 'assistant', content: claim } }),
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false } },
+      ));
+      assert.equal(out, null);
+      assert.equal(lines.some(line => line.includes(claim)), false);
+      assert.ok(lines.some(line => line.includes('No project inspection or implementation occurred')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('returns the answer as soon as no tool is asked for', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;
