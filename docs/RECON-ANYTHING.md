@@ -26,8 +26,12 @@ bash local-run/termux-setup.sh    # one-time
 bash local-run/termux-start.sh    # leave running
 ```
 
-After the one-time setup, you can start a same-phone installation **from inside
-termux-code** with `/recon start` and then check `/recon`. It launches the
+After the one-time setup, run `termux-code` normally in your Termux terminal.
+It automatically starts an existing same-phone installation on interactive boot
+(or reuses the running service) and reports startup status. Your current project
+directory stays unchanged. `/recon start` remains available for manual recovery
+and `/recon` checks health. Set `TERMUX_CODE_RECON_AUTOSTART=0` before launching
+if you want to skip automatic startup. One-shot commands do not launch services. It launches the
 existing local checkout as a detached process and saves a PID and startup log
 under `~/.termux-code/`; it does **not** automatically clone repositories,
 install packages, run an external service, or start the scanner on Linux.
