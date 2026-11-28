@@ -499,9 +499,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     }
     spin.stop();
 
-    if (reply.text) {
+    if (reply.text && reply.toolCalls.length) {
+      console.log(C.dim('  [model] Proposed next action (not a verified result)'));
       console.log('\n' + renderMarkdown(reply.text, width() - 2));
-    } else if (!reply.toolCalls.length) {
+    } else if (!reply.text && !reply.toolCalls.length) {
       // A blank turn used to end the message with nothing on screen at all.
       console.log('\n' + C.dim('(empty reply — the model returned nothing; ask again, or /model for a different brain)'));
     }
@@ -544,7 +545,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       const v = agent.verify;
       if (!changed.size || !v?.enabled || !v.command) {
         metrics.stopReason = reply.text?.trim() ? 'model_answer' : 'empty_answer';
-        return reply.text?.trim() ? reply.text : null;
+        if (!reply.text?.trim()) return null;
+        const answer = changed.size
+          ? 'Verification not run: changes are unverified. Model summary follows.\n\n' + reply.text
+          : reply.text;
+        console.log('\n' + renderMarkdown(answer, width() - 2));
+        return answer;
       }
       const verifyLimit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
       if (verifyAttempts >= verifyLimit) {
@@ -559,7 +565,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           console.log(C.dim('  [verify] off for this session. /verify on to re-enable.'));
           metrics.verification = 'declined';
           metrics.stopReason = 'verification_declined';
-          return reply.text ?? '';
+          const answer = 'Verification declined: changes are unverified. Model summary follows.\n\n' + (reply.text ?? '');
+          console.log('\n' + renderMarkdown(answer, width() - 2));
+          return answer;
         }
       }
       verifyAttempts++;
@@ -571,6 +579,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
         console.log(toolResult(`passed (${v.command})`, { ok: true }));
+        if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
         return reply.text ?? '';
       }
       metrics.verification = 'failed';
