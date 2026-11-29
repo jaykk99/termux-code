@@ -1590,6 +1590,8 @@ async function main(workspaceOverride = null) {
 
     if (input === '/clear') {
       messages.length = 0;
+      state.planningObjective = null;
+      state.planningPanel = null;
       messages.push({ role: 'system', content: withPlanNote(SYSTEM_PROMPT, state.think) });
       refreshProjectContext();
       await persist();
@@ -1731,6 +1733,8 @@ async function main(workspaceOverride = null) {
       const loaded = await store.load(hit.id);
       session = loaded;
       messages.length = 0;
+      state.planningObjective = null;
+      state.planningPanel = null;
       messages.push(...(loaded.messages.length ? loaded.messages : [{ role: 'system', content: SYSTEM_PROMPT }]));
       refreshProjectContext();
       console.log('  ' + sessionHeadline(session) + '\n');
@@ -1741,6 +1745,8 @@ async function main(workspaceOverride = null) {
       await persist();
       session = { meta: await store.create('untitled'), messages: [] };
       messages.length = 0;
+      state.planningObjective = null;
+      state.planningPanel = null;
       messages.push({ role: 'system', content: SYSTEM_PROMPT });
       refreshProjectContext();
       console.log('  ' + sessionHeadline(session) + '\n');
