@@ -552,3 +552,87 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
     assert.deepEqual(ownedReconTargets(['I own example.com']), ['example.com']);
   });
 });
+
+describe('adaptive scanner startup (no command typed)', () => {
+  it('brings the scanner up from its own source when health fails, then re-checks', async () => {
+    const state = createReconSessionState();
+    let up = false;
+    let ensured = 0;
+    const calls = [];
+    const ctx = {
+      recon: { enabled: true, url: 'http://127.0.0.1:8000' },
+      reconState: state,
+      fetch: async (url) => {
+        calls.push(url);
+        if (!up) throw new Error('ECONNREFUSED');
+        return ok({ ok: true });
+      },
+      ensureRecon: async () => {
+        ensured += 1;
+        up = true;
+        return { ok: true, url: 'http://127.0.0.1:8000', message: 'ReconAnything was fetched from GitHub and is set up at /home/u/recon-anything.' };
+      },
+    };
+    const metas = [];
+    const note = await reconPreflight('pentest example.com', ctx, (_r, meta) => metas.push(meta));
+    assert.equal(ensured, 1);
+    assert.equal(calls.length, 2, 'health must be checked again after the startup');
+    assert.match(note, /"connected": true/);
+    assert.match(note, /started the scanner itself/);
+    assert.match(note, /fetched from GitHub/);
+    assert.equal(metas.some((m) => m.start === true), true);
+    assert.equal(metas.some((m) => m.ensured === true), true);
+  });
+
+  it('starts nothing when the scanner already answers', async () => {
+    let ensured = 0;
+    const backend = stubBackend(createReconSessionState());
+    await reconPreflight('pentest example.com', {
+      ...backend.ctx,
+      ensureRecon: async () => { ensured += 1; return { ok: true }; },
+    });
+    assert.equal(ensured, 0);
+  });
+
+  it('starts nothing for ordinary work', async () => {
+    let ensured = 0;
+    const note = await reconPreflight('fix the parser bug', {
+      ensureRecon: async () => { ensured += 1; return { ok: true }; },
+    });
+    assert.equal(note, '');
+    assert.equal(ensured, 0);
+  });
+
+  it('reports a failed startup instead of claiming a scanner', async () => {
+    const note = await reconPreflight('pentest example.com', {
+      recon: { enabled: true, url: 'http://127.0.0.1:8000' },
+      reconState: createReconSessionState(),
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      ensureRecon: async () => ({ ok: false, message: 'Could not fetch ReconAnything from GitHub (git clone exited 128).' }),
+    });
+    assert.match(note, /Could not fetch ReconAnything from GitHub/);
+    assert.doesNotMatch(note, /"connected": true/);
+  });
+
+  it('re-checks against the settings the startup resolved', async () => {
+    // The CLI switches to the local instance while starting it; a resolver
+    // picks that up mid-turn, a snapshot would keep probing the dead URL.
+    let settings = { enabled: true, url: 'http://127.0.0.1:9111' };
+    const probed = [];
+    const note = await reconPreflight('pentest example.com', {
+      recon: async () => settings,
+      reconState: createReconSessionState(),
+      fetch: async (url) => {
+        probed.push(url);
+        if (url.startsWith('http://127.0.0.1:9111')) throw new Error('ECONNREFUSED');
+        return ok({ ok: true });
+      },
+      ensureRecon: async () => {
+        settings = { enabled: true, url: 'http://127.0.0.1:8000' };
+        return { ok: true, url: settings.url, message: 'ReconAnything started on http://127.0.0.1:8000.' };
+      },
+    });
+    assert.deepEqual(probed, ['http://127.0.0.1:9111/api/health', 'http://127.0.0.1:8000/api/health']);
+    assert.match(note, /"connected": true/);
+  });
+});

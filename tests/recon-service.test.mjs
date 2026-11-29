@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { autoStartLocalRecon, isLoopbackReconUrl, provisionLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
+import { autoStartLocalRecon, ensureLocalRecon, isLoopbackReconUrl, provisionLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
 
 const LOCAL = { reconApiUrl: 'http://127.0.0.1:8000' };
 const COMPLETE = ['local-run/termux-start.sh', '.local-env', '.venv/bin/python', 'frontend/.next/standalone/server.js'];
@@ -229,6 +229,67 @@ describe('interactive auto-start', () => {
       assert.equal(result.ok, true);
       assert.equal(launches, 1);
       assert.equal(process.cwd(), cwd);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+});
+
+describe('adaptive startup without a command', () => {
+  it('does the work once and reuses the outcome', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-ensure-'));
+    try {
+      let installs = 0;
+      const clone = async () => { installs += 1; return { ok: false, code: 128, output: 'fatal: offline' }; };
+      const opts = {
+        home, probe: async () => false, clone,
+        spawn: () => { throw new Error('must not launch without a checkout'); },
+      };
+      const state = {};
+      const first = await ensureLocalRecon(LOCAL, {}, { ...opts, state });
+      assert.equal(first.ok, false);
+      assert.match(first.message, /Could not fetch ReconAnything from GitHub/);
+      assert.equal(installs, 1);
+      // A failure is remembered: the next security turn does not re-clone.
+      const second = await ensureLocalRecon(LOCAL, {}, { ...opts, state });
+      assert.deepEqual(second, first);
+      assert.equal(installs, 1);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('runs one attempt at a time when turns overlap', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-single-'));
+    try {
+      let installs = 0;
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const clone = async () => { installs += 1; await gate; return { ok: false, code: 128, output: '' }; };
+      const opts = { home, probe: async () => false, clone, spawn: () => { throw new Error('no launch'); } };
+      const state = {};
+      const a = ensureLocalRecon(LOCAL, {}, { ...opts, state });
+      const b = ensureLocalRecon(LOCAL, {}, { ...opts, state });
+      release();
+      assert.deepEqual(await a, await b);
+      assert.equal(installs, 1);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('starts an installed scanner and reports it as ready', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-ready-'));
+    try {
+      await makeCheckout(path.join(home, 'recon-anything'));
+      const { spawn } = recordingSpawn();
+      let ready = false;
+      const state = {};
+      const ensured = await ensureLocalRecon(LOCAL, {}, {
+        home, state, spawn,
+        probe: async () => ready,
+        sleep: async () => { ready = true; },
+      });
+      assert.equal(ensured.ok, true);
+      assert.equal(ensured.started, true);
+      assert.equal(ensured.url, 'http://127.0.0.1:8000');
+      // The next turn inside the memo window does not launch a second copy.
+      const again = await ensureLocalRecon(LOCAL, {}, { home, state, spawn: () => assert.fail('duplicate launch'), probe: async () => true });
+      assert.equal(again, ensured);
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 });

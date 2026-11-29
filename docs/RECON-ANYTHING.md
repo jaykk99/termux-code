@@ -20,34 +20,46 @@ It can check health, discover plugins, submit passive scans, poll progress,
 list recent runs and retrieve/filter findings. It does not claim a scan has
 succeeded until the backend returns a real result.
 
-## Start ReconAnything
+## Start ReconAnything — it starts itself
+
+There is no setup command. Ask for the security work and the agent brings the
+scanner up on its own:
 
 ```text
-/recon start
+pentest my staging site
+scan example.com for misconfigurations, I own it
 ```
 
-That single command is the whole setup. It works without any URL:
+When a request is security work and the scanner is not answering, the agent
+starts the local instance before it writes its answer — no URL, no `/recon
+start`, no hosted deployment:
 
 1. if no checkout exists, it clones `https://github.com/jaykk99/recon-anything`
    (shallow, fixed upstream, never a repository named in chat) into
    `~/recon-anything`;
 2. if the checkout is present but incomplete, it runs its own
-   `bash local-run/termux-setup.sh` (setup can take several minutes; output goes
-   to `~/.termux-code/recon-setup.log`);
+   `bash local-run/termux-setup.sh` (setup can take several minutes on the first
+   security request; output goes to `~/.termux-code/recon-setup.log`);
 3. it launches the API detached on `http://127.0.0.1:8000` with
-   `RECON_BIND_HOST=127.0.0.1`, saves the PID under `~/.termux-code/`, and waits
-   for `/api/health` before reporting success.
+   `RECON_BIND_HOST=127.0.0.1`, saves the PID under `~/.termux-code/`, waits for
+   `/api/health`, then re-runs the health check the reply is based on.
 
-If the CLI was previously pointed at a hosted or LAN scanner, `/recon start`
-switches it to the local instance and saves that, because the scanner runs from
-its GitHub code on this device. `TERMUX_CODE_RECON_INSTALL=0` disables the clone
-and setup step for people who manage the checkout themselves.
+The start is adaptive, not unconditional: only a security request triggers it,
+nothing runs for ordinary coding, one attempt runs at a time, and a failure is
+remembered for ten minutes so a session without a network does not re-clone on
+every turn. `/recon start` still exists as a manual retry, and it does the same
+work — it just is not required.
+
+If the CLI was previously pointed at a hosted or LAN scanner, the adaptive
+start switches it to the local instance and saves that, because the scanner runs
+from its GitHub code on this device. `TERMUX_CODE_RECON_INSTALL=0` disables the
+clone and setup step for people who manage the checkout themselves.
 
 After the one-time setup, run `termux-code` normally in your Termux terminal.
-It automatically starts an existing same-phone installation on interactive boot
-(or reuses the running service) and reports startup status. Boot never clones
-or installs anything: it only launches a completed checkout. Your current
-project directory stays unchanged. `/recon` checks health. Set
+It also starts an existing same-phone installation on interactive boot (or
+reuses the running service) and reports startup status. Boot never clones or
+installs anything: it only launches a completed checkout. Your current project
+directory stays unchanged. `/recon` checks health. Set
 `TERMUX_CODE_RECON_AUTOSTART=0` before launching if you want to skip automatic
 startup. One-shot commands do not launch services.
 
