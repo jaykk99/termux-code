@@ -87,3 +87,19 @@ describe('audit', () => {
   });
 });
 
+
+describe('structured argument privacy', () => {
+  it('omits entire free-form fields, including objects, arrays and numbers', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-audit-structured-'));
+    try {
+      const env = { AUDIT_LOG_PATH: path.join(dir, 'audit.log') };
+      await audit({tool:'fixture',args:{note:'fixture-private-value'},headers:[['x-custom','fixture-header-value']],body:{nested:[{value:'fixture-body-value'}]},query:12345,nested:{url:{value:'fixture-url-value'},ok:true}},env);
+      const line = await readFile(env.AUDIT_LOG_PATH,'utf8');
+      const parsed = JSON.parse(line);
+      for (const field of ['args','headers','body','query']) assert.equal(parsed[field],'[omitted]');
+      assert.equal(parsed.nested.url,'[omitted]');
+      assert.equal(parsed.nested.ok,true);
+      assert.doesNotMatch(line,/fixture-(private|header|body|url)-value|12345/);
+    } finally { await rm(dir,{recursive:true,force:true}); }
+  });
+});
