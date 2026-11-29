@@ -335,6 +335,123 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
     assert.match(note, /ReconAnything unavailable/);
   });
 
+  // The owner does not announce ownership in one canonical sentence. Every
+  // phrasing below is a real way of saying "this host is mine" or "I am
+  // cleared to test it"; a miss here hands the model a request it should have
+  // acted on and it answers with a plan instead.
+  it('recognises the ways people say a host is theirs or cleared to test', () => {
+    const phrasings = [
+      'scan example.com, that box on my VPS',
+      'scan example.com, it is my own staging box',
+      'scan example.com, our staging environment needs a look',
+      'scan example.com, it belongs to me',
+      'scan example.com, these hosts are mine',
+      "scan example.com, I'm the sysadmin for it",
+      'scan example.com, I have written permission to test it',
+      "scan example.com, I've got written permission to test it",
+      'scan example.com, we were given signed authorisation by the client',
+      'scan example.com, I was hired to pentest it',
+      'scan example.com, the client gave me written permission',
+      'scan example.com, the owner asked me to pentest it',
+      "scan example.com, we're cleared to test it",
+      'scan example.com, I am authorized to scan it',
+      'scan example.com, they hired us to assess it',
+      'scan example.com, it is in scope for our engagement',
+      'scan example.com, it sits on my network',
+      "scan example.com, my company's VPS is the one",
+    ];
+    for (const text of phrasings) assert.deepEqual(ownedReconTargets([text]), ['example.com'], text);
+  });
+
+  it('still refuses vague interest, other people\u2019s hosts and code talk', () => {
+    for (const text of [
+      'scan example.com for vulnerabilities',
+      'scan example.com, I want to test it',
+      'can you scan example.com?',
+      'scan example.com, it is a website',
+      'scan example.com, this variable is in scope for the refactor',
+      'scan example.com, my company uses it',
+      'scan example.com, my neighbour owns it',
+    ]) {
+      assert.deepEqual(ownedReconTargets([text]), [], text);
+    }
+  });
+
+  // A claim authorizes the host it is joined to, not every host in the
+  // sentence: "my app pulls data from api.stripe.com" says the user's app
+  // talks to Stripe, and starting a scan against Stripe would be wrong.
+  it('does not authorize a host the claim merely touches', () => {
+    for (const text of [
+      'my app pulls data from api.stripe.com',
+      'our website loads cdn.jsdelivr.net',
+      'my service calls api.openai.com',
+      'my API key for example.com expired',
+      'my test suite hits example.com',
+      'my dev environment talks to example.com',
+      'my account on example.com was locked',
+      'our staging branch deploys example.com',
+      'my kubernetes cluster pulls images from registry.example.com',
+      'my laptop cannot reach example.com',
+      'my firewall blocks ads.example.com',
+      'our server proxies requests to api.github.com',
+      'we run the tests against example.com',
+      'I manage a repo that mirrors github.com',
+      'we manage users on example.com',
+      'the client asked me to fix the bug on example.com',
+    ]) {
+      assert.deepEqual(ownedReconTargets([text]), [], text);
+    }
+    // The same claim still binds when it is about the host.
+    assert.deepEqual(ownedReconTargets(['my server hosts example.com']), ['example.com']);
+    assert.deepEqual(ownedReconTargets(['my VPS at 10.0.0.5, scan it']), ['10.0.0.5']);
+  });
+
+  it('does not point a later claim at a host through estate talk', () => {
+    for (const follow of [
+      'the app is down on my server',
+      'my service is slow, the network is flaky',
+      'the API returns 500 from my box',
+      'my test suite fails, check the service',
+    ]) {
+      assert.deepEqual(ownedReconTargets(['the target is example.com', follow]), [], follow);
+    }
+  });
+
+  it('carries a claim with no hostname back to the host named just before it', () => {
+    assert.deepEqual(
+      ownedReconTargets(['the target is example.com', "I've got written permission to test it"]),
+      ['example.com'],
+    );
+    assert.deepEqual(
+      ownedReconTargets(['the target is example.com', 'scan that box on my VPS']),
+      ['example.com'],
+    );
+    // "my app is broken" is not a pointer at the host, even after a host is named.
+    assert.deepEqual(ownedReconTargets(['the target is example.com', 'check my app, it is broken']), []);
+    // Two hosts named before make a bare "it" ambiguous: do not guess.
+    assert.deepEqual(ownedReconTargets(['example.com and api.example.com', 'test it, it is mine']), []);
+  });
+
+  it('starts the scan when the permission arrives after the host', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    backend.ctx.transcript = ['the target is example.com'];
+    const note = await reconPreflight("scan it \u2014 I've got written permission to test it", backend.ctx);
+    assert.match(note, /\[recon-scan\]/);
+    const post = backend.calls.find((call) => call.method === 'POST');
+    assert.equal(JSON.parse(post.body).targets, 'example.com');
+  });
+
+  it('starts the scan for "that box on my VPS" once the host is known', async () => {
+    const state = createReconSessionState();
+    const backend = stubBackend(state);
+    backend.ctx.transcript = ['the target is example.com'];
+    const note = await reconPreflight('scan that box on my VPS', backend.ctx);
+    assert.match(note, /\[recon-scan\]/);
+    const post = backend.calls.find((call) => call.method === 'POST');
+    assert.equal(JSON.parse(post.body).targets, 'example.com');
+  });
+
   it('extracts hosts without mistaking filenames for targets', () => {
     assert.deepEqual(reconTargets('scan https://example.com/login and 10.0.0.5 plus localhost:3000'),
       ['example.com', '10.0.0.5', 'localhost:3000']);
