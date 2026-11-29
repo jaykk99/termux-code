@@ -65,6 +65,15 @@ describe('pathsFromCall', () => {
     assert.deepEqual(pathsFromCall({ name: 'apply_patch', args: { patch } }), ['one.js', 'two.js']);
   });
 
+
+  it('tracks deleted files and deduplicates repeated patch paths', () => {
+    const patch = [
+      '--- a/obsolete.js','+++ /dev/null','@@ -1 +0,0 @@','-old',
+      '--- a/obsolete.js','+++ /dev/null','@@ -1 +0,0 @@','-old',
+    ].join('\n');
+    assert.deepEqual(pathsFromCall({name:'apply_patch',args:{patch}}),['obsolete.js']);
+  });
+
   it('skips /dev/null (create/delete) and returns [] with no path', () => {
     const patch = '--- /dev/null\n+++ b/brand-new.js\n@@ -0,0 +1 @@\n+new\n';
     assert.deepEqual(pathsFromCall({ name: 'apply_patch', args: { patch } }), ['brand-new.js']);
