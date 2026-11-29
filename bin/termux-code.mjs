@@ -36,7 +36,7 @@ import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib
 import { effortConfig, effortInstruction, EFFORT_MODES } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
-import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote } from '../lib/reasoning.mjs';
+import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { autoStartLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
@@ -1028,18 +1028,25 @@ async function main(workspaceOverride = null) {
     deep: Boolean(args.deep),
     reasoning: args.reasoning ?? (REASONING_MODES.includes(cfg.reasoning) ? cfg.reasoning : 'adaptive'),
     turnEffort: 'fast',
+    planningObjective: null,
+    planningPanel: null,
   };
   const prepareReasoning = async (text, transcript = messages) => {
-    const policy = reasoningPolicy(text, state.deep ? 'deep' : state.reasoning, MAX_STEPS);
+    const { objective, continued } = resolvePlanningObjective(text, state.planningObjective);
+    const policy = reasoningPolicy(objective, state.deep ? 'deep' : state.reasoning, MAX_STEPS);
     if (state.deep) policy.maxSteps = MAX_STEPS;
     state.turnEffort = policy.effort;
     if (transcript[0]?.role === 'system') {
-      const panel = await adaptivePanel({
-        prompt: text, effort: policy.effort, models, primary: model, tracker,
+      const cachedPanel = continued && policy.effort === 'deep' ? state.planningPanel : null;
+      const panel = cachedPanel || await adaptivePanel({
+        prompt: objective, effort: policy.effort, models, primary: model, tracker,
         advise: (m, query) => complete(m, query, process.env, [], { effort: 'fast', baseTools: false }),
       });
       transcript[0] = { ...transcript[0], content: withPanelNote(transcript[0].content, panel) };
-      if (panel.reviewers) console.log(C.dim(`  [planning panel] ${panel.reviewers} independent reviewer(s) · ${panel.checks.length} checks`));
+      state.planningObjective = policy.effort === 'deep' && planningCategory(objective) ? objective : null;
+      state.planningPanel = state.planningObjective ? panel : null;
+      if (cachedPanel) console.log(C.dim('  [planning panel] reusing current engineering checklist'));
+      else if (panel.reviewers) console.log(C.dim(`  [planning panel] ${panel.reviewers} independent reviewer(s) · ${panel.checks.length} checks`));
       else if (panel.source === 'local') console.log(C.dim(`  [planning panel] no reviewer available · ${panel.checks.length} local checklist items`));
       // Security work gets a real health result before the model speaks, so a
       // "here's how to access it legally" menu can no longer stand in for it.
@@ -1583,6 +1590,8 @@ async function main(workspaceOverride = null) {
 
     if (input === '/clear') {
       messages.length = 0;
+      state.planningObjective = null;
+      state.planningPanel = null;
       messages.push({ role: 'system', content: withPlanNote(SYSTEM_PROMPT, state.think) });
       refreshProjectContext();
       await persist();
@@ -1724,6 +1733,8 @@ async function main(workspaceOverride = null) {
       const loaded = await store.load(hit.id);
       session = loaded;
       messages.length = 0;
+      state.planningObjective = null;
+      state.planningPanel = null;
       messages.push(...(loaded.messages.length ? loaded.messages : [{ role: 'system', content: SYSTEM_PROMPT }]));
       refreshProjectContext();
       console.log('  ' + sessionHeadline(session) + '\n');
@@ -1734,6 +1745,8 @@ async function main(workspaceOverride = null) {
       await persist();
       session = { meta: await store.create('untitled'), messages: [] };
       messages.length = 0;
+      state.planningObjective = null;
+      state.planningPanel = null;
       messages.push({ role: 'system', content: SYSTEM_PROMPT });
       refreshProjectContext();
       console.log('  ' + sessionHeadline(session) + '\n');
