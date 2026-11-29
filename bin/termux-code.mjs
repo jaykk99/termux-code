@@ -677,7 +677,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
       metrics.toolResults++;
       observeTaskTool(progress, call.name, call.args, result);
-      if (wroteFiles(call.name, result)) for (const p of pathsFromCall(call)) changed.add(p);
+      if (wroteFiles(call.name, result)) {
+        const paths = pathsFromCall(call);
+        for (const p of paths.length ? paths : ['(project files)']) changed.add(p);
+      }
+      // A successful shell write is already recorded by the task progress
+      // observer. Do not silently skip the existing approval-gated verifier
+      // simply because the model chose a shell command rather than edit_file.
+      if (progress.changed && !changed.size) changed.add('(project files)');
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
       appendToolResult(messages, model, call, result);
       // A phone can be killed between any two tool calls: persist each completed

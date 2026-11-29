@@ -240,6 +240,26 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+
+  it('reports shell writes as unverified when checks are disabled', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-shell-evidence-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { lines } = await captureLog(() => turn(
+        fakeModel,
+        [{role:'system',content:'sys'},{role:'user',content:'make a marker file'}],
+        null, root,
+        async () => ++calls === 1
+          ? {text:'',toolCalls:[{name:'bash',args:{command:'touch marker.txt'}}],assistantMessage:{role:'assistant',content:''}}
+          : {text:'done',toolCalls:[],assistantMessage:{role:'assistant',content:'done'}},
+        {}, {maxSteps:4,autoContinue:false,verify:{enabled:false},metrics,toolRunner:async()=> 'exit 0\n(no output)'},
+      ));
+      assert.equal(metrics.stopReason,'unverified_changes');
+      assert.ok(lines.some(line=>line.includes('changes are unverified')));
+    } finally { await rm(root,{recursive:true,force:true}); }
+  });
+
   it('returns the answer as soon as no tool is asked for', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;
