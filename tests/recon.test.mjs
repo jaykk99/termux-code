@@ -40,17 +40,24 @@ describe('ReconAnything routing', () => {
     assert.equal(withReconHint(first, 'build an app'), 'system');
   });
 
-  // A tool-capable route should run a real assessment, not one blind scan. The
-  // playbook is additive and must not stack across turns.
-  it('gives a tool-capable model the deeper pentest playbook', () => {
+  // Every route should run a real assessment, not one blind scan; only the
+  // protocol differs. The playbook is additive and must not stack.
+  it('gives every model the pentest playbook, plus the text protocol when needed', () => {
     const plain = withReconHint('system', 'pentest example.com');
     const deep = withReconHint('system', 'pentest example.com', { detailed: true });
-    assert.doesNotMatch(plain, /Pentest depth/);
-    assert.match(deep, /Pentest depth/);
-    assert.match(deep, /progress is not a finding/);
-    assert.match(deep, /counts by severity/);
+    for (const note of [plain, deep]) {
+      assert.match(note, /Pentest depth/);
+      assert.match(note, /progress is not a finding/);
+      assert.match(note, /counts by severity/);
+    }
+    // A text-protocol route is told the exact recon_anything call sequence; a
+    // native-tool route is not.
+    assert.match(plain, /<tool_call>\{"name":"recon_anything"/);
+    assert.doesNotMatch(deep, /<tool_call>/);
     assert.equal(withReconHint(deep, 'pentest example.com', { detailed: true }), deep);
-    assert.equal(withReconHint(deep, 'pentest example.com'), plain);
+    assert.equal(withReconHint(plain, 'pentest example.com'), plain);
+    // Switching route replaces the protocol note instead of stacking both.
+    assert.doesNotMatch(withReconHint(plain, 'pentest example.com', { detailed: true }), /<tool_call>/);
     // Non-security work still drops everything.
     assert.equal(withReconHint(deep, 'refactor the parser'), 'system');
   });
@@ -248,10 +255,13 @@ describe('ReconAnything routing', () => {
     assert.equal((twice.match(/\[recon-health\]/g) || []).length, 1);
     assert.match(twice, /recon_anything tool/);
     assert.equal(await withReconPreflight('system', 'build a todo app', ctx), 'system');
-    // The CLI marks tool-capable routes, and only they get the playbook.
+    // The guideline reaches every route; the CLI's flag only picks the
+    // protocol wording (native tools vs the text tool-call format).
     const deep = await withReconPreflight('system', 'pentest example.com', { ...ctx, toolCapable: true });
     assert.match(deep, /Pentest depth/);
-    assert.doesNotMatch(once, /Pentest depth/);
+    assert.match(once, /Pentest depth/);
+    assert.match(once, /<tool_call>/, 'a text-protocol route needs the call shape');
+    assert.doesNotMatch(deep, /<tool_call>/, 'a native-tool route does not');
   });
 
   it('shows a useful backend error instead of inventing findings', async () => {

@@ -139,6 +139,14 @@ your phone.
 
 ## Model tool compatibility
 
+Every route is taught the pentest method: the same instructions cover plugin
+selection, passive-first scanning, polling until a run finishes, and
+worst-first triage with evidence and one validation step per finding. Only the
+protocol differs — a route with native function calling gets the method alone,
+while a text-protocol route is also given the exact `recon_anything` call
+sequence in its `<tool_call>` format, so a small keyless model can run the same
+assessment instead of describing one.
+
 AI Horde models such as hosted Gemma Heretic workers do **not** expose native
 function calling. The CLI offers them a text-based `<tool_call>` protocol and
 can run properly formatted tool requests, but the model may ignore the
