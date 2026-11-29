@@ -654,3 +654,7 @@ hands it to you. `/verify off` turns it off, `/verify <cmd>` sets the command.
 ## Licence
 
 MIT.
+
+### Optional free-only inference mode
+
+Run `TERMUX_CODE_FREE_ONLY=1 termux-code` to restrict inference to locally listed models explicitly marked free, excluding the hosted gateway and the opaque Bro broker, even during failover. This relies on provider price metadata rather than a billing guarantee. Normal provider quotas still apply. The registry and default mode are unchanged.

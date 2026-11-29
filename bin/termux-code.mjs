@@ -109,15 +109,22 @@ export function defaultModel(models) {
   );
 }
 
+// Free-only mode fails closed on missing price metadata and opaque brokers.
+export function freeInferenceModels(models, freeOnly = false) {
+  return (Array.isArray(models) ? models : []).filter(m => !freeOnly || (m?.free === true && m.provider !== 'bro'));
+}
+
 async function loadCatalogue(cfg) {
+  const freeOnly = process.env.TERMUX_CODE_FREE_ONLY === '1';
   // Uncensored-only, enforced on the phone too (lib/uncensored.mjs): the
   // gateway's /api/models applies the same filter server-side, but the
   // CLI never trusts a catalogue it is handed — a gateway at any URL
   // could return aligned models, and they must not become pickable or
   // runnable here. Local discovery is filtered at the source already;
   // the extra pass costs nothing.
-  const onlyUncensored = (list) => (Array.isArray(list) ? list.filter(isUncensoredModel) : []);
-  if (cfg.gateway) {
+  const onlyUncensored = (list) => freeInferenceModels(list, freeOnly).filter(isUncensoredModel);
+  // Remote gateways can bill or select their own upstream routes.
+  if (cfg.gateway && !freeOnly) {
     try {
       const res = await fetch(cfg.gateway.replace(/\/$/, '') + '/api/models', {
         headers: gatewayHeaders(cfg),
@@ -139,7 +146,7 @@ async function loadCatalogue(cfg) {
   } catch {
     /* ignore */
   }
-  return directModels();
+  return onlyUncensored(directModels());
 }
 
 /* ---------- command history + sessions ---------- */
@@ -899,6 +906,8 @@ async function main(workspaceOverride = null) {
   const boot = spinner('Loading models');
   let models = await loadCatalogue(cfg);
   boot.stop();
+  const freeOnly = process.env.TERMUX_CODE_FREE_ONLY === '1';
+  if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
 
   let model =
     // A saved /model choice wins, but only while it is still uncensored: a
@@ -1109,17 +1118,21 @@ async function main(workspaceOverride = null) {
     const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { timeoutMs: effort === 'fast' ? 12_000 : effort === 'balanced' ? 25_000 : 45_000 }), sessionBadModels, chainOpts);
     // MCP tools are passed in the shape the model's wire format expects; the
     // gateway path gets none because the gateway has its own tool list.
-    const directTurn = () =>
-      runFailoverTurn(
-        model,
-        models,
+    const directTurn = () => {
+      const eligible = freeInferenceModels(models, freeOnly);
+      const selected = freeInferenceModels([model], freeOnly)[0] || defaultModel(eligible);
+      if (!selected) throw new Error('No eligible free inference model is available.');
+      return runFailoverTurn(
+        selected,
+        eligible,
         msgs,
         tracker,
         (m, context) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort }),
         sessionBadModels,
         chainOpts
       );
-    if (!cfg.gateway || gatewayDead) return directTurn();
+    };
+    if (freeOnly || !cfg.gateway || gatewayDead) return directTurn();
     try {
       return await gatewayTurn();
     } catch (err) {
