@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote } from '../lib/reasoning.mjs';
+import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, engineeringContinuation } from '../lib/reasoning.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
 
 describe('adaptive reasoning classification', () => {
@@ -136,5 +136,24 @@ describe('offline planning fallback', () => {
     const panel = await adaptivePanel({prompt:'refactor the app architecture',effort:'deep',models:[]});
     const next = await adaptivePanel({prompt:'hi',effort:'fast',models:[]});
     assert.equal(withPanelNote(withPanelNote('base',panel),next),'base');
+  });
+});
+
+describe('engineering continuation scope', () => {
+  const user = content => ({role:'user',content});
+  it('retains complex engineering scope through consecutive explicit follow-ups', () => {
+    const history = [user('refactor the app across multiple files'),{role:'assistant',content:'working'},user('continue')];
+    const scope = engineeringContinuation('keep going',history);
+    assert.equal(scope,history[0].content);
+    assert.equal(reasoningPolicy(scope).effort,'deep');
+  });
+  it('does not inherit scope through unrelated user requests or assistant suggestions', () => {
+    const history = [user('refactor the app across multiple files'),user('what is the weather'),{role:'assistant',content:'refactor the app'}];
+    assert.equal(engineeringContinuation('continue',history),'continue');
+    assert.equal(engineeringContinuation('hi',history),'hi');
+    assert.equal(engineeringContinuation('continue',[{role:'assistant',content:'refactor the app'}]),'continue');
+  });
+  it('does not inherit excluded categories', () => {
+    assert.equal(engineeringContinuation('continue',[user('scan a remote app for credentials')]),'continue');
   });
 });
