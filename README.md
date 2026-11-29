@@ -654,3 +654,7 @@ hands it to you. `/verify off` turns it off, `/verify <cmd>` sets the command.
 ## Licence
 
 MIT.
+
+### Optional free-only inference mode
+
+Run `TERMUX_CODE_FREE_ONLY=1 termux-code` to select only locally listed models explicitly marked free. The hosted gateway and paid or unknown-price routes are excluded, including from automatic fallback. This does not reset quotas or guarantee that provider pricing remains unchanged; check each provider's current terms. No model registry entries are changed.
