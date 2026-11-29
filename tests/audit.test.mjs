@@ -103,3 +103,32 @@ describe('structured argument privacy', () => {
     } finally { await rm(dir,{recursive:true,force:true}); }
   });
 });
+
+describe('audit file protections', () => {
+  it('restricts existing log permissions before appending', {skip:process.platform==='win32'}, async () => {
+    const {chmod,stat}=await import('node:fs/promises');
+    const dir=await mkdtemp(path.join(tmpdir(),'tc-audit-private-'));
+    try {
+      const file=path.join(dir,'audit.log');
+      await writeFile(file,'');
+      await chmod(file,0o644);
+      await audit({tool:'fixture',ok:true},{AUDIT_LOG_PATH:file});
+      assert.equal((await stat(file)).mode&0o777,0o600);
+      assert.equal(JSON.parse(await readFile(file,'utf8')).ok,true);
+    } finally {await rm(dir,{recursive:true,force:true});}
+  });
+  it('does not append through symbolic or hard links', {skip:process.platform==='win32'}, async () => {
+    const {symlink,link}=await import('node:fs/promises');
+    const dir=await mkdtemp(path.join(tmpdir(),'tc-audit-link-'));
+    try {
+      const target=path.join(dir,'target.txt');
+      await writeFile(target,'fixture');
+      for (const [create,name] of [[symlink,'sym'],[link,'hard']]) {
+        const file=path.join(dir,name);
+        await create(target,file);
+        await audit({tool:'fixture'},{AUDIT_LOG_PATH:file});
+        assert.equal(await readFile(target,'utf8'),'fixture');
+      }
+    } finally {await rm(dir,{recursive:true,force:true});}
+  });
+});
