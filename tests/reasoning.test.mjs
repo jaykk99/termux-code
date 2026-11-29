@@ -120,3 +120,21 @@ describe('adaptive reviewer scaling', () => {
     assert.equal(result.checks.length,1);
   });
 });
+
+describe('offline planning fallback', () => {
+  it('has useful deterministic checks even when no reviewer is reachable', async () => {
+    const model = {provider:'offline',id:'m',source:'direct',free:true,auth:'none'};
+    const panel = await adaptivePanel({prompt:'refactor the app architecture',effort:'deep',models:[model],
+      advise:async()=>{throw Error('network offline');}});
+    assert.equal(panel.reviewers,0);
+    assert.equal(panel.source,'local');
+    assert.ok(panel.checks.some(check=>check.includes('rollback')));
+    assert.match(withPanelNote('base',panel),/Local planning checklist/);
+    assert.doesNotMatch(withPanelNote('base',panel),/Independent planning checks/);
+  });
+  it('does not retain previous planning guidance when the next turn is simple', async () => {
+    const panel = await adaptivePanel({prompt:'refactor the app architecture',effort:'deep',models:[]});
+    const next = await adaptivePanel({prompt:'hi',effort:'fast',models:[]});
+    assert.equal(withPanelNote(withPanelNote('base',panel),next),'base');
+  });
+});
