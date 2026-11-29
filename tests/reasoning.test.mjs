@@ -174,3 +174,37 @@ describe('specialist planning reviewers', () => {
     assert.ok(requests.every(s=>s.includes('Your specialty:') && !s.includes('PRIVATE_NAME')));
   });
 });
+
+describe('planning reviewer deadline', () => {
+  const models = Array.from({length:7},(_,i)=>({provider:'p'+i,id:'m'+i,source:'direct',free:true,auth:'none'}));
+  it('keeps completed votes and signals outstanding reviewers at the shared deadline', async () => {
+    const seen = [];
+    let signal;
+    const result = await adaptivePanel({prompt:'refactor the app across multiple files',effort:'deep',models,primary:models[0],timeoutMs:30,
+      advise:async(m,query,s)=>{
+        seen.push(m.provider);
+        if (m.provider === 'p1') { signal=s; return {text:'["tests"]'}; }
+        return new Promise(resolve=>s.addEventListener('abort',()=>resolve({text:'["migration"]'}),{once:true}));
+      }});
+    assert.equal(result.reviewers,1);
+    assert.equal(result.source,'panel');
+    assert.equal(result.checks.length,1);
+    assert.match(result.checks[0],/tests/);
+    assert.equal(signal.aborted,true);
+    assert.equal(seen.length,4);
+  });
+  it('starts the next available reviewer without waiting for the slowest member', async () => {
+    let release;
+    const pending = new Promise(resolve=>{release=resolve;});
+    const started=[];
+    const result = await adaptivePanel({prompt:'refactor the app across multiple files',effort:'deep',models,primary:models[0],timeoutMs:1000,
+      advise:async(m)=>{
+        started.push(m.provider);
+        if(m.provider==='p1') await pending;
+        if(m.provider==='p4') release();
+        return {text:'["tests"]'};
+      }});
+    assert.equal(result.reviewers,6);
+    assert.equal(started.length,6);
+  });
+});
