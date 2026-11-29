@@ -40,6 +40,21 @@ describe('ReconAnything routing', () => {
     assert.equal(withReconHint(first, 'build an app'), 'system');
   });
 
+  // A tool-capable route should run a real assessment, not one blind scan. The
+  // playbook is additive and must not stack across turns.
+  it('gives a tool-capable model the deeper pentest playbook', () => {
+    const plain = withReconHint('system', 'pentest example.com');
+    const deep = withReconHint('system', 'pentest example.com', { detailed: true });
+    assert.doesNotMatch(plain, /Pentest depth/);
+    assert.match(deep, /Pentest depth/);
+    assert.match(deep, /progress is not a finding/);
+    assert.match(deep, /counts by severity/);
+    assert.equal(withReconHint(deep, 'pentest example.com', { detailed: true }), deep);
+    assert.equal(withReconHint(deep, 'pentest example.com'), plain);
+    // Non-security work still drops everything.
+    assert.equal(withReconHint(deep, 'refactor the parser'), 'system');
+  });
+
   it('uses environment config first and validates endpoints', () => {
     assert.deepEqual(reconSettings({ reconApiUrl: 'http://localhost:9000', reconAccessCode: 'cfg' }, {}), {
       enabled: true, url: 'http://localhost:9000', code: 'cfg',
@@ -125,6 +140,32 @@ describe('ReconAnything routing', () => {
     assert.equal(calls[1].url, 'http://127.0.0.1:8000/api/runs/uuid-123');
   });
 
+  // A pentest report has to lead with what matters, and a run of 200 findings
+  // must not be read as "200 problems" when most of them are info.
+  it('leads with the worst findings and reports counts by severity', async () => {
+    const ctx = {
+      recon,
+      fetch: async () => ok({
+        run: { id: 'r1', status: 'finished' }, progress: { percent: 100 },
+        findings: [
+          { severity: 'low', title: 'low' }, { severity: 'critical', title: 'crit' },
+          { severity: 'medium', title: 'med' }, { severity: 'High', title: 'high-a' },
+          { severity: 'high', title: 'high-b' }, { title: 'unrated' },
+        ],
+      }),
+    };
+    const all = JSON.parse(await runReconTool({ action: 'findings', run_id: 'r1' }, ctx));
+    assert.deepEqual(all.findings.map((f) => f.title), ['crit', 'high-a', 'high-b', 'med', 'low', 'unrated']);
+    assert.deepEqual(all.by_severity, { critical: 1, high: 2, medium: 1, low: 1, unknown: 1 });
+    // A severity filter keeps its own view of the counts.
+    const highOnly = JSON.parse(await runReconTool({ action: 'findings', run_id: 'r1', severity: 'high' }, ctx));
+    assert.deepEqual(highOnly.findings.map((f) => f.title), ['high-a', 'high-b']);
+    assert.deepEqual(highOnly.by_severity, all.by_severity);
+    const status = JSON.parse(await runReconTool({ action: 'scan_status', run_id: 'r1' }, ctx));
+    assert.equal(status.finding_count, 6);
+    assert.deepEqual(status.by_severity, all.by_severity);
+  });
+
   it('rejects invalid actions and missing targets without network requests', async () => {
     let count = 0;
     const ctx = { recon, fetch: async () => { count++; throw new Error('unexpected request'); } };
@@ -207,6 +248,10 @@ describe('ReconAnything routing', () => {
     assert.equal((twice.match(/\[recon-health\]/g) || []).length, 1);
     assert.match(twice, /recon_anything tool/);
     assert.equal(await withReconPreflight('system', 'build a todo app', ctx), 'system');
+    // The CLI marks tool-capable routes, and only they get the playbook.
+    const deep = await withReconPreflight('system', 'pentest example.com', { ...ctx, toolCapable: true });
+    assert.match(deep, /Pentest depth/);
+    assert.doesNotMatch(once, /Pentest depth/);
   });
 
   it('shows a useful backend error instead of inventing findings', async () => {

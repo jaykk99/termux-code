@@ -20,7 +20,7 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
-import { listModels, directModels } from '../lib/models.mjs';
+import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError } from '../lib/failover.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
@@ -1059,6 +1059,10 @@ async function main(workspaceOverride = null) {
             recon: currentRecon(),
             reconActive,
             reconState: reconSession,
+            // A route that can drive native tools gets the full pentest
+            // playbook; text-protocol models get the short hint and the
+            // pre-flight the CLI runs for them.
+            toolCapable: capabilities(model).tools,
             // Earlier user turns let "scan it" refer back to a target they
             // already said they own.
             transcript: transcript.filter((m) => m.role === 'user').slice(-4).map((m) => String(m.content || '')),
