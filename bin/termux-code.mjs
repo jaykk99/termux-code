@@ -39,7 +39,7 @@ import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
-import { autoStartLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
+import { LOCAL_RECON_URL, autoStartLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
@@ -744,7 +744,7 @@ export const HELP = [
   ['/mcp remove <name>', 'remove an MCP server from the saved config'],
   ['/mcp reload', 'reconnect every configured MCP server'],
   ['/recon', 'check the ReconAnything scanner connection'],
-  ['/recon start', 'launch an installed local ReconAnything scanner'],
+  ['/recon start', 'run ReconAnything here: fetch it from GitHub, set it up and launch it'],
   ['/recon url <url>', 'set the local/LAN ReconAnything backend URL'],
   ['/recon code <code>', 'save the ReconAnything owner access code'],
   ['/recon active on', 'explicitly permit active scans for this session'],
@@ -1952,6 +1952,14 @@ async function main(workspaceOverride = null) {
       const command = input.slice('/recon '.length).trim();
       if (command === 'start') {
         const started = await startLocalRecon(cfg);
+        // The scanner runs from its own GitHub code, so a stale hosted/LAN URL
+        // must not leave the CLI pointed somewhere nothing answers.
+        if (started.ok && started.url && cfg.reconApiUrl !== started.url) {
+          cfg.reconApiUrl = started.url;
+          cfg.reconDisabled = false;
+          reconSession.health = null;
+          await saveConfig(cfg);
+        }
         console.log('\n' + box(wrap(started.message, width() - 6), { title: started.ok ? C.green('ReconAnything ready') : C.amber('ReconAnything startup') }) + '\n');
       } else if (command === 'on' || command === 'off') {
         cfg.reconDisabled = command === 'off';
@@ -1981,6 +1989,7 @@ async function main(workspaceOverride = null) {
         console.log(C.dim('  ReconAnything access code ' + (code === 'off' ? 'cleared' : 'saved (not shown)') + '.\n'));
       } else {
         console.log(C.dim('  Usage: /recon, /recon start, /recon on|off, /recon url <http(s)://host:8000>, /recon code <code>|off, /recon active on|off\n'));
+        console.log(C.dim('  /recon start needs no URL: it fetches jaykk99/recon-anything from GitHub and runs it at ' + LOCAL_RECON_URL + '.\n'));
       }
       continue;
     }

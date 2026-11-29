@@ -7,6 +7,13 @@ termux-code. It works from the CLI's regular model tool loop (including when
 the model itself runs through the hosted gateway; the scanner requests are
 still made **on the phone**).
 
+ReconAnything is code, not a service you have to host: `/recon start` fetches
+[`jaykk99/recon-anything`](https://github.com/jaykk99/recon-anything) from GitHub
+when it is missing, runs the checkout's own setup script, and launches its API on
+`http://127.0.0.1:8000`. **No backend URL is needed for that same-device setup**;
+the loopback default is already configured for you. A URL is only for pointing
+the agent at a scanner that runs somewhere else.
+
 The bridge selects ReconAnything for prompts about authorized hacking,
 pentesting, OSINT, vulnerability scans, or bug-bounty reconnaissance.
 It can check health, discover plugins, submit passive scans, poll progress,
@@ -15,7 +22,36 @@ succeeded until the backend returns a real result.
 
 ## Start ReconAnything
 
-The scanner backend must be running. For the same Android phone, follow
+```text
+/recon start
+```
+
+That single command is the whole setup. It works without any URL:
+
+1. if no checkout exists, it clones `https://github.com/jaykk99/recon-anything`
+   (shallow, fixed upstream, never a repository named in chat) into
+   `~/recon-anything`;
+2. if the checkout is present but incomplete, it runs its own
+   `bash local-run/termux-setup.sh` (setup can take several minutes; output goes
+   to `~/.termux-code/recon-setup.log`);
+3. it launches the API detached on `http://127.0.0.1:8000` with
+   `RECON_BIND_HOST=127.0.0.1`, saves the PID under `~/.termux-code/`, and waits
+   for `/api/health` before reporting success.
+
+If the CLI was previously pointed at a hosted or LAN scanner, `/recon start`
+switches it to the local instance and saves that, because the scanner runs from
+its GitHub code on this device. `TERMUX_CODE_RECON_INSTALL=0` disables the clone
+and setup step for people who manage the checkout themselves.
+
+After the one-time setup, run `termux-code` normally in your Termux terminal.
+It automatically starts an existing same-phone installation on interactive boot
+(or reuses the running service) and reports startup status. Boot never clones
+or installs anything: it only launches a completed checkout. Your current
+project directory stays unchanged. `/recon` checks health. Set
+`TERMUX_CODE_RECON_AUTOSTART=0` before launching if you want to skip automatic
+startup. One-shot commands do not launch services.
+
+Prefer doing it by hand? Follow
 [ReconAnything's Termux setup](https://github.com/jaykk99/recon-anything/blob/master/local-run/README.md):
 
 ```sh
@@ -26,17 +62,9 @@ bash local-run/termux-setup.sh    # one-time
 bash local-run/termux-start.sh    # leave running
 ```
 
-After the one-time setup, run `termux-code` normally in your Termux terminal.
-It automatically starts an existing same-phone installation on interactive boot
-(or reuses the running service) and reports startup status. Your current project
-directory stays unchanged. `/recon start` remains available for manual recovery
-and `/recon` checks health. Set `TERMUX_CODE_RECON_AUTOSTART=0` before launching
-if you want to skip automatic startup. One-shot commands do not launch services. It launches the
-existing local checkout as a detached process and saves a PID and startup log
-under `~/.termux-code/`; it does **not** automatically clone repositories,
-install packages, run an external service, or start the scanner on Linux.
-If setup was never completed, `/recon start` tells you which setup command
-to run. If startup fails, inspect `~/.termux-code/recon-anything.log`.
+The agent picks that checkout up from `~/recon-anything`, `~/projects/recon-anything`
+or `~/.termux-code/repos/jaykk99/recon-anything`. If startup fails, inspect
+`~/.termux-code/recon-anything.log`.
 
 The API runs on port **8000**. The UI runs on **3000**, which is *not* the
 port to configure in the agent. If ReconAnything is instead running on Linux,
@@ -45,12 +73,14 @@ opt into private-LAN API access (ReconAnything PR #211 adds the bind setting),
 then use its reachable LAN address in the command below.
 `127.0.0.1` is only correct if both apps run on the same phone.
 
-## Configure once inside termux-code
+## Configure (optional for the same device)
+
+Nothing has to be configured when the scanner runs on this phone: `/recon start`
+uses `http://127.0.0.1:8000`, the built-in default.
 
 ```text
-/recon url http://127.0.0.1:8000
-/recon code YOUR_LOCAL_RECON_ACCESS_CODE
-/recon
+/recon                         # health check
+/recon code YOUR_LOCAL_RECON_ACCESS_CODE   # only if your setup generates one
 ```
 
 When both tools run on the same phone, the agent automatically discovers the
@@ -93,7 +123,7 @@ and `/recon active off` to turn active scanning off without restarting.
 
 ## Troubleshooting
 
-- `/recon` reports unavailable: try `/recon start` for an installed scanner on the same phone, or start the scanner separately and check that port 8000 is accessible to the phone. If your scanner is running on Linux, set the LAN URL instead.
+- `/recon` reports unavailable: run `/recon start`. It fetches the scanner from GitHub, sets it up on this device and starts it on port 8000, with no URL configured. Inspect `~/.termux-code/recon-setup.log` and `~/.termux-code/recon-anything.log` if it still fails. If your scanner is running on another machine, set that machine's URL instead.
 - HTTP 401: set the current access code with `/recon code ...`. If the backend
   uses a GitHub-cookie-only sign-in mode instead of the local access-code gate,
   use its local deployment or another supported authentication configuration.

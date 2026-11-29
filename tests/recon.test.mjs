@@ -259,7 +259,9 @@ describe('ReconAnything routing', () => {
       recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
     });
     assert.match(message, /ReconAnything unavailable/);
-    assert.match(message, /linux-start\.sh/);
+    // Recovery leads with running the scanner's own GitHub code here.
+    assert.match(message, /\/recon start/);
+    assert.match(message, /no backend URL is needed/);
     assert.doesNotMatch(message, /private-access-code/);
   });
 });
