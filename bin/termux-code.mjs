@@ -36,7 +36,7 @@ import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib
 import { effortConfig, effortInstruction, EFFORT_MODES } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
-import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote } from '../lib/reasoning.mjs';
+import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, engineeringContinuation } from '../lib/reasoning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { autoStartLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
@@ -1030,12 +1030,13 @@ async function main(workspaceOverride = null) {
     turnEffort: 'fast',
   };
   const prepareReasoning = async (text, transcript = messages) => {
-    const policy = reasoningPolicy(text, state.deep ? 'deep' : state.reasoning, MAX_STEPS);
+    const scope = engineeringContinuation(text, transcript);
+    const policy = reasoningPolicy(scope, state.deep ? 'deep' : state.reasoning, MAX_STEPS);
     if (state.deep) policy.maxSteps = MAX_STEPS;
     state.turnEffort = policy.effort;
     if (transcript[0]?.role === 'system') {
       const panel = await adaptivePanel({
-        prompt: text, effort: policy.effort, models, primary: model, tracker,
+        prompt: scope, effort: policy.effort, models, primary: model, tracker,
         advise: (m, query) => complete(m, query, process.env, [], { effort: 'fast', baseTools: false }),
       });
       transcript[0] = { ...transcript[0], content: withPanelNote(transcript[0].content, panel) };
