@@ -260,6 +260,32 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 
+
+  it('reports observed failed checks without claiming automatic verification', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-check-evidence-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { lines } = await captureLog(() => turn(
+        fakeModel,
+        [{role:'system',content:'sys'},{role:'user',content:'make a marker file'}],
+        null, root,
+        async () => {
+          const command = ['touch marker.txt','npm test'][calls++];
+          return command
+            ? {text:'',toolCalls:[{name:'bash',args:{command}}],assistantMessage:{role:'assistant',content:''}}
+            : {text:'done',toolCalls:[],assistantMessage:{role:'assistant',content:'done'}};
+        },
+        {}, {maxSteps:5,autoContinue:false,verify:{enabled:false},metrics,
+          toolRunner:async(name,args)=>args.command==='npm test'?'exit 1\nfailed':'exit 0\n(no output)'},
+      ));
+      assert.equal(metrics.stopReason,'unverified_changes');
+      assert.equal(metrics.observedCheck,'failed');
+      assert.equal(metrics.verification,'not_run');
+      assert.ok(lines.some(line=>line.includes('Last recognized shell check since edits: failed')));
+    } finally { await rm(root,{recursive:true,force:true}); }
+  });
+
   it('returns the answer as soon as no tool is asked for', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;
