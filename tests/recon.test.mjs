@@ -359,6 +359,14 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
       'scan example.com, it is in scope for our engagement',
       'scan example.com, it sits on my network',
       "scan example.com, my company's VPS is the one",
+      // The claim comes first and the work the host needs sits between it and
+      // the host name: "needs a look" is not a verb about some other host.
+      'our staging environment needs a look, scan example.com',
+      'my server needs a scan, example.com',
+      'our site needs testing, it is example.com',
+      'my box could use a pentest, example.com',
+      'my VPS is due for a scan, example.com',
+      'my staging site should get a check, example.com',
     ];
     for (const text of phrasings) assert.deepEqual(ownedReconTargets([text]), ['example.com'], text);
   });
@@ -398,6 +406,18 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
       'I manage a repo that mirrors github.com',
       'we manage users on example.com',
       'the client asked me to fix the bug on example.com',
+      // A gap that says the estate runs scans on the host makes the estate the
+      // scanner, not the owner of what it scans.
+      'my app runs scans on it, example.com',
+      // "needs" and "requires" only bind with one of the work phrases between
+      // them and the host, never on their own.
+      'my app requires api.stripe.com',
+      'my app needs data from api.stripe.com',
+      'my app needs to reach api.stripe.com',
+      'my CI deploys to example.com',
+      'my company uses example.com for email',
+      'my domain registrar is example.com',
+      'my app is down on example.com',
     ]) {
       assert.deepEqual(ownedReconTargets([text]), [], text);
     }
@@ -415,6 +435,20 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
     ]) {
       assert.deepEqual(ownedReconTargets(['the target is example.com', follow]), [], follow);
     }
+  });
+
+  // "we run scans on it" states the claim and the pointer in one breath, with
+  // no ownership noun a reader could key on. It only ever points at the single
+  // host the conversation just named.
+  it('reads first-person scanning as a claim on the host it points at', () => {
+    assert.deepEqual(ownedReconTargets(['the target is example.com', 'we run scans on it']), ['example.com']);
+    assert.deepEqual(ownedReconTargets(['the target is example.com', 'we test it every week']), ['example.com']);
+    assert.deepEqual(ownedReconTargets(['example.com', 'our scans against it keep failing']), ['example.com']);
+    // Someone else's tool scanning the host claims nothing.
+    assert.deepEqual(ownedReconTargets(['the target is example.com', 'my app runs scans on it']), []);
+    assert.deepEqual(ownedReconTargets(['the target is example.com', 'my test suite hits it']), []);
+    // And two hosts named before make the pointer ambiguous.
+    assert.deepEqual(ownedReconTargets(['example.com and api.example.com', 'we test it every week']), []);
   });
 
   it('carries a claim with no hostname back to the host named just before it', () => {
