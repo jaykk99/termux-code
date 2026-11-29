@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote } from '../lib/reasoning.mjs';
+import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, resolvePlanningObjective } from '../lib/reasoning.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
 
 describe('adaptive reasoning classification', () => {
@@ -136,5 +136,22 @@ describe('offline planning fallback', () => {
     const panel = await adaptivePanel({prompt:'refactor the app architecture',effort:'deep',models:[]});
     const next = await adaptivePanel({prompt:'hi',effort:'fast',models:[]});
     assert.equal(withPanelNote(withPanelNote('base',panel),next),'base');
+  });
+});
+
+describe('adaptive planning continuity', () => {
+  it('retains a deep engineering objective for explicit follow-ups', () => {
+    const previous = 'refactor the app across multiple files';
+    for (const prompt of ['continue','Keep going!','please finish the task']) {
+      const result = resolvePlanningObjective(prompt,previous);
+      assert.equal(result.continued,true);
+      assert.equal(result.objective,previous);
+      assert.equal(chooseEffort(result.objective),'deep');
+    }
+  });
+  it('does not revive the objective for unrelated turns or sensitive prior tasks', () => {
+    assert.deepEqual(resolvePlanningObjective('what is a closure?','refactor the app'),{objective:'what is a closure?',continued:false});
+    assert.deepEqual(resolvePlanningObjective('continue','audit app credentials'),{objective:'continue',continued:false});
+    assert.deepEqual(resolvePlanningObjective('continue'),{objective:'continue',continued:false});
   });
 });
