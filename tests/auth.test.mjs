@@ -308,3 +308,24 @@ describe('worker startup safety (1101 guard)', () => {
     assert.equal((await listGatewayTokens('jaykk99', ENV)).length, 0);
   });
 });
+
+describe('malformed legacy token records', () => {
+  it('does not let malformed rows break listing, verification or revocation', async () => {
+    const { createHash } = await import('node:crypto');
+    const legacy = 'tc_fixture_legacy';
+    const hash = createHash('sha256').update(legacy).digest('hex');
+    const valid = {hash, login:'jaykk99', prefix:legacy, createdAt:'not a date', lastUsedAt:null};
+    const other = {hash,login:'other',prefix:'tc_other'};
+    let doc={tokens:[null,42,[],{login:'jaykk99',hash:'bad'},valid,other]};
+    const env={...ENV,GATEWAY_KV:{
+      get:async()=>JSON.stringify(doc),
+      put:async(_key,value)=>{doc=JSON.parse(value);}
+    }};
+    assert.deepEqual(await verifyGatewayToken(legacy,env),{login:'jaykk99'});
+    assert.deepEqual(await listGatewayTokens('jaykk99',env),[{prefix:'tc_',createdAt:null,lastUsedAt:null}]);
+    assert.equal(await revokeGatewayTokens('jaykk99',env),1);
+    assert.equal(await verifyGatewayToken(legacy,env),null);
+    assert.equal(doc.tokens.length,5);
+    assert.ok(doc.tokens.some(row=>row?.login==='other'));
+  });
+});
