@@ -69,3 +69,34 @@ describe('fsReadStore / fsWriteStore', () => {
     assert.deepEqual(await fsReadStore(file), { tokens: [] });
   });
 });
+
+describe('unsafe token store paths and sizes', () => {
+  it('rejects symbolic and hard links', {skip:process.platform==='win32'}, async () => {
+    const {symlink,link}=await import('node:fs/promises');
+    const dir=await mkdtemp(path.join(tmpdir(),'tc-store-links-'));
+    try {
+      const target=path.join(dir,'target.json');
+      const doc={tokens:[{hash:'fixture'}]};
+      await fsWriteStore(target,doc);
+      const sym=path.join(dir,'sym.json');
+      await symlink(target,sym);
+      assert.deepEqual(await fsReadStore(sym),{tokens:[]});
+      const hard=path.join(dir,'hard.json');
+      await link(target,hard);
+      assert.deepEqual(await fsReadStore(hard),{tokens:[]});
+      assert.deepEqual(await fsReadStore(target),{tokens:[]});
+    } finally { await rm(dir,{recursive:true,force:true}); }
+  });
+  it('rejects oversized documents without replacing an existing store',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'tc-store-size-'));
+    try {
+      const file=path.join(dir,'store.json');
+      const doc={tokens:[{hash:'fixture'}]};
+      await fsWriteStore(file,doc);
+      await assert.rejects(fsWriteStore(file,{tokens:[{hash:'x'.repeat(4*1024*1024)}]}),/size limit/);
+      assert.deepEqual(await fsReadStore(file),doc);
+      await writeFile(file,JSON.stringify({tokens:[{hash:'x'.repeat(4*1024*1024)}]}));
+      assert.deepEqual(await fsReadStore(file),{tokens:[]});
+    } finally {await rm(dir,{recursive:true,force:true});}
+  });
+});
