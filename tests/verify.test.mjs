@@ -16,6 +16,7 @@ import {
   exitCodeOf,
   tailForModel,
   failureMessage,
+  observedCheckStatus,
 } from '../lib/verify.mjs';
 
 describe('wroteFiles', () => {
@@ -237,3 +238,17 @@ function testExitStatusContract() {
     assert.equal(exitCodeOf('exit 1\nexit 0'), 1);
   });
 }
+
+describe('observedCheckStatus', () => {
+  it('requires a recognized standalone command and an actual exit status', () => {
+    assert.equal(observedCheckStatus('npm test','exit 0\npassed'),'passed');
+    assert.equal(observedCheckStatus('python -m pytest -q','exit 1\nfailed'),'failed');
+    assert.equal(observedCheckStatus('go test ./...','exit 0'),'passed');
+    for (const cmd of ['echo npm test','npm test || true','npm test; touch x','echo exit 0']) {
+      assert.equal(observedCheckStatus(cmd,'exit 0'),null);
+    }
+    for (const output of ['all passed','exit 0garbage','exit 0.5','declined (shell)']) {
+      assert.equal(observedCheckStatus('npm test',output),null);
+    }
+  });
+});
