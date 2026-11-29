@@ -270,6 +270,49 @@ describe('callHorde() via complete()', () => {
     assert.equal(reply.text, 'hello anonymous');
   });
 
+
+  it('does not switch identities after an account restriction or ambiguous submit error', async () => {
+    for (const failure of [errRes(403, { message:'Account restricted', rc:'AccountRestricted' }), new Error('connection lost after submission')]) {
+      clearHordeProbeCache();
+      const submitKeys = [];
+      responder = async (url, options) => {
+        if (url.includes('/status/models')) return jsonRes([{ name:'koboldcpp/L3-8B-Stheno-v3.2-GGUF',count:1,eta:0 }]);
+        if (url.endsWith('/async')) {
+          submitKeys.push(options.headers.apikey);
+          if (failure instanceof Error) throw failure;
+          return failure;
+        }
+        throw Error('unexpected poll');
+      };
+      await assert.rejects(() => complete(hordeModel,[{role:'user',content:'hello'}],{AIHORDE_API_KEY:'configured-key'}));
+      assert.deepEqual(submitKeys,['configured-key']);
+    }
+  });
+
+  it('retains a quota rejection from the worker-status probe without submitting a job', async () => {
+    const model = {...hordeModel,url:'https://quota-probe.example/api/v2/generate/text/async'};
+    const calls = [];
+    responder = async (url) => {
+      calls.push(url);
+      return {...errRes(429, {message:'Too many requests'}),headers:new Headers({'Retry-After':'60'})};
+    };
+    await assert.rejects(() => complete(model,[{role:'user',content:'hello'}],{}),err=>err.status===429);
+    assert.equal(calls.length,1);
+    assert.match(calls[0],/status\/models/);
+  });
+
+  it('does not retry a quota-rejected submission using a different identity', async () => {
+    const model = {...hordeModel,url:'https://quota-submit.example/api/v2/generate/text/async'};
+    const submits = [];
+    responder = async (url,options) => {
+      if(url.includes('/status/models')) return jsonRes([{name:'koboldcpp/L3-8B-Stheno-v3.2-GGUF',count:1,eta:0}]);
+      submits.push(options.headers.apikey);
+      return {...errRes(429,{message:'Too many requests'}),headers:new Headers({'Retry-After':'60'})};
+    };
+    await assert.rejects(() => complete(model,[{role:'user',content:'hello'}],{AIHORDE_API_KEY:'configured-key'}),err=>err.status===429);
+    assert.deepEqual(submits,['configured-key']);
+  });
+
   it('fails fast on a faulted job instead of polling until the deadline', async () => {
     responder = async (url) => {
       if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
