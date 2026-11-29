@@ -1040,7 +1040,7 @@ async function main(workspaceOverride = null) {
       const cachedPanel = continued && policy.effort === 'deep' ? state.planningPanel : null;
       const panel = cachedPanel || await adaptivePanel({
         prompt: objective, effort: policy.effort, models, primary: model, tracker,
-        advise: (m, query) => complete(m, query, process.env, [], { effort: 'fast', baseTools: false }),
+        advise: (m, query, signal) => complete(m, query, process.env, [], { effort: 'fast', baseTools: false, signal }),
       });
       transcript[0] = { ...transcript[0], content: withPanelNote(transcript[0].content, panel) };
       state.planningObjective = policy.effort === 'deep' && planningCategory(objective) ? objective : null;
