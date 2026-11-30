@@ -98,3 +98,45 @@ test('shell exit status is not presented as task verification', async (t) => {
     assert.equal(metrics.observedCheck,null);
   }
 });
+
+test('provider failure checkpoints an interrupted turn without claiming completion', async (t) => {
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const messages = [{role:'system',content:'sys'},{role:'user',content:'List workspace'}];
+  const metrics = {};
+  const saves = [];
+  let attempts = 0;
+  const result = await turn(model,messages,{closed:false,question:(_q,cb)=>cb('y')},'/tmp',
+    async () => {
+      if (++attempts === 1) return reply('',[call('list_dir',{})]);
+      throw new Error('Provider timed out');
+    },{},{
+      verify:{enabled:false},metrics,
+      toolRunner:async()=> 'README.md',
+      checkpoint:async()=>saves.push(messages.length)
+    });
+  assert.equal(result,null);
+  assert.equal(metrics.stopReason,'provider_error');
+  assert.equal(metrics.verification,'not_run');
+  assert.equal(metrics.toolResults,1);
+  assert.equal(attempts,2);
+  assert.equal(saves.length,2);
+  assert.ok(messages.some(m=>m.role==='tool'&&m.content.includes('README.md')));
+  assert.ok(logs.some(line=>line.includes('Task interrupted by provider failure')));
+});
+
+test('first provider failure attempts checkpoint even if saving fails', async (t) => {
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const metrics = {};
+  let saves = 0;
+  const result = await turn(model,[{role:'system',content:'sys'},{role:'user',content:'List workspace'}],
+    {closed:false},'/tmp',async()=>{throw new Error('Provider timed out');},{},{
+      metrics,checkpoint:async()=>{saves++;throw new Error('Disk full');}
+    });
+  assert.equal(result,null);
+  assert.equal(saves,1);
+  assert.equal(metrics.stopReason,'provider_error');
+  assert.equal(metrics.toolResults,0);
+  assert.ok(logs.some(line=>line.includes('Checkpoint failed')));
+});
