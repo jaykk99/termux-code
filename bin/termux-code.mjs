@@ -38,7 +38,7 @@ import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
-import { LOCAL_RECON_URL, autoStartLocalRecon, ensureLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
+import { LOCAL_RECON_URL, autoStartLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
@@ -1066,19 +1066,6 @@ async function main(workspaceOverride = null) {
             recon: currentRecon,
             reconActive,
             reconState: reconSession,
-            // Adaptive: no /recon start to type. A security request on a
-            // scanner that is not answering installs and launches it from
-            // its own source, then the pre-flight checks again.
-            ensureRecon: async () => {
-              const ensured = await ensureLocalRecon(cfg, process.env, { state: reconSession });
-              if (ensured?.ok && ensured.url && cfg.reconApiUrl !== ensured.url) {
-                cfg.reconApiUrl = ensured.url;
-                cfg.reconDisabled = false;
-                reconSession.health = null;
-                await saveConfig(cfg);
-              }
-              return ensured;
-            },
             // A route that can drive native tools gets the full pentest
             // playbook; text-protocol models get the short hint and the
             // pre-flight the CLI runs for them.

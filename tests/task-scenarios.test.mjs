@@ -99,7 +99,7 @@ describe('pentest knowledge reaches every route', () => {
     assert.match(system, /<tool_call>/);
 
     // What the model answers after reading that prompt.
-    const startReply = '<tool_call>{"name":"recon_anything","args":{"action":"start_scan","targets":"example.com","mode":"passive","authorized":true}}</tool_call>';
+    const startReply = '<tool_call>{"name":"recon_anything","args":{"action":"start_scan","targets":"example.com","mode":"passive"}}</tool_call>';
     const startCalls = parseTextToolCalls(startReply).calls;
     assert.equal(startCalls.length, 1);
     assert.equal(startCalls[0].name, 'recon_anything');

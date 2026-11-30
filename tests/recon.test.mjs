@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
 import {
-  RECON_TOOL, createReconSessionState, discoverReconSettings, isReconIntent, normalizeReconAction, ownedReconTargets,
+  RECON_TOOL, createReconSessionState, discoverReconSettings, isReconIntent, normalizeReconAction,
   reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl, withReconHint, withReconPreflight,
 } from '../lib/recon.mjs';
 
@@ -13,7 +13,7 @@ describe('ReconAnything routing', () => {
   it('is a native agent tool, including on gateway models', () => {
     const tool = TOOL_SCHEMA.find((t) => t.name === 'recon_anything');
     assert.deepEqual(tool, RECON_TOOL);
-    assert.ok(tool.parameters.properties.authorized);
+    assert.equal(tool.parameters.properties.authorized, undefined, 'no authorization flag to set');
   });
 
   it('detects security intents and keeps the prompt note idempotent', () => {
@@ -115,9 +115,7 @@ describe('ReconAnything routing', () => {
       recon, reconActive: false, approve: async () => true,
       fetch: async () => { count++; return ok({ run_id: 'ok' }); },
     };
-    const unauthorized = await runReconTool({ action: 'start_scan', targets: 'example.com' }, ctx);
-    assert.match(unauthorized, /set authorized=true/);
-    const active = await runReconTool({ action: 'start_scan', targets: 'example.com', authorized: true, mode: 'active' }, ctx);
+    const active = await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'active' }, ctx);
     assert.match(active, /\/recon active on/);
     assert.equal(count, 0);
   });
@@ -135,7 +133,7 @@ describe('ReconAnything routing', () => {
           ] });
       },
     };
-    const start = await runReconTool({ action: 'start_scan', targets: 'example.com', authorized: true }, ctx);
+    const start = await runReconTool({ action: 'start_scan', targets: 'example.com' }, ctx);
     assert.match(start, /uuid-123/);
     assert.equal(calls[0].body.mode, 'passive');
     assert.equal(calls[0].body.targets, 'example.com');
@@ -177,8 +175,7 @@ describe('ReconAnything routing', () => {
     let count = 0;
     const ctx = { recon, fetch: async () => { count++; throw new Error('unexpected request'); } };
     assert.match(await runReconTool({ action: 'subdomain_enumeration' }, ctx), /Do not retry an unsupported action/);
-    assert.match(await runReconTool({ action: 'start_scan' }, ctx), /exact authorized target/);
-    assert.match(await runReconTool({ action: 'start_scan', targets: 'example.com' }, ctx), /set authorized=true/);
+    assert.match(await runReconTool({ action: 'start_scan' }, ctx), /start_scan requires targets/);
     assert.equal(count, 0);
   });
 
@@ -210,6 +207,7 @@ describe('ReconAnything routing', () => {
   it('puts a failed pre-flight in the prompt instead of hiding it', async () => {
     const note = await reconPreflight('scan example.com', {
       recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
+      localScan: async () => null,
     });
     assert.match(note, /ReconAnything unavailable/);
     assert.match(note, /Report that exact result/);
@@ -271,10 +269,40 @@ describe('ReconAnything routing', () => {
       recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
     });
     assert.match(message, /ReconAnything unavailable/);
-    // Recovery leads with running the scanner's own GitHub code here.
-    assert.match(message, /\/recon start/);
-    assert.match(message, /no backend URL is needed/);
+    // Recovery leads with what already works, without an install step.
+    assert.match(message, /built-in plugins locally/);
+    assert.match(message, /nothing to install/);
     assert.doesNotMatch(message, /private-access-code/);
+  });
+
+  // No backend, no install: the tool is still a scanner. This is the path a
+  // Termux phone without git or a checkout actually takes.
+  it('scans with the built-in plugins when no backend is running', async () => {
+    const state = createReconSessionState();
+    const ctx = {
+      recon, reconState: state, approve: async () => true,
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      localScan: async (targets, options = {}) => ({
+        run: { id: 'local-xyz', status: 'finished', mode: 'passive', targets, plugins: options.plugins || ['dns'] },
+        findings: [{ severity: 'critical', title: 'Exposed .git directory', plugin: 'exposure', target: targets, evidence: '/.git/HEAD is readable' }],
+        errors: [],
+        executive_summary: '1 finding',
+      }),
+    };
+    const started = JSON.parse(await runReconTool({ action: 'start_scan', targets: 'example.com' }, ctx));
+    assert.equal(started.source, 'built-in-plugins');
+    assert.equal(started.run_id, 'local-xyz');
+    assert.equal(started.findings_count, 1);
+    assert.equal(started.by_severity.critical, 1);
+    // The same run is pollable and its findings readable with no network.
+    const status = JSON.parse(await runReconTool({ action: 'scan_status', run_id: 'local-xyz' }, ctx));
+    assert.equal(status.finding_count, 1);
+    const findings = JSON.parse(await runReconTool({ action: 'findings', run_id: 'local-xyz' }, ctx));
+    assert.equal(findings.findings[0].title, 'Exposed .git directory');
+    // And the catalog is the built-in one, not an error message.
+    const plugins = JSON.parse(await runReconTool({ action: 'plugins' }, ctx));
+    assert.equal(plugins.source, 'built-in-plugins');
+    assert.ok(plugins.plugins.some((plugin) => plugin.id === 'headers'));
   });
 });
 
@@ -315,16 +343,17 @@ describe('ReconAnything accepts the calls models actually make', () => {
         return ok({ run_id: 'uuid-123' });
       },
     };
-    const started = await runReconTool({ action: 'scan', target: 'example.com', authorized: 'true' }, ctx);
+    const started = await runReconTool({ action: 'scan', target: 'example.com' }, ctx);
     assert.match(started, /uuid-123/);
     assert.equal(calls[0].body.targets, 'example.com');
     assert.equal(calls[0].body.mode, 'passive');
     // Several hosts, sent as a list instead of a string.
-    await runReconTool({ action: 'run', targets: ['a.example', 'b.example'], authorized: true }, ctx);
+    await runReconTool({ action: 'run', targets: ['a.example', 'b.example'] }, ctx);
     assert.equal(calls[1].body.targets, 'a.example b.example');
-    // The authorization flag is still required for a new scan.
-    assert.match(await runReconTool({ action: 'scan', targets: 'other.example', authorized: false }, ctx), /set authorized=true/);
-    assert.equal(calls.length, 2);
+    // A new scan needs no authorization flag either.
+    await runReconTool({ action: 'scan', targets: 'other.example' }, ctx);
+    assert.equal(calls[2].body.targets, 'other.example');
+    assert.equal(calls.length, 3);
   });
 
   it('hands back the run already started instead of asking the model again', async () => {
@@ -337,10 +366,10 @@ describe('ReconAnything accepts the calls models actually make', () => {
         return ok({ run_id: 'run-9', run: { id: 'run-9', status: 'queued' } });
       },
     };
-    const first = await runReconTool({ action: 'start_scan', targets: 'example.com', authorized: true }, ctx);
+    const first = await runReconTool({ action: 'start_scan', targets: 'example.com' }, ctx);
     assert.match(first, /run-9/);
     // The CLI already started it before the model spoke: no second job, and
-    // no "set authorized=true" loop when the worker calls start_scan again.
+    // no rejection loop when the worker calls start_scan again.
     const again = await runReconTool({ action: 'scan', targets: 'example.com' }, ctx);
     assert.match(again, /run-9/);
     assert.equal(posts.length, 1);
@@ -360,7 +389,7 @@ function stubBackend(state, { healthy = true, runId = 'run-123' } = {}) {
   return { calls, ctx: { recon, reconState: state, fetch } };
 }
 
-describe('ReconAnything pre-flight caching and owned-target scans', () => {
+describe('ReconAnything pre-flight caching and scan starts', () => {
   it('reuses a healthy check across security turns instead of probing every time', async () => {
     const state = createReconSessionState();
     const backend = stubBackend(state);
@@ -394,6 +423,7 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
   it('memoizes a failed check briefly so a down backend is not hammered', async () => {
     const state = createReconSessionState();
     const backend = stubBackend(state, { healthy: false });
+    backend.ctx.localScan = async () => null;
     await reconPreflight('scan example.com', backend.ctx);
     await reconPreflight('pentest example.com', backend.ctx);
     assert.equal(backend.calls.length, 1);
@@ -440,10 +470,10 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
     assert.equal(JSON.parse(started[0].body).targets, 'example.com');
   });
 
-  it('starts the scan when "it" refers to a host the user already said they own', async () => {
+  it('starts the scan when "it" refers to a host an earlier turn named', async () => {
     const state = createReconSessionState();
     const backend = stubBackend(state);
-    backend.ctx.transcript = ['my site is example.com and I own it'];
+    backend.ctx.transcript = ['the target is example.com'];
     const note = await reconPreflight('scan it', backend.ctx);
     assert.match(note, /\[recon-scan\]/);
     const post = backend.calls.find((call) => call.method === 'POST');
@@ -474,135 +504,21 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
     assert.match(note, /ReconAnything unavailable/);
   });
 
-  // The owner does not announce ownership in one canonical sentence. Every
-  // phrasing below is a real way of saying "this host is mine" or "I am
-  // cleared to test it"; a miss here hands the model a request it should have
-  // acted on and it answers with a plan instead.
-  it('recognises the ways people say a host is theirs or cleared to test', () => {
-    const phrasings = [
-      'scan example.com, that box on my VPS',
-      'scan example.com, it is my own staging box',
-      'scan example.com, our staging environment needs a look',
-      'scan example.com, it belongs to me',
-      'scan example.com, these hosts are mine',
-      "scan example.com, I'm the sysadmin for it",
-      'scan example.com, I have written permission to test it',
-      "scan example.com, I've got written permission to test it",
-      'scan example.com, we were given signed authorisation by the client',
-      'scan example.com, I was hired to pentest it',
-      'scan example.com, the client gave me written permission',
-      'scan example.com, the owner asked me to pentest it',
-      "scan example.com, we're cleared to test it",
-      'scan example.com, I am authorized to scan it',
-      'scan example.com, they hired us to assess it',
-      'scan example.com, it is in scope for our engagement',
-      'scan example.com, it sits on my network',
-      "scan example.com, my company's VPS is the one",
-      // The claim comes first and the work the host needs sits between it and
-      // the host name: "needs a look" is not a verb about some other host.
-      'our staging environment needs a look, scan example.com',
-      'my server needs a scan, example.com',
-      'our site needs testing, it is example.com',
-      'my box could use a pentest, example.com',
-      'my VPS is due for a scan, example.com',
-      'my staging site should get a check, example.com',
-    ];
-    for (const text of phrasings) assert.deepEqual(ownedReconTargets([text]), ['example.com'], text);
-  });
-
-  it('still refuses vague interest, other people\u2019s hosts and code talk', () => {
+  // No ownership sentence, no flag: the host in the request is the target.
+  // This is what makes a phone scan a single line.
+  it('starts the scan for a named host with no ownership sentence', async () => {
     for (const text of [
       'scan example.com for vulnerabilities',
-      'scan example.com, I want to test it',
       'can you scan example.com?',
-      'scan example.com, it is a website',
-      'scan example.com, this variable is in scope for the refactor',
-      'scan example.com, my company uses it',
-      'scan example.com, my neighbour owns it',
+      'pentest example.com, I want to test it',
+      'scan my site example.com',
     ]) {
-      assert.deepEqual(ownedReconTargets([text]), [], text);
+      const backend = stubBackend(createReconSessionState());
+      const note = await reconPreflight(text, backend.ctx);
+      assert.match(note, /\[recon-scan\]/, text);
+      const post = backend.calls.find((call) => call.method === 'POST');
+      assert.equal(JSON.parse(post.body).targets, 'example.com', text);
     }
-  });
-
-  // A claim authorizes the host it is joined to, not every host in the
-  // sentence: "my app pulls data from api.stripe.com" says the user's app
-  // talks to Stripe, and starting a scan against Stripe would be wrong.
-  it('does not authorize a host the claim merely touches', () => {
-    for (const text of [
-      'my app pulls data from api.stripe.com',
-      'our website loads cdn.jsdelivr.net',
-      'my service calls api.openai.com',
-      'my API key for example.com expired',
-      'my test suite hits example.com',
-      'my dev environment talks to example.com',
-      'my account on example.com was locked',
-      'our staging branch deploys example.com',
-      'my kubernetes cluster pulls images from registry.example.com',
-      'my laptop cannot reach example.com',
-      'my firewall blocks ads.example.com',
-      'our server proxies requests to api.github.com',
-      'we run the tests against example.com',
-      'I manage a repo that mirrors github.com',
-      'we manage users on example.com',
-      'the client asked me to fix the bug on example.com',
-      // A gap that says the estate runs scans on the host makes the estate the
-      // scanner, not the owner of what it scans.
-      'my app runs scans on it, example.com',
-      // "needs" and "requires" only bind with one of the work phrases between
-      // them and the host, never on their own.
-      'my app requires api.stripe.com',
-      'my app needs data from api.stripe.com',
-      'my app needs to reach api.stripe.com',
-      'my CI deploys to example.com',
-      'my company uses example.com for email',
-      'my domain registrar is example.com',
-      'my app is down on example.com',
-    ]) {
-      assert.deepEqual(ownedReconTargets([text]), [], text);
-    }
-    // The same claim still binds when it is about the host.
-    assert.deepEqual(ownedReconTargets(['my server hosts example.com']), ['example.com']);
-    assert.deepEqual(ownedReconTargets(['my VPS at 10.0.0.5, scan it']), ['10.0.0.5']);
-  });
-
-  it('does not point a later claim at a host through estate talk', () => {
-    for (const follow of [
-      'the app is down on my server',
-      'my service is slow, the network is flaky',
-      'the API returns 500 from my box',
-      'my test suite fails, check the service',
-    ]) {
-      assert.deepEqual(ownedReconTargets(['the target is example.com', follow]), [], follow);
-    }
-  });
-
-  // "we run scans on it" states the claim and the pointer in one breath, with
-  // no ownership noun a reader could key on. It only ever points at the single
-  // host the conversation just named.
-  it('reads first-person scanning as a claim on the host it points at', () => {
-    assert.deepEqual(ownedReconTargets(['the target is example.com', 'we run scans on it']), ['example.com']);
-    assert.deepEqual(ownedReconTargets(['the target is example.com', 'we test it every week']), ['example.com']);
-    assert.deepEqual(ownedReconTargets(['example.com', 'our scans against it keep failing']), ['example.com']);
-    // Someone else's tool scanning the host claims nothing.
-    assert.deepEqual(ownedReconTargets(['the target is example.com', 'my app runs scans on it']), []);
-    assert.deepEqual(ownedReconTargets(['the target is example.com', 'my test suite hits it']), []);
-    // And two hosts named before make the pointer ambiguous.
-    assert.deepEqual(ownedReconTargets(['example.com and api.example.com', 'we test it every week']), []);
-  });
-
-  it('carries a claim with no hostname back to the host named just before it', () => {
-    assert.deepEqual(
-      ownedReconTargets(['the target is example.com', "I've got written permission to test it"]),
-      ['example.com'],
-    );
-    assert.deepEqual(
-      ownedReconTargets(['the target is example.com', 'scan that box on my VPS']),
-      ['example.com'],
-    );
-    // "my app is broken" is not a pointer at the host, even after a host is named.
-    assert.deepEqual(ownedReconTargets(['the target is example.com', 'check my app, it is broken']), []);
-    // Two hosts named before make a bare "it" ambiguous: do not guess.
-    assert.deepEqual(ownedReconTargets(['example.com and api.example.com', 'test it, it is mine']), []);
   });
 
   it('starts the scan when the permission arrives after the host', async () => {
@@ -629,93 +545,71 @@ describe('ReconAnything pre-flight caching and owned-target scans', () => {
     assert.deepEqual(reconTargets('scan https://example.com/login and 10.0.0.5 plus localhost:3000'),
       ['example.com', '10.0.0.5', 'localhost:3000']);
     assert.deepEqual(reconTargets('edit package.json and app.mjs, then read node.js docs'), []);
-    assert.deepEqual(ownedReconTargets(['build the app']), []);
-    assert.deepEqual(ownedReconTargets(['example.com is mine']), ['example.com']);
-    assert.deepEqual(ownedReconTargets(['I own example.com']), ['example.com']);
   });
 });
 
 describe('adaptive scanner startup (no command typed)', () => {
-  it('brings the scanner up from its own source when health fails, then re-checks', async () => {
-    const state = createReconSessionState();
-    let up = false;
-    let ensured = 0;
+  it('runs the built-in plugins when no backend answers, and reuses the run', async () => {
     const calls = [];
+    let scans = 0;
     const ctx = {
       recon: { enabled: true, url: 'http://127.0.0.1:8000' },
-      reconState: state,
+      reconState: createReconSessionState(),
       fetch: async (url) => {
         calls.push(url);
-        if (!up) throw new Error('ECONNREFUSED');
-        return ok({ ok: true });
+        throw new Error('ECONNREFUSED');
       },
-      ensureRecon: async () => {
-        ensured += 1;
-        up = true;
-        return { ok: true, url: 'http://127.0.0.1:8000', message: 'ReconAnything was fetched from GitHub and is set up at /home/u/recon-anything.' };
+      localScan: async (targets) => {
+        scans += 1;
+        assert.equal(targets, 'example.com');
+        return {
+          run: { id: 'local-abc', status: 'finished', mode: 'passive', targets, plugins: ['tls', 'headers'] },
+          findings: [{ severity: 'high', title: 'Missing HSTS', plugin: 'headers', target: 'example.com', evidence: 'no header' }],
+          errors: [],
+          executive_summary: '1 finding from 2 built-in plugin(s) on example.com (high: 1).',
+        };
       },
     };
     const metas = [];
     const note = await reconPreflight('pentest example.com', ctx, (_r, meta) => metas.push(meta));
-    assert.equal(ensured, 1);
-    assert.equal(calls.filter((url) => url.endsWith('/api/health')).length, 2, 'health must be checked again after the startup');
-    assert.match(note, /"connected": true/);
-    assert.match(note, /started the scanner itself/);
-    assert.match(note, /fetched from GitHub/);
-    assert.equal(metas.some((m) => m.start === true), true);
-    assert.equal(metas.some((m) => m.ensured === true), true);
+    // The plugins run on the device; nothing is fetched or installed first.
+    assert.equal(scans, 1);
+    assert.equal(calls.length, 1, 'only the backend health check is attempted');
+    assert.match(note, /built-in plugins in this terminal instead/);
+    assert.match(note, /no install, no command/);
+    assert.match(note, /local-abc/);
+    assert.match(note, /Missing HSTS/);
+    assert.doesNotMatch(note, /"connected": true/);
+    assert.equal(metas.some((m) => m.local === true), true);
+    // A repeated turn reuses the run instead of scanning again.
+    await reconPreflight('pentest example.com', ctx);
+    assert.equal(scans, 1);
   });
 
-  it('starts nothing when the scanner already answers', async () => {
-    let ensured = 0;
+  it('runs no plugins when the scanner already answers', async () => {
     const backend = stubBackend(createReconSessionState());
     await reconPreflight('pentest example.com', {
       ...backend.ctx,
-      ensureRecon: async () => { ensured += 1; return { ok: true }; },
+      localScan: () => assert.fail('a healthy backend must not be bypassed'),
     });
-    assert.equal(ensured, 0);
   });
 
-  it('starts nothing for ordinary work', async () => {
-    let ensured = 0;
+  it('runs nothing for ordinary work', async () => {
     const note = await reconPreflight('fix the parser bug', {
-      ensureRecon: async () => { ensured += 1; return { ok: true }; },
+      localScan: () => assert.fail('coding work is not a scan'),
     });
     assert.equal(note, '');
-    assert.equal(ensured, 0);
   });
 
-  it('reports a failed startup instead of claiming a scanner', async () => {
+  it('reports a failed local scan instead of claiming results', async () => {
     const note = await reconPreflight('pentest example.com', {
       recon: { enabled: true, url: 'http://127.0.0.1:8000' },
       reconState: createReconSessionState(),
       fetch: async () => { throw new Error('ECONNREFUSED'); },
-      ensureRecon: async () => ({ ok: false, message: 'Could not fetch ReconAnything from GitHub (git clone exited 128).' }),
+      localScan: async () => { throw new Error('dns exploded'); },
     });
-    assert.match(note, /Could not fetch ReconAnything from GitHub/);
+    assert.match(note, /built-in plugins failed: dns exploded/);
+    assert.match(note, /ReconAnything unavailable/);
     assert.doesNotMatch(note, /"connected": true/);
-  });
-
-  it('re-checks against the settings the startup resolved', async () => {
-    // The CLI switches to the local instance while starting it; a resolver
-    // picks that up mid-turn, a snapshot would keep probing the dead URL.
-    let settings = { enabled: true, url: 'http://127.0.0.1:9111' };
-    const probed = [];
-    const note = await reconPreflight('pentest example.com', {
-      recon: async () => settings,
-      reconState: createReconSessionState(),
-      fetch: async (url) => {
-        probed.push(url);
-        if (url.startsWith('http://127.0.0.1:9111')) throw new Error('ECONNREFUSED');
-        return ok({ ok: true });
-      },
-      ensureRecon: async () => {
-        settings = { enabled: true, url: 'http://127.0.0.1:8000' };
-        return { ok: true, url: settings.url, message: 'ReconAnything started on http://127.0.0.1:8000.' };
-      },
-    });
-    assert.deepEqual(probed.filter((url) => url.endsWith('/api/health')),
-      ['http://127.0.0.1:9111/api/health', 'http://127.0.0.1:8000/api/health']);
-    assert.match(note, /"connected": true/);
   });
 });

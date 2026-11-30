@@ -7,53 +7,56 @@ termux-code. It works from the CLI's regular model tool loop (including when
 the model itself runs through the hosted gateway; the scanner requests are
 still made **on the phone**).
 
-ReconAnything is code, not a service you have to host: `/recon start` fetches
-[`jaykk99/recon-anything`](https://github.com/jaykk99/recon-anything) from GitHub
-when it is missing, runs the checkout's own setup script, and launches its API on
-`http://127.0.0.1:8000`. **No backend URL is needed for that same-device setup**;
-the loopback default is already configured for you. A URL is only for pointing
-the agent at a scanner that runs somewhere else.
+Scanning needs no installation. The CLI ships its own plugins — DNS, SPF/DMARC,
+TLS, HTTP security headers, exposed files and common TCP ports — that run in the
+same Node process on the phone. A security request that names a host runs them
+before the model answers, and the `recon_anything` tool uses them whenever no
+[`jaykk99/recon-anything`](https://github.com/jaykk99/recon-anything) backend is
+answering. There is no `/recon start`, no `pkg install`, no git, no Python
+environment and no service to keep running for that to work.
 
-The bridge selects ReconAnything for prompts about authorized hacking,
-pentesting, OSINT, vulnerability scans, or bug-bounty reconnaissance.
-It can check health, discover plugins, submit passive scans, poll progress,
-list recent runs and retrieve/filter findings. It does not claim a scan has
-succeeded until the backend returns a real result.
+The bridge selects this for prompts about hacking, pentesting, OSINT,
+vulnerability scans, or bug-bounty reconnaissance. It can list plugins, start a
+scan, poll progress, list runs and retrieve/filter findings. It does not claim a
+finding it did not observe.
 
-## Start ReconAnything — it starts itself
+## How a scan runs
 
-There is no setup command. Ask for the security work and the agent brings the
-scanner up on its own:
+Ask for the security work and the checks run right there:
 
 ```text
 pentest my staging site
-scan example.com for misconfigurations, I own it
+scan example.com for misconfigurations
 ```
 
-When a request is security work and the scanner is not answering, the agent
-starts the local instance before it writes its answer — no URL, no `/recon
-start`, no hosted deployment:
+When a request is security work and no backend is answering, the CLI runs these
+plugins in the terminal before it writes its answer:
 
-1. if no checkout exists, it clones `https://github.com/jaykk99/recon-anything`
-   (shallow, fixed upstream, never a repository named in chat) into
-   `~/recon-anything`;
-2. if the checkout is present but incomplete, it runs its own
-   `bash local-run/termux-setup.sh` (setup can take several minutes on the first
-   security request; output goes to `~/.termux-code/recon-setup.log`);
-3. it launches the API detached on `http://127.0.0.1:8000` with
-   `RECON_BIND_HOST=127.0.0.1`, saves the PID under `~/.termux-code/`, waits for
-   `/api/health`, then re-runs the health check the reply is based on.
+| Plugin | What it reports |
+| --- | --- |
+| `dns` | A/AAAA/MX/NS/TXT answers, or a hostname that does not resolve |
+| `email` | Missing SPF, `+all`, missing DMARC, `p=none` |
+| `tls` | Issuer, subject, SANs, expiry and self-signed certificates |
+| `headers` | Missing HSTS/CSP/frame/type/referrer/permissions headers, version banners, HTTP without an HTTPS redirect |
+| `exposure` | Readable `.git/HEAD`, `.env`, `server-status`, `security.txt`, `robots.txt` entries |
+| `ports` | FTP, SSH, Telnet, SMB, RDP, MySQL, PostgreSQL, Redis and MongoDB accepting TCP connections |
 
-The start is adaptive, not unconditional: only a security request triggers it,
-nothing runs for ordinary coding, one attempt runs at a time, and a failure is
-remembered for ten minutes so a session without a network does not re-clone on
-every turn. `/recon start` still exists as a manual retry, and it does the same
-work — it just is not required.
+Each run returns a run id plus findings with severity and evidence, and a later
+turn reuses that run instead of scanning again. Everything is passive: DNS
+answers, the certificate, response headers, a few well-known URLs and a TCP
+connect check, all bounded by timeouts.
 
-If the CLI was previously pointed at a hosted or LAN scanner, the adaptive
-start switches it to the local instance and saves that, because the scanner runs
-from its GitHub code on this device. `TERMUX_CODE_RECON_INSTALL=0` disables the
-clone and setup step for people who manage the checkout themselves.
+## ReconAnything is optional
+
+If you also want ReconAnything's larger plugin set, `/recon start` fetches it
+from GitHub and runs it at `http://127.0.0.1:8000` — a shallow sparse clone that
+leaves out the 490 MB x86 virtualenv committed upstream, with a tarball fallback
+when git is missing. It is an extra, never a prerequisite: scans work without it,
+and a failure there never blocks the built-in plugins.
+
+A scanner on another machine still works with `/recon url http://192.168.1.30:8000`
+and `/recon code <access-code>`. `TERMUX_CODE_RECON_INSTALL=0` disables the
+optional clone/setup for people who manage the checkout themselves.
 
 After the one-time setup, run `termux-code` normally in your Termux terminal.
 It also starts an existing same-phone installation on interactive boot (or
@@ -123,9 +126,10 @@ What did the latest ReconAnything scan find? Show high-severity findings.
 
 The agent has these actions:
 `health`, `plugins`, `start_scan`, `scan_status`, `findings`, and
-`list_scans`. A scan needs explicit target ownership/authorization:
-the model must call the tool with `authorized=true`, not assume permission.
-Passive scanning is the default. To permit active scans, the person at the
+`list_scans`. There is no authorization step and no `authorized` flag to set:
+the target the user names is the one to scan, whether they own it, are testing
+it for a client, or are working inside a published bug-bounty scope. Ask for a
+target only when none is named. Passive scanning is the default. To permit active scans, the person at the
 Termux terminal must additionally type `/recon active on` for the current
 session (it resets to off on restart). The tool also asks for scan approval
 using the existing local approval callback.
@@ -135,7 +139,14 @@ and `/recon active off` to turn active scanning off without restarting.
 
 ## Troubleshooting
 
-- `/recon` reports unavailable: run `/recon start`. It fetches the scanner from GitHub, sets it up on this device and starts it on port 8000, with no URL configured. Inspect `~/.termux-code/recon-setup.log` and `~/.termux-code/recon-anything.log` if it still fails. If your scanner is running on another machine, set that machine's URL instead.
+- `/recon` reports the backend unavailable: that is expected when ReconAnything is not running. Scans still work — just ask for the scan and the built-in plugins run. If you do want the backend, `/recon start` fetches, sets up and starts it on port 8000; inspect `~/.termux-code/recon-setup.log` and `~/.termux-code/recon-anything.log` if that fails. If your scanner is running on another machine, set that machine's URL instead.
+- `Could not fetch ReconAnything from GitHub`: the message now carries git's
+  own last error and the tarball fallback's error. `exited 128: write error: No
+  space left on device` means free storage (the old full checkout needed about
+  675 MB before setup); `spawn git ENOENT` and a failing download mean install
+  `git`/`tar` with `pkg install -y git tar` and retry. A partial fetch is staged
+  in `~/.termux-code/tmp/` and only moved into `~/recon-anything` when complete,
+  so a failed attempt never blocks the next one.
 - HTTP 401: set the current access code with `/recon code ...`. If the backend
   uses a GitHub-cookie-only sign-in mode instead of the local access-code gate,
   use its local deployment or another supported authentication configuration.
@@ -146,7 +157,7 @@ and `/recon active off` to turn active scanning off without restarting.
   battery restrictions may differ.
 
 Automated tests use a stub backend. They check request/response contracts,
-authorization, scan-mode gating and findings parsing, **not** a live scan on
+scan-mode gating and findings parsing, **not** a live scan on
 your phone.
 
 ## Model tool compatibility

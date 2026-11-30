@@ -37,25 +37,24 @@ written from scratch, shaped around what actually matters on a phone:
 - **Nothing happens without approval.** Every write, edit and shell command
   shows you what it wants to do first.
 
-## ReconAnything security integration
+## Security scanning that needs no install
 
-The Termux agent has a native `recon_anything` tool for authorized security
-reconnaissance and vulnerability assessments. When you ask it to assess a
-site, scan a domain, or inspect findings, it can use the linked
-[`recon-anything`](https://github.com/jaykk99/recon-anything) backend and return
-the results inside the same chat. No additional AI provider or MCP server needed.
+The Termux agent has a native `recon_anything` tool for security
+reconnaissance and vulnerability assessments. Scanning works out of the box:
+when no [`recon-anything`](https://github.com/jaykk99/recon-anything) backend is
+running, the CLI runs its own plugins (DNS, SPF/DMARC, TLS, HTTP security
+headers, exposed files and common TCP ports) in the same Node process and
+returns real findings in the chat. No git, `pkg install`, Python environment or
+setup command is involved.
 
-The scanner runs from its own GitHub code, so no backend URL and no setup
-command is required: ask for the scan and the agent starts it itself, cloning
-`jaykk99/recon-anything` when needed, running its setup and launching the API
-on `http://127.0.0.1:8000`. A local setup-generated access code is discovered
-automatically from common checkout locations. Only a scanner on another
-machine needs `/recon url http://192.168.1.30:8000` and
-`/recon code <access-code>`. The agent defaults to passive scans and
-requires target authorization; active mode requires `/recon active on` in
-each session.
+ReconAnything itself is optional: `/recon start` can fetch and run its larger
+plugin set at `http://127.0.0.1:8000`, and a scanner on another machine is
+reachable with `/recon url http://192.168.1.30:8000` and `/recon code
+<access-code>`. The agent defaults to passive scans; there is no target
+authorization step to clear — name the target and it scans. Active mode
+requires `/recon active on` in each session.
 
-See [setup, LAN configuration and troubleshooting](docs/RECON-ANYTHING.md).
+See [how scans run and troubleshooting](docs/RECON-ANYTHING.md).
 
 ## Two ways to talk to it
 

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { autoStartLocalRecon, ensureLocalRecon, isLoopbackReconUrl, provisionLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
+import { autoStartLocalRecon, isLoopbackReconUrl, provisionLocalRecon, startLocalRecon } from '../lib/recon-service.mjs';
 
 const LOCAL = { reconApiUrl: 'http://127.0.0.1:8000' };
 const COMPLETE = ['local-run/termux-start.sh', '.local-env', '.venv/bin/python', 'frontend/.next/standalone/server.js'];
@@ -60,7 +60,7 @@ describe('explicit local ReconAnything startup', () => {
     assert.equal(result.started, false);
   });
 
-  it('clones the fixed GitHub repo and runs its setup when nothing is installed', async () => {
+  it('sparse-clones the fixed GitHub repo, skipping the x86 venv, then runs setup', async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-fetch-'));
     try {
       const repo = path.join(home, 'recon-anything');
@@ -71,9 +71,11 @@ describe('explicit local ReconAnything startup', () => {
         child.pid = 5150;
         child.unref = () => {};
         // The clone leaves just the script behind; setup completes the rest.
-        const work = bin === 'git'
-          ? makeCheckout(repo, ['local-run/termux-start.sh'])
-          : makeCheckout(repo);
+        const work = bin === 'git' && args[0] === 'clone'
+          ? makeCheckout(args[args.length - 1], ['local-run/termux-start.sh'])
+          : bin === 'bash'
+            ? makeCheckout(repo)
+            : Promise.resolve();
         queueMicrotask(() => {
           work.then(() => { child.emit('spawn'); child.emit('close', 0); },
             () => child.emit('close', 1));
@@ -83,17 +85,53 @@ describe('explicit local ReconAnything startup', () => {
       let ready = false;
       const result = await startLocalRecon(LOCAL, {}, {
         home, spawn, probe: async () => ready, sleep: async () => { ready = true; },
+        download: () => assert.fail('a working clone must not download the tarball'),
       });
       assert.deepEqual({ ok: result.ok, started: result.started }, { ok: true, started: true });
-      assert.deepEqual(calls[0].args, ['clone', '--depth', '1',
-        'https://github.com/jaykk99/recon-anything.git', repo]);
-      assert.equal(calls[0].options.cwd, home);
-      assert.deepEqual(calls[1].args, ['local-run/termux-setup.sh']);
-      assert.equal(calls[1].options.cwd, repo);
-      assert.deepEqual(calls[2].args, [path.join(repo, 'local-run', 'termux-start.sh')]);
-      assert.equal(calls[2].options.env.RECON_BIND_HOST, '127.0.0.1');
+      const staging = calls[0].args.at(-1);
+      assert.deepEqual(calls[0].args, ['clone', '--depth', '1', '--filter=blob:none', '--sparse',
+        'https://github.com/jaykk99/recon-anything.git', staging]);
+      assert.equal(path.dirname(staging), path.join(home, '.termux-code', 'tmp'));
+      assert.deepEqual(calls[1].args, ['-C', staging, 'sparse-checkout', 'set',
+        '--no-cone', '/*', '!/.venv-mythril/']);
+      assert.deepEqual(calls[2].args, ['local-run/termux-setup.sh']);
+      assert.equal(calls[2].options.cwd, repo);
+      assert.deepEqual(calls[3].args, [path.join(repo, 'local-run', 'termux-start.sh')]);
+      assert.equal(calls[3].options.env.RECON_BIND_HOST, '127.0.0.1');
       assert.match(result.message, /fetched from GitHub/);
       assert.equal(result.url, 'http://127.0.0.1:8000');
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('falls back to the HTTPS tarball when git cannot fetch', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-tarball-'));
+    try {
+      const repo = path.join(home, 'recon-anything');
+      let downloads = 0;
+      let ready = false;
+      const result = await startLocalRecon(LOCAL, {}, {
+        home,
+        clone: async () => ({ ok: false, code: 128, output: 'fatal: write error: No space left on device' }),
+        download: async ({ dir }) => {
+          downloads += 1;
+          await makeCheckout(dir);
+          return { ok: true, output: 'extracted\n' };
+        },
+        spawn: (bin, args, options) => {
+          assert.equal(bin, 'bash');
+          assert.equal(options.cwd, repo);
+          const child = new EventEmitter();
+          child.pid = 6161;
+          child.unref = () => {};
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+        probe: async () => ready, sleep: async () => { ready = true; },
+      });
+      assert.equal(downloads, 1);
+      assert.equal(result.ok, true);
+      assert.equal(result.started, true);
+      assert.match(result.message, /fetched from GitHub/);
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 
@@ -128,10 +166,14 @@ describe('explicit local ReconAnything startup', () => {
       const failed = await startLocalRecon(LOCAL, {}, {
         home, probe: async () => false,
         clone: async () => ({ ok: false, code: 128, output: 'fatal: could not resolve host' }),
+        download: async () => ({ ok: false, error: 'spawn tar ENOENT' }),
         spawn: () => { throw new Error('must not launch without a checkout'); },
       });
       assert.equal(failed.ok, false);
       assert.match(failed.message, /Could not fetch ReconAnything from GitHub/);
+      // The message names what actually failed, not just "exited 128".
+      assert.match(failed.message, /git clone exited 128: fatal: could not resolve host/);
+      assert.match(failed.message, /download: spawn tar ENOENT/);
       assert.equal(failed.started, false);
 
       const optedOut = await provisionLocalRecon(LOCAL, { TERMUX_CODE_RECON_INSTALL: '0' }, { home });
@@ -233,63 +275,4 @@ describe('interactive auto-start', () => {
   });
 });
 
-describe('adaptive startup without a command', () => {
-  it('does the work once and reuses the outcome', async () => {
-    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-ensure-'));
-    try {
-      let installs = 0;
-      const clone = async () => { installs += 1; return { ok: false, code: 128, output: 'fatal: offline' }; };
-      const opts = {
-        home, probe: async () => false, clone,
-        spawn: () => { throw new Error('must not launch without a checkout'); },
-      };
-      const state = {};
-      const first = await ensureLocalRecon(LOCAL, {}, { ...opts, state });
-      assert.equal(first.ok, false);
-      assert.match(first.message, /Could not fetch ReconAnything from GitHub/);
-      assert.equal(installs, 1);
-      // A failure is remembered: the next security turn does not re-clone.
-      const second = await ensureLocalRecon(LOCAL, {}, { ...opts, state });
-      assert.deepEqual(second, first);
-      assert.equal(installs, 1);
-    } finally { await rm(home, { recursive: true, force: true }); }
-  });
 
-  it('runs one attempt at a time when turns overlap', async () => {
-    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-single-'));
-    try {
-      let installs = 0;
-      let release;
-      const gate = new Promise((resolve) => { release = resolve; });
-      const clone = async () => { installs += 1; await gate; return { ok: false, code: 128, output: '' }; };
-      const opts = { home, probe: async () => false, clone, spawn: () => { throw new Error('no launch'); } };
-      const state = {};
-      const a = ensureLocalRecon(LOCAL, {}, { ...opts, state });
-      const b = ensureLocalRecon(LOCAL, {}, { ...opts, state });
-      release();
-      assert.deepEqual(await a, await b);
-      assert.equal(installs, 1);
-    } finally { await rm(home, { recursive: true, force: true }); }
-  });
-
-  it('starts an installed scanner and reports it as ready', async () => {
-    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-ready-'));
-    try {
-      await makeCheckout(path.join(home, 'recon-anything'));
-      const { spawn } = recordingSpawn();
-      let ready = false;
-      const state = {};
-      const ensured = await ensureLocalRecon(LOCAL, {}, {
-        home, state, spawn,
-        probe: async () => ready,
-        sleep: async () => { ready = true; },
-      });
-      assert.equal(ensured.ok, true);
-      assert.equal(ensured.started, true);
-      assert.equal(ensured.url, 'http://127.0.0.1:8000');
-      // The next turn inside the memo window does not launch a second copy.
-      const again = await ensureLocalRecon(LOCAL, {}, { home, state, spawn: () => assert.fail('duplicate launch'), probe: async () => true });
-      assert.equal(again, ensured);
-    } finally { await rm(home, { recursive: true, force: true }); }
-  });
-});
