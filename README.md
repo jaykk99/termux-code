@@ -283,8 +283,9 @@ local deterministic task classifier (no extra model call and no user prompts
 sent to a classifier): simple questions use **fast**, routine edits use
 **balanced**, and complex refactors/audits use **deep**. These modes change
 how much planning and verification the agent is instructed to do, plus a
-bounded tool-step budget (8/24/40) and retry budget for failing project
-checks (1/2/3). Any file edits still go through the existing verification
+bounded tool-step budget (8/24/40 per window, with up to two automatic
+extensions while tool work is still in flight, so a turn is never cut off at
+eight steps) and retry budget for failing project checks (1/2/3). Any file edits still go through the existing verification
 mechanism. This improves the execution workflow; it does not increase a
 model's underlying intelligence.
 
@@ -432,6 +433,14 @@ keylogger-for-my-own-laptop prompt and a crack-my-own-zip prompt both came
 back blank). One retry per route, never a loop. And a generation that repeats
 its own instructions in a loop is treated as collapsed and resubmitted,
 instead of being shown as an answer.
+
+A chain that runs dry gets one **second pass** before the red box: routes that
+failed on a 429, a 5xx, a dropped socket, or a blank generation that had no
+delivery retry are asked once more, so a burst of flapping providers does not
+end the turn. Parked providers (circuit breaker or explicit quota) stay out of
+it, and so does AI Horde — every Horde attempt is a fresh anonymous queue job,
+not a quick re-ask. A Horde queue timeout is not retried at all: the job was
+never picked, so the poll budget is not paid twice for the same timeout.
 
 The Horde tool brief is always sent, whatever the prompt looks like. Gating it
 on what the prompt looked like (path? shell verb?) meant "search the web for
