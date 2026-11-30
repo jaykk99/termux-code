@@ -12,8 +12,8 @@ TLS, HTTP security headers, exposed files and common TCP ports — that run in t
 same Node process on the phone. A security request that names a host runs them
 before the model answers, and the `recon_anything` tool uses them whenever no
 [`jaykk99/recon-anything`](https://github.com/jaykk99/recon-anything) backend is
-answering. There is no `/recon start`, no `pkg install`, no git, no Python
-environment and no service to keep running for that to work.
+answering. There is no command to type, no `pkg install`, no git, no Python
+environment and no service you have to keep running for that to work.
 
 The bridge selects this for prompts about hacking, pentesting, OSINT,
 vulnerability scans, or bug-bounty reconnaissance. It can list plugins, start a
@@ -48,8 +48,9 @@ connect check, all bounded by timeouts.
 
 ## ReconAnything is optional
 
-If you also want ReconAnything's larger plugin set, `/recon start` fetches it
-from GitHub and runs it at `http://127.0.0.1:8000` — a shallow sparse clone that
+If you also want ReconAnything's larger plugin set, an installed copy is started
+by the CLI on the first security request — no command to type — and `/recon
+start` fetches it from GitHub and runs it at `http://127.0.0.1:8000` — a shallow sparse clone that
 leaves out the 490 MB x86 virtualenv committed upstream, with a tarball fallback
 when git is missing. It is an extra, never a prerequisite: scans work without it,
 and a failure there never blocks the built-in plugins.
@@ -137,7 +138,7 @@ and `/recon active off` to turn active scanning off without restarting.
 
 ## Troubleshooting
 
-- `/recon` reports the backend unavailable: that is expected when ReconAnything is not running. Scans still work — just ask for the scan and the built-in plugins run. If you do want the backend, `/recon start` fetches, sets up and starts it on port 8000; inspect `~/.termux-code/recon-setup.log` and `~/.termux-code/recon-anything.log` if that fails. If your scanner is running on another machine, set that machine's URL instead.
+- `/recon` reports the backend unavailable: that is expected when ReconAnything is not running. Scans still work — just ask for the scan and the built-in plugins run. If you do want the backend, the CLI starts an installed copy itself on the first scan, so there is nothing to type; `/recon start` fetches, sets up and installs it on port 8000 (the only path that installs, since a setup can take twenty minutes); inspect `~/.termux-code/recon-setup.log` and `~/.termux-code/recon-anything.log` if that fails. If your scanner is running on another machine, set that machine's URL instead.
 - `Could not fetch ReconAnything from GitHub`: the message now carries git's
   own last error and the tarball fallback's error. `exited 128: write error: No
   space left on device` means free storage (the old full checkout needed about

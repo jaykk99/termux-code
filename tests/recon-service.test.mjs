@@ -30,6 +30,41 @@ function recordingSpawn(pid = 43210) {
   return { spawn, calls };
 }
 
+describe('a turn starts what is installed, and never installs', () => {
+  it('refuses to clone or launch from a turn and says the owner can install it', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-noprovision-'));
+    try {
+      const result = await startLocalRecon(LOCAL, {}, {
+        home, probe: async () => false, allowProvision: false,
+        clone: () => assert.fail('a turn must not clone the scanner'),
+        download: () => assert.fail('a turn must not download the scanner'),
+        spawn: () => assert.fail('a turn must not launch an uninstalled scanner'),
+      });
+      assert.equal(result.ok, false);
+      assert.equal(result.started, false);
+      assert.match(result.message, /not installed/);
+      assert.match(result.message, /\/recon start/);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('launches an installed checkout from a turn without installing', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-recon-installed-'));
+    try {
+      await makeCheckout(path.join(home, 'recon-anything'), COMPLETE);
+      const { spawn } = recordingSpawn();
+      let ready = false;
+      const result = await startLocalRecon(LOCAL, {}, {
+        home, spawn, probe: async () => ready, sleep: async () => { ready = true; },
+        allowProvision: false,
+        clone: () => assert.fail('an installed checkout needs no clone'),
+        setup: () => assert.fail('an installed checkout needs no setup'),
+      });
+      assert.deepEqual({ ok: result.ok, started: result.started }, { ok: true, started: true });
+      assert.equal(result.url, 'http://127.0.0.1:8000');
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+});
+
 describe('explicit local ReconAnything startup', () => {
   it('runs the scanner from its GitHub code instead of refusing a remote URL', async () => {
     assert.equal(isLoopbackReconUrl('http://localhost:8000'), true);

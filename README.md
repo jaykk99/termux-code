@@ -47,10 +47,11 @@ headers, exposed files and common TCP ports) in the same Node process and
 returns real findings in the chat. No git, `pkg install`, Python environment or
 setup command is involved.
 
-ReconAnything itself is optional: `/recon start` can fetch and run its larger
-plugin set at `http://127.0.0.1:8000`, and a scanner on another machine is
-reachable with `/recon url http://192.168.1.30:8000` and `/recon code
-<access-code>`. The agent defaults to passive scans; there is no target
+ReconAnything itself is optional: an installed copy is started by the CLI on the
+first security request, so there is no command to type. `/recon start` can still
+fetch and install its larger plugin set at `http://127.0.0.1:8000`, and a scanner
+on another machine is reachable with `/recon url http://192.168.1.30:8000` and
+`/recon code <access-code>`. The agent defaults to passive scans; there is no target
 authorization step to clear — name the target and it scans. Active mode
 requires `/recon active on` in each session.
 
