@@ -6,7 +6,11 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
+import { exportSession } from '../lib/session-export.mjs';
 import { SESSION_COMMANDS, SESSION_COMMAND_TOOL, runSessionCommand } from '../lib/session-commands.mjs';
 
 describe('session_command is a real tool', () => {
@@ -58,5 +62,70 @@ describe('session_command is a real tool', () => {
 
   it('keeps export, sessions and failover in the shipped command list', () => {
     assert.deepEqual([...SESSION_COMMANDS], ['context', 'compact', 'export', 'sessions', 'failover']);
+  });
+});
+
+describe('session_command(export) — a first-turn export writes the file', () => {
+  const store = (md) => ({ exportMarkdown: async () => md });
+
+  it('saves an unsaved session before exporting instead of refusing', async () => {
+    // Regression: the session id is created by the first save, which happens at
+    // the end of a turn, so exporting during the first turn answered "not been
+    // saved yet" and wrote nothing.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-export-'));
+    try {
+      const session = { meta: { id: '' } };
+      let saves = 0;
+      const result = await exportSession({
+        session,
+        sessionsDir: path.join(dir, 'sessions'),
+        root: dir,
+        store: store('# chat\n'),
+        ensureSaved: async () => {
+          saves++;
+          session.meta = { id: 'abc123', title: 'chat' };
+          return session;
+        },
+      });
+      assert.equal(saves, 1, 'the session must be saved before the id is checked');
+      assert.equal(result.exportedTo, path.join(dir, 'sessions', 'abc123.md'));
+      assert.equal(await readFile(result.exportedTo, 'utf8'), '# chat\n');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not save a session that already has an id', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-export-'));
+    try {
+      let saves = 0;
+      const result = await exportSession({
+        session: { meta: { id: 'saved1' } },
+        sessionsDir: path.join(dir, 'sessions'),
+        root: dir,
+        store: store('# chat\n'),
+        ensureSaved: async () => { saves++; return null; },
+      });
+      assert.equal(saves, 0);
+      assert.equal(result.exportedTo, path.join(dir, 'sessions', 'saved1.md'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('says it could not save rather than crashing when the save fails', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-export-'));
+    try {
+      const result = await exportSession({
+        session: { meta: { id: '' } },
+        sessionsDir: path.join(dir, 'sessions'),
+        root: dir,
+        store: store('# chat\n'),
+        ensureSaved: async () => ({ meta: { id: '' } }),
+      });
+      assert.match(result, /could not be saved/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

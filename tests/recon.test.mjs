@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
 import {
   RECON_TOOL, RECON_START_RETRY_MS, createReconSessionState, discoverReconSettings, isReconIntent,
-  normalizeReconAction, reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl,
+  normalizeReconAction, preflightRanScan, reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl,
   withReconHint, withReconPreflight,
 } from '../lib/recon.mjs';
 
@@ -600,6 +600,9 @@ describe('adaptive scanner startup (no command typed)', () => {
     assert.equal(calls.length, 1, 'only the backend health check is attempted');
     assert.match(note, /built-in plugins in this terminal instead/);
     assert.match(note, /no install, no command/);
+    // The built-in run is a scan that already happened, so the completion check
+    // must not demand another one.
+    assert.equal(preflightRanScan(note), true);
     assert.match(note, /local-abc/);
     assert.match(note, /Missing HSTS/);
     assert.doesNotMatch(note, /"connected": true/);
@@ -695,5 +698,17 @@ describe('adaptive scanner startup (no command typed)', () => {
     assert.match(note, /built-in plugins failed: dns exploded/);
     assert.match(note, /ReconAnything unavailable/);
     assert.doesNotMatch(note, /"connected": true/);
+  });
+
+  it('counts a scan the CLI ran as evidence, but a health check alone is not one', async () => {
+    const healthOnly = await reconPreflight('do bug bounty on crypto.com billing', {
+      recon: { enabled: true, url: 'http://127.0.0.1:8000', code: 'c' },
+      reconState: createReconSessionState(),
+      fetch: async () => ok({ ok: true, service: 'recon-anything', plugins: 12 }),
+      localScan: async () => null,
+    });
+    assert.match(healthOnly, /"connected": true/);
+    assert.equal(preflightRanScan(healthOnly), false, 'the model still has to run its own scan');
+    assert.equal(preflightRanScan('no pre-flight here'), false);
   });
 });

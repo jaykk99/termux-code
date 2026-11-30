@@ -37,7 +37,8 @@ import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAu
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
-import { createReconSessionState, discoverReconSettings, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
+import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
+import { exportSession } from '../lib/session-export.mjs';
 import { LOCAL_RECON_URL, startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 
@@ -416,7 +417,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   const metrics = agent.metrics || {};
   Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete' });
   const originalRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
-  const progress = createTaskProgress(originalRequest);
+  // When the CLI's recon pre-flight already ran a scan (the built-in plugins,
+  // or a scan it started on a connected backend), the recon continuation must
+  // not ask for it again: it sent "call recon_anything and start a scan" twice
+  // for a scan the CLI had run and printed. A pre-flight that only health-
+  // checked a scanner is not enough — the scan itself still has to happen.
+  const preflightRan = messages.some((m) => m?.role === 'system' && preflightRanScan(m.content));
+  const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
   // The reasoning policy sizes one window per mode (fast 8, balanced 24, deep
   // 40), not the whole turn: a run that ends a window with tool work still in
   // flight gets up to two automatic extensions instead of stopping to make the
@@ -1073,25 +1080,16 @@ async function main(workspaceOverride = null) {
       await persist();
       return { compacted: true, dropped: res.dropped, beforeChars: res.before, afterChars: res.after };
     },
-    export: async (args = {}) => {
-      // The session id is created on the first save, and a save happens at the
-      // end of a turn: an export asked for during the first turn used to answer
-      // "not been saved yet" instead of writing the file. Save first.
-      if (!session.meta.id) await persist();
-      if (!session.meta.id) return 'This conversation could not be saved, so there is nothing to export yet.';
-      const rel = typeof args.path === 'string' ? args.path.trim() : '';
-      let dest = path.join(SESSIONS_DIR, `${session.meta.id}.md`);
-      if (rel) {
-        const full = path.resolve(root, rel);
-        const inside = full === root || full.startsWith(root + path.sep) || full.startsWith(SESSIONS_DIR + path.sep);
-        if (!inside) return 'Export path must stay inside the workspace or the sessions directory.';
-        dest = full;
-      }
-      const md = await store.exportMarkdown(session.meta.id);
-      await fs.mkdir(path.dirname(dest), { recursive: true });
-      await fs.writeFile(dest, md, 'utf8');
-      return { exportedTo: dest };
-    },
+    // Saving first is load-bearing: a fresh session has no id until persist()
+    // creates one, so a first-turn export used to fail without writing a file.
+    export: async (args = {}) => exportSession({
+      args,
+      session,
+      sessionsDir: SESSIONS_DIR,
+      root,
+      store,
+      ensureSaved: async () => { await persist(); return session; },
+    }),
     sessions: async () => {
       const all = await store.list();
       return { current: session.meta.id || null, count: all.length, sessions: all.slice(0, 20) };

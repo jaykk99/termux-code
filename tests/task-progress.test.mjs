@@ -14,6 +14,18 @@ test('a named security target is inspected, not handed back as a file question',
   assert.equal(continuationInstruction(state), null);
 });
 
+test('a scan the CLI already ran is evidence, not a missing step', () => {
+  // The pre-flight runs the health check and the built-in plugins before the
+  // model speaks; asking it again made a simple "scan example.com" print
+  // "[workflow] Continuing" twice before the answer.
+  const state = createTaskProgress('scan example.com', { reconRan: true });
+  assert.equal(state.reconCalled, true);
+  assert.equal(continuationInstruction(state), null);
+  const messages = [{ role: 'user', content: 'scan example.com' }];
+  assert.equal(requestContinuation(state, messages), false);
+  assert.equal(createTaskProgress('scan example.com').reconCalled, false);
+});
+
 test('security talk without a target does not force a scan', () => {
   assert.equal(createTaskProgress('what is OSINT?').recon, false);
   assert.equal(createTaskProgress('explain bug bounties').recon, false);
