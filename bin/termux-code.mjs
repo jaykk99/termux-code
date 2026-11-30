@@ -497,6 +497,16 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         console.log(C.dim('  /model to switch, or check the key for this provider.\n'));
       }
       metrics.stopReason = 'provider_error';
+      console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
+      // Also checkpoint on the first completion failure, before any tool
+      // result exists. Keep the provider error as the original stop reason.
+      if (agent.checkpoint) {
+        try {
+          await agent.checkpoint();
+        } catch {
+          console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.'));
+        }
+      }
       return null;
     }
     spin.stop();
