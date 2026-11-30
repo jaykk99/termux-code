@@ -16,7 +16,7 @@ import { pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, SUMMARY_SYSTEM } from '../lib/context.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
@@ -410,6 +410,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
   const changed = new Set();
   let verifyAttempts = 0;
+  let observedCheck = null;
   let protocolRetries = 0;
   // Optional caller-owned diagnostics. These are observations, not model claims.
   const metrics = agent.metrics || {};
@@ -549,7 +550,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (!reply.text?.trim()) return null;
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';
-          console.log(C.amber('  [verify] Verification not run: changes are unverified. Model summary follows.'));
+          console.log(C.amber('  [verify] Automatic verification not run: changes are unverified. Model summary follows.'));
+          if (observedCheck) console.log(C.dim(`  [verify] Last recognized shell check since edits: ${observedCheck}. Not a substitute for project verification.`));
         }
         console.log('\n' + renderMarkdown(reply.text, width() - 2));
         return reply.text;
@@ -664,6 +666,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
       metrics.toolResults++;
       observeTaskTool(progress, call.name, call.args, result);
+      if (wroteFiles(call.name, result) || call.name === 'bash') {
+        // Unknown shell commands may mutate files: invalidate old evidence.
+        observedCheck = call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null;
+      }
+      metrics.observedCheck = observedCheck;
       if (wroteFiles(call.name, result)) {
         const paths = pathsFromCall(call);
         for (const p of paths.length ? paths : ['(project files)']) changed.add(p);
