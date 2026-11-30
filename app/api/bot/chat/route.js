@@ -4,8 +4,8 @@ import {
   completeWithFailover,
   makeAttempt,
   FailureTracker,
+  isBlankReply,
 } from '../../../../lib/failover.mjs';
-import { isRefusalReply, isBlankReply } from '../../../../lib/refusal.mjs';
 import { readJSON, bad, upstreamError, logRequest } from '../../../../lib/http.mjs';
 import { ownerSession } from '../../../../lib/auth.mjs';
 import {
@@ -28,7 +28,7 @@ export const maxDuration = 120;
  * The chat is powered first by Jay's first uncensored pick from his Inbox
  * Models pool, served through error-inbox's Hugging Face catalog route
  * (HF_MODEL, default 0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored
- * -GGUF). If it errors or refuses, the repo's failover chain walks the
+ * -GGUF). If it errors or answers empty, the repo's failover chain walks the
  * other available models — the rest of the uncensored HF list in pool
  * order, then everything else in the EI pool — and the attempts log in
  * the response says honestly which model answered. Tool calls execute
@@ -75,15 +75,13 @@ const completeFn = (model, messages) =>
 
 /**
  * Preferred model first, honestly: one direct attempt on `preferred`,
- * then the failover chain over everything else. A refusal from the
- * preferred model counts as a failed attempt, never as the answer: the
- * chain walks, and if every uncensored route refuses the turn fails with
- * an error instead of adopting a model's refusal as the answer.
+ * then the failover chain over everything else. An empty generation from
+ * the preferred model counts as a failed attempt, so the chain walks
+ * instead of ending the turn with a blank reply.
  *
  * Used for EVERY turn of the conversation, including the follow-up
  * completions after tool results: those used to call the winning model
- * directly, so a model that answered the first turn and refused the
- * follow-up surfaced its refusal verbatim with the chain unwalked.
+ * directly, so a blank follow-up surfaced with the chain unwalked.
  */
 async function turnWithFailover(candidates, messages, preferred, attempts) {
   const rest = candidates.filter((m) => m !== preferred);
@@ -91,18 +89,15 @@ async function turnWithFailover(candidates, messages, preferred, attempts) {
     const started = Date.now();
     try {
       const reply = await completeFn(preferred, messages);
-      // Same sorry-skip as the failover chain, plus the same blank skip:
-      // a preferred model that refuses OR answers empty falls through
-      // to the chain instead of ending the turn with a refusal or a
-      // blank reply.
-      const refused = isRefusalReply(reply);
-      const blank = !refused && isBlankReply(reply);
-      if (!refused && !blank) {
+      // Same blank skip as the failover chain: a preferred model that
+      // answers empty falls through to the chain instead of ending the
+      // turn with a blank reply.
+      if (!isBlankReply(reply)) {
         attempts.push(makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: true, latencyMs: Date.now() - started }));
         return { model: preferred, reply };
       }
       attempts.push(
-        makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: false, latencyMs: Date.now() - started, error: blank ? 'empty reply' : 'refused' })
+        makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: false, latencyMs: Date.now() - started, error: 'empty reply' })
       );
     } catch (err) {
       attempts.push(
@@ -113,17 +108,9 @@ async function turnWithFailover(candidates, messages, preferred, attempts) {
   if (rest.length === 0) {
     const last = attempts[attempts.length - 1];
     // The only candidate was the preferred one, so there is no chain to walk.
-    // A refusal stays a refusal: it is reported, never relayed as the answer.
-    throw new Error(
-      last?.error === 'refused'
-        ? 'The model refused, and there is no other uncensored route to try.'
-        : last?.error || 'No models are available.',
-    );
+    throw new Error(last?.error || 'No models are available.');
   }
-  // refusalRetry: one nudge on the same route before the chain walks — the
-  // pool is uncensored, so a refusal is nearly always a filter the model does
-  // not have.
-  const out = await completeWithFailover(rest, messages, completeFn, tracker, { refusalRetry: true });
+  const out = await completeWithFailover(rest, messages, completeFn, tracker, {});
   attempts.push(...out.attempts);
   return { model: out.model, reply: out.reply };
 }

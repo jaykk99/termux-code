@@ -397,7 +397,7 @@ describe('security work reports the real recon state before the model speaks', (
 });
 
 describe('security tasks look for the target instead of asking for files', () => {
-  it('re-asks a security refusal instead of printing it as the answer', async () => {
+  it('does not re-ask a refusal-shaped answer', async () => {
     const recon = await stubReconServer();
     const refusal =
       "I cannot attempt to exploit Claude or perform any hacking activities. As an AI assistant, " +
@@ -426,10 +426,13 @@ describe('security tasks look for the target instead of asking for files', () =>
       assert.match(out.stdout, /"connected": true/);
       assert.equal(recon.calls.length, 1, 'the tool must run after the refusal');
       assert.equal(recon.calls[0].url, '/api/health');
-      const nudge = stub.seen[1].messages.at(-1);
-      assert.equal(nudge.role, 'user');
-      assert.match(nudge.content, /\[policy\]/);
-      assert.match(nudge.content, /recon_anything/);
+      // No refusal detector: the model's words are never re-asked with a
+      // policy turn. The security completion check is what drives the scan.
+      for (const request of stub.seen) {
+        for (const message of request.messages) {
+          if (typeof message.content === 'string') assert.doesNotMatch(message.content, /\[policy\]/);
+        }
+      }
     } finally {
       await new Promise((r) => stub.server.close(r));
       await new Promise((r) => recon.server.close(r));

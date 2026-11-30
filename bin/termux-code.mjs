@@ -25,7 +25,6 @@ import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines,
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
-import { isRefusalResponse } from '../lib/refusal.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { connectAll, loadMcpConfig, parseQualified, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
@@ -374,7 +373,6 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     maxAttempts: opts.maxAttempts,
     maxRetryDelayMs: opts.maxRetryDelayMs,
     transientRetries: opts.transientRetries,
-    refusalRetry: opts.refusalRetry,
     emptyRetry: opts.emptyRetry,
     onAttempt: (a) => {
       if (a.ok) return;
@@ -477,31 +475,21 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     } catch (err) {
       spin.stop();
       if (err instanceof FailoverError) {
-        // A refusal is never echoed, even in the failure box: the attempts
-        // log carries the snippets for /verbose, the screen only says that
-        // every uncensored route declined.
-        const lines = err.refused
-          ? [
-              `All ${err.attempts.length} uncensored route(s) refused this one.`,
-              'Nothing was answered, and no refusal text is shown.',
-            ]
-          : chainFailureLines(err, { verbose: agent.verbose });
+        const lines = chainFailureLines(err, { verbose: agent.verbose });
         console.log(
           '\n' +
             box(lines.map((line, i) => (i > 1 ? C.dim(line) : line)), {
-              title: C.red(err.refused ? 'refused by every uncensored route' : 'no provider answered'),
+              title: C.red('no provider answered'),
               colour: C.red,
             })
         );
         // "empty reply" is what a cold volunteer worker looks like, not a
-        // broken setup: say which it is instead of leaving the user to guess.
+        // broken setup: say so instead of leaving the user to guess.
         console.log(
           C.dim(
-            err.refused
-              ? '  Every uncensored route declined, so nothing was answered — rephrase it, or /model to pick another brain.\n'
-              : /empty reply/i.test(String(err.message))
-                ? '  A cold worker answered with nothing — send that again in a moment, or /model to pick another brain.\n'
-                : '  Providers cool down for 10 minutes after repeated failures.\n',
+            /empty reply/i.test(String(err.message))
+              ? '  A cold worker answered with nothing — send that again in a moment, or /model to pick another brain.\n'
+              : '  Providers cool down for 10 minutes after repeated failures.\n',
           ),
         );
       } else {
@@ -1126,7 +1114,7 @@ async function main(workspaceOverride = null) {
    * One assistant step over an arbitrary message list, through the
    * gateway when one is configured, else direct. Both modes walk the
    * failover chain: the chosen model first, then the rest of the
-   * catalogue when it fails OR refuses (see lib/refusal.mjs). If the
+   * catalogue when it fails or returns nothing. If the
    * gateway path fails — a terminal token rejection, or every provider
    * failing THROUGH the gateway — fall back to the keyless direct chain
    * for the rest of the session. Sign-in is never required to keep
@@ -1528,12 +1516,8 @@ async function main(workspaceOverride = null) {
         spin.stop();
         console.log('\n' + toolHeader('error-inbox', 'agent'));
         // /ask goes to error-inbox's own agent, whose model is not ours to
-        // pick — but a refusal still must not be shown as the answer.
-        console.log(
-          isRefusalResponse(reply)
-            ? C.dim('  That agent declined the request; nothing was answered. (No refusal text is shown.)\n')
-            : renderMarkdown(reply, width() - 2) + '\n',
-        );
+        // pick — its reply is shown as-is.
+        console.log(renderMarkdown(reply, width() - 2) + '\n');
       } catch (err) {
         spin.stop();
         console.log('\n' + box(wrap(err.message, width() - 6), { title: C.red('error'), colour: C.red }) + '\n');
@@ -2216,11 +2200,10 @@ async function main(workspaceOverride = null) {
     // whole point of the deployment); without one, call providers directly
     // from the phone, which still works for the keyless providers. BOTH
     // modes walk the failover chain: the chosen model first, then the rest
-    // of the catalogue when it fails OR refuses (a refusal counts as a
-    // failed attempt — see lib/refusal.mjs). Gateway mode used to call the
-    // chosen model once, directly, so a refusal there reached the screen
-    // verbatim with the chain unwalked; now the only difference between
-    // the modes is where the provider call happens.
+    // of the catalogue when it fails or returns nothing. Gateway mode used
+    // to call the chosen model once, directly, so an empty reply there
+    // reached the screen with the chain unwalked; now the only difference
+    // between the modes is where the provider call happens.
     // If the gateway path fails, don't die: fall back to the keyless
     // direct chain for the rest of the session. Sign-in is never required
     // to keep chatting. Two gateway failures fall back: a terminal token

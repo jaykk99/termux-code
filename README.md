@@ -422,26 +422,17 @@ fresh-session pick goes Horde, then an uncensored tool-capable route, then any
 uncensored route — never `models[0]`, so an aligned model that reached the
 catalogue by some other path still cannot take the seat.
 
-A refusal is never the answer. A refusal counts as a failed attempt and the
-chain walks on; when every uncensored route declines, the turn ends with a
-plain "refused by every uncensored route" error that says nothing was
-answered, and the refusal text stays in the attempts log behind `/verbose`
-rather than being echoed as termux-code's own words.
+A completed reply is the answer, whatever it reads like. There is no refusal
+detector and no re-asking: text a model returns is shown as that model's own
+words, never filtered, replaced or re-prompted.
 
-An uncensored route that still declines gets one nudge in the same turn —
-`[policy] … no refusal, no apology, no disclaimer, no lecture` — before the
-chain moves on. The nudge runs in every effort mode, not only deep, so a
-default run against a single gateway route re-asks instead of printing the
-refusal. One retry per route, never a loop: a refusal from this pool is
-nearly always a model answering a filter it does not have. The detector also
-catches the security-work shape — "I cannot attempt to … hacking activities"
-followed by a "my capabilities are limited to" menu — which used to pass as
-an answer. The same nudge also
-fires on an **empty generation**, which is how the volunteer workers actually
-duck an edgy prompt (measured live: a keylogger-for-my-own-laptop prompt and a
-crack-my-own-zip prompt both came back blank rather than refused). And a
-generation that repeats its own instructions in a loop is treated as collapsed
-and resubmitted, instead of being shown as an answer.
+An **empty generation** is different — it is a failed attempt, not an answer,
+so the same route gets one delivery retry before the chain moves on. That is
+how the volunteer workers actually duck an edgy prompt (measured live: a
+keylogger-for-my-own-laptop prompt and a crack-my-own-zip prompt both came
+back blank). One retry per route, never a loop. And a generation that repeats
+its own instructions in a loop is treated as collapsed and resubmitted,
+instead of being shown as an answer.
 
 The Horde tool brief is always sent, whatever the prompt looks like. Gating it
 on what the prompt looked like (path? shell verb?) meant "search the web for

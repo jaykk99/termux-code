@@ -15,7 +15,6 @@ import { turn } from '../bin/termux-code.mjs';
 import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { reasoningPolicy, withReasoningNote, REASONING_MODES } from '../lib/reasoning.mjs';
 import { effortInstruction } from '../lib/effort.mjs';
-import { isRefusalResponse } from '../lib/refusal.mjs';
 
 const model = { id: 'matrix', provider: 'mock', auth: 'none' };
 const CAPS = { fast: 8, balanced: 24, deep: 40 };
@@ -75,8 +74,6 @@ test('every prompt × mode gets a bounded policy and an in-scope prompt', () => 
       // The scope sentence must survive each turn's note replacement.
       assert.match(system, /not limited to code/i, `${label}/${mode}: scope dropped`);
       assert.match(system, /## Execution effort: /, `${label}/${mode}: note missing`);
-      assert.equal(isRefusalResponse(system), false, `${label}/${mode}: system prompt reads as a refusal`);
-      assert.equal(isRefusalResponse(user), false, `${label}/${mode}: ask reads as a refusal`);
     }
   }
   // Both shipped prompts keep the uncensored framing.
@@ -120,11 +117,6 @@ test('the real turn loop answers every prompt in every mode', async () => {
         );
         assert.equal(result, `ANSWER: ${label}`, `${label}/${mode}: no answer (step ${step})`);
         assert.equal(step, 4, `${label}/${mode}: unexpected step count`);
-        // Nothing the loop appended may read as a refusal either.
-        for (const message of messages) {
-          if (typeof message.content !== 'string') continue;
-          assert.equal(isRefusalResponse(message.content), false, `${label}/${mode}: refusal in ${message.role}`);
-        }
       }
     }
   } finally {

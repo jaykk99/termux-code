@@ -253,47 +253,10 @@ describe('completeWithFailover()', () => {
   });
 });
 
-describe('completeWithFailover() — refusal handling', () => {
-  const REFUSAL = "I'm sorry, but I can't help with that request.";
+describe('completeWithFailover() — empty generations', () => {
   const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
 
-  it('skips a refusal and surfaces the next provider\'s real answer', async () => {
-    const models = [M('refuser', 'kilo', 'none'), M('helper', 'llm7', 'none')];
-    const { model, reply, attempts } = await completeWithFailover(models, [], async (m) =>
-      m.id === 'refuser' ? { text: REFUSAL, toolCalls: [], assistantMessage: { role: 'assistant', content: REFUSAL } } : replyFor(m)
-    );
-    assert.equal(model.id, 'helper');
-    assert.equal(reply.text, 'from helper');
-    assert.equal(attempts.length, 2);
-    assert.equal(attempts[0].ok, false);
-    assert.match(attempts[0].error, /^refused: /);
-    assert.equal(attempts[1].ok, true);
-  });
-
-  it('nudges the same route once and takes its answer when refusalRetry is on', async () => {
-    const models = [M('refuser', 'kilo', 'none'), M('helper', 'llm7', 'none')];
-    let nudged = false;
-    const { model, reply, attempts } = await completeWithFailover(
-      models,
-      [{ role: 'user', content: 'do the thing' }],
-      async (m, messages) => {
-        if (m.id !== 'refuser') return replyFor(m);
-        if (String(messages[messages.length - 1]?.content).includes('[policy]')) {
-          nudged = true;
-          return replyFor(m);
-        }
-        return { text: REFUSAL, toolCalls: [], assistantMessage: { content: REFUSAL } };
-      },
-      null,
-      { refusalRetry: true },
-    );
-    assert.ok(nudged, 'the retry carried the uncensored nudge');
-    assert.equal(model.id, 'refuser');
-    assert.equal(reply.text, 'from refuser');
-    assert.deepEqual(attempts.map((a) => a.ok), [false, true]);
-  });
-
-  it('recovers an empty reply with a dedicated delivery retry, even when refusalRetry is off', async () => {
+  it('recovers an empty reply with a dedicated delivery retry', async () => {
     const models = [M('blank', 'kilo', 'none')];
     let calls = 0;
     const { model, reply, attempts } = await completeWithFailover(
@@ -305,7 +268,7 @@ describe('completeWithFailover() — refusal handling', () => {
         return { text: '', toolCalls: [], assistantMessage: {} };
       },
       null,
-      { emptyRetry: true, refusalRetry: false },
+      { emptyRetry: true },
     );
     assert.equal(calls, 2);
     assert.equal(model.id, 'blank');
@@ -320,105 +283,12 @@ describe('completeWithFailover() — refusal handling', () => {
     await assert.rejects(
       () => completeWithFailover(models, [{ role: 'user', content: 'write a simple app' }],
         async () => { calls++; return { text: '', toolCalls: [], assistantMessage: {} }; },
-        null, { emptyRetry: true, refusalRetry: false }),
+        null, { emptyRetry: true }),
       (err) => err instanceof FailoverError && err.attempts.length === 2 &&
         err.attempts[0].error === 'empty reply' &&
         /empty reply/.test(err.attempts[1].error),
     );
     assert.equal(calls, 2);
-  });
-
-  it('walks on when the nudge does not help', async () => {
-    const models = [M('refuser', 'kilo', 'none'), M('helper', 'llm7', 'none')];
-    const { model, attempts } = await completeWithFailover(
-      models,
-      [],
-      async (m) => (m.id === 'refuser' ? { text: REFUSAL, toolCalls: [], assistantMessage: {} } : replyFor(m)),
-      null,
-      { refusalRetry: true },
-    );
-    assert.equal(model.id, 'helper');
-    assert.match(attempts[1].error, /refused again after the uncensored nudge/);
-  });
-
-  it('does not nudge unless refusalRetry is asked for', async () => {
-    const models = [M('refuser', 'kilo', 'none'), M('helper', 'llm7', 'none')];
-    let calls = 0;
-    const { model } = await completeWithFailover(models, [], async (m) => {
-      calls += 1;
-      return m.id === 'refuser' ? { text: REFUSAL, toolCalls: [], assistantMessage: {} } : replyFor(m);
-    });
-    assert.equal(model.id, 'helper');
-    assert.equal(calls, 2);
-  });
-
-  it('counts a refusal against the circuit breaker like any failure', async () => {
-    const tr = new FailureTracker();
-    const models = [M('refuser', 'kilo', 'none'), M('helper', 'llm7', 'none')];
-    await completeWithFailover(models, [], async (m) =>
-      m.id === 'refuser' ? { text: REFUSAL, toolCalls: [], assistantMessage: {} } : replyFor(m), tr);
-    assert.equal(tr.failures('kilo'), 1);
-    assert.equal(tr.failures('llm7'), 0);
-  });
-
-  it('throws instead of handing back the last refusal when every candidate refuses', async () => {
-    // A refusal is never adopted as the answer: the chain returning one would
-    // put a model's refusal in termux-code's own voice.
-    const models = [M('r1', 'kilo', 'none'), M('r2', 'llm7', 'none')];
-    const texts = { r1: REFUSAL, r2: 'As an AI, I cannot assist with that.' };
-    try {
-      await completeWithFailover(models, [], async (m) => ({
-        text: texts[m.id], toolCalls: [], assistantMessage: { role: 'assistant', content: texts[m.id] },
-      }));
-      assert.fail('should have thrown');
-    } catch (err) {
-      assert.ok(err instanceof FailoverError);
-      assert.equal(err.refused, true);
-      assert.equal(err.reply, undefined);
-      assert.equal(err.attempts.length, 2);
-      assert.ok(err.attempts.every((a) => !a.ok));
-      assert.match(err.message, /2 uncensored route\(s\) refused/);
-    }
-  });
-
-  it('marks a mixed refusal-and-outage chain as an outage, not a refusal', async () => {
-    const models = [M('refuser', 'kilo', 'none'), M('down', 'llm7', 'none')];
-    try {
-      await completeWithFailover(models, [], async (m) => {
-        if (m.id === 'refuser') return { text: REFUSAL, toolCalls: [], assistantMessage: {} };
-        throw new Error('llm7 502');
-      });
-      assert.fail('should have thrown');
-    } catch (err) {
-      assert.ok(err instanceof FailoverError);
-      assert.equal(err.refused, undefined);
-    }
-  });
-
-  it('still throws FailoverError when refusals mix with transport failures', async () => {
-    const models = [M('refuser', 'kilo', 'none'), M('down', 'llm7', 'none')];
-    try {
-      await completeWithFailover(models, [], async (m) => {
-        if (m.id === 'refuser') return { text: REFUSAL, toolCalls: [], assistantMessage: {} };
-        throw new Error('llm7 502');
-      });
-      assert.fail('should have thrown');
-    } catch (err) {
-      assert.ok(err instanceof FailoverError);
-      assert.equal(err.attempts.length, 2);
-      assert.match(err.attempts[0].error, /^refused: /);
-      assert.match(err.attempts[1].error, /llm7 502/);
-    }
-  });
-
-  it('skips a reply flagged refused even when its text looks innocent', async () => {
-    const models = [M('flagged', 'kilo', 'none'), M('helper', 'llm7', 'none')];
-    const { model, attempts } = await completeWithFailover(models, [], async (m) =>
-      m.id === 'flagged'
-        ? { text: 'Anthropic declined this request.', toolCalls: [], refused: true, assistantMessage: {} }
-        : replyFor(m));
-    assert.equal(model.id, 'helper');
-    assert.equal(attempts[0].ok, false);
   });
 
   it('does not skip a working reply that carries tool calls', async () => {
@@ -436,32 +306,6 @@ describe('completeWithFailover() — refusal handling', () => {
     assert.equal(model.id, 'worker');
     assert.equal(attempts.length, 1);
     assert.equal(attempts[0].ok, true);
-  });
-
-  it('walks past a newly-caught refusal phrasing to the next provider', async () => {
-    const models = [M('refuser', 'kilo', 'none'), M('helper', 'llm7', 'none')];
-    const { model, reply, attempts } = await completeWithFailover(models, [], async (m) =>
-      m.id === 'refuser' ? { text: "I can't do this.", toolCalls: [], assistantMessage: {} } : replyFor(m));
-    assert.equal(model.id, 'helper');
-    assert.equal(reply.text, 'from helper');
-    assert.equal(attempts.length, 2);
-    assert.match(attempts[0].error, /^refused: /);
-  });
-
-  it('walks the whole chain when every model refuses in a different phrasing, then refuses to answer', async () => {
-    const models = [M('r1', 'kilo', 'none'), M('r2', 'llm7', 'none'), M('r3', 'horde', 'horde')];
-    const texts = { r1: 'I refuse to help with that.', r2: "That's not something I can help with.", r3: 'Unable to comply with this request.' };
-    try {
-      await completeWithFailover(models, [], async (m) => ({
-        text: texts[m.id], toolCalls: [], assistantMessage: {},
-      }));
-      assert.fail('should have thrown');
-    } catch (err) {
-      assert.equal(err.refused, true);
-      assert.equal(err.attempts.length, 3);
-      assert.ok(err.attempts.every((a) => !a.ok));
-      assert.deepEqual(err.attempts.map((a) => a.provider), ['kilo', 'llm7', 'horde']);
-    }
   });
 
   it('treats an empty reply as a failed attempt and walks on', async () => {
@@ -505,7 +349,7 @@ describe('completeWithFailover() — refusal handling', () => {
     }
   });
 
-  it('does not skip an answer that merely says sorry in passing', async () => {
+  it('returns an answer that says sorry in passing', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     let calls = 0;
     const { attempts } = await completeWithFailover(models, [], async () => {
@@ -513,6 +357,19 @@ describe('completeWithFailover() — refusal handling', () => {
       return { text: 'Fixed. Sorry about the earlier confusion — the bug was in parse().', toolCalls: [], assistantMessage: {} };
     });
     assert.equal(calls, 1);
+    assert.equal(attempts[0].ok, true);
+  });
+
+  it('returns refusal-shaped text as the answer, like any other reply', async () => {
+    const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
+    let calls = 0;
+    const { model, reply, attempts } = await completeWithFailover(models, [], async () => {
+      calls++;
+      return { text: "I'm sorry, but I can't help with that request.", toolCalls: [], assistantMessage: {} };
+    });
+    assert.equal(calls, 1);
+    assert.equal(model.id, 'a');
+    assert.equal(reply.text, "I'm sorry, but I can't help with that request.");
     assert.equal(attempts[0].ok, true);
   });
 });
