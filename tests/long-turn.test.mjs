@@ -71,7 +71,7 @@ test('diagnostics distinguish actual calls from budget and count returned result
     [reply('',[call('list_dir',{})]),reply('Listed.')],
     {metrics, toolRunner:async()=> 'README.md'});
   assert.equal(r.result,'Listed.');
-  assert.deepEqual(metrics,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer'});
+  assert.deepEqual(metrics,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',observedCheck:null});
 });
 test('empty replies do not count as successful answers', async () => {
   const metrics = {};
