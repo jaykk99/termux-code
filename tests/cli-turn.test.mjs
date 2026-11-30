@@ -167,6 +167,30 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     assistantMessage: { role: 'assistant', content: '' },
   });
 
+  it('answers a scan request the CLI pre-flighted without forcing a second scan', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-preflight-'));
+    let calls = 0;
+    try {
+      const messages = [
+        { role: 'system', content: 'sys\n\n[recon-health] connected: false\n[recon-local-scan] built-in plugins ran: 5 findings' },
+        { role: 'user', content: 'scan example.com' },
+      ];
+      const answer = 'Five findings; two medium.';
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        messages,
+        null,
+        root,
+        async () => { calls++; return { text: answer, toolCalls: [], assistantMessage: { role: 'assistant', content: answer } }; },
+        {},
+        { maxSteps: 8, autoContinue: false, verify: { enabled: false } },
+      ));
+      assert.equal(calls, 1, 'no continuation round trip after the pre-flight already scanned');
+      assert.equal(out, answer);
+      assert.ok(!lines.some((line) => line.includes('[workflow] Continuing')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('fails closed when a text-only model repeatedly emits unwrapped tool objects', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-format-'));
     let attempts = 0;
