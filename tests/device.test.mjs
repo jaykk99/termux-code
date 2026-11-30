@@ -53,6 +53,26 @@ describe('Android device execution and privacy gates', () => {
     assert.equal(out.root, false);
   });
 
+  it('blocks location and Wi-Fi metadata before approval or execution by default', async () => {
+    for (const action of ['location', 'wifi_info', 'wifi_scan']) {
+      const out = await runDevice({ action }, {
+        approve: async () => assert.fail('must not request approval'),
+      }, {
+        env: {},
+        commandCheck: async () => assert.fail('must not check commands'),
+        execFn: async () => assert.fail('must not execute'),
+      });
+      assert.match(out, /location privacy is enabled/);
+    }
+    const status = JSON.parse(await runDevice({ action: 'status' }, {}, {
+      env: {}, commandCheck: async () => true,
+    }));
+    assert.equal(status.locationAccess, 'blocked by default');
+    assert.equal(status.actions.location, false);
+    assert.equal(status.actions.wifi_info, false);
+    assert.equal(status.actions.wifi_scan, false);
+  });
+
   it('battery check is read-only and returns bounded output', async () => {
     const seen = [];
     const out = await runDevice({ action: 'battery' }, {}, {
@@ -72,7 +92,7 @@ describe('Android device execution and privacy gates', () => {
       { action: 'clipboard_write', text: 'sample' },
       { action: 'contacts' }, { action: 'notifications' },
       { action: 'sms_read' }, { action: 'location' },
-      { action: 'wifi_scan' }, { action: 'camera_photo', path: 'new.jpg' },
+      { action: 'wifi_info' }, { action: 'wifi_scan' }, { action: 'camera_photo', path: 'new.jpg' },
       { action: 'notify', title: 'Test', text: 'Message' },
       { action: 'speak', text: 'Hello' }, { action: 'torch', state: 'on' },
       { action: 'vibrate', duration_ms: 100 },
@@ -82,6 +102,7 @@ describe('Android device execution and privacy gates', () => {
     ]) {
       let count = 0;
       const out = await runDevice(args, { root: os.tmpdir(), approve: async () => false }, {
+        env: { TERMUX_CODE_ALLOW_LOCATION: '1' },
         commandCheck: async () => true,
         execFn: async () => { count++; throw Error('must not execute'); },
       });
@@ -145,7 +166,7 @@ describe('Android device execution and privacy gates', () => {
     const calls = [];
     await runDevice({ action: 'location', provider: 'network' }, {
       approve: async () => true,
-    }, { commandCheck: async () => true, execFn: async (cmd, argv) => {
+    }, { env: { TERMUX_CODE_ALLOW_LOCATION: '1' }, commandCheck: async () => true, execFn: async (cmd, argv) => {
       calls.push([cmd, argv]); return { stdout: '{}' };
     } });
     assert.deepEqual(calls[0], ['termux-location', ['-p', 'network', '-r', 'once']]);
