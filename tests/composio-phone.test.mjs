@@ -65,6 +65,7 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
     'remember',
     'repo_map',
     'run_tests',
+    'session_command',
     'sysinfo',
     'task',
     'todo',

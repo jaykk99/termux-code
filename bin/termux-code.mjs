@@ -669,6 +669,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
             // it does not hit the backend a second time per turn.
             reconState: agent.reconState,
             startBackend: agent.startBackend,
+            // The CLI's own commands: the model runs them instead of asking
+            // the owner to type /context, /compact, /export and friends.
+            session: agent.session,
           });
         }
       } catch (err) {
@@ -1054,6 +1057,44 @@ async function main(workspaceOverride = null) {
     }
   };
 
+  // The session's own commands, callable from a tool. A phone keyboard is the
+  // worst input device this CLI has, so the model runs /context, /compact,
+  // /export, /sessions and /failover itself when the conversation calls for
+  // one; these read and mutate exactly the state the REPL does.
+  const sessionCommands = {
+    context: () => ({
+      messages: messages.length,
+      chars: contextChars(messages),
+      autoCompactsPast: '60k chars or 80 messages',
+    }),
+    compact: async () => {
+      const res = await compactInPlace(messages, { summarize, force: true }).catch(() => null);
+      if (!res) return { compacted: false, note: 'nothing old enough to compact yet' };
+      await persist();
+      return { compacted: true, dropped: res.dropped, beforeChars: res.before, afterChars: res.after };
+    },
+    export: async (args = {}) => {
+      if (!session.meta.id) return 'This conversation has not been saved yet, so there is nothing to export.';
+      const rel = typeof args.path === 'string' ? args.path.trim() : '';
+      let dest = path.join(SESSIONS_DIR, `${session.meta.id}.md`);
+      if (rel) {
+        const full = path.resolve(root, rel);
+        const inside = full === root || full.startsWith(root + path.sep) || full.startsWith(SESSIONS_DIR + path.sep);
+        if (!inside) return 'Export path must stay inside the workspace or the sessions directory.';
+        dest = full;
+      }
+      const md = await store.exportMarkdown(session.meta.id);
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, md, 'utf8');
+      return { exportedTo: dest };
+    },
+    sessions: async () => {
+      const all = await store.list();
+      return { current: session.meta.id || null, count: all.length, sessions: all.slice(0, 20) };
+    },
+    failover: () => ({ failures: tracker.summary(), blacklistedModels: [...sessionBadModels] }),
+  };
+
   /**
    * Session-level switches that the REPL can change at runtime. Quiet is
    * the default: a failed provider is a detail, not news.
@@ -1424,7 +1465,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, spawn: runSubagent, checkpoint: persist, reasoning, metrics });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, checkpoint: persist, reasoning, metrics });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -2257,6 +2298,8 @@ async function main(workspaceOverride = null) {
       reconSettings: currentRecon,
       isReconActive: () => reconActive,
       reconState: reconSession,
+      startBackend: ensureLocalRecon,
+      session: sessionCommands,
       spawn: runSubagent,
       checkpoint: persist,
       reasoning,
