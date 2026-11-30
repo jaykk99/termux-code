@@ -113,8 +113,7 @@ export function freeInferenceModels(models, freeOnly = false) {
   return (Array.isArray(models) ? models : []).filter(m => !freeOnly || (m?.free === true && m.provider !== 'bro'));
 }
 
-async function loadCatalogue(cfg) {
-  const freeOnly = process.env.TERMUX_CODE_FREE_ONLY === '1';
+async function loadCatalogue(cfg, freeOnly) {
   // Uncensored-only, enforced on the phone too (lib/uncensored.mjs): the
   // gateway's /api/models applies the same filter server-side, but the
   // CLI never trusts a catalogue it is handed — a gateway at any URL
@@ -856,7 +855,10 @@ async function main(workspaceOverride = null) {
   // Keys saved with /key live in config.json and are applied before the
   // catalogue loads, so a pasted key switches its provider on in the same
   // session. A real environment variable always wins over the file.
+  // Cost policy belongs to the launcher, not saved provider credentials.
+  const freeOnly = process.env.TERMUX_CODE_FREE_ONLY === '1';
   for (const [name, value] of Object.entries(cfg.keys || {})) {
+    if (name === 'TERMUX_CODE_FREE_ONLY') continue;
     if (typeof value === 'string' && value && !process.env[name]) process.env[name] = value;
   }
 
@@ -892,9 +894,8 @@ async function main(workspaceOverride = null) {
   }
 
   const boot = spinner('Loading models');
-  let models = await loadCatalogue(cfg);
+  let models = await loadCatalogue(cfg, freeOnly);
   boot.stop();
-  const freeOnly = process.env.TERMUX_CODE_FREE_ONLY === '1';
   if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
 
   let model =
@@ -1036,8 +1037,11 @@ async function main(workspaceOverride = null) {
     if (transcript[0]?.role === 'system') {
       const cachedPanel = continued && policy.effort === 'deep' ? state.planningPanel : null;
       const panel = cachedPanel || await adaptivePanel({
-        prompt: objective, effort: policy.effort, models, primary: model, tracker,
-        advise: (m, query, signal) => complete(m, query, process.env, [], { effort: 'fast', baseTools: false, signal }),
+        prompt: objective, effort: policy.effort, models: freeInferenceModels(models, freeOnly), primary: model, tracker,
+        advise: (m, query, signal) => {
+          if (!freeInferenceModels([m], freeOnly).length) throw new Error('Reviewer excluded by free-only cost policy.');
+          return complete(m, query, process.env, [], { effort: 'fast', baseTools: false, signal });
+        },
       });
       transcript[0] = { ...transcript[0], content: withPanelNote(transcript[0].content, panel) };
       state.planningObjective = policy.effort === 'deep' && planningCategory(objective) ? objective : null;
@@ -1633,10 +1637,14 @@ async function main(workspaceOverride = null) {
         console.log(C.dim('  Usage: /key OPENROUTER_API_KEY <value>   (see /keys)\n'));
         continue;
       }
+      if (name === 'TERMUX_CODE_FREE_ONLY') {
+        console.log(C.dim('  Cost mode is set at launch, not with /key. Restart to change it.\n'));
+        continue;
+      }
       cfg.keys = { ...(cfg.keys || {}), [name]: value };
       await saveConfig(cfg);
       process.env[name] = value;
-      models = await loadCatalogue(cfg);
+      models = await loadCatalogue(cfg, freeOnly);
       console.log(
         C.dim(`  ${name} set for this session and saved. ${models.length} model(s) available now — /models, then /model.\n`)
       );
