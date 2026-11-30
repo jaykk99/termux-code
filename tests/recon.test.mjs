@@ -420,6 +420,28 @@ describe('ReconAnything pre-flight caching and scan starts', () => {
     assert.equal(probed.at(-1).url, 'http://127.0.0.1:9000/api/health');
   });
 
+  it('invalidates cached health when an access code rotates to the same length', async () => {
+    const state = createReconSessionState();
+    const calls = [];
+    const ctx = {
+      reconState: state,
+      fetch: async (url, options) => {
+        assert.match(url, /\/api\/health$/);
+        const code = options.headers['X-Access-Code'];
+        calls.push(code);
+        return code === 'new-code' ? ok({ ok: true }) : new Response('Unauthorized', { status: 401 });
+      },
+    };
+    const check = (code) => runReconTool({ action: 'health' }, { ...ctx, recon: { ...recon, code } });
+    assert.match(await check('old-code'), /authentication or permission rejected/);
+    assert.match(await check('new-code'), /"connected": true/);
+    assert.match(await check('new-code'), /"connected": true/);
+    assert.deepEqual(calls, ['old-code', 'new-code']);
+    assert.doesNotMatch(state.health.key, /old-code|new-code/);
+    assert.match(await check('old-code'), /authentication or permission rejected/);
+    assert.equal(calls.length, 3, 'a successful cached check must also be invalidated');
+  });
+
   it('memoizes a failed check briefly so a down backend is not hammered', async () => {
     const state = createReconSessionState();
     const backend = stubBackend(state, { healthy: false });
