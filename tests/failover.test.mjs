@@ -480,7 +480,7 @@ describe('transient retry', () => {
     assert.equal(attempts[0].ok, true);
   });
 
-  it('retries a persistent 429 exactly once, then fails over', async () => {
+  it('retries a persistent 429 once, then one second pass, then fails over', async () => {
     let calls = 0;
     const completeFn = async () => {
       calls += 1;
@@ -490,7 +490,9 @@ describe('transient retry', () => {
       completeWithFailover([M('m1', 'kilo', 'none', true)], [{ role: 'user', content: 'hi' }], completeFn),
       (e) => e instanceof FailoverError
     );
-    assert.equal(calls, 2);
+    // Two calls in the walk (its transient retry), then the single second
+    // pass — which runs with no retry of its own.
+    assert.equal(calls, 3);
   });
 
   it('does not retry a 400', async () => {
@@ -823,6 +825,22 @@ describe('callWithTransientRetry()', () => {
     assert.equal(calls, 1);
   });
 
+  it('does not re-poll a route that marked its error non-retryable (Horde queue timeout)', async () => {
+    let calls = 0;
+    const err = new Error('Horde timed out waiting in the queue.');
+    err.retryable = false;
+    await assert.rejects(
+      () => callWithTransientRetry(model, messages, async () => {
+        calls++;
+        throw err;
+      }),
+      /timed out waiting in the queue/,
+    );
+    // The text matches the transient timeout pattern, but the route said the
+    // next attempt cannot differ: a resubmit lands at the back of the queue.
+    assert.equal(calls, 1);
+  });
+
   it('rethrows a terminal error at once without retrying', async () => {
     let calls = 0;
     const err = new Error('Gateway rejected the token (NO_KEY).');
@@ -835,6 +853,68 @@ describe('callWithTransientRetry()', () => {
       (e) => e.terminal === true,
     );
     assert.equal(calls, 1);
+  });
+});
+
+describe('second pass — one more ask before the red box', () => {
+  const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
+
+  it('re-asks a route that only failed transiently, and answers', async () => {
+    const models = [M('flaky', 'kilo', 'none')];
+    let calls = 0;
+    const { model, reply, attempts } = await completeWithFailover(models, [], async (m) => {
+      calls += 1;
+      if (calls < 3) throw new Error('503 Service Unavailable');
+      return replyFor(m);
+    }, null, { maxRetryDelayMs: 0 });
+    assert.equal(calls, 3, 'the walk with its transient retry, then one second pass');
+    assert.equal(model.id, 'flaky');
+    assert.equal(reply.text, 'from flaky');
+    assert.deepEqual(attempts.map((a) => a.ok), [false, true]);
+  });
+
+  it('does not send Horde back into its queue on the second pass', async () => {
+    const horde = { id: 'any', provider: 'horde', auth: 'horde', free: true, source: 'direct', label: 'Any available worker (slow, last resort)' };
+    let calls = 0;
+    await assert.rejects(
+      () => completeWithFailover([horde], [], async () => {
+        calls += 1;
+        throw new Error('503 Service Unavailable');
+      }, null, { maxRetryDelayMs: 0 }),
+      (e) => e instanceof FailoverError,
+    );
+    assert.equal(calls, 2, 'its transient retry, and no fresh queue job after that');
+  });
+
+  it('gives a blank route its second chance when no delivery retry is opted in', async () => {
+    const models = [M('cold', 'kilo', 'none')];
+    let calls = 0;
+    const { model, attempts } = await completeWithFailover(models, [], async (m) => {
+      calls += 1;
+      return calls === 1 ? { text: '', toolCalls: [], assistantMessage: {} } : replyFor(m);
+    });
+    assert.equal(calls, 2);
+    assert.equal(model.id, 'cold');
+    assert.deepEqual(attempts.map((a) => a.ok), [false, true]);
+  });
+
+  it('leaves a provider the circuit breaker parked out of the second pass', async () => {
+    const tr = new FailureTracker();
+    // Two earlier failures, so this route's own failure trips the breaker
+    // and the second pass must respect the parking.
+    tr.recordFailure('kilo');
+    tr.recordFailure('kilo');
+    const models = [M('a', 'kilo', 'none')];
+    let calls = 0;
+    await assert.rejects(
+      () => completeWithFailover(models, [], async () => {
+        calls += 1;
+        throw new Error('502 Bad Gateway');
+      }, tr, { maxRetryDelayMs: 0 }),
+      (e) => e instanceof FailoverError,
+    );
+    assert.equal(calls, 2, 'the walk and its transient retry, but the parked provider is not re-asked');
+    assert.equal(tr.failures('kilo'), 3);
   });
 });
 
