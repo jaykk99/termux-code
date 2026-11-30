@@ -1074,7 +1074,11 @@ async function main(workspaceOverride = null) {
       return { compacted: true, dropped: res.dropped, beforeChars: res.before, afterChars: res.after };
     },
     export: async (args = {}) => {
-      if (!session.meta.id) return 'This conversation has not been saved yet, so there is nothing to export.';
+      // The session id is created on the first save, and a save happens at the
+      // end of a turn: an export asked for during the first turn used to answer
+      // "not been saved yet" instead of writing the file. Save first.
+      if (!session.meta.id) await persist();
+      if (!session.meta.id) return 'This conversation could not be saved, so there is nothing to export yet.';
       const rel = typeof args.path === 'string' ? args.path.trim() : '';
       let dest = path.join(SESSIONS_DIR, `${session.meta.id}.md`);
       if (rel) {
