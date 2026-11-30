@@ -679,6 +679,15 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       // observer. Do not silently skip the existing approval-gated verifier
       // simply because the model chose a shell command rather than edit_file.
       if (progress.changed && !changed.size) changed.add('(project files)');
+      // Shell status describes the command, not completion of the user's task.
+      // Even a successful echo can print a message without doing any work.
+      if (call.name === 'bash') {
+        const hasExitStatus = /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''));
+        ok = ok && hasExitStatus && exitCodeOf(result) === 0;
+        console.log(C.dim(hasExitStatus
+          ? `  [shell] Command exit ${exitCodeOf(result)}; not task verification.`
+          : '  [shell] No exit status reported; execution not verified.'));
+      }
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
       appendToolResult(messages, model, call, result);
       // A phone can be killed between any two tool calls: persist each completed
