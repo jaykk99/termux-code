@@ -58,13 +58,11 @@ A scanner on another machine still works with `/recon url http://192.168.1.30:80
 and `/recon code <access-code>`. `TERMUX_CODE_RECON_INSTALL=0` disables the
 optional clone/setup for people who manage the checkout themselves.
 
-After the one-time setup, run `termux-code` normally in your Termux terminal.
-It also starts an existing same-phone installation on interactive boot (or
-reuses the running service) and reports startup status. Boot never clones or
-installs anything: it only launches a completed checkout. Your current project
-directory stays unchanged. `/recon` checks health. Set
-`TERMUX_CODE_RECON_AUTOSTART=0` before launching if you want to skip automatic
-startup. One-shot commands do not launch services.
+Launching `termux-code` does nothing recon-related: no probe, no fetch, no
+service to start, no `[recon]` banner. The built-in plugins run when a security
+request names a target, `/recon` checks a backend if you configured one, and
+`/recon start` is the only command that touches GitHub. Your current project
+directory stays unchanged.
 
 Prefer doing it by hand? Follow
 [ReconAnything's Termux setup](https://github.com/jaykk99/recon-anything/blob/master/local-run/README.md):
