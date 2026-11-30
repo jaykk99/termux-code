@@ -210,6 +210,32 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('keeps going past eight steps when a fast turn still has tool work in flight', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-policy-'));
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() =>
+        turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
+          // What reasoningPolicy() hands a "fast" turn: eight steps a window.
+          { reasoning: { maxSteps: 8 }, verify: { enabled: false } }));
+      assert.equal(out, null);
+      assert.equal(calls, 24); // three windows of eight, not a hard stop at eight
+      assert.equal(lines.filter((l) => l.includes('[deep]')).length, 2);
+      assert.ok(lines.some((l) => /Stopped after 24 tool steps \(budget: 24\)/.test(l)));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('still stops a fast turn at its first window when autoContinue is off', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-policy-'));
+    let calls = 0;
+    try {
+      await captureLog(() =>
+        turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
+          { reasoning: { maxSteps: 8 }, autoContinue: false, verify: { enabled: false } }));
+      assert.equal(calls, 8);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('stops at one window when autoContinue is off', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;

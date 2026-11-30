@@ -417,19 +417,17 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete' });
   const originalRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   const progress = createTaskProgress(originalRequest);
-  // One budget for the whole turn. The reasoning policy sets the per-mode cap
-  // (fast 8, balanced 24, deep 40); --deep / --max-steps raise it, and a run
-  // that ends a 40-step window with work still in flight gets up to two
-  // automatic extensions instead of stopping to make the user type "continue".
-  // A reasoning policy's maxSteps is the cap for the whole turn; a plain
-  // agent.maxSteps stays the per-window size it has always been (a caller can
-  // still ask for three windows of two). Either way a window is at most 40.
-  const policed = Number.isInteger(agent.reasoning?.maxSteps);
-  const asked = policed ? agent.reasoning.maxSteps : (agent.maxSteps ?? MAX_STEPS);
-  const windowSize = Math.min(asked, 40);
-  const maxContinuations =
-    agent.autoContinue === false ? 0 : policed ? Math.ceil(asked / windowSize) - 1 : 2;
-  const budget = policed ? Math.min(asked, windowSize * (maxContinuations + 1)) : windowSize * (maxContinuations + 1);
+  // The reasoning policy sizes one window per mode (fast 8, balanced 24, deep
+  // 40), not the whole turn: a run that ends a window with tool work still in
+  // flight gets up to two automatic extensions instead of stopping to make the
+  // user type "continue". Eight steps is a sensible first window for a small
+  // question; it is not enough for the tasks that end up classified as small.
+  // The same rule covers agent.maxSteps (a caller can still ask for three
+  // windows of two). Either way a window is at most 40 and the turn at most
+  // three windows, so a looping model still stops.
+  const windowSize = Math.min(agent.reasoning?.maxSteps ?? agent.maxSteps ?? MAX_STEPS, 40);
+  const maxContinuations = agent.autoContinue === false ? 0 : 2;
+  const budget = windowSize * (maxContinuations + 1);
   let spent = 0;
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
@@ -2204,7 +2202,7 @@ async function main(workspaceOverride = null) {
     }
 
     const reasoning = await prepareReasoning(input);
-    console.log(C.dim(`  [reasoning] ${reasoning.effort} · up to ${reasoning.maxSteps} steps`));
+    console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${reasoning.maxSteps} steps a window, up to ${reasoning.maxSteps * 3} before it stops`));
     messages.push({ role: 'user', content: input });
     // Save the user's message BEFORE the turn runs: if Termux is killed
     // mid-turn, the old code only persisted after turn() returned, so the

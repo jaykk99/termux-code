@@ -283,8 +283,9 @@ local deterministic task classifier (no extra model call and no user prompts
 sent to a classifier): simple questions use **fast**, routine edits use
 **balanced**, and complex refactors/audits use **deep**. These modes change
 how much planning and verification the agent is instructed to do, plus a
-bounded tool-step budget (8/24/40) and retry budget for failing project
-checks (1/2/3). Any file edits still go through the existing verification
+bounded tool-step budget (8/24/40 per window, with up to two automatic
+extensions while tool work is still in flight, so a turn is never cut off at
+eight steps) and retry budget for failing project checks (1/2/3). Any file edits still go through the existing verification
 mechanism. This improves the execution workflow; it does not increase a
 model's underlying intelligence.
 
