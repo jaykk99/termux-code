@@ -80,3 +80,21 @@ test('empty replies do not count as successful answers', async () => {
   assert.equal(metrics.stopReason,'empty_answer');
   assert.equal(metrics.completionCalls,1);
 });
+
+test('shell exit status is not presented as task verification', async (t) => {
+  const output = [];
+  t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
+  for (const [command, response, expected] of [
+    ['echo "message only"', 'exit 0\nmessage only', 'Command exit 0; not task verification.'],
+    ['false', 'exit 1\n', 'Command exit 1; not task verification.'],
+    ['pwd', 'Declined by the user.', 'No exit status reported; execution not verified.'],
+  ]) {
+    const metrics = {};
+    await run([{role:'system',content:'sys'},{role:'user',content:'Check shell status'}],
+      [reply('',[call('bash',{command})]),reply('Shell result received.')],
+      {metrics,toolRunner:async()=>response});
+    assert.ok(output.some(line=>line.includes(expected)), expected);
+    assert.equal(metrics.verification,'not_run');
+    assert.equal(metrics.observedCheck,null);
+  }
+});
