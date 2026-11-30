@@ -661,11 +661,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
             // fallback goes through the gateway, like Composio does.
             gateway: gateway.gateway,
             gatewayToken: gateway.gatewayToken,
-            recon: typeof agent.reconSettings === 'function' ? agent.reconSettings() : agent.recon,
+            // A resolver, not a snapshot: a scanner the tool starts mid-turn
+            // brings its own URL and access code to the very next call.
+            recon: typeof agent.reconSettings === 'function' ? agent.reconSettings : agent.recon,
             reconActive: typeof agent.isReconActive === 'function' ? agent.isReconActive() : false,
             // Same memo as the pre-flight: the model's own health call after
             // it does not hit the backend a second time per turn.
             reconState: agent.reconState,
+            startBackend: agent.startBackend,
           });
         }
       } catch (err) {
@@ -866,6 +869,21 @@ async function main(workspaceOverride = null) {
   // Health memo and started-scan ledger for this session: a security chat
   // should not re-probe the backend or re-start the same scan every turn.
   const reconSession = createReconSessionState();
+  // The scanner is the CLI's own: a scan the owner asked for boots it instead of
+  // telling them to type /recon start. Same launch path as the slash command,
+  // except that a turn never installs (allowProvision: false) — that is the
+  // owner's call, since setup can take twenty minutes.
+  const ensureLocalRecon = async () => {
+    if (cfg.reconDisabled) return { ok: false, started: false, message: 'ReconAnything is disabled in config.' };
+    const started = await startLocalRecon(cfg, process.env, { allowProvision: false })
+      .catch((error) => ({ ok: false, started: false, message: String(error?.message || error) }));
+    if (started.ok && started.url && cfg.reconApiUrl !== started.url) {
+      cfg.reconApiUrl = started.url;
+      reconSession.health = null;
+      await saveConfig(cfg);
+    }
+    return started;
+  };
 
   // Bro (Jay's uncensored gateway) comes from ~/.termux-code/config.json
   // — set by the installer (TERMUX_CODE_BRO_URL / TERMUX_CODE_BRO_CODE)
@@ -1087,6 +1105,7 @@ async function main(workspaceOverride = null) {
             recon: currentRecon,
             reconActive,
             reconState: reconSession,
+            startBackend: ensureLocalRecon,
             // A route that can drive native tools gets the full pentest
             // playbook; text-protocol models get the short hint and the
             // pre-flight the CLI runs for them.
@@ -1241,6 +1260,7 @@ async function main(workspaceOverride = null) {
         reconState: reconSession,
         deep: state.deep,
         maxSteps: subagentStepBudget({ deep: state.deep, parent: MAX_STEPS }),
+        startBackend: ensureLocalRecon,
         autoContinue: false,
       }
     );
@@ -1319,6 +1339,7 @@ async function main(workspaceOverride = null) {
               reconSettings: currentRecon,
               isReconActive: () => reconActive,
               reconState: reconSession,
+              startBackend: ensureLocalRecon,
               spawn: runSubagent,
               checkpoint: persist,
               reasoning,
@@ -1403,7 +1424,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, spawn: runSubagent, checkpoint: persist, reasoning, metrics });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, spawn: runSubagent, checkpoint: persist, reasoning, metrics });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {

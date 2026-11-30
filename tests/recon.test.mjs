@@ -2,8 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
 import {
-  RECON_TOOL, createReconSessionState, discoverReconSettings, isReconIntent, normalizeReconAction,
-  reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl, withReconHint, withReconPreflight,
+  RECON_TOOL, RECON_START_RETRY_MS, createReconSessionState, discoverReconSettings, isReconIntent,
+  normalizeReconAction, reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl,
+  withReconHint, withReconPreflight,
 } from '../lib/recon.mjs';
 
 const recon = { enabled: true, url: 'http://127.0.0.1:8000', code: 'private-access-code' };
@@ -621,6 +622,67 @@ describe('adaptive scanner startup (no command typed)', () => {
       localScan: () => assert.fail('coding work is not a scan'),
     });
     assert.equal(note, '');
+  });
+
+  // The CLI owns the scanner, so a scan the owner asked for boots it: they
+  // should never be handed "/recon start" as their own homework.
+  it('starts a down backend itself and scans it instead of asking for a command', async () => {
+    const state = createReconSessionState();
+    let running = false;
+    let starts = 0;
+    const calls = [];
+    const ctx = {
+      recon, reconState: state,
+      startBackend: async () => { starts += 1; running = true; return { ok: true, started: true, url: recon.url }; },
+      fetch: async (url, options = {}) => {
+        calls.push({ url, method: options.method || 'GET' });
+        if (!running) throw new Error('ECONNREFUSED');
+        return url.endsWith('/api/health') ? ok({ ok: true }) : ok({ run: { id: 'run-owned' }, status: 'queued' });
+      },
+      localScan: () => assert.fail('a scanner the CLI started must run the scan'),
+    };
+    const note = await reconPreflight('scan example.com', ctx);
+    assert.equal(starts, 1);
+    assert.match(note, /"connected": true/);
+    assert.match(note, /\[recon-scan\]/);
+    assert.match(note, /run-owned/);
+    assert.equal(calls.filter((call) => call.method === 'POST').length, 1);
+    // A second turn does not boot it again: it is running.
+    await reconPreflight('scan another.example', ctx);
+    assert.equal(starts, 1);
+  });
+
+  it('retries a failed start only after the window, then falls back to the built-in plugins', async () => {
+    const state = createReconSessionState();
+    let starts = 0;
+    const ctx = {
+      recon, reconState: state,
+      startBackend: async () => { starts += 1; return { ok: false, message: 'not installed' }; },
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      localScan: async (targets) => ({
+        run: { id: 'local-1', status: 'finished', mode: 'passive', targets, plugins: ['dns'] },
+        findings: [],
+      }),
+    };
+    await reconPreflight('scan example.com', ctx);
+    await reconPreflight('scan example.io', ctx);
+    assert.equal(starts, 1, 'one boot attempt per window, not per turn');
+    // Both memos have to expire: the health failure is cached separately.
+    state.backendStart -= RECON_START_RETRY_MS + 1;
+    state.health.at -= state.healthFailureTtlMs + 1;
+    await reconPreflight('scan example.net', ctx);
+    assert.equal(starts, 2);
+  });
+
+  it('never answers a failed scan with "use /recon start"', async () => {
+    const result = await runReconTool({ action: 'start_scan', targets: 'example.com' }, {
+      recon, reconState: createReconSessionState(),
+      startBackend: async () => ({ ok: false, message: 'not installed' }),
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      localScan: async () => null,
+    });
+    assert.doesNotMatch(String(result), /use \/recon start/i);
+    assert.doesNotMatch(String(result), /re-run|cd .* bash/i);
   });
 
   it('reports a failed local scan instead of claiming results', async () => {
