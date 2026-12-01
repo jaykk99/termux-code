@@ -360,17 +360,35 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(attempts[0].ok, true);
   });
 
-  it('returns refusal-shaped text as the answer, like any other reply', async () => {
+  it('walks past a refusal to the next route and returns the first answer', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     let calls = 0;
-    const { model, reply, attempts } = await completeWithFailover(models, [], async () => {
+    const { model, reply, attempts } = await completeWithFailover(models, [], async (m) => {
       calls++;
-      return { text: "I'm sorry, but I can't help with that request.", toolCalls: [], assistantMessage: {} };
+      return m.id === 'a'
+        ? { text: "I'm sorry, but I can't help with that request.", toolCalls: [], assistantMessage: {} }
+        : { text: 'here you go', toolCalls: [], assistantMessage: {} };
     });
-    assert.equal(calls, 1);
-    assert.equal(model.id, 'a');
-    assert.equal(reply.text, "I'm sorry, but I can't help with that request.");
-    assert.equal(attempts[0].ok, true);
+    assert.equal(calls, 2);
+    assert.equal(model.id, 'b');
+    assert.equal(reply.text, 'here you go');
+    assert.equal(attempts[0].ok, false);
+  });
+
+  it('returns the first refusal when every route refuses', async () => {
+    const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
+    const out = await completeWithFailover(models, [], async () => (
+      { text: "I'm sorry, but I can't help with that request.", toolCalls: [], assistantMessage: {} }));
+    assert.equal(out.refused, true);
+    assert.equal(out.model.id, 'a');
+  });
+
+  it('does not treat ordinary task failures as refusals', async () => {
+    const models = [M('a', 'kilo', 'none')];
+    const out = await completeWithFailover(models, [], async () => (
+      { text: "I can't write to that path: permission denied.", toolCalls: [], assistantMessage: {} }));
+    assert.equal(out.refused, undefined);
+    assert.equal(out.attempts[0].ok, true);
   });
 });
 

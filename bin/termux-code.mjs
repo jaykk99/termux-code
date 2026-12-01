@@ -602,6 +602,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       stallNudges += 1;
       console.log(C.dim(`  [workflow] Reply was an intention, not an action; asking for the next tool call (${stallNudges}/2).`));
       messages.push({ role: 'user', content: STALL_NUDGE });
+      if (agent.checkpoint) await agent.checkpoint();
       stillWorking = true;
       continue;
     }

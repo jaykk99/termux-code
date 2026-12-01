@@ -161,9 +161,12 @@ describe('completeViaGateway()', () => {
 describe('turn() — budget checkpoints keep a multi-step task going', () => {
   const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
   const system = () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'do it all' }];
+  // Distinct args each call: identical repeats are now (rightly) stopped by the
+  // loop detector, and these tests are about the step budget, not looping.
+  let seq = 0;
   const toolReply = () => ({
     text: '',
-    toolCalls: [{ name: 'list_dir', args: { path: '.' } }],
+    toolCalls: [{ name: 'list_dir', args: { path: '.', n: seq++ } }],
     assistantMessage: { role: 'assistant', content: '' },
   });
 
@@ -228,9 +231,9 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
         turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
           { maxSteps: 2, autoContinue: true, verify: { enabled: false } }));
       assert.equal(out, null); // still unfinished at the hard ceiling
-      assert.equal(calls, 6); // three windows of two steps
-      assert.equal(lines.filter((l) => l.includes('[deep]')).length, 2);
-      assert.ok(lines.some((l) => /Stopped after 6 tool steps/.test(l)));
+      assert.equal(calls, 10); // five windows of two steps
+      assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
+      assert.ok(lines.some((l) => /Stopped after 10 tool steps/.test(l)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -243,9 +246,9 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
           // What reasoningPolicy() hands a "fast" turn: eight steps a window.
           { reasoning: { maxSteps: 8 }, verify: { enabled: false } }));
       assert.equal(out, null);
-      assert.equal(calls, 24); // three windows of eight, not a hard stop at eight
-      assert.equal(lines.filter((l) => l.includes('[deep]')).length, 2);
-      assert.ok(lines.some((l) => /Stopped after 24 tool steps \(budget: 24\)/.test(l)));
+      assert.equal(calls, 40); // five windows of eight, not a hard stop at eight
+      assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
+      assert.ok(lines.some((l) => /Stopped after 40 tool steps \(budget: 40\)/.test(l)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

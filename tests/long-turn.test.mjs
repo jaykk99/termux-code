@@ -55,14 +55,14 @@ test('coding task does not stop at a plan when no tools have run',async()=>{
   assert.equal(metrics.verification,'not_run');
   assert.equal(metrics.stopReason,'unverified_changes');
   assert.deepEqual(names,['project_map','write_file']);
-  assert.ok(messages.some(m=>m.role==='user'&&String(m.content).includes('[Task completion check]')));
+  assert.ok(messages.some(m=>m.role==='user'&&/did not do it|\[Task completion check\]/.test(String(m.content))));
   assert.ok(r.checkpoints.length>=3);
 });
 test('repeated promises with no tool calls do not falsely report implementation success',async()=>{
   const messages=[{role:'system',content:'sys'},{role:'user',content:'Fix the repository code'}];
   const r=await run(messages,[reply('I will fix this.'),reply('Working on it.'),reply('Done.')]);
   assert.equal(r.result,null);
-  assert.equal(r.count,3);
+  assert.equal(r.count,4); // the first promise earns a nudge
 });
 
 test('diagnostics distinguish actual calls from budget and count returned results', async () => {
@@ -75,10 +75,10 @@ test('diagnostics distinguish actual calls from budget and count returned result
 });
 test('empty replies do not count as successful answers', async () => {
   const metrics = {};
-  const r = await run([{role:'system',content:'sys'},{role:'user',content:'hello'}],[reply('')],{metrics});
+  const r = await run([{role:'system',content:'sys'},{role:'user',content:'hello'}],[reply(''),reply('')],{metrics});
   assert.equal(r.result,null);
   assert.equal(metrics.stopReason,'empty_answer');
-  assert.equal(metrics.completionCalls,1);
+  assert.equal(metrics.completionCalls,2); // one re-ask, then it ends
 });
 
 test('shell exit status is not presented as task verification', async (t) => {
