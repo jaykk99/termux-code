@@ -81,8 +81,32 @@ test('reports excluded, unsupported and linked entries separately from checked f
     await mkdir(path.join(root,'node_modules'));
     await symlink(path.join(root,'main.mjs'),path.join(root,'link.mjs'));
     const result=await verifyLocalProject(root);
-    assert.equal(result.complete,true);
+    assert.equal(result.complete,false);
+    assert.equal(result.ok,false);
+    assert.equal(result.stopReason,'unsupported_source');
     assert.equal(result.checked,1);
     assert.deepEqual(result.skipped,{excluded:2,symlinks:1,unsupportedFiles:1,specialFiles:0});
+    assert.deepEqual(result.coverage,{sourceChecks:1,sourcePassed:1,manifestChecks:0,unsupportedSource:1,projectTestsExecuted:false});
+  } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('valid manifests alone are not evidence of source verification',async()=>{
+  const root=await mkdtemp(path.join(tmpdir(),'tc-manifest-only-'));
+  try {
+    await writeFile(path.join(root,'package.json'),'{"name":"fixture"}');
+    const result=await verifyLocalProject(root);
+    assert.equal(result.complete,false);
+    assert.equal(result.ok,false);
+    assert.equal(result.stopReason,'no_source_checks');
+    assert.deepEqual(result.coverage,{sourceChecks:0,sourcePassed:0,manifestChecks:1,unsupportedSource:0,projectTestsExecuted:false});
+  } finally {await rm(root,{recursive:true,force:true});}
+});
+test('passing syntax checks never report that project tests executed',async()=>{
+  const root=await mkdtemp(path.join(tmpdir(),'tc-syntax-only-'));
+  try {
+    await writeFile(path.join(root,'main.mjs'),'throw new Error("must not execute");');
+    const result=await verifyLocalProject(root);
+    assert.equal(result.ok,true);
+    assert.deepEqual(result.coverage,{sourceChecks:1,sourcePassed:1,manifestChecks:0,unsupportedSource:0,projectTestsExecuted:false});
   } finally {await rm(root,{recursive:true,force:true});}
 });
