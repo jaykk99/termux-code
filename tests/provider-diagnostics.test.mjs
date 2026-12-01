@@ -1,0 +1,27 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { providerFailureKind, providerFailureSummary } from '../lib/provider-diagnostics.mjs';
+
+test('classifies queue timeouts, connection errors and quota failures separately', () => {
+  assert.equal(providerFailureKind('Horde timed out waiting in the queue.'), 'timeout');
+  assert.equal(providerFailureKind('fetch failed: ENOTFOUND'), 'network');
+  assert.equal(providerFailureKind('HTTP 429 Too Many Requests'), 'quota/rate limit');
+  assert.equal(providerFailureKind('HTTP 401 Unauthorized'), 'auth/access');
+  assert.equal(providerFailureKind('HTTP 503'), 'service error');
+  assert.equal(providerFailureKind('empty reply'), 'empty reply');
+});
+test('does not confuse a recorded refusal with an outage', () => {
+  assert.equal(providerFailureKind('refused the request; trying the next route'), 'policy refusal');
+});
+test('summarizes every failed attempt without exposing raw errors or keys', () => {
+  const attempts = [
+    {ok:false,error:'HTTP 401 invalid token SECRET'},
+    {ok:false,error:'Horde timed out waiting in the queue.'},
+    {ok:false,error:'HTTP 429'},
+    {ok:false,error:'ETIMEDOUT'},
+    {ok:true,error:'ignored'},
+  ];
+  assert.equal(providerFailureSummary(attempts), 'auth/access: 1; timeout: 2; quota/rate limit: 1');
+  assert.equal(providerFailureSummary([]), '');
+  assert.equal(providerFailureSummary(undefined), '');
+});
