@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { GET as healthGET } from '../app/api/health/route.js';
+import { GET as authCheckGET } from '../app/api/auth/check/route.js';
 import { GET as modelsGET } from '../app/api/models/route.js';
 import { POST as askPOST } from '../app/api/ask/route.js';
 import { POST as browserReadPOST, validatePageUrl } from '../app/api/browser/read/route.js';
@@ -131,6 +132,32 @@ describe('GET /api/health', () => {
     const data = await bodyOf(res);
     assert.equal(data.ok, true);
     assert.equal(data.modelCount, directModels().length);
+  });
+});
+
+describe('GET /api/auth/check', () => {
+  it('rejects missing and forged credentials without provider calls', async () => {
+    let calls = 0;
+    fetchImpl = async () => { calls++; throw new Error('unexpected network call'); };
+    for (const headers of [{}, { authorization: 'Bearer tc_v1.forged' }]) {
+      const res = await authCheckGET(new Request(BASE + '/api/auth/check', { headers }));
+      assert.equal(res.status, 401);
+      assert.equal((await res.json()).authenticated, false);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    }
+    assert.equal(calls, 0);
+  });
+
+  it('accepts a valid token without model discovery or inference', async () => {
+    let calls = 0;
+    fetchImpl = async () => { calls++; throw new Error('unexpected network call'); };
+    const res = await authCheckGET(new Request(BASE + '/api/auth/check', {
+      headers: { authorization: 'Bearer ' + token },
+    }));
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, authenticated: true, inferenceStatus: 'not_checked' });
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(calls, 0);
   });
 });
 
