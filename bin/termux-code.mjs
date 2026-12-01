@@ -36,6 +36,7 @@ import { effortConfig, effortInstruction, EFFORT_MODES } from '../lib/effort.mjs
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
+import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { exportSession } from '../lib/session-export.mjs';
@@ -472,6 +473,24 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           'Before anything else, call write_file to save your plan as TODO.md: a numbered list of at most 5 steps for this task. Then start step 1.',
       });
     }
+    // Adapt local planning to evidence from the current turn. This does not
+    // change provider effort, tool permissions, refusals, or stop conditions.
+    const localPlan = runtimePlanning({
+      prompt: originalRequest,
+      mode: agent.reasoning?.mode,
+      effort: agent.reasoning?.effort,
+      changedFiles: changed.size,
+      checkFailed: observedCheck === 'failed' || metrics.verification === 'failed',
+      blocked: progress.blocked,
+    });
+    if (messages[0]?.role === 'system') {
+      messages[0] = { ...messages[0], content: withRuntimePlanning(messages[0].content, localPlan) };
+    }
+    if (localPlan && metrics.runtimePlanning !== localPlan.phase) {
+      metrics.runtimePlanning = localPlan.phase;
+      console.log(C.dim(`  [adaptive local planning] ${localPlan.effort} · ${localPlan.phase}`));
+    }
+
     // Compact BEFORE the call, so a long session shrinks instead of
     // overflowing a small model's context window.
     if (needsCompaction(messages)) {
