@@ -140,6 +140,27 @@ model; other non-zero exits are reported but do not block. `PostToolUse` output
 is appended to the tool result. Hooks apply to the local file and shell tools.
 A missing or malformed `hooks.json` means no hooks.
 
+## Local coding workflow and execution limits
+
+Start in the project directory, or use `termux-code -C /path/to/project`.
+Use `/map` to inspect the repository structure, `/context` to inspect the
+session context, and `/help` to list available commands. The workspace
+inventory reports conventional marker names, not their contents.
+`MEMORY.md` is project-specific reference data; oversized or symlinked
+memory files are ignored.
+
+Adaptive mode selects an execution effort from the request. It is a
+client-side policy, not a guarantee that the provider supports native
+adaptive reasoning. The normal interactive turn uses up to five bounded
+execution windows (8, 24 or 40 model steps per window according to effort).
+A task can stop earlier on an answer, a repeated call, a provider error
+or a verification failure. A budget stop is incomplete, not a successful
+result; the CLI attempts to checkpoint the session.
+
+Use `/verify` to review or configure the project check. Check the actual
+test output and diff before treating a change as finished. Existing tool
+permissions and refusal handling still apply. No mode guarantees completion.
+
 ## Deploy the gateway
 
 ```sh

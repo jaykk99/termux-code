@@ -1,9 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, mkdir, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readProjectMemory, projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
+import { readProjectMemory, projectInstructions, applyProjectInstructions, workspaceMarkers } from '../lib/project-context.mjs';
 
 describe('project-scoped instructions', () => {
   it('keeps memory separate for two repositories', async () => {
@@ -34,6 +34,51 @@ describe('project-scoped instructions', () => {
     try {
       await writeFile(path.join(d, 'MEMORY.md'), 'x'.repeat(17000));
       assert.equal((await readProjectMemory(d)).length, 12000);
+    } finally { await rm(d, { recursive: true, force: true }); }
+  });
+});
+
+describe('bounded workspace inventory', () => {
+  it('detects conventional markers without reading contents or arbitrary names', async () => {
+    const d = await mkdtemp(path.join(os.tmpdir(), 'tc-markers-'));
+    try {
+      await writeFile(path.join(d, 'package.json'), 'PRIVATE_MANIFEST_CONTENT');
+      await mkdir(path.join(d, 'tests'));
+      await writeFile(path.join(d, '.env'), 'PRIVATE_ENV_CONTENT');
+      await symlink(path.join(d, '.env'), path.join(d, 'README.md'));
+      assert.deepEqual(await workspaceMarkers(d), ['package.json', 'tests']);
+      const instructions = await projectInstructions(d);
+      assert.match(instructions, /presence only, not verified contents/);
+      assert.match(instructions, /package\.json, tests/);
+      assert.doesNotMatch(instructions, /PRIVATE_|\.env|README\.md/);
+    } finally { await rm(d, { recursive: true, force: true }); }
+  });
+  it('reports a workspace without markers without inventing its type', async () => {
+    const d = await mkdtemp(path.join(os.tmpdir(), 'tc-empty-'));
+    try {
+      assert.deepEqual(await workspaceMarkers(d), []);
+      assert.match(await projectInstructions(d), /No conventional workspace markers found/);
+    } finally { await rm(d, { recursive: true, force: true }); }
+  });
+});
+
+describe('workspace memory isolation', () => {
+  it('ignores memory symlinks, directories and oversized files', async () => {
+    const d = await mkdtemp(path.join(os.tmpdir(), 'tc-memory-safe-'));
+    try {
+      const target = path.join(d, '.env');
+      const memory = path.join(d, 'MEMORY.md');
+      await writeFile(target, 'PRIVATE_SECRET');
+      await symlink(target, memory);
+      assert.equal(await readProjectMemory(d), '');
+      await rm(memory);
+      await mkdir(memory);
+      assert.equal(await readProjectMemory(d), '');
+      await rm(memory, { recursive: true });
+      await writeFile(memory, 'x'.repeat(48001));
+      assert.equal(await readProjectMemory(d), '');
+      await writeFile(memory, 'ordinary project notes');
+      assert.equal(await readProjectMemory(d), 'ordinary project notes');
     } finally { await rm(d, { recursive: true, force: true }); }
   });
 });
