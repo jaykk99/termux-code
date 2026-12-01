@@ -428,7 +428,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let observedCheck = null;
   let protocolRetries = 0;
   // Optional caller-owned diagnostics. These are observations, not model claims.
-  const metrics = agent.metrics || {};
+  // Attached when the caller passed none (the interactive REPL and sub-agents
+  // allocate no metrics object), so turn() can read the final stop reason and
+  // clear a recovered checkpoint once the task has concluded.
+  const metrics = agent.metrics || (agent.metrics = {});
   Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete' });
   const originalRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   // When the CLI's recon pre-flight already ran a scan (the built-in plugins,

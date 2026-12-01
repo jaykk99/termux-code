@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -18,9 +18,17 @@ import {
   writeTaskCheckpoint,
 } from '../lib/task-checkpoint.mjs';
 
+const tempRoots = [];
+
 async function workspace() {
-  return fs.mkdtemp(path.join(os.tmpdir(), 'termux-checkpoint-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-checkpoint-'));
+  tempRoots.push(root);
+  return root;
 }
+
+after(async () => {
+  await Promise.all(tempRoots.map((root) => fs.rm(root, { recursive: true, force: true })));
+});
 
 function progress(overrides = {}) {
   return {
@@ -208,4 +216,27 @@ test('a stopped turn checkpoints, and the next turn resumes then clears it', asy
   const promptAt = resumed.findIndex((m) => m.role === 'user' && m.content === 'continue');
   assert.ok(noteAt >= 0 && noteAt < promptAt, 'the note precedes the request it belongs to');
   assert.equal(await readTaskCheckpoint(root), null, 'a concluded turn clears the checkpoint');
+});
+
+test('a concluded turn clears the checkpoint when the caller passes no metrics', async () => {
+  const { turn } = await import('../bin/termux-code.mjs');
+  const root = await workspace();
+  const model = { id: 'fake', provider: 'fake' };
+  await writeTaskCheckpoint(
+    root,
+    checkpointSnapshot(progress(), { prompt: 'Ship the login form', stopReason: 'step_budget' }),
+  );
+
+  // The interactive REPL and sub-agents hand in an options object with no
+  // metrics key, so the turn has to attach one before turn() can read the
+  // stop reason back and clear the record.
+  const messages = [{ role: 'user', content: 'continue' }];
+  const answer = await turn(model, messages, null, root, async () => ({
+    text: 'Done.',
+    toolCalls: [],
+    assistantMessage: { role: 'assistant', content: 'Done.' },
+  }), {}, {});
+
+  assert.equal(answer, 'Done.');
+  assert.equal(await readTaskCheckpoint(root), null, 'a concluded REPL turn clears the checkpoint');
 });
