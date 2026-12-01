@@ -515,7 +515,8 @@ describe('one-shot runs act without asking', () => {
     const ctx = await sandbox(stub.url);
     try {
       const out = await runCli(['--ask', '-p', 'make a marker file'], ctx);
-      assert.equal(out.code, 0, out.stderr);
+      // A declined implementation is not a successful one-shot exit.
+      assert.equal(out.code, 1, out.stderr);
       assert.match(out.stdout, /declined/);
       await assert.rejects(
         fs.stat(path.join(ctx.project, 'owned.txt')),
