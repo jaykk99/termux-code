@@ -318,7 +318,7 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   // replaced by a fixed 50s one.
   const ctl = new AbortController();
   const deadline = setTimeout(() => ctl.abort(), timeoutMs);
-  let res;
+  let res, data;
   try {
     res = await fetch(gateway.replace(/\/$/, '') + '/api/chat', {
       method: 'POST',
@@ -329,10 +329,15 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
       },
       body: JSON.stringify({ model, messages: trimForGateway(messages) }),
     });
+    // Fetch resolves once headers arrive, not when the response body finishes.
+    // Keep the same deadline active until the body has been consumed.
+    data = await res.json().catch((err) => {
+      if (ctl.signal.aborted) throw err;
+      return {};
+    });
   } finally {
     clearTimeout(deadline);
   }
-  const data = await res.json().catch(() => ({}));
   if (!res.ok || data.error) {
     // A rejected gateway token is terminal: every model in the chain
     // goes through the same gate, so walking on would just print the
