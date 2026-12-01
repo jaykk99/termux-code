@@ -759,6 +759,14 @@ describe('quiet failure reporting', async () => {
     assert.doesNotMatch(lines.join('\n'), /at fetch/);
   });
 
+  it('shows multiple failure categories in the quiet box', () => {
+    const lines = chainFailureLines({ attempts });
+    assert.match(lines.join('\n'), /quota\/rate limit: 1/);
+    assert.match(lines.join('\n'), /network: 1/);
+    assert.match(lines.join('\n'), /service error: 1/);
+    assert.doesNotMatch(lines.join('\n'), /at fetch/);
+  });
+
   it('keeps the per-provider table behind verbose', () => {
     const lines = chainFailureLines({ attempts }, { verbose: true });
     assert.match(lines[0], /Every provider in the chain failed/);
