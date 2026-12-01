@@ -18,10 +18,10 @@ import { runTool, run as runCommand } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, appendToolResult, isStalledPreamble, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
-import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError } from '../lib/failover.mjs';
+import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
@@ -52,6 +52,16 @@ let MAX_STEPS = 80;
  *  continues instead of handing a half-finished job back to the user. */
 const DEEP_CONTINUE =
   'Budget checkpoint: you still had tool work in flight. Say in one line what is done and what is next, then continue the task from where you are. Do not restate the whole plan.';
+/** Sent when a model ends a step with only an intention ("I'll write the
+ *  script…") and no tool call, so the turn does not stop on a plan. */
+const STALL_NUDGE =
+  'You described what you will do but did not do it. Make the next tool call now (read, edit, write or run something). Do not announce it first. If the task is already finished, say so in one line.';
+/** Sent when a reply hit the token ceiling mid-output. */
+const TRUNCATED_NUDGE =
+  '[Output cut off] Your last reply hit the token limit before it finished. Check what actually reached disk, then continue in smaller pieces: several short edit_file/write_file calls instead of one long one.';
+/** Sent once when the same tool call keeps repeating with the same arguments. */
+const LOOP_NUDGE =
+  'You have made the same tool call several times in a row with the same arguments. It is not getting anywhere. Change approach: read the error, try a different tool or different arguments, or say plainly what is blocking you.';
 const MAX_VERIFY_ATTEMPTS = 3;
 const VERIFY_TIMEOUT_MS = 180_000;
 const HISTORY_KEEP = 200;
@@ -433,9 +443,19 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // windows of two). Either way a window is at most 40 and the turn at most
   // three windows, so a looping model still stops.
   const windowSize = Math.min(agent.reasoning?.maxSteps ?? agent.maxSteps ?? MAX_STEPS, 40);
-  const maxContinuations = agent.autoContinue === false ? 0 : 2;
+  // Four extensions (five windows) instead of two: a job that was still making
+  // real progress used to be cut off at three windows and handed back half done.
+  // The loop detector below, not the window count, is what stops a model that
+  // is going round in circles.
+  const maxContinuations = agent.autoContinue === false ? 0 : (Number.isInteger(agent.maxContinuations) && agent.maxContinuations >= 0 ? agent.maxContinuations : 4);
   const budget = windowSize * (maxContinuations + 1);
   let spent = 0;
+  // Per-turn recovery counters. Each is capped so a stubborn model still stops.
+  let stallNudges = 0;
+  let emptyRetries = 0;
+  let truncations = 0;
+  let loopWarned = false;
+  const recentCalls = [];
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
     for (let step = 0; step < windowSize && spent < budget; step++, spent++) {
@@ -541,6 +561,47 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         role: 'user',
         content: `<tool_result name="error">\nThe proposed tool request was NOT executed:\n${reply.textProtocolErrors[0]}\nTo ACT, send ONLY <tool_call>{"name":"list_dir","args":{"path":"."}}</tool_call> (replace the example with the intended known tool and its valid args), then STOP. Do not explain, describe, fence, or simulate the call.\n</tool_result>`,
       });
+      stillWorking = true;
+      continue;
+    }
+
+    // A reply that was cut off at the token limit with no tool call to run:
+    // the model was mid-answer, not finished. Say so and let it carry on.
+    if (!reply.toolCalls.length && reply.truncated && truncations < 3) {
+      truncations += 1;
+      console.log(C.dim(`  [workflow] Reply hit the token limit; asking the model to continue in smaller pieces (${truncations}/3).`));
+      messages.push({ role: 'user', content: TRUNCATED_NUDGE });
+      stillWorking = true;
+      continue;
+    }
+
+    // A blank reply used to end the turn as "empty_answer". One plain re-ask
+    // is cheap and usually enough for a cold worker.
+    if (!reply.toolCalls.length && !String(reply.text ?? '').trim() && emptyRetries < 1) {
+      emptyRetries += 1;
+      console.log(C.dim('  [workflow] Empty reply; asking once more.'));
+      // Drop the blank assistant message: several providers reject an empty one.
+      if (messages[messages.length - 1] === reply.assistantMessage) messages.pop();
+      messages.push({ role: 'user', content: EMPTY_REPLY_NUDGE });
+      stillWorking = true;
+      continue;
+    }
+
+    // "I'll write the script now." with no call is a plan, not a result. This
+    // was only caught on the Horde route; any provider can do it. Limited to
+    // turns that are plainly mid-task (a tool already ran, or an implementation
+    // request) and never to a reply that ends in a question to the user.
+    if (
+      !reply.toolCalls.length &&
+      stallNudges < 2 &&
+      !progress.blocked &&
+      (spent > 0 || progress.coding) &&
+      !/\?\s*$/.test(String(reply.text ?? '').trim()) &&
+      isStalledPreamble(reply.text)
+    ) {
+      stallNudges += 1;
+      console.log(C.dim(`  [workflow] Reply was an intention, not an action; asking for the next tool call (${stallNudges}/2).`));
+      messages.push({ role: 'user', content: STALL_NUDGE });
       stillWorking = true;
       continue;
     }
@@ -714,6 +775,34 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       // A phone can be killed between any two tool calls: persist each completed
       // call + result, not just the beginning/end of the entire user turn.
       if (agent.checkpoint) await agent.checkpoint();
+    }
+
+    // The reply was cut off at the token limit AND carried tool calls: the last
+    // one may have been written half-way (a long write_file). The calls above
+    // ran as given; tell the model to check and finish rather than assume.
+    if (reply.truncated && truncations < 3) {
+      truncations += 1;
+      messages.push({ role: 'user', content: TRUNCATED_NUDGE });
+    }
+
+    // Loop detector: the same call with the same arguments three steps running
+    // is not progress. Warn once; if it keeps happening, stop instead of
+    // burning the rest of the budget.
+    const sig = reply.toolCalls.map((c) => `${c.name}:${JSON.stringify(c.args ?? {})}`).join('|');
+    // Polling a long-running scan with the same status call is legitimate.
+    const polling = reply.toolCalls.some((c) => c.name === 'recon_anything');
+    recentCalls.push(polling ? `poll:${recentCalls.length}` : sig);
+    if (recentCalls.length >= 3 && recentCalls.slice(-3).every((s) => s === sig)) {
+      if (!loopWarned) {
+        loopWarned = true;
+        console.log(C.amber('  [workflow] Same tool call three times in a row; telling the model to change approach.'));
+        messages.push({ role: 'user', content: LOOP_NUDGE });
+        recentCalls.length = 0;
+      } else {
+        console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
+        metrics.stopReason = 'repeated_tool_call';
+        return null;
+      }
     }
       stillWorking = true;
     }
@@ -1790,7 +1879,7 @@ async function main(workspaceOverride = null) {
       console.log(
         C.dim(
           state.deep
-            ? `  deep work on — ${MAX_STEPS} tool steps per window, up to ${MAX_STEPS * 3} before it stops; it carries on by itself past the first window.\n`
+            ? `  deep work on — ${MAX_STEPS} tool steps per window, up to ${MAX_STEPS * 5} before it stops; it carries on by itself past the first window.\n`
             : '  deep work off.\n'
         )
       );
@@ -2266,7 +2355,7 @@ async function main(workspaceOverride = null) {
     }
 
     const reasoning = await prepareReasoning(input);
-    console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${reasoning.maxSteps} steps a window, up to ${reasoning.maxSteps * 3} before it stops`));
+    console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${reasoning.maxSteps} steps a window, up to ${reasoning.maxSteps * 5} before it stops`));
     messages.push({ role: 'user', content: input });
     // Save the user's message BEFORE the turn runs: if Termux is killed
     // mid-turn, the old code only persisted after turn() returned, so the
