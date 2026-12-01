@@ -61,3 +61,24 @@ describe('bounded workspace inventory', () => {
     } finally { await rm(d, { recursive: true, force: true }); }
   });
 });
+
+describe('workspace memory isolation', () => {
+  it('ignores memory symlinks, directories and oversized files', async () => {
+    const d = await mkdtemp(path.join(os.tmpdir(), 'tc-memory-safe-'));
+    try {
+      const target = path.join(d, '.env');
+      const memory = path.join(d, 'MEMORY.md');
+      await writeFile(target, 'PRIVATE_SECRET');
+      await symlink(target, memory);
+      assert.equal(await readProjectMemory(d), '');
+      await rm(memory);
+      await mkdir(memory);
+      assert.equal(await readProjectMemory(d), '');
+      await rm(memory, { recursive: true });
+      await writeFile(memory, 'x'.repeat(48001));
+      assert.equal(await readProjectMemory(d), '');
+      await writeFile(memory, 'ordinary project notes');
+      assert.equal(await readProjectMemory(d), 'ordinary project notes');
+    } finally { await rm(d, { recursive: true, force: true }); }
+  });
+});
