@@ -6,6 +6,18 @@ A coding agent that runs in Termux on Android, backed by the same 19-provider
 pool error-inbox routes across — plus a direct line to your error-inbox agent
 itself.
 
+## Local workspace diagnostics
+
+Run `termux-code-doctor` in a project directory (or pass a directory path).
+From a source checkout, `npm run doctor` checks the current directory.
+The JSON report identifies conventional project markers, Node version support,
+and executable presence for common development tools. It does not run binaries,
+install packages, read manifest contents, or contact providers. Missing tools
+are informational; a successful diagnostic is not a successful project test.
+Relative PATH entries are intentionally ignored, and at most 128 absolute
+entries are checked. Exit status: 0 for supported Node, 1 for older Node,
+2 for invalid input or diagnostic failure.
+
 ## Android device control (Termux:API)
 
 The agent now offers a `device` tool with **21 Android actions** for battery,
