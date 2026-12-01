@@ -5,7 +5,7 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -250,5 +250,45 @@ describe('observedCheckStatus', () => {
     for (const output of ['all passed','exit 0garbage','exit 0.5','declined (shell)']) {
       assert.equal(observedCheckStatus('npm test',output),null);
     }
+  });
+});
+
+describe('bounded verification discovery', () => {
+  it('ignores symlinked manifests and test directories', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'tc-verify-link-'));
+    try {
+      const outside = path.join(root, 'outside');
+      const workspace = path.join(root, 'workspace');
+      await mkdir(outside);
+      await mkdir(workspace);
+      await writeFile(path.join(outside, 'package.json'), '{"scripts":{"test":"node --test"}}');
+      await writeFile(path.join(outside, 'test_private.py'), '');
+      await symlink(path.join(outside, 'package.json'), path.join(workspace, 'package.json'));
+      await symlink(outside, path.join(workspace, 'tests'));
+      assert.equal(await detectVerifyCommand(workspace), null);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('ignores oversized and non-file manifests, then discovers a real fallback', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'tc-verify-large-'));
+    try {
+      await writeFile(path.join(root, 'package.json'), '{"scripts":{"test":"node --test"}}' + ' '.repeat(262145));
+      await mkdir(path.join(root, 'Cargo.toml'));
+      assert.equal(await detectVerifyCommand(root), null);
+      await writeFile(path.join(root, 'go.mod'), 'module example.com/x');
+      assert.equal(await detectVerifyCommand(root), 'go test ./...');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('does not mistake directories or symlinks for Python test files', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'tc-verify-entry-'));
+    try {
+      await mkdir(path.join(root, 'tests'));
+      await mkdir(path.join(root, 'tests', 'test_directory.py'));
+      await symlink('test_directory.py', path.join(root, 'tests', 'test_link.py'));
+      assert.equal(await detectVerifyCommand(root), null);
+      await writeFile(path.join(root, 'tests', 'test_real.py'), 'def test_ok(): pass');
+      assert.equal(await detectVerifyCommand(root), 'python -m pytest -q');
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
