@@ -253,7 +253,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(out, null);
       assert.equal(calls, 40); // five windows of eight, not a hard stop at eight
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
-      assert.ok(lines.some((l) => /Stopped after 40 tool steps \(budget: 40\)/.test(l)));
+      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (40/40); 40 tool results recorded.')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
