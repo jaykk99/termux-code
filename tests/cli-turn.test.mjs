@@ -339,6 +339,31 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 
+  it('adapts local planning after observed edits without changing the turn budget', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-runtime-plan-'));
+    const metrics = {};
+    const messages = [{role:'system',content:'sys'},{role:'user',content:'fix this project'}];
+    const seen = [];
+    let calls = 0;
+    try {
+      const { out } = await captureLog(() => turn(fakeModel, messages, null, root, async () => {
+        seen.push(messages[0].content);
+        const file = ['a.js','b.js'][calls++];
+        return file
+          ? {text:'',toolCalls:[{name:'write_file',args:{path:file,content:'export const x = 1;'}}],assistantMessage:{role:'assistant',content:''}}
+          : {text:'done',toolCalls:[],assistantMessage:{role:'assistant',content:'done'}};
+      }, {}, {reasoning:{mode:'adaptive',effort:'balanced',maxSteps:3},autoContinue:false,
+        verify:{enabled:false},metrics,toolRunner:async(name,args)=>'Wrote '+args.path}));
+      assert.equal(out,'done');
+      assert.equal(calls,3);
+      assert.doesNotMatch(seen[0],/Local planning effort/);
+      assert.doesNotMatch(seen[1],/Local planning effort/);
+      assert.match(seen[2],/Local planning effort: deep/);
+      assert.equal(metrics.runtimePlanning,'integrate');
+      assert.equal(metrics.stopReason,'unverified_changes');
+    } finally { await rm(root,{recursive:true,force:true}); }
+  });
+
   it('returns the answer as soon as no tool is asked for', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;
