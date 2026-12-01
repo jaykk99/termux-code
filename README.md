@@ -115,6 +115,31 @@ the fallback, and `/bro off` removes it. When the phone chats through
 the deployment gateway instead of directly, the deployment itself needs
 `BRO_BASE_URL` in its environment for Bro to appear in its catalogue.
 
+## Skills and hooks
+
+**Skills** are reusable instructions for a kind of job. Put a `SKILL.md` in
+`.termux-code/skills/<name>/` (this project) or `~/.termux-code/skills/<name>/`
+(every project). Optional `description:` frontmatter, otherwise the first line
+is used. The agent sees only the name and description, and reads the full file
+with `read_file` when a task matches. A project skill overrides a user skill of
+the same name.
+
+**Hooks** are your own commands around tool calls, in `.termux-code/hooks.json`:
+
+```json
+{
+  "PreToolUse":  [{ "matcher": "bash|write_file", "command": "./scripts/guard.sh" }],
+  "PostToolUse": [{ "matcher": "write_file|edit_file", "command": "npx prettier --write ." }]
+}
+```
+
+The command gets `{event, tool, args, result?}` as JSON on stdin and runs in the
+project folder with a 10 s default timeout (`timeoutMs`, max 60 s). A
+`PreToolUse` hook that exits 2 blocks the call and its stderr is shown to the
+model; other non-zero exits are reported but do not block. `PostToolUse` output
+is appended to the tool result. Hooks apply to the local file and shell tools.
+A missing or malformed `hooks.json` means no hooks.
+
 ## Deploy the gateway
 
 ```sh

@@ -37,6 +37,8 @@ import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAu
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
+import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
+import { listSkills, skillsNote } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { exportSession } from '../lib/session-export.mjs';
@@ -453,6 +455,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   let spent = 0;
   // Per-turn recovery counters. Each is capped so a stubborn model still stops.
   let stallNudges = 0;
+  // The user's own hook commands (.termux-code/hooks.json); {} when there are none.
+  const hooks = agent.hooks ?? (await loadHooks(root));
   let emptyRetries = 0;
   let truncations = 0;
   let loopWarned = false;
@@ -707,6 +711,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       console.log('\n' + toolHeader(call.name, arg));
       let result;
       let ok = true;
+      let hookPre = { blocked: false, reason: '', notes: [] };
       try {
         if (call.args && typeof call.args._error === 'string') {
           // The gateway refused oversized arguments; say why, don't run.
@@ -737,6 +742,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           // so it cannot see main()'s local list (it used to throw
           // "mcpServers is not defined" on every MCP call).
           result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, (d, detail) => approve(rl, d, detail));
+        } else if (
+          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args })).blocked
+        ) {
+          // A PreToolUse hook exited 2: the call does not run, and the model
+          // gets the hook's reason so it can change course.
+          result = `Blocked by a project hook: ${hookPre.reason}`;
+          ok = false;
         } else {
           result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
@@ -761,6 +773,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
             // the owner to type /context, /compact, /export and friends.
             session: agent.session,
           });
+          const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
+          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result });
+          if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
         }
       } catch (err) {
         result = `Error: ${err.message}`;
@@ -1131,7 +1146,9 @@ async function main(workspaceOverride = null) {
     : [{ role: 'system', content: SYSTEM_PROMPT }];
   // Always use the active workspace's memory, not stale system instructions
   // embedded in an older session from another working directory.
-  const projectNote = await projectInstructions(root);
+  // Skills ride with the project instructions (not memory, which strips to the
+  // end of the prompt), so every refresh of the system prompt keeps them.
+  const projectNote = (await projectInstructions(root)) + skillsNote(await listSkills(root));
   const refreshProjectContext = () =>
     applyProjectInstructions(messages, withPlanNote(SYSTEM_PROMPT, state?.think || false), projectNote);
 
