@@ -140,3 +140,24 @@ test('first provider failure attempts checkpoint even if saving fails', async (t
   assert.equal(metrics.toolResults,0);
   assert.ok(logs.some(line=>line.includes('Checkpoint failed')));
 });
+
+test('inspection alone does not report completed local implementation', async () => {
+  const metrics = {};
+  const r = await run([{role:'system',content:'sys'},{role:'user',content:'Fix the local project files'}], [
+    reply('', [call('list_dir', {})]), reply('Done.'), reply('Done.'), reply('Done.')
+  ], {metrics, toolRunner:async()=> 'README.md'});
+  assert.equal(r.result, null);
+  assert.equal(metrics.stopReason, 'no_change_evidence');
+  assert.equal(metrics.toolResults, 1);
+});
+
+test('declined local edit is reported as blocked and not retried', async () => {
+  const metrics = {};
+  const r = await run([{role:'system',content:'sys'},{role:'user',content:'Fix the local project files'}], [
+    reply('', [call('write_file', {path:'a.js',content:'x'})]), reply('Done.')
+  ], {metrics, toolRunner:async()=> 'Declined by the user.'});
+  assert.equal(r.result, null);
+  assert.equal(metrics.stopReason, 'task_blocked');
+  assert.equal(metrics.toolResults, 1);
+  assert.equal(r.count, 2);
+});
