@@ -818,7 +818,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     break;
   }
   metrics.stopReason = 'step_budget';
-  console.log('\n' + C.red(`Stopped after ${spent} tool steps (budget: ${budget}). Task may be incomplete; inspect the last results.`));
+  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. No verified completion.`));
+  if (agent.checkpoint) {
+    try { await agent.checkpoint(); }
+    catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+  }
   return null;
 }
 
@@ -2356,7 +2360,7 @@ async function main(workspaceOverride = null) {
     }
 
     const reasoning = await prepareReasoning(input);
-    console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${reasoning.maxSteps} steps a window, up to ${reasoning.maxSteps * 5} before it stops`));
+    console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
     messages.push({ role: 'user', content: input });
     // Save the user's message BEFORE the turn runs: if Termux is killed
     // mid-turn, the old code only persisted after turn() returned, so the
