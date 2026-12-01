@@ -226,14 +226,19 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
   it('carries on past the first window while tools are still being used', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;
+    let checkpoints = 0;
+    const metrics = {};
     try {
       const { out, lines } = await captureLog(() =>
         turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
-          { maxSteps: 2, autoContinue: true, verify: { enabled: false } }));
+          { maxSteps: 2, autoContinue: true, verify: { enabled: false }, metrics,
+            checkpoint: async () => { checkpoints++; } }));
       assert.equal(out, null); // still unfinished at the hard ceiling
       assert.equal(calls, 10); // five windows of two steps
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
-      assert.ok(lines.some((l) => /Stopped after 10 tool steps/.test(l)));
+      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (10/10); 10 tool results recorded.')));
+      assert.equal(metrics.stopReason, 'step_budget');
+      assert.equal(checkpoints, 11); // one per tool result plus final budget checkpoint
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
