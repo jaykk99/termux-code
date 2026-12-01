@@ -557,6 +557,17 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         metrics.stopReason = 'no_implementation_evidence';
         return null;
       }
+      // A local implementation request with only inspection (or a denied edit)
+      // is not verified implementation. Preserve the explanation, but do not
+      // report a successful one-shot exit. This does not retry denied actions.
+      if (progress.coding && !progress.recon && !progress.changed && !changed.size) {
+        metrics.stopReason = progress.blocked ? 'task_blocked' : 'no_change_evidence';
+        console.log(C.amber(progress.blocked
+          ? '  [workflow] Task blocked; no successful implementation was observed.'
+          : '  [workflow] No successful implementation was observed; inspection alone does not establish completion.'));
+        if (reply.text?.trim()) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        return null;
+      }
       // Every exit below returns the final answer so a one-shot run can
       // report it (and set its exit code); null means the turn failed.
       const v = agent.verify;
