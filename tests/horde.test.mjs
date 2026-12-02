@@ -6,7 +6,7 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
 const hordeModel = {
@@ -433,5 +433,54 @@ describe('callHorde() via complete()', () => {
       /Horde: job finished with an empty generation/,
     );
     assert.equal(submits, 2);
+  });
+
+  it('gives Horde at least 60s in the queue even on fast', () => {
+    // Live 2026-12-02: fast gave Horde 20s, which never completes a job —
+    // every fast turn paid a guaranteed timeout per Horde model.
+    assert.ok(hordeQueueBudgetMs('fast') >= 60_000);
+    assert.equal(hordeQueueBudgetMs('balanced'), 90_000);
+    assert.equal(hordeQueueBudgetMs('deep'), 120_000);
+  });
+
+  it('attaches the submitted job id to a queue timeout', async () => {
+    let submits = 0;
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) {
+        submits += 1;
+        return jsonRes({ id: 'job-timeout-1' });
+      }
+      return jsonRes({ done: false });
+    };
+    await assert.rejects(
+      () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'fast', hordeQueueBudgetMs: 10 }),
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false,
+    );
+    assert.equal(submits, 1, 'one submit, no resubmit on a queue timeout');
+  });
+
+  it('resumes polling the same job id instead of submitting a fresh job', async () => {
+    let submits = 0;
+    let probes = 0;
+    const polls = [];
+    responder = async (url) => {
+      if (url.includes('/status/models')) {
+        probes += 1;
+        return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      }
+      if (url.endsWith('/async')) {
+        submits += 1;
+        return jsonRes({ id: 'job-new' });
+      }
+      polls.push(url);
+      return jsonRes({ done: true, generations: [{ text: 'resumed answer' }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { resumeHordeJobId: 'job-keep' });
+    assert.equal(reply.text, 'resumed answer');
+    assert.equal(submits, 0, 'no fresh submit on a resume — the job keeps its queue position');
+    assert.equal(probes, 0, 'no worker-feed probe on a resume');
+    assert.equal(polls.length, 1);
+    assert.ok(polls[0].includes('/status/job-keep'), 'the same job id is polled');
   });
 });

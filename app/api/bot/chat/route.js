@@ -70,8 +70,8 @@ async function systemPrompt() {
   ].join('\n');
 }
 
-const completeFn = (model, messages) =>
-  complete(model, messages, process.env, serverToolsForOpenAI(), { baseTools: false });
+const completeFn = (model, messages, extra) =>
+  complete(model, messages, process.env, serverToolsForOpenAI(), { baseTools: false, resumeHordeJobId: extra?.resumeHordeJobId });
 
 /**
  * Preferred model first, honestly: one direct attempt on `preferred`,

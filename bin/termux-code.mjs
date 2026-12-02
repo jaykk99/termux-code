@@ -1513,7 +1513,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, timeoutMs: effort === 'deep' ? 120_000 : undefined }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, timeoutMs: effort === 'deep' ? 120_000 : undefined, resumeHordeJobId: extra?.resumeHordeJobId }),
         sessionBadModels,
         chainOpts
       );
