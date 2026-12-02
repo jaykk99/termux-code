@@ -250,3 +250,20 @@ describe('bash tool stdin', () => {
     assert.match(out, /hello/);
   });
 });
+
+describe('per-tool approval', () => {
+  it('gated tools pass their own name to approve, so per-tool rules can match', async () => {
+    const seen = [];
+    const capturing = async (desc, detail, tool) => (seen.push(tool), true);
+    await runTool('write_file', { path: 'named.txt', content: 'hi' }, { root, approve: capturing });
+    await runTool('edit_file', { path: 'named.txt', old_string: 'hi', new_string: 'yo' }, { root, approve: capturing });
+    await runTool('bash', { command: 'true' }, { root, approve: capturing });
+    assert.deepEqual(seen, ['write_file', 'edit_file', 'bash']);
+  });
+
+  it('a denying approve stops the write and says so', async () => {
+    const out = await runTool('write_file', { path: 'blocked.txt', content: 'no' }, { root, approve: async () => false });
+    assert.match(out, /Declined by the user/);
+    await assert.rejects(fs.stat(path.join(root, 'blocked.txt')));
+  });
+});

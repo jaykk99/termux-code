@@ -372,6 +372,8 @@ termux-code --version                    # version from package.json
 | `-p`, `--print <text>` | One-shot: run this prompt, print the answer, exit. A bare first argument is treated the same way |
 | `-y`, `--yes` | Kept for compatibility; every tool call is already approved |
 | `--ask` | Ask before writes and shell commands (the old confirmation prompt) |
+| `--allow-tools <a,b>` | This run only: always allow these tools, even under `--ask` (e.g. `run_tests`) |
+| `--deny-tools <a,b>` | This run only: never run these tools, even under `--yes` (e.g. `bash`) |
 | `--verbose` | Show every provider the failover chain tried and why it failed |
 | `-m`, `--model <id>` | Start on this model, by id or label substring; a typo fails with exit 2 |
 | `-C`, `--cwd <dir>` | Workspace root (default: the current directory) |
@@ -416,6 +418,13 @@ of it. There is no `allow? [y/N]` after every command, in the REPL or in a
 one-shot run, because a confirmation dialog between you and your own phone
 is not a safety feature. If you ever want the older guard back for one
 run, pass `--ask`; without a terminal that mode reads only.
+
+Per-tool rules sit on top of that global mode: `/allow <tool>` always runs
+that tool, `/deny <tool>` never runs it, `/unpermit <tool>` clears the
+rule, and `/permits` lists them. Rules are saved in config.json, so they
+stick across sessions; `--allow-tools` / `--deny-tools` do the same for
+one run only. A rule for an unknown tool name is refused, so a typo can
+never silently become a rule that never matches.
 
 **It answers like an engineer, not a help desk.** The system prompt asks for
 first-person, direct answers — no preamble, no disclaimers, no moralising —
