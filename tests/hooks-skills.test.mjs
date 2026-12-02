@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
-import { listSkills, skillsNote, skillsNoteForPrompt, withSkills, parseSkill } from '../lib/skills.mjs';
+import { listSkills, skillsNote, skillsNoteForPrompt, skillsUserNote, matchedSkillBodies, withSkills, parseSkill } from '../lib/skills.mjs';
 import { turn } from '../bin/termux-code.mjs';
 
 const tmp = () => mkdtemp(path.join(os.tmpdir(), 'tc-hs-'));
@@ -196,4 +196,28 @@ test('skills: a matching prompt inlines the skill body; no match falls back to t
     assert.doesNotMatch(plain, /Run the tests/);
     assert.equal(await skillsNoteForPrompt(empty, 'anything at all', home), '');
   } finally { await rm(root, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); await rm(empty, { recursive: true, force: true }); }
+});
+
+test('skills: the same matched bodies ride in the user message, not just the system prompt', async () => {
+  // Round-3 F5 proved the inlined body reaches the model in the system
+  // prompt — and the small model still ignored it. The user message is
+  // the last thing the model reads, so the same match rides there too.
+  const root = await tmp();
+  const home = await tmp();
+  try {
+    await mkdir(path.join(root, '.termux-code', 'skills', 'deploy'), { recursive: true });
+    await writeFile(
+      path.join(root, '.termux-code', 'skills', 'deploy', 'SKILL.md'),
+      '---\ndescription: Run the deploy checklist before shipping\n---\n# Deploy\n1. Run the tests. 2. Ship it.',
+    );
+    const note = await skillsUserNote(root, 'Run the deploy checklist before shipping this change', home);
+    assert.match(note, /\[Skills to follow\]/);
+    assert.match(note, /1\. Run the tests\. 2\. Ship it\./);
+    // Same match as the system note: the two can never disagree.
+    const bodies = await matchedSkillBodies(root, 'Run the deploy checklist before shipping this change', home);
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].name, 'deploy');
+    assert.match(bodies[0].body, /1\. Run the tests/);
+    assert.equal(await skillsUserNote(root, 'what is the weather in winnipeg', home), '');
+  } finally { await rm(root, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); }
 });

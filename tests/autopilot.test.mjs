@@ -138,6 +138,29 @@ test('runAutopilotLoop hands back a blocker without spending the rest of the bud
   assert.equal(result.cycles.length, 1);
 });
 
+test('runAutopilotLoop stops at once when a cycle reports its budget spent mid-turn', async () => {
+  let clock = 0;
+  const seen = [];
+  const result = await runAutopilotLoop({
+    budgetMs: 90_000,
+    now: () => clock,
+    runCycle: async ({ cycle }) => {
+      seen.push(cycle);
+      clock += 5_000;
+      // The turn hit its own deadline inside cycle 1: the loop must end
+      // with reason 'budget' instead of starting cycle 2 (the old code
+      // only checked the clock between cycles, so one turn ran 1028s on
+      // a 90s budget live 2026-12-02).
+      if (cycle === 1) return { answer: null, progressed: true, budgetSpent: true };
+      return { answer: 'still going', progressed: true };
+    },
+  });
+  assert.equal(result.reason, 'budget');
+  assert.equal(result.complete, false);
+  assert.deepEqual(seen, [1], 'no second cycle starts after a mid-turn budget stop');
+  assert.equal(result.cycles.length, 1);
+});
+
 test('runAutopilotLoop stops a stalled run instead of retrying a dead provider forever', async () => {
   let clock = 0;
   const result = await runAutopilotLoop({

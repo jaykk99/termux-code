@@ -228,6 +228,48 @@ call), which exercises Horde generation from that egress. Until then the
 endpoint answers 502 with attempts attached if a hop fails, and the GET
 probe reports the live state.
 
+### Live POST result, 2026-12-02 (reliability round)
+
+A real `POST /api/guest/chat` on the deployed site was probed first-hand
+Dec 2, 2026, and it **fails honestly with 502 "Guest chain exhausted"**:
+
+- **AI Horde generation: 403 TimeoutIP from Pages Workers egress.**
+  The status feed (GET) answers fine — the block is on generation
+  (POST), or on the specific egress IPs Pages Functions uses. Every
+  Horde model in the chain fails identically, because anonymous Horde
+  requests from that egress share one blocked backlog. The GET probe
+  showing Horde "reachable" therefore does NOT mean a guest turn works.
+- **Hugging Face pool: HTTP 530** (error 1016) from the same egress —
+  the last-resort rung is down too.
+- **Kilo: list reachable (~500ms), but its free list carries no
+  uncensored model**, so it contributes nothing under the uncensored-only
+  rule. (The aligned free models Kilo does list are filtered out by
+  `isUncensoredModel` on purpose — see the hard boundary below.)
+
+**Conclusion: no keyless uncensored backend answers a generation from
+Pages Workers egress right now, so the guest endpoint cannot serve a
+turn today.** That is the honest state, and the endpoint says so itself
+(502 with the attempts attached) instead of faking an answer. The
+remaining keyless fixes do not exist:
+
+- An aligned-model fallback (Pollinations GPT-OSS 20B, any-worker
+  Horde fallbacks, Kilo's aligned free models) would answer — but those
+  entries were removed from the model list on purpose on 2026-11-22
+  ("REMOVED ON PURPOSE, do not re-add") and the uncensored-only rule
+  is a standing decision. Re-adding them is not a fix, it is breaking
+  the product's promise.
+- A registered Horde API key would likely lift the TimeoutIP block, but
+  Rocket confirmed Dec 1, 2026 "No api keys" — that closes the question
+  for good, do not ask again.
+- Venice completions need a key or x402 payment (402 keyless, verified
+  above) — also closed by the same "no api keys" decision.
+
+The endpoint stays as-is: live route, honest 502, GET probe reporting
+the real state. Re-probe the POST after any of these change: Horde
+lifts the Workers-egress block, the HF pool recovers, or Kilo's free
+list gains an uncensored model. Until then, do not claim the guest
+endpoint works.
+
 ## How to use it
 
 ```bash

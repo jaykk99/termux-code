@@ -69,6 +69,16 @@ describe('run_tests and sub-agents', () => {
     assert.deepEqual(calls, [['list the top-level files', 'root=/tmp/x']]);
     assert.match(await runTool('task', { prompt: 'x' }, ctx()), /not available/);
   });
+
+  it('task without a spawn redirects to inline work instead of a bare refusal', async () => {
+    // Live 2026-12-02: the bare "not available" sent a sub-agent model
+    // into a 20-minute loop of re-asking. The refusal now says what to
+    // do instead, in the same result.
+    const out = await runTool('task', { prompt: 'count lines' }, ctx());
+    assert.match(out, /not available/);
+    assert.match(out, /Do the work yourself inline/);
+    assert.match(out, /do not call task again/);
+  });
 });
 
 describe('web tools', () => {
