@@ -22,6 +22,7 @@ import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, SYSTE
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { providerFailureSummary } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
@@ -1437,6 +1438,8 @@ async function main(workspaceOverride = null) {
         console.log(C.dim(reason === 'terminal'
           ? '  [gateway] token rejected, falling back to keyless direct models. /gateway-token <t> to re-enable the gateway.\n'
           : '  [gateway] all providers failed through the gateway, falling back to keyless direct models.\n'));
+        const summary = providerFailureSummary(err.attempts);
+        if (summary) console.log(C.dim(`  [gateway] Failure categories: ${oneLine(summary, 140)}`));
         return directTurn();
       }
       throw err;
