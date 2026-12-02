@@ -27,6 +27,7 @@ import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
+import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import { connectAll, loadMcpConfig, parseQualified, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
@@ -241,21 +242,26 @@ function ask(rl, question) {
  */
 let approvalMode = 'ask';
 
+/** Per-tool rules for this run: cfg.toolPermissions plus --allow-tools / --deny-tools overrides. */
+let toolRules = {};
+
 /**
  * The approval gate. Shows the change in a box before anything touches disk
  * or the shell, because an agent that edits your phone unsupervised is a
  * different and much worse product.
  */
-async function approve(rl, desc, detail) {
-  if (approvalMode === 'deny') {
-    console.log(C.dim(`  ${deniedNote(desc)}`));
+async function approve(rl, desc, detail, toolName) {
+  // A per-tool rule beats the global mode for that tool only: /deny bash
+  // refuses shell commands even under --yes, /allow run_tests runs them
+  // even under --ask. With no rule the global mode decides as before.
+  const rule = toolName ? getToolRule(toolRules, toolName) : undefined;
+  const decision = decideApproval({ mode: approvalMode, rule });
+  if (decision === true) return true;
+  if (decision === false) {
+    console.log(C.dim(rule === 'deny'
+      ? `  declined (${desc}): per-tool rule denies ${toolName}. /unpermit ${toolName} to clear it.`
+      : `  ${deniedNote(desc)}`));
     return false;
-  }
-  if (approvalMode === 'allow') {
-    // Silent on purpose. Every call is approved by default, so a line per
-    // call would bury the answer in "auto-approved: ..." noise; the tool
-    // header above already shows exactly what ran.
-    return true;
   }
   const cols = width() - 6;
   const lines = detail ? wrap(detail, cols).slice(0, 12) : [];
@@ -797,7 +803,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else {
           result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
-            approve: (d, detail) => approve(rl, d, detail),
+            approve: (d, detail, tool) => approve(rl, d, detail, tool),
             // The task tool: a sub-agent with a fresh context (set up in
             // main() and handed in through the agent context — turn() cannot
             // see that local binding itself).
@@ -966,6 +972,10 @@ export const HELP = [
   ['/model-info', 'show selected model provenance and verification limits'],
   ['/keys', 'show which provider keys are set'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
+  ['/allow <tool>', 'always allow this tool, even under --ask (saved)'],
+  ['/deny <tool>', 'never run this tool, even under --yes (saved)'],
+  ['/unpermit <tool>', 'clear a per-tool rule'],
+  ['/permits', 'list per-tool rules'],
   ['/trace', "show the model's own text for each step"],
   ['/rename <t>', 'rename the current session'],
   ['/export [file]', 'export the session as Markdown'],
@@ -1080,6 +1090,25 @@ async function main(workspaceOverride = null) {
 
   const root = process.cwd();
   const cfg = await loadConfig();
+
+  // Per-tool permissions: saved rules from config, then --allow-tools /
+  // --deny-tools for this run only (a flag beats a saved rule, and neither
+  // flag is persisted). A bad tool name fails fast instead of running with
+  // a rule that never matches.
+  toolRules = { ...(cfg.toolPermissions || {}) };
+  for (const [flag, rule] of [['--allow-tools', 'allow'], ['--deny-tools', 'deny']]) {
+    const csv = flag === '--allow-tools' ? args.allowTools : args.denyTools;
+    if (!csv) continue;
+    let names;
+    try {
+      names = parseToolList(csv);
+    } catch (e) {
+      console.error(C.red(`termux-code: ${flag}: ${e.message}`));
+      process.exitCode = 2;
+      return;
+    }
+    for (const name of names) toolRules[name] = rule;
+  }
   let reconActive = false; // session-only: active scanning must be explicitly enabled
   const currentRecon = () => discoverReconSettings(cfg);
 
@@ -1953,6 +1982,44 @@ async function main(workspaceOverride = null) {
       console.log(
         C.dim(`  ${name} set for this session and saved. ${models.length} model(s) available now — /models, then /model.\n`)
       );
+      continue;
+    }
+
+    if (input === '/permits') {
+      const entries = Object.entries(toolRules);
+      if (!entries.length) {
+        console.log(C.dim(`  No per-tool rules. Global mode: ${approvalMode}. Use /allow <tool> or /deny <tool>.\n`));
+      } else {
+        console.log(`  Per-tool rules (global mode: ${approvalMode}):\n` + entries.map(([t, r]) => `    ${t}: ${r}`).join('\n') + '\n');
+      }
+      continue;
+    }
+
+    if (input.startsWith('/allow ') || input.startsWith('/deny ') || input.startsWith('/unpermit ')) {
+      const [cmd, name] = input.split(/\s+/);
+      if (!name) {
+        console.log(C.dim(`  Usage: ${cmd} <tool>   (e.g. ${cmd} bash)\n`));
+        continue;
+      }
+      try {
+        if (cmd === '/unpermit') {
+          if (!(name in toolRules)) {
+            console.log(C.dim(`  No rule for ${name}.\n`));
+            continue;
+          }
+          toolRules = clearToolRule(toolRules, name);
+        } else {
+          toolRules = setToolRule(toolRules, name, cmd === '/allow' ? 'allow' : 'deny');
+        }
+      } catch (e) {
+        console.log(C.red(`  ${e.message}\n`));
+        continue;
+      }
+      cfg.toolPermissions = toolRules;
+      await saveConfig(cfg);
+      console.log(C.dim(cmd === '/unpermit'
+        ? `  Cleared the rule for ${name}.\n`
+        : `  ${name} will now ${cmd === '/allow' ? 'always run' : 'never run'}. Saved.\n`));
       continue;
     }
 
