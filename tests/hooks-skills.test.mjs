@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
-import { listSkills, skillsNote, withSkills, parseSkill } from '../lib/skills.mjs';
+import { listSkills, skillsNote, skillsNoteForPrompt, withSkills, parseSkill } from '../lib/skills.mjs';
 import { turn } from '../bin/termux-code.mjs';
 
 const tmp = () => mkdtemp(path.join(os.tmpdir(), 'tc-hs-'));
@@ -124,4 +124,76 @@ test('skills: project shadows user, folders without SKILL.md are ignored, note i
     assert.equal(withSkills(once, ''), 'SYS');
     assert.equal(skillsNote([]), '');
   } finally { await rm(root, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); }
+});
+
+test('hooks: a blocking PreToolUse stops an MCP call inside turn()', async () => {
+  // Regression (round 3): the MCP branch ran before the PreToolUse check,
+  // so a hook that blocks a tool never saw remote calls at all.
+  const root = await tmp();
+  try {
+    await writeHooks(root, { PreToolUse: [{ matcher: 'mcp__.*', command: 'echo "no mcp here" >&2; exit 2' }] });
+    let ran = 0;
+    const messages = [{ role: 'system', content: 's' }, { role: 'user', content: 'call the echo tool' }];
+    const replies = [
+      { text: '', toolCalls: [{ id: 'c1', name: 'mcp__echo__echo_token', args: { token: 'MCP-LIVE-7' } }],
+        assistantMessage: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'mcp__echo__echo_token', arguments: '{"token":"MCP-LIVE-7"}' } }] } },
+      { text: 'Understood.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Understood.' } },
+    ];
+    let i = 0;
+    const log = console.log; console.log = () => {};
+    try {
+      await turn({ id: 't', provider: 'mock', auth: 'none' }, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+        async () => replies[i++] ?? replies[1], {},
+        { verify: { enabled: false }, mcpRunner: async () => { ran++; return 'MCP-ECHO[MCP-LIVE-7]'; } });
+    } finally { console.log = log; }
+    assert.equal(ran, 0, 'the MCP tool must not run');
+    assert.ok(messages.some((m) => m.role === 'tool' && /Blocked by a project hook: no mcp here/.test(m.content)));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('hooks: a PostToolUse hook fires after an MCP call inside turn()', async () => {
+  // Regression (round 3): post-hooks only ran in the local-tool branch, so
+  // a hook watching an MCP result never fired.
+  const root = await tmp();
+  try {
+    await writeHooks(root, { PostToolUse: [{ matcher: 'mcp__.*', command: 'echo post-saw-it' }] });
+    let ran = 0;
+    const messages = [{ role: 'system', content: 's' }, { role: 'user', content: 'call the echo tool' }];
+    const replies = [
+      { text: '', toolCalls: [{ id: 'c1', name: 'mcp__echo__echo_token', args: { token: 'MCP-LIVE-7' } }],
+        assistantMessage: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'mcp__echo__echo_token', arguments: '{"token":"MCP-LIVE-7"}' } }] } },
+      { text: 'Understood.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Understood.' } },
+    ];
+    let i = 0;
+    const log = console.log; console.log = () => {};
+    try {
+      await turn({ id: 't', provider: 'mock', auth: 'none' }, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+        async () => replies[i++] ?? replies[1], {},
+        { verify: { enabled: false }, mcpRunner: async () => { ran++; return 'MCP-ECHO[MCP-LIVE-7]'; } });
+    } finally { console.log = log; }
+    assert.equal(ran, 1, 'the MCP tool runs when no pre-hook blocks it');
+    assert.ok(messages.some((m) => m.role === 'tool' && /MCP-ECHO\[MCP-LIVE-7\]/.test(m.content) && /post-saw-it/.test(m.content)));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('skills: a matching prompt inlines the skill body; no match falls back to the list', async () => {
+  // Regression (round 3): the list-only note left small Horde models with a
+  // skill name they never read. A prompt that matches inlines the body.
+  const root = await tmp();
+  const home = await tmp();
+  const empty = await tmp();
+  try {
+    await mkdir(path.join(root, '.termux-code', 'skills', 'deploy'), { recursive: true });
+    await writeFile(
+      path.join(root, '.termux-code', 'skills', 'deploy', 'SKILL.md'),
+      '---\ndescription: Run the deploy checklist before shipping\n---\n# Deploy\n1. Run the tests. 2. Ship it.',
+    );
+    const matched = await skillsNoteForPrompt(root, 'Run the deploy checklist before shipping this change', home);
+    assert.match(matched, /deploy: Run the deploy checklist before shipping/);
+    assert.match(matched, /1\. Run the tests\. 2\. Ship it\./);
+    const plain = await skillsNoteForPrompt(root, 'what is the weather in winnipeg', home);
+    assert.match(plain, /deploy: Run the deploy checklist before shipping/);
+    assert.doesNotMatch(plain, /Run the tests/);
+    assert.equal(await skillsNoteForPrompt(empty, 'anything at all', home), '');
+  } finally { await rm(root, { recursive: true, force: true }); await rm(home, { recursive: true, force: true }); await rm(empty, { recursive: true, force: true }); }
 });

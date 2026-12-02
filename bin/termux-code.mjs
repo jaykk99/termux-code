@@ -35,14 +35,14 @@ import { initProjectMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
-import { clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { effortConfig, effortInstruction, EFFORT_MODES } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
-import { listSkills, skillsNote } from '../lib/skills.mjs';
+import { skillsNoteForPrompt, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { exportSession } from '../lib/session-export.mjs';
@@ -113,7 +113,7 @@ function gatewayHeaders(cfg) {
  */
 export async function resolveOneShotSession(store, sessionId) {
   if (!sessionId) return { meta: { id: null, title: 'untitled' }, messages: [] };
-  return (await store.load(sessionId)) || { meta: await store.create('untitled'), messages: [] };
+  return (await store.load(sessionId)) || { meta: await store.create('untitled', sessionId), messages: [] };
 }
 
 /**
@@ -801,6 +801,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // The gateway refused oversized arguments; say why, don't run.
           result = call.args._error;
           ok = false;
+        } else if (
+          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args })).blocked
+        ) {
+          // PreToolUse gates every outbound action, not just local tools:
+          // MCP and Composio calls used to run before this check, so a hook
+          // that blocks a tool never saw them. The hook runs once per call,
+          // before any branch that acts.
+          result = `Blocked by a project hook: ${hookPre.reason}`;
+          ok = false;
         } else if (isGatewayTool(call.name)) {
           // Composio tools run server-side through the gateway, where the
           // Composio key lives — never on the phone, which holds no key.
@@ -826,13 +835,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // so it cannot see main()'s local list (it used to throw
           // "mcpServers is not defined" on every MCP call).
           result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, (d, detail) => approve(rl, d, detail));
-        } else if (
-          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args })).blocked
-        ) {
-          // A PreToolUse hook exited 2: the call does not run, and the model
-          // gets the hook's reason so it can change course.
-          result = `Blocked by a project hook: ${hookPre.reason}`;
-          ok = false;
         } else {
           result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
@@ -857,6 +859,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // the owner to type /context, /compact, /export and friends.
             session: agent.session,
           });
+          const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
+          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result });
+          if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
+        }
+        // PostToolUse runs after remote calls too, with the same notes the
+        // local branch appends — a hook watching an MCP or Composio result
+        // used to never fire. (A call the pre-hook blocked never ran, so no
+        // post-hook fires for it.)
+        if (!hookPre.blocked && (isGatewayTool(call.name) || parseQualified(call.name))) {
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
           const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result });
           if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
@@ -961,18 +972,26 @@ const recoveryNoted = new WeakSet();
 const CONCLUDED = new Set(['model_answer', 'verified_answer', 'unverified_changes', 'verification_declined']);
 
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
-  if (root) {
+  if (root && !recoveryNoted.has(messages)) {
     const recovered = await readTaskCheckpoint(root);
-    if (recovered && !recoveryNoted.has(messages)) {
-      recoveryNoted.add(messages);
-      console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
-      const note = { role: 'user', content: recoveryInstruction(recovered) };
-      let lastUser = -1;
+    if (recovered) {
+      // Only resume when this turn is about the checkpoint's task: a fresh
+      // one-shot in the same workspace must not inherit the last run's job.
+      let lastUserText = '';
       for (let i = messages.length - 1; i >= 0; i -= 1) {
-        if (messages[i]?.role === 'user') { lastUser = i; break; }
+        if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText = messages[i].content; break; }
       }
-      if (lastUser === -1) messages.push(note);
-      else messages.splice(lastUser, 0, note);
+      if (checkpointRelates(recovered, lastUserText)) {
+        recoveryNoted.add(messages);
+        console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
+        const note = { role: 'user', content: recoveryInstruction(recovered) };
+        let lastUser = -1;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i]?.role === 'user') { lastUser = i; break; }
+        }
+        if (lastUser === -1) messages.push(note);
+        else messages.splice(lastUser, 0, note);
+      }
     }
   }
   const answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent);
@@ -1217,6 +1236,16 @@ async function main(workspaceOverride = null) {
     );
   }
 
+  // The input interface is created BEFORE the catalogue loads: piped stdin
+  // can reach EOF during the load, and an interface created after that never
+  // sees the buffered lines (live 2026-12-02: piped "/init" + "/exit" were
+  // lost during the ~4s "Loading models" spinner). Attaching here queues
+  // them in readline until the first question() asks.
+  const rl = oneShot
+    ? quietIo()
+    : readline.createInterface({ input: process.stdin, output: process.stdout });
+  if (!oneShot) await loadHistory(rl);
+
   const boot = spinner('Loading models');
   let models = await loadCatalogue(cfg, freeOnly);
   boot.stop();
@@ -1257,11 +1286,6 @@ async function main(workspaceOverride = null) {
     return;
   }
 
-  const rl = oneShot
-    ? quietIo()
-    : readline.createInterface({ input: process.stdin, output: process.stdout });
-  if (!oneShot) await loadHistory(rl);
-
   const store = new SessionStore(SESSIONS_DIR);
   const tracker = new FailureTracker();
   // Models a provider rejected as unknown (BAD_MODEL) this session.
@@ -1294,7 +1318,7 @@ async function main(workspaceOverride = null) {
   // embedded in an older session from another working directory.
   // Skills ride with the project instructions (not memory, which strips to the
   // end of the prompt), so every refresh of the system prompt keeps them.
-  const projectNote = (await projectInstructions(root)) + skillsNote(await listSkills(root));
+  const projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
   const refreshProjectContext = () =>
     applyProjectInstructions(messages, withPlanNote(SYSTEM_PROMPT, state?.think || false), projectNote);
 
@@ -2620,6 +2644,13 @@ async function main(workspaceOverride = null) {
     // while the direct chain still works). A fresh session retries the
     // gateway.
     const completeFn = () => completeFor(messages);
+    // Skills: re-match against this turn's prompt and inline the bodies of
+    // matches, so a small model that never reads SKILL.md still follows it.
+    // withSkills replaces the earlier section, so this never duplicates.
+    if (messages[0]?.role === 'system') {
+      const skillNote = await skillsNoteForPrompt(root, input);
+      if (skillNote) messages[0] = { ...messages[0], content: withSkills(messages[0].content, skillNote) };
+    }
     await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
       verify: verifyState,
       summarize,

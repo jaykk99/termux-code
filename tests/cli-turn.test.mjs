@@ -455,6 +455,20 @@ describe('resolveOneShotSession()', () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
+  it('keeps the requested id when creating a fresh session', async () => {
+    // Regression (round 3): --session r3-dogfood-1 saved under a random id,
+    // so resuming by the requested id found nothing and the run's work was
+    // orphaned under an id nobody asked for.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-'));
+    try {
+      const store = new SessionStore(dir);
+      const session = await resolveOneShotSession(store, 'r3-dogfood-1');
+      assert.equal(session.meta.id, 'r3-dogfood-1');
+      const reloaded = await store.load('r3-dogfood-1');
+      assert.equal(reloaded.meta.id, 'r3-dogfood-1');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('loads an existing session instead of creating one', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-'));
     try {

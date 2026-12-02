@@ -9,6 +9,7 @@ import {
   CHECKPOINT_LIMIT,
   CHECKPOINT_NAME,
   checkpointPath,
+  checkpointRelates,
   checkpointSnapshot,
   clearTaskCheckpoint,
   readTaskCheckpoint,
@@ -239,4 +240,32 @@ test('a concluded turn clears the checkpoint when the caller passes no metrics',
 
   assert.equal(answer, 'Done.');
   assert.equal(await readTaskCheckpoint(root), null, 'a concluded REPL turn clears the checkpoint');
+});
+
+test('checkpointRelates: a continuation sharing two content words resumes', () => {
+  const rec = (prompt) => ({ prompt });
+  assert.equal(checkpointRelates(rec('Add a remove command to the todo CLI'), 'continue the remove command work'), true);
+});
+
+test('checkpointRelates: an unrelated fresh task does not resume the old one', () => {
+  // Regression (round 3): a resume question and an autopilot run were both
+  // hijacked by a stale "add a remove command" checkpoint in the same
+  // workspace, because every turn injected the note unconditionally.
+  const rec = (prompt) => ({ prompt });
+  assert.equal(checkpointRelates(rec('Add a remove command to the todo CLI'), 'What did you fix in store.mjs in our earlier session?'), false);
+  assert.equal(checkpointRelates(rec('Add a remove command to the todo CLI'), 'Create a SUMMARY.md file with a one-line description of this project'), false);
+});
+
+test('checkpointRelates: one shared word is not enough', () => {
+  const rec = (prompt) => ({ prompt });
+  assert.equal(checkpointRelates(rec('Add a remove command to the todo CLI'), 'Check the todo list'), false);
+});
+
+test('checkpointRelates: a bare continue resumes, as do empty prompts', () => {
+  const rec = (prompt) => ({ prompt });
+  assert.equal(checkpointRelates(rec('Ship the login form'), 'continue'), true);
+  assert.equal(checkpointRelates(rec('Ship the login form'), 'please resume'), true);
+  assert.equal(checkpointRelates(rec(''), 'anything new'), true);
+  assert.equal(checkpointRelates(rec('Add a remove command'), ''), true);
+  assert.equal(checkpointRelates(null, 'anything'), false);
 });
