@@ -492,6 +492,18 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
  * the model can debug from, so a failing test run never counts here.
  * The error-streak guard below uses this to tell "stuck" from "debugging".
  */
+// The --think plan file is scaffolding, not implementation: a turn that
+// only wrote TODO.md and claims the work is done has done no
+// implementation. The no-change retry and the no-change failure must fire
+// for that shape too (live 2026-12-02: a --think run wrote only TODO.md,
+// claimed step 1 done, and ended "unverified" instead of failing plainly).
+export function hasImplementationChange(changed) {
+  for (const p of changed ?? []) {
+    if (String(p).split('/').pop() !== 'TODO.md') return true;
+  }
+  return false;
+}
+
 export function isNoWorkToolResult(result) {
   const text = String(result ?? '');
   return (
@@ -780,10 +792,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // The model thinks it is done but changed nothing: one firmer retry
       // before giving up (live 2026-12-02: a --think run replied with
-      // intentions only for 24/24 steps and never touched a file). The
-      // retry is spent on the first such ending, so a model that still
-      // does nothing falls through to the plain failure below.
-      if (progress.coding && !changed.size && !progress.blocked && noChangeRetries < 1) {
+      // intentions only for 24/24 steps and never touched a file; a
+      // second --think run wrote only the TODO.md plan and claimed step
+      // 1 done). The plan file does not count as a change. The retry is
+      // spent on the first such ending, so a model that still does
+      // nothing falls through to the plain failure below.
+      if (progress.coding && !hasImplementationChange(changed) && !progress.blocked && noChangeRetries < 1) {
         noChangeRetries += 1;
         console.log(C.dim('  [workflow] No file changed yet; asking once more for the edit itself.'));
         messages.push({ role: 'user', content: NO_CHANGE_NUDGE });
@@ -796,10 +810,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = 'no_implementation_evidence';
         return null;
       }
-      // A local implementation request with only inspection (or a denied edit)
-      // is not verified implementation. Preserve the explanation, but do not
-      // report a successful one-shot exit. This does not retry denied actions.
-      if (progress.coding && !progress.recon && !progress.changed && !changed.size) {
+      // A local implementation request with only inspection (or a denied edit,
+      // or only the --think plan file) is not verified implementation.
+      // Preserve the explanation, but do not report a successful one-shot
+      // exit. This does not retry denied actions.
+      if (progress.coding && !progress.recon && !progress.changed && !hasImplementationChange(changed)) {
         metrics.stopReason = progress.blocked ? 'task_blocked' : 'no_change_evidence';
         console.log(C.amber(progress.blocked
           ? '  [workflow] Task blocked; no successful implementation was observed.'

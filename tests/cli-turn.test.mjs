@@ -8,7 +8,7 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession, isNoWorkToolResult } from '../bin/termux-code.mjs';
+import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession, isNoWorkToolResult, hasImplementationChange } from '../bin/termux-code.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -490,6 +490,44 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(metrics.stopReason, 'no_implementation_evidence');
       assert.ok(lines.some((l) => l.includes('No file changed yet')));
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('a turn that only wrote the think plan still gets the no-change retry and fails plainly', async () => {
+    // Live 2026-12-02: a --think run wrote only TODO.md, claimed step 1
+    // done, and ended "unverified" instead of failing plainly. The plan
+    // file is scaffolding, not implementation, so the retry must fire
+    // for it and the turn must still fail.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-plan-only-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => {
+          calls++;
+          if (calls === 1) {
+            return { text: '', toolCalls: [{ name: 'write_file', args: { path: 'TODO.md', content: '1. do the thing' } }], assistantMessage: { role: 'assistant', content: '' } };
+          }
+          return { text: 'Step 1 is done, moving on.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Step 1 is done, moving on.' } };
+        },
+        // A stubbed runner: the real write_file is approval-gated, and
+        // the harness has no approval channel, so a real call would be
+        // denied and the turn would end task_blocked instead.
+        {}, { maxSteps: 24, autoContinue: false, verify: { enabled: false }, metrics, toolRunner: async (name) => (name === 'write_file' ? 'Wrote 4 lines (265 characters) to TODO.md.' : 'ok') },
+      ));
+      assert.equal(out, null, 'a plan is not an implementation');
+      assert.equal(metrics.stopReason, 'no_implementation_evidence');
+      assert.ok(lines.some((l) => l.includes('No file changed yet')), 'the firmer retry fired');
+      assert.equal(calls, 5, 'plan write + 2 continuation nudges + 1 stall nudge on the "Step 1" claim + 1 no-change retry');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('hasImplementationChange ignores the think plan but counts real files', () => {
+    assert.equal(hasImplementationChange(new Set(['TODO.md'])), false);
+    assert.equal(hasImplementationChange(new Set(['docs/TODO.md'])), false);
+    assert.equal(hasImplementationChange(new Set(['TODO.md', 'store.mjs'])), true);
+    assert.equal(hasImplementationChange(new Set(['(project files)'])), true, 'a shell write of unknown target counts');
+    assert.equal(hasImplementationChange(new Set()), false);
   });
 
   it('stops after six consecutive no-work steps instead of burning the budget', async () => {
