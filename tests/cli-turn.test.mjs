@@ -8,7 +8,8 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { completeViaGateway, runFailoverTurn, defaultModel, turn } from '../bin/termux-code.mjs';
+import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession } from '../bin/termux-code.mjs';
+import { SessionStore } from '../lib/sessions.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -381,6 +382,73 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(out, 'all done');
       assert.equal(calls, 1);
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('drops duplicate tool calls inside one turn instead of executing them all', async () => {
+    // Live failure: one completion emitted the same missing-file read 102x
+    // and burned the whole step budget with zero progress.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-dedupe-'));
+    const executed = [];
+    let calls = 0;
+    try {
+      const { lines } = await captureLog(() => turn(
+        fakeModel,
+        system(),
+        null, root,
+        async () => ++calls === 1
+          ? { text: '', toolCalls: [
+              ...Array.from({ length: 5 }, () => ({ name: 'read_file', args: { path: 'missing.mjs' } })),
+              { name: 'list_dir', args: { path: '.' } },
+            ], assistantMessage: { role: 'assistant', content: '' } }
+          : { text: 'done', toolCalls: [], assistantMessage: { role: 'assistant', content: 'done' } },
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false },
+          toolRunner: async (name, args) => { executed.push(`${name}:${JSON.stringify(args)}`); return 'ok'; } },
+      ));
+      assert.equal(executed.length, 2, 'one read_file + one list_dir, not 6 calls');
+      assert.equal(executed.filter((e) => e.startsWith('read_file:')).length, 1);
+      assert.ok(lines.some((line) => line.includes('Dropped 4 duplicate tool call(s)')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('resolveOneShotSession()', () => {
+  it('returns an ephemeral session with no id when no --session is given', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-'));
+    try {
+      const store = new SessionStore(dir);
+      const session = await resolveOneShotSession(store, undefined);
+      assert.equal(session.meta.id, null);
+      assert.deepEqual(session.messages, []);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('wraps a freshly created session in { meta, messages } when the id is new', async () => {
+    // Regression: store.create returns the bare meta record, and the old
+    // one-shot wiring assigned it as the whole session, so persist()
+    // crashed on session.meta.id before the first model call.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-'));
+    try {
+      const store = new SessionStore(dir);
+      const session = await resolveOneShotSession(store, 'never-saved');
+      assert.equal(typeof session.meta.id, 'string');
+      assert.ok(session.meta.id.length > 0);
+      assert.deepEqual(session.messages, []);
+      // And the created session is loadable by its real id.
+      const reloaded = await store.load(session.meta.id);
+      assert.equal(reloaded.meta.id, session.meta.id);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('loads an existing session instead of creating one', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-'));
+    try {
+      const store = new SessionStore(dir);
+      const meta = await store.create('kept');
+      await store.save(meta.id, [{ role: 'user', content: 'hi' }]);
+      const session = await resolveOneShotSession(store, meta.id);
+      assert.equal(session.meta.id, meta.id);
+      assert.deepEqual(session.messages, [{ role: 'user', content: 'hi' }]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });
 

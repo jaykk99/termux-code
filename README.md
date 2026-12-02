@@ -604,7 +604,7 @@ gitignored so a snapshot never lands in your repository.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (862 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1085 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an
