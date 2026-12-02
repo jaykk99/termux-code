@@ -15,6 +15,7 @@ import {
   isBadModelError,
   parseRetryAfterMs,
   formatAttempts,
+  chainFailureLines,
   makeAttempt,
   renderError,
   FAILURES_TO_TRIP,
@@ -941,6 +942,111 @@ describe('second pass — one more ask before the red box', () => {
     );
     assert.equal(calls, 2, 'the walk and its transient retry, but the parked provider is not re-asked');
     assert.equal(tr.failures('kilo'), 3);
+  });
+});
+
+describe('Horde queue timeout — family skip and job resume', () => {
+  const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
+  const hordeM = (id) => ({ id, provider: 'horde', auth: 'horde', free: true, source: 'direct', label: `${id} uncensored` });
+  const queueTimeout = (jobId) => {
+    const err = new Error('Horde timed out waiting in the queue.');
+    err.retryable = false;
+    err.queueTimeout = true;
+    if (jobId) err.hordeJobId = jobId;
+    return err;
+  };
+
+  it('skips the rest of the Horde family after the first queue timeout and tries a non-Horde route', async () => {
+    // Live 2026-12-02: four Horde models burned 4x21s on the same
+    // anonymous backlog. The fallback here is rank 3 (keyed, chat-only)
+    // so it sorts after the Horde family and the skip is exercised.
+    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante'), hordeM('koboldcpp/Stheno'), M('slow-one', 'groq', 'gemini')];
+    const seen = [];
+    const tr = new FailureTracker();
+    const { model, attempts } = await completeWithFailover(models, [], async (m) => {
+      seen.push(m.id);
+      if (m.provider === 'horde') throw queueTimeout('job-1');
+      return replyFor(m);
+    }, tr, { pinFirst: models[0], maxRetryDelayMs: 0 });
+    assert.deepEqual(seen, ['koboldcpp/G4-Mer', 'slow-one'], 'only the first Horde model is called, then the fallback');
+    assert.equal(model.id, 'slow-one');
+    assert.equal(attempts.filter((a) => a.skipped).length, 2, 'the other two Horde models are logged as skipped, not failed');
+    assert.ok(attempts.filter((a) => a.skipped).every((a) => a.provider === 'horde'));
+    assert.equal(tr.failures('horde'), 0, 'a queue timeout must not count toward the circuit breaker');
+    assert.equal(tr.queueTimeouts('horde'), 1);
+    assert.equal(tr.isCoolingDown('horde'), false);
+  });
+
+  it('resumes polling the same job id on the second pass instead of submitting a fresh job', async () => {
+    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante')];
+    const calls = [];
+    const { model, reply, attempts } = await completeWithFailover(models, [], async (m, _msgs, extra) => {
+      calls.push({ id: m.id, resume: extra?.resumeHordeJobId ?? null });
+      if (extra?.resumeHordeJobId === 'job-1') return replyFor(m);
+      throw queueTimeout('job-1');
+    }, null, { pinFirst: models[0], maxRetryDelayMs: 0 });
+    assert.equal(calls.length, 2, 'one first-pass submit and one resume — never a fresh Horde submit');
+    assert.equal(calls[0].resume, null);
+    assert.equal(calls[1].id, 'koboldcpp/G4-Mer');
+    assert.equal(calls[1].resume, 'job-1', 'the second pass polls the already-submitted job');
+    assert.equal(model.id, 'koboldcpp/G4-Mer');
+    assert.equal(reply.text, 'from koboldcpp/G4-Mer');
+    assert.deepEqual(attempts.map((a) => [a.ok, a.skipped || false]), [[false, false], [false, true], [true, false]]);
+  });
+
+  it('does not resume a Horde model that failed without a job id', async () => {
+    // The existing rule stands: a Horde 503 has no submitted job to
+    // resume, so the second pass must not send it back into the queue.
+    const horde = hordeM('any');
+    let calls = 0;
+    await assert.rejects(
+      () => completeWithFailover([horde], [], async () => {
+        calls += 1;
+        throw new Error('503 Service Unavailable');
+      }, null, { maxRetryDelayMs: 0 }),
+      (e) => e instanceof FailoverError,
+    );
+    assert.equal(calls, 2, 'its transient retry, and no fresh queue job after that');
+  });
+
+  it('never parks Horde for a queue timeout, however many pile up', () => {
+    const tr = new FailureTracker();
+    tr.recordQueueTimeout('horde');
+    tr.recordQueueTimeout('horde');
+    tr.recordQueueTimeout('horde');
+    assert.equal(tr.queueTimeouts('horde'), 3);
+    assert.equal(tr.failures('horde'), 0);
+    assert.equal(tr.isCoolingDown('horde'), false, 'three queue timeouts are congestion, not an outage');
+    assert.equal(tr.summary().find((s) => s.provider === 'horde')?.queueTimeouts, 3);
+    // Real failures still trip the breaker — the exemption is only for
+    // queue timeouts.
+    tr.recordFailure('horde');
+    tr.recordFailure('horde');
+    tr.recordFailure('horde');
+    assert.equal(tr.isCoolingDown('horde'), true);
+  });
+
+  it('says plainly that Horde was congested and skipped as a family', async () => {
+    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante')];
+    let err;
+    try {
+      await completeWithFailover(models, [], async () => {
+        throw queueTimeout('job-9');
+      }, null, { maxRetryDelayMs: 0 });
+      assert.fail('should have thrown');
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err instanceof FailoverError);
+    // First pass tries one Horde model and skips the other; the resume
+    // re-times out, so 2 providers were actually tried, 1 skipped.
+    assert.match(err.message, /2 provider\(s\) failed/);
+    const lines = chainFailureLines(err);
+    assert.ok(lines.some((l) => /Horde queue congested/.test(l)), 'the quiet box names the congestion');
+    assert.ok(lines.some((l) => /\(2 tried\)/.test(l)), 'the count is tried providers, not attempts');
+    const verbose = chainFailureLines(err, { verbose: true });
+    assert.ok(verbose.some((l) => /\[skip\] horde\/koboldcpp\/Rocinante/.test(l)), 'verbose lists the skipped model');
+    assert.ok(verbose.some((l) => /\[fail\] horde\/koboldcpp\/G4-Mer/.test(l)), 'verbose lists the timed-out model');
   });
 });
 
