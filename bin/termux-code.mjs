@@ -105,6 +105,18 @@ function gatewayHeaders(cfg) {
 }
 
 /**
+ * One-shot --session resolution. store.load returns { meta, messages } or
+ * null; store.create returns the bare meta record, so a missing id must be
+ * wrapped — the old code assigned create's return as the whole session,
+ * leaving session.meta undefined and crashing persist() on
+ * session.meta.id before the first model call.
+ */
+export async function resolveOneShotSession(store, sessionId) {
+  if (!sessionId) return { meta: { id: null, title: 'untitled' }, messages: [] };
+  return (await store.load(sessionId)) || { meta: await store.create('untitled'), messages: [] };
+}
+
+/**
  * The model a fresh session starts on. Uncensored-only, with no last-resort
  * rung: the old picker ended on `models.find(m => m.free)` and then
  * `models[0]`, either of which could seat an aligned model that reached the
@@ -741,6 +753,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       continue;
     }
 
+    // Repetition-storm guard: one completion can emit the same call dozens
+    // of times (a small model read a missing file 102x in a single turn,
+    // burning the whole step budget with zero progress). Identical calls
+    // in one turn buy nothing — a second read of the same path returns the
+    // same bytes — so keep the first of each and drop the rest. The loop
+    // detector below only catches repeats across turns; this catches them
+    // inside one turn.
+    if (reply.toolCalls.length > 1) {
+      const seenCalls = new Set();
+      const unique = reply.toolCalls.filter((call) => {
+        const key = `${call.name}:${JSON.stringify(call.args ?? {})}`;
+        if (seenCalls.has(key)) return false;
+        seenCalls.add(key);
+        return true;
+      });
+      if (unique.length < reply.toolCalls.length) {
+        console.log(C.amber(`  [workflow] Dropped ${reply.toolCalls.length - unique.length} duplicate tool call(s) in this turn.`));
+        reply.toolCalls = unique;
+      }
+    }
+
     for (const call of reply.toolCalls) {
       // Belt and braces next to the gateway normalisation above: a
       // malformed call must never crash the loop on call.args.path.
@@ -1240,9 +1273,7 @@ async function main(workspaceOverride = null) {
   // script that runs fifty prompts must not fill the session list.
   let session;
   if (oneShot) {
-    session = args.session
-      ? (await store.load(args.session)) || (await store.create('untitled'))
-      : { meta: { id: null, title: 'untitled' }, messages: [] };
+    session = await resolveOneShotSession(store, args.session);
   } else if (args.resume) {
     session = await resumeSession(store);
   } else {
@@ -1443,6 +1474,12 @@ async function main(workspaceOverride = null) {
     const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { timeoutMs: effort === 'fast' ? 12_000 : effort === 'balanced' ? 25_000 : 45_000 }), sessionBadModels, chainOpts);
     // MCP tools are passed in the shape the model's wire format expects; the
     // gateway path gets none because the gateway has its own tool list.
+    // Deep turns get 120s, not 45s: the Bro gateway runs its own
+    // multi-backend chain (per-backend cap 120s; a queued Horde worker
+    // answers in ~60-120s tonight, and the local fallback took 67s in a
+    // live probe). At 45s the CLI aborted the gateway mid-chain and then
+    // re-queued the same Horde work direct — slower, not faster. The
+    // server route keeps its 45s cap (60s maxDuration); this is CLI-only.
     const directTurn = () => {
       const eligible = freeInferenceModels(models, freeOnly);
       const selected = freeInferenceModels([model], freeOnly)[0] || defaultModel(eligible);
@@ -1452,7 +1489,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort }),
+        (m, context) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, timeoutMs: effort === 'deep' ? 120_000 : undefined }),
         sessionBadModels,
         chainOpts
       );

@@ -128,6 +128,29 @@ describe('complete() — OpenAI-shaped tool calls', () => {
   });
 });
 
+describe('complete() — opts.timeoutMs override', () => {
+  const model = { auth: 'none', id: 'm', provider: 'x', providerLabel: 'X', url: 'https://example.invalid/v1/chat/completions' };
+
+  it('honours an explicit timeout instead of the 45s default', async () => {
+    // A fetch that hangs until its signal aborts, like a queued upstream.
+    const hangingFetch = (url, options) => new Promise((_, reject) => {
+      options.signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+      }, { once: true });
+    });
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = hangingFetch;
+    try {
+      await assert.rejects(
+        complete(model, [{ role: 'user', content: 'go' }], {}, [], { timeoutMs: 1500 }),
+        /Upstream timed out after 2s/,
+      );
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+});
+
 describe('complete() — Cohere dispatch', () => {
   const cohereModel = { id: 'command-a', provider: 'cohere', providerLabel: 'Cohere', auth: 'cohere', url: 'https://api.cohere.com/v2/chat' };
 

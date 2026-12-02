@@ -119,13 +119,22 @@ In order, Horde first:
    last resort that usually fails over to nothing.
 
 Deliberately NOT in the default chain: Venice (API needs a key or x402
-payment — see the Venice section below; opt-in only via
-`GUEST_VENICE_ENABLED=1` + `VENICE_API_KEY`, guests then spend Jay's
-funded balance) and LLM7's uncensored entry, which needs an
-`LLM7_API_KEY`, so it is not keyless; every keyed/paid provider is out
-for the same reason. Completions run with an **empty env**, so no API key
-is ever sent even if one happens to be set in the deployment environment
-— except to the Venice attempt, and only when Venice was opted in.
+payment — see the Venice section below) and LLM7's uncensored entry, which
+needs an `LLM7_API_KEY`, so it is not keyless; every keyed/paid provider
+is out for the same reason. Completions run with an **empty env**, so no
+API key is ever sent even if one happens to be set in the deployment
+environment.
+
+Venice is permanently out, not opt-in: Rocket confirmed Dec 1, 2026, no
+API keys, full stop — no VENICE_API_KEY will ever be provided. The
+`GUEST_VENICE_ENABLED=1` + `VENICE_API_KEY` path still exists in the code
+but stays off, and it must never be presented as something to turn on
+later. Do not offer it, do not ask about it again.
+
+Hard boundary: never automate Venice's free guest chat (10 texts/day, no
+account) and never build browser-session rotation, fresh profiles, or any
+other trick to reset or dodge that cap or the API's 402 payment demand.
+That is evading a stated limit.
 
 ## Abuse caps
 
@@ -138,6 +147,11 @@ is ever sent even if one happens to be set in the deployment environment
   reach the filesystem, shell, or any connected app through this route.
 
 ## Venice — what it actually needs (verified live 2026-12-02)
+
+**Settled Dec 1, 2026: Rocket confirmed no API keys, full stop. No
+VENICE_API_KEY will ever be provided, so Venice is permanently out of
+this chain. The opt-in env path in the code stays off and must never be
+presented as something to turn on later.**
 
 Rocket's ask was Venice specifically, so this was researched and probed
 first, before any Venice code was written. The answer is: **Venice is not
