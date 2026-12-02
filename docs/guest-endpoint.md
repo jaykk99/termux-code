@@ -185,49 +185,34 @@ guests at venice.ai/chat itself.
 
 ## Egress (which hop fails from Pages Functions)
 
-Expected from the deployed runtime, to confirm via `GET /api/guest/chat`
-on the live site (not yet measured for this endpoint — the Agents-city
-gateway hit the same block from the same Workers egress, which is the
-basis for the Horde line below):
+Measured live from Cloudflare Workers egress on 2026-12-02 with a
+throwaway probe worker (`tc-r2-egress-probe`, since deleted) that fetched
+each backend's lightest read-only endpoint — same egress class as Pages
+Functions:
 
-- **AI Horde from Workers egress: 403 `TimeoutIP` (expected).** Horde
-  rejects the shared Cloudflare Workers egress IPs, so the first hop —
-  the uncensored one the whole chain is built around — cannot be reached
-  directly from Pages Functions. From a laptop/VM the same feed answers
-  fine, so the block is egress-specific, not Horde being down. Confirm
-  on the deployed site; if it answers there, this line is wrong and the
-  endpoint works as built.
-- **Kilo from Workers egress: reachable** (models list answers), but its
-  free list carries no uncensored model, so it cannot serve a guest turn
+- **AI Horde: REACHABLE (200, 186ms).** The 403 `TimeoutIP` the
+  Agents-city gateway hit from Workers egress did NOT reproduce on the
+  status feed. Either Horde lifted the block or it only applies to
+  generation calls / specific IPs. Caveat: this probe fetched the status
+  feed (GET), not a generation (POST). A full guest turn from Workers
+  egress is still unproven until the endpoint itself runs on the
+  deployed site.
+- **Kilo: reachable (200, 1009ms).** Models list answers, but its free
+  list carries no uncensored model, so it cannot serve a guest turn
   under the uncensored-only rule.
-- **Hugging Face from Workers egress: reachable**, but keyless text
-  generation returns empty replies, so it cannot serve a guest turn either.
+- **Hugging Face: unreachable (HTTP 530, 45ms).** The inference endpoint
+  errors from this egress; last-resort rung only, as documented.
+- **Venice models list: reachable (200, 57ms).** Catalogue only;
+  completions still need a key or x402 (HTTP 402 keyless, verified
+  separately).
 
-Net: **the guest endpoint as deployed on Pages Functions cannot currently
-complete a guest turn** — every keyless hop is either egress-blocked or
-empty. The route is still correct and fully tested (unit tests with stubbed
-backends pass; the code path is verified locally), but until a reachable
-uncensored backend exists it answers 502 with the attempts attached.
-
-Closest working version, in order of preference:
-
-1. **A reachable uncensored backend.** Any one of these unblocks it with
-   no code change (the chain picks it up live): a Horde proxy that is not
-   on Workers egress (e.g. route Horde through the existing Bro gateway,
-   which runs off Workers and already reaches Horde), a Kilo free model
-   with an uncensored marker, or an HF inference endpoint that answers
-   keyless. The Bro-gateway route is the most direct: the guest route
-   would point its Horde leg at `BRO_BASE_URL` the way the CLI does.
-   That needs a deployment decision (the Bro gateway URL is an env var,
-   not a code change) — it is not wired here because the guest endpoint
-   must stay keyless and must not depend on a URL only Jay's phone knows.
-2. **A keyed free tier, if Jay adds one.** A free `LLM7_API_KEY` (or any
-   keyed uncensored provider) would add a working rung — but the key
-   would then be spendable by anonymous guests, so that needs his call,
-   not a silent default.
-3. **As-is.** The endpoint stays live, honest about its state via `GET`,
-   and starts answering the moment a backend becomes reachable — no
-   redeploy needed.
+Net: the endpoint is in better shape than the pre-probe expectation —
+the Horde status feed answers from Workers egress, so the chain's first
+hop is plausibly live on the deployed site. The remaining proof is a real
+POST guest turn from termux-code.pages.dev after merge/deploy (Rocket's
+call), which exercises Horde generation from that egress. Until then the
+endpoint answers 502 with attempts attached if a hop fails, and the GET
+probe reports the live state.
 
 ## How to use it
 
