@@ -456,3 +456,62 @@ describe('ports and sysinfo', () => {
     assert.match(out, new RegExp(`cwd: ${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   });
 });
+
+describe('symlink refusal (safe paths)', () => {
+  it('frontier readers refuse a symlink, and surgery refuses a symlinked target', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-frontier-links-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-frontier-out-'));
+    const secret = path.join(outside, 'secret.txt');
+    await fs.writeFile(secret, 'TOPSECRET\n');
+    await fs.writeFile(path.join(dir, 'real.txt'), 'hello\nline two\n');
+    await fs.writeFile(path.join(dir, 'data.json'), JSON.stringify({ a: 1 }));
+    const c = { root: dir, approve };
+    try {
+      await fs.symlink(secret, path.join(dir, 'link.txt'));
+      await fs.symlink(outside, path.join(dir, 'linkdir'));
+      await assert.rejects(runTool('read_range', { path: 'link.txt', start: 1, end: 1 }, c), /symlink/);
+      await assert.rejects(runTool('file_info', { path: 'link.txt' }, c), /symlink/);
+      await assert.rejects(runTool('outline', { path: 'link.txt' }, c), /symlink/);
+      await assert.rejects(runTool('diff_files', { a: 'link.txt', b: 'real.txt' }, c), /symlink/);
+      await assert.rejects(runTool('json_query', { path: 'link.txt' }, c), /symlink/);
+      await assert.rejects(runTool('read_file', { path: 'linkdir/secret.txt' }, c), /symlink/);
+      await assert.rejects(runTool('move_file', { from: 'real.txt', to: 'linkdir/moved.txt' }, c), /symlink/);
+      await assert.rejects(runTool('make_dir', { path: 'linkdir/newdir' }, c), /symlink/);
+      await assert.rejects(runTool('delete_file', { path: 'linkdir/secret.txt' }, c), /symlink/);
+      await assert.rejects(runTool('download_file', { url: 'https://example.com/x', path: 'linkdir/dl.bin' }, c), /symlink/);
+      assert.equal(await fs.readFile(secret, 'utf8'), 'TOPSECRET\n');
+      assert.equal(await fs.readFile(path.join(dir, 'real.txt'), 'utf8'), 'hello\nline two\n');
+      assert.match(await runTool('read_range', { path: 'real.txt', start: 1, end: 1 }, c), /hello/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('checkpoint create skips a symlinked path and restore refuses a symlinked target', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-frontier-ckpt-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-frontier-ckpt-out-'));
+    const secret = path.join(outside, 'secret.txt');
+    await fs.writeFile(secret, 'TOPSECRET\n');
+    await fs.writeFile(path.join(dir, 'keep.txt'), 'keep me\n');
+    const c = { root: dir, approve };
+    try {
+      await fs.symlink(secret, path.join(dir, 'link.txt'));
+      const created = await runTool('checkpoint', { action: 'create', paths: ['keep.txt', 'link.txt'] }, c);
+      assert.match(created, /Created checkpoint/);
+      // The checkpoint holds keep.txt only: the link was skipped, not snapshotted.
+      const listed = await runTool('checkpoint', { action: 'list' }, c);
+      assert.match(listed, /1 file/);
+      // Restore into a symlinked target must refuse instead of writing outside.
+      await fs.rm(path.join(dir, 'keep.txt'));
+      await fs.symlink(secret, path.join(dir, 'keep.txt'));
+      const restored = await runTool('checkpoint', { action: 'restore' }, c);
+      assert.match(restored, /Restored 0 file/);
+      assert.match(restored, /could not be restored/);
+      assert.equal(await fs.readFile(secret, 'utf8'), 'TOPSECRET\n');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+});

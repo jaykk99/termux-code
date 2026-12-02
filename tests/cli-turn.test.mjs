@@ -421,3 +421,36 @@ describe('runFailoverTurn()', () => {
     ));
   });
 });
+
+describe('completeViaGateway() — tool-call shape normalisation', () => {
+  const model = M('any', 'horde');
+  const messages = [{ role: 'user', content: 'hi' }];
+
+  it('normalises OpenAI-shaped tool calls to { name, args }', async () => {
+    responder = () => jsonRes({
+      text: '',
+      toolCalls: [{ id: 'c1', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'a.txt', content: 'hi\n' }) } }],
+      assistantMessage: { role: 'assistant', content: '' },
+    });
+    const reply = await completeViaGateway('https://gw.example.com', model, messages, null);
+    assert.deepEqual(reply.toolCalls, [{ id: 'c1', name: 'write_file', args: { path: 'a.txt', content: 'hi\n' } }]);
+  });
+
+  it('passes through { name, args } calls and neuters malformed ones', async () => {
+    responder = () => jsonRes({
+      text: '',
+      toolCalls: [
+        { id: 'c2', name: 'read_file', args: { path: 'b.txt' } },
+        { id: 'c3' },
+        null,
+      ],
+      assistantMessage: { role: 'assistant', content: '' },
+    });
+    const reply = await completeViaGateway('https://gw.example.com', model, messages, null);
+    assert.deepEqual(reply.toolCalls, [
+      { id: 'c2', name: 'read_file', args: { path: 'b.txt' } },
+      { id: 'c3', name: '', args: {} },
+      { id: '', name: '', args: {} },
+    ]);
+  });
+});
