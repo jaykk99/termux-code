@@ -81,6 +81,7 @@ if [ -n "${TERMUX_CODE_GATEWAY:-}" ] || [ -n "${TERMUX_CODE_TOKEN:-}" ] || [ -n 
     if (process.env.TERMUX_CODE_BRO_CODE) cfg.broAccessCode = process.env.TERMUX_CODE_BRO_CODE;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+    fs.chmodSync(file, 0o600);
   '
   say "Saved gateway to $CONFIG"
 elif [ ! -f "$CONFIG" ]; then
@@ -93,14 +94,24 @@ elif [ ! -f "$CONFIG" ]; then
   if [ -n "$DEFAULT_GATEWAY" ]; then
     # The deployment is owner-gated: the gateway token (minted on its
     # landing page after GitHub sign-in) is what lets this phone in as the owner.
-    if [ -n "$DEFAULT_TOKEN" ]; then
-      printf '{\n  "gateway": "%s",\n  "gatewayToken": "%s"\n}\n' "$DEFAULT_GATEWAY" "$DEFAULT_TOKEN" > "$CONFIG"
-    else
-      printf '{\n  "gateway": "%s"\n}\n' "$DEFAULT_GATEWAY" > "$CONFIG"
-    fi
+    # Built with node, not printf: a quote or backslash in the URL or token
+    # used to produce invalid JSON, and loadConfig then silently fell back
+    # to no gateway at all.
+    CONFIG_FILE="$CONFIG" DEFAULT_GATEWAY="$DEFAULT_GATEWAY" DEFAULT_TOKEN="$DEFAULT_TOKEN" node -e '
+      const fs = require("node:fs");
+      const file = process.env.CONFIG_FILE;
+      let cfg = {};
+      try { cfg = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+      if (process.env.DEFAULT_GATEWAY) cfg.gateway = process.env.DEFAULT_GATEWAY;
+      if (process.env.DEFAULT_TOKEN) cfg.gatewayToken = process.env.DEFAULT_TOKEN;
+      fs.mkdirSync(require("node:path").dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+      fs.chmodSync(file, 0o600);
+    '
     say "Saved gateway to $CONFIG"
   else
     printf '{}\n' > "$CONFIG"
+    chmod 600 "$CONFIG"
     say "No gateway set. Add one later with /gateway inside the CLI."
   fi
 fi

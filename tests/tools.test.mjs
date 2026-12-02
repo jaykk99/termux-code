@@ -250,3 +250,41 @@ describe('bash tool stdin', () => {
     assert.match(out, /hello/);
   });
 });
+
+describe('symlink refusal (safe paths)', () => {
+  it('refuses to read, write, edit or patch through a symlink, and normal files still work', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-tools-out-'));
+    const secret = path.join(outside, 'secret.txt');
+    await fs.writeFile(secret, 'TOPSECRET\n');
+    try {
+      await fs.symlink(secret, path.join(root, 'link.txt'));
+      await fs.symlink(outside, path.join(root, 'linkdir'));
+      await assert.rejects(runTool('read_file', { path: 'link.txt' }, ctx()), /symlink/);
+      await assert.rejects(runTool('write_file', { path: 'link.txt', content: 'PWNED\n' }, ctx()), /symlink/);
+      await assert.rejects(
+        runTool('edit_file', { path: 'link.txt', old_string: 'TOPSECRET', new_string: 'EDITED' }, ctx()),
+        /symlink/,
+      );
+      await assert.rejects(
+        runTool('apply_patch', { patch: '--- a/link.txt\n+++ b/link.txt\n@@ -1 +1 @@\n-TOPSECRET\n+PWNED\n' }, ctx()),
+        /symlink/,
+      );
+      await assert.rejects(runTool('read_file', { path: 'linkdir/secret.txt' }, ctx()), /symlink/);
+      await assert.rejects(runTool('list_dir', { path: 'linkdir' }, ctx()), /symlink/);
+      await assert.rejects(runTool('grep', { pattern: 'TOPSECRET', path: 'linkdir' }, ctx()), /symlink/);
+      // read_files reports per-file errors instead of throwing.
+      assert.match(await runTool('read_files', { paths: ['link.txt'] }, ctx()), /link\.txt: Path is a symlink/);
+      // Nothing outside the workspace was touched.
+      assert.equal(await fs.readFile(secret, 'utf8'), 'TOPSECRET\n');
+      // Ordinary files are unaffected.
+      assert.match(await runTool('read_file', { path: 'real.txt' }, ctx()), /needle in a haystack/);
+      assert.match(await runTool('write_file', { path: 'fresh.txt', content: 'fresh\n' }, ctx()), /Wrote 2 lines/);
+      assert.equal(await fs.readFile(path.join(root, 'fresh.txt'), 'utf8'), 'fresh\n');
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+      await fs.unlink(path.join(root, 'link.txt')).catch(() => {});
+      await fs.unlink(path.join(root, 'linkdir')).catch(() => {});
+      await fs.unlink(path.join(root, 'fresh.txt')).catch(() => {});
+    }
+  });
+});

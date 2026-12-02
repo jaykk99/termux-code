@@ -15,10 +15,10 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand } from '../lib/tools.mjs';
-import { compactInPlace, needsCompaction, contextChars, SUMMARY_SYSTEM } from '../lib/context.mjs';
+import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, isStalledPreamble, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
@@ -29,6 +29,7 @@ import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, withPlanNote,
 import { connectAll, loadMcpConfig, parseQualified, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
+import { initProjectMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
@@ -366,6 +367,11 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   // with "Cannot read properties of undefined". Normalise it here, next to
   // the assistantMessage guard that exists for the same reason.
   if (!Array.isArray(data.toolCalls)) data.toolCalls = [];
+  // A gateway may answer in OpenAI shape ({ function: { name, arguments } })
+  // instead of this CLI's { name, args } shape; unnormalised, the turn loop
+  // crashes on call.args.path. Normalise at the boundary, same as the local
+  // completion path does.
+  data.toolCalls = data.toolCalls.map(normalizeToolCall);
   return data;
 }
 
@@ -496,10 +502,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     }
 
     // Compact BEFORE the call, so a long session shrinks instead of
-    // overflowing a small model's context window.
-    if (needsCompaction(messages)) {
+    // overflowing a small model's context window. The budget is tunable
+    // with TERMUX_CODE_COMPACT_AT_CHARS / _MESSAGES / _KEEP_RECENT_CHARS.
+    const budget = compactionBudget();
+    if (needsCompaction(messages, budget)) {
       const spinC = spinner('Compacting context');
-      const res = await compactInPlace(messages, { summarize: agent.summarize }).catch(() => null);
+      const res = await compactInPlace(messages, { summarize: agent.summarize, ...budget }).catch(() => null);
       spinC.stop();
       if (res) {
         console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'})`));
@@ -705,6 +713,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     }
 
     for (const call of reply.toolCalls) {
+      // Belt and braces next to the gateway normalisation above: a
+      // malformed call must never crash the loop on call.args.path.
+      if (!call.args || typeof call.args !== 'object') call.args = {};
       const arg =
       call.args.path ||
       call.args.command ||
@@ -905,6 +916,7 @@ export const HELP = [
   ['/context', 'show how much context the session uses'],
   ['/clear', 'forget this conversation'],
   ['/map', 'summarize this project: stack, files, entry points, scripts'],
+  ['/init [--force]', 'write MEMORY.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
   ['/cwd', 'show the workspace root'],
   ['/repo <owner/repo|path>', 'connect to a GitHub or local repository workspace'],
@@ -1210,13 +1222,16 @@ async function main(workspaceOverride = null) {
   // /export, /sessions and /failover itself when the conversation calls for
   // one; these read and mutate exactly the state the REPL does.
   const sessionCommands = {
-    context: () => ({
-      messages: messages.length,
-      chars: contextChars(messages),
-      autoCompactsPast: '60k chars or 80 messages',
-    }),
+    context: () => {
+      const budget = compactionBudget();
+      return {
+        messages: messages.length,
+        chars: contextChars(messages),
+        autoCompactsPast: `${Math.round(budget.maxChars / 1000)}k chars or ${budget.maxMessages} messages`,
+      };
+    },
     compact: async () => {
-      const res = await compactInPlace(messages, { summarize, force: true }).catch(() => null);
+      const res = await compactInPlace(messages, { summarize, force: true, ...compactionBudget() }).catch(() => null);
       if (!res) return { compacted: false, note: 'nothing old enough to compact yet' };
       await persist();
       return { compacted: true, dropped: res.dropped, beforeChars: res.before, afterChars: res.after };
@@ -2046,13 +2061,14 @@ async function main(workspaceOverride = null) {
 
     if (input === '/context') {
       const chars = contextChars(messages);
-      console.log(C.dim(`  ${messages.length} messages · ~${Math.round(chars / 1000)}k chars · compacts automatically past 60k or 80 messages`) + '\n');
+      const budget = compactionBudget();
+      console.log(C.dim(`  ${messages.length} messages · ~${Math.round(chars / 1000)}k chars · compacts automatically past ${Math.round(budget.maxChars / 1000)}k chars or ${budget.maxMessages} messages`) + '\n');
       continue;
     }
 
     if (input === '/compact') {
       const spinC = spinner('Compacting context');
-      const res = await compactInPlace(messages, { summarize, force: true }).catch(() => null);
+      const res = await compactInPlace(messages, { summarize, force: true, ...compactionBudget() }).catch(() => null);
       spinC.stop();
       console.log(C.dim(res
         ? `  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars)`
@@ -2103,6 +2119,16 @@ async function main(workspaceOverride = null) {
         (err) => `repo_map failed: ${err.message}`
       );
       console.log('\n' + String(out).split('\n').map((l) => `  ${l}`).join('\n') + '\n');
+      continue;
+    }
+
+    if (input === '/init' || input === '/init --force') {
+      const res = await initProjectMemory(root, { force: input.includes('--force') }).catch(
+        (err) => ({ ok: false, reason: err.message })
+      );
+      if (res.ok) console.log(C.green(`  wrote ${res.path} — edit it by hand, the CLI reads it as background context every session.`) + '\n');
+      else if (res.reason === 'exists') console.log(C.amber('  MEMORY.md already exists. /init --force to overwrite it.') + '\n');
+      else console.log(C.red(`  /init failed: ${res.reason}`) + '\n');
       continue;
     }
 

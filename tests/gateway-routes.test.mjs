@@ -15,9 +15,13 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+// Health reports the package version (single source of truth in package.json).
+const { version: PKG_VERSION } = createRequire(import.meta.url)('../package.json');
 
 import { GET as healthGET } from '../app/api/health/route.js';
 import { GET as modelsGET } from '../app/api/models/route.js';
@@ -119,6 +123,7 @@ describe('GET /api/health', () => {
     assert.equal(data.ok, true);
     assert.equal(data.service, 'termux-code-gateway');
     assert.equal(typeof data.version, 'string');
+    assert.equal(data.version, PKG_VERSION);
     assert.equal(typeof data.uptimeSeconds, 'number');
     assert.equal(data.modelCount, directModels().length);
     assert.ok(data.modelCount > 0);

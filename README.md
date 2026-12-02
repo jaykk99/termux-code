@@ -156,7 +156,10 @@ A missing or malformed `hooks.json` means no hooks.
 
 Start in the project directory, or use `termux-code -C /path/to/project`.
 Use `/map` to inspect the repository structure, `/context` to inspect the
-session context, and `/help` to list available commands. The workspace
+session context, and `/help` to list available commands. Use `/init` to
+write `MEMORY.md` from the project itself — stack, scripts, layout — so
+later sessions start with that context; it refuses to overwrite an
+existing `MEMORY.md` unless given `--force`. The workspace
 inventory reports conventional marker names, not their contents.
 `MEMORY.md` is project-specific reference data; oversized or symlinked
 memory files are ignored.
@@ -462,6 +465,7 @@ does not bury the conversation you were actually in.
 | `/context` | Show how much context the session uses |
 | `/clear` | Forget the conversation, keep the session |
 | `/map` | Print the project map: languages, manifests, entry points, scripts, directories |
+| `/init [--force]` | Write MEMORY.md from this project: stack, scripts, layout (refuses to overwrite unless --force) |
 | `/undo [id]` | Restore the newest checkpoint, or the one named |
 | `/cwd` | Show the workspace root |
 | `/exit` | Quit |
@@ -542,7 +546,10 @@ until its first turn, so `/sessions` lists only conversations that happened.
 80 messages: older turns are replaced by one summary — a deterministic digest
 (every request, files read and changed, commands and their exit codes) plus a
 model-written summary when the model answers in time — and the recent turns
-stay verbatim. `/compact` does it on demand, `/context` shows the size. Command history also persists
+stay verbatim. Tune the budget without code changes with
+`TERMUX_CODE_COMPACT_AT_CHARS`, `TERMUX_CODE_COMPACT_AT_MESSAGES`, and
+`TERMUX_CODE_KEEP_RECENT_CHARS` (invalid values fall back to the defaults).
+`/compact` does it on demand, `/context` shows the size. Command history also persists
 across restarts (`~/.termux-code/history`, last 200 commands).
 
 ## Frontier tools
@@ -595,7 +602,7 @@ gitignored so a snapshot never lands in your repository.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (862 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1075 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an

@@ -13,6 +13,7 @@ import {
   messageChars,
   contextChars,
   needsCompaction,
+  compactionBudget,
   digest,
   chooseCut,
   compactInPlace,
@@ -283,5 +284,44 @@ describe('compactInPlace', () => {
     assert.match(SUMMARY_SYSTEM, /250 words/);
     assert.match(SUMMARY_SYSTEM, /No preamble/);
     assert.equal(KEEP_RECENT_CHARS, 18_000);
+  });
+});
+
+describe('compactionBudget', () => {
+  const keys = ['TERMUX_CODE_COMPACT_AT_CHARS', 'TERMUX_CODE_COMPACT_AT_MESSAGES', 'TERMUX_CODE_KEEP_RECENT_CHARS'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const restore = () => {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  };
+
+  it('defaults to the constants when nothing is set', () => {
+    for (const k of keys) delete process.env[k];
+    try {
+      assert.deepEqual(compactionBudget(), { maxChars: COMPACT_AT_CHARS, maxMessages: COMPACT_AT_MESSAGES, keepChars: KEEP_RECENT_CHARS });
+    } finally { restore(); }
+  });
+
+  it('honours valid overrides and falls back on junk', () => {
+    process.env.TERMUX_CODE_COMPACT_AT_CHARS = '200000';
+    process.env.TERMUX_CODE_COMPACT_AT_MESSAGES = '200';
+    process.env.TERMUX_CODE_KEEP_RECENT_CHARS = '50000';
+    try {
+      assert.deepEqual(compactionBudget(), { maxChars: 200_000, maxMessages: 200, keepChars: 50_000 });
+    } finally { restore(); }
+    process.env.TERMUX_CODE_COMPACT_AT_CHARS = 'not a number';
+    process.env.TERMUX_CODE_COMPACT_AT_MESSAGES = '0';
+    process.env.TERMUX_CODE_KEEP_RECENT_CHARS = '-5';
+    try {
+      assert.deepEqual(compactionBudget(), { maxChars: COMPACT_AT_CHARS, maxMessages: COMPACT_AT_MESSAGES, keepChars: KEEP_RECENT_CHARS });
+    } finally { restore(); }
+  });
+
+  it('needsCompaction respects an overridden budget', () => {
+    const msgs = [u('x'.repeat(70_000))];
+    assert.equal(needsCompaction(msgs), true);
+    assert.equal(needsCompaction(msgs, { maxChars: 200_000 }), false);
   });
 });
