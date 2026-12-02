@@ -6,7 +6,7 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, stripThinking, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox } from '../lib/agent.mjs';
 
 const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
   ok, status, statusText: '',
@@ -38,6 +38,15 @@ describe('stripThinking()', () => {
 
   it('leaves an unclosed tag in place (the regex needs a close tag)', () => {
     assert.equal(stripThinking('<think>never closed'), '<think>never closed');
+  });
+
+  it('strips leaked channel/eom framing tokens but keeps the text after them', () => {
+    // Live 2026-12-02: small Horde models leak "<|channel|>thought" and
+    // "<channel|>" lines into otherwise good prose.
+    assert.equal(stripThinking('<|channel|>thought\nDo the thing'), 'Do the thing');
+    assert.equal(stripThinking('First line\n<channel|>\nSecond line'), 'First line\nSecond line');
+    assert.equal(stripThinking('done<|eom|>'), 'done');
+    assert.equal(stripThinking('a <|endoftext|> b'), 'a  b');
   });
 });
 
@@ -145,6 +154,47 @@ describe('complete() — opts.timeoutMs override', () => {
         complete(model, [{ role: 'user', content: 'go' }], {}, [], { timeoutMs: 1500 }),
         /Upstream timed out after 2s/,
       );
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  });
+});
+
+describe('completionTimeoutMs() — Bro always gets 120s', () => {
+  it('gives Bro the full gateway queue window whatever the effort', () => {
+    assert.equal(completionTimeoutMs({ provider: 'bro' }, 'fast'), 120_000);
+    assert.equal(completionTimeoutMs({ provider: 'bro' }, 'balanced'), 120_000);
+    assert.equal(completionTimeoutMs({ provider: 'bro' }, 'deep'), 120_000);
+  });
+
+  it('keeps the fast/balanced/default ladder for every other provider', () => {
+    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'fast'), 12_000);
+    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'balanced'), 25_000);
+    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'deep'), 45_000);
+    assert.equal(completionTimeoutMs(null, 'fast'), 12_000);
+  });
+
+  it('a Bro attempt that answers at 12.5s succeeds on fast effort', async () => {
+    // Regression (round 3): the fast ladder gave Bro 12s, but the gateway
+    // waits in the Horde queue (per-backend cap 120s), so Bro failed at
+    // 12.8s on every fast turn while the queue was long. Slow by design
+    // (~13s): proves the 12s cap is gone for Bro.
+    const slowFetch = async (url, options) => {
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(resolve, 12_500);
+        options.signal?.addEventListener('abort', () => {
+          clearTimeout(t);
+          reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+        }, { once: true });
+      });
+      return jsonRes({ choices: [{ message: { content: 'hello', tool_calls: [] } }] });
+    };
+    const bro = { auth: 'none', id: 'bro', provider: 'bro', providerLabel: 'Bro', url: 'https://example.invalid/v1/chat/completions' };
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = slowFetch;
+    try {
+      const reply = await complete(bro, [{ role: 'user', content: 'go' }], {}, [], { effort: 'fast' });
+      assert.equal(reply.text, 'hello');
     } finally {
       globalThis.fetch = savedFetch;
     }

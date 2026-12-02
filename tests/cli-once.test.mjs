@@ -30,15 +30,21 @@ const MODEL = {
 };
 
 /** A stub deployment: /api/models plus a scripted /api/chat. */
-function stubGateway(replies) {
+function stubGateway(replies, { modelsDelayMs = 0 } = {}) {
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => (raw += c));
     req.on('end', () => {
       if (req.url === '/api/models') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ models: [MODEL] }));
+        // modelsDelayMs simulates a slow catalogue (a real gateway load
+        // takes seconds): piped stdin must survive it, not be lost.
+        const send = () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ models: [MODEL] }));
+        };
+        if (modelsDelayMs > 0) setTimeout(send, modelsDelayMs);
+        else send();
         return;
       }
       if (req.url === '/api/chat') {
@@ -222,6 +228,39 @@ describe('termux-code CLI without a REPL', () => {
     });
     assert.equal(out.code, 0, out.stderr);
     assert.match(out.stdout, /STUB ANSWER/);
+  });
+
+  it('keeps piped input as the prompt even when the model load is slow', async () => {
+    // Piped stdin is a one-shot prompt by design ("cat spec.md | termux-code"),
+    // read before the catalogue loads — it must survive a slow load, not be
+    // dropped. (Round 3 first misread this as lost REPL input: piped "/init"
+    // never runs as a command, it becomes prompt text. A PTY is the REPL.)
+    const slow = await stubGateway([FINAL], { modelsDelayMs: 1500 });
+    const slowCtx = await sandbox(slow.url);
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [BIN], {
+          cwd: slowCtx.project,
+          env: { ...process.env, HOME: slowCtx.home },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (c) => (stdout += c));
+        child.stderr.on('data', (c) => (stderr += c));
+        const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({ code, stdout, stderr });
+        });
+        child.stdin.end('/models\n/exit\n');
+      });
+      assert.equal(out.code, 0, out.stderr);
+      assert.match(out.stdout, /STUB ANSWER/, 'the piped text must reach the model as its prompt');
+    } finally {
+      await new Promise((r) => slow.server.close(r));
+      await fs.rm(slowCtx.home, { recursive: true, force: true });
+    }
   });
 });
 
