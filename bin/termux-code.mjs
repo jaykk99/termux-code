@@ -27,6 +27,7 @@ import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
+import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import { connectAll, loadMcpConfig, parseQualified, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
@@ -101,6 +102,18 @@ async function saveConfig(cfg) {
  * token minted on the deployment's landing page after GitHub sign-in. */
 function gatewayHeaders(cfg) {
   return cfg?.gatewayToken ? { Authorization: `Bearer ${cfg.gatewayToken}` } : {};
+}
+
+/**
+ * One-shot --session resolution. store.load returns { meta, messages } or
+ * null; store.create returns the bare meta record, so a missing id must be
+ * wrapped — the old code assigned create's return as the whole session,
+ * leaving session.meta undefined and crashing persist() on
+ * session.meta.id before the first model call.
+ */
+export async function resolveOneShotSession(store, sessionId) {
+  if (!sessionId) return { meta: { id: null, title: 'untitled' }, messages: [] };
+  return (await store.load(sessionId)) || { meta: await store.create('untitled'), messages: [] };
 }
 
 /**
@@ -241,21 +254,26 @@ function ask(rl, question) {
  */
 let approvalMode = 'ask';
 
+/** Per-tool rules for this run: cfg.toolPermissions plus --allow-tools / --deny-tools overrides. */
+let toolRules = {};
+
 /**
  * The approval gate. Shows the change in a box before anything touches disk
  * or the shell, because an agent that edits your phone unsupervised is a
  * different and much worse product.
  */
-async function approve(rl, desc, detail) {
-  if (approvalMode === 'deny') {
-    console.log(C.dim(`  ${deniedNote(desc)}`));
+async function approve(rl, desc, detail, toolName) {
+  // A per-tool rule beats the global mode for that tool only: /deny bash
+  // refuses shell commands even under --yes, /allow run_tests runs them
+  // even under --ask. With no rule the global mode decides as before.
+  const rule = toolName ? getToolRule(toolRules, toolName) : undefined;
+  const decision = decideApproval({ mode: approvalMode, rule });
+  if (decision === true) return true;
+  if (decision === false) {
+    console.log(C.dim(rule === 'deny'
+      ? `  declined (${desc}): per-tool rule denies ${toolName}. /unpermit ${toolName} to clear it.`
+      : `  ${deniedNote(desc)}`));
     return false;
-  }
-  if (approvalMode === 'allow') {
-    // Silent on purpose. Every call is approved by default, so a line per
-    // call would bury the answer in "auto-approved: ..." noise; the tool
-    // header above already shows exactly what ran.
-    return true;
   }
   const cols = width() - 6;
   const lines = detail ? wrap(detail, cols).slice(0, 12) : [];
@@ -735,6 +753,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       continue;
     }
 
+    // Repetition-storm guard: one completion can emit the same call dozens
+    // of times (a small model read a missing file 102x in a single turn,
+    // burning the whole step budget with zero progress). Identical calls
+    // in one turn buy nothing — a second read of the same path returns the
+    // same bytes — so keep the first of each and drop the rest. The loop
+    // detector below only catches repeats across turns; this catches them
+    // inside one turn.
+    if (reply.toolCalls.length > 1) {
+      const seenCalls = new Set();
+      const unique = reply.toolCalls.filter((call) => {
+        const key = `${call.name}:${JSON.stringify(call.args ?? {})}`;
+        if (seenCalls.has(key)) return false;
+        seenCalls.add(key);
+        return true;
+      });
+      if (unique.length < reply.toolCalls.length) {
+        console.log(C.amber(`  [workflow] Dropped ${reply.toolCalls.length - unique.length} duplicate tool call(s) in this turn.`));
+        reply.toolCalls = unique;
+      }
+    }
+
     for (const call of reply.toolCalls) {
       // Belt and braces next to the gateway normalisation above: a
       // malformed call must never crash the loop on call.args.path.
@@ -797,7 +836,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else {
           result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
-            approve: (d, detail) => approve(rl, d, detail),
+            approve: (d, detail, tool) => approve(rl, d, detail, tool),
             // The task tool: a sub-agent with a fresh context (set up in
             // main() and handed in through the agent context — turn() cannot
             // see that local binding itself).
@@ -966,6 +1005,10 @@ export const HELP = [
   ['/model-info', 'show selected model provenance and verification limits'],
   ['/keys', 'show which provider keys are set'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
+  ['/allow <tool>', 'always allow this tool, even under --ask (saved)'],
+  ['/deny <tool>', 'never run this tool, even under --yes (saved)'],
+  ['/unpermit <tool>', 'clear a per-tool rule'],
+  ['/permits', 'list per-tool rules'],
   ['/trace', "show the model's own text for each step"],
   ['/rename <t>', 'rename the current session'],
   ['/export [file]', 'export the session as Markdown'],
@@ -1080,6 +1123,25 @@ async function main(workspaceOverride = null) {
 
   const root = process.cwd();
   const cfg = await loadConfig();
+
+  // Per-tool permissions: saved rules from config, then --allow-tools /
+  // --deny-tools for this run only (a flag beats a saved rule, and neither
+  // flag is persisted). A bad tool name fails fast instead of running with
+  // a rule that never matches.
+  toolRules = { ...(cfg.toolPermissions || {}) };
+  for (const [flag, rule] of [['--allow-tools', 'allow'], ['--deny-tools', 'deny']]) {
+    const csv = flag === '--allow-tools' ? args.allowTools : args.denyTools;
+    if (!csv) continue;
+    let names;
+    try {
+      names = parseToolList(csv);
+    } catch (e) {
+      console.error(C.red(`termux-code: ${flag}: ${e.message}`));
+      process.exitCode = 2;
+      return;
+    }
+    for (const name of names) toolRules[name] = rule;
+  }
   let reconActive = false; // session-only: active scanning must be explicitly enabled
   const currentRecon = () => discoverReconSettings(cfg);
 
@@ -1211,9 +1273,7 @@ async function main(workspaceOverride = null) {
   // script that runs fifty prompts must not fill the session list.
   let session;
   if (oneShot) {
-    session = args.session
-      ? (await store.load(args.session)) || (await store.create('untitled'))
-      : { meta: { id: null, title: 'untitled' }, messages: [] };
+    session = await resolveOneShotSession(store, args.session);
   } else if (args.resume) {
     session = await resumeSession(store);
   } else {
@@ -1414,6 +1474,12 @@ async function main(workspaceOverride = null) {
     const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { timeoutMs: effort === 'fast' ? 12_000 : effort === 'balanced' ? 25_000 : 45_000 }), sessionBadModels, chainOpts);
     // MCP tools are passed in the shape the model's wire format expects; the
     // gateway path gets none because the gateway has its own tool list.
+    // Deep turns get 120s, not 45s: the Bro gateway runs its own
+    // multi-backend chain (per-backend cap 120s; a queued Horde worker
+    // answers in ~60-120s tonight, and the local fallback took 67s in a
+    // live probe). At 45s the CLI aborted the gateway mid-chain and then
+    // re-queued the same Horde work direct — slower, not faster. The
+    // server route keeps its 45s cap (60s maxDuration); this is CLI-only.
     const directTurn = () => {
       const eligible = freeInferenceModels(models, freeOnly);
       const selected = freeInferenceModels([model], freeOnly)[0] || defaultModel(eligible);
@@ -1423,7 +1489,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort }),
+        (m, context) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, timeoutMs: effort === 'deep' ? 120_000 : undefined }),
         sessionBadModels,
         chainOpts
       );
@@ -1953,6 +2019,44 @@ async function main(workspaceOverride = null) {
       console.log(
         C.dim(`  ${name} set for this session and saved. ${models.length} model(s) available now — /models, then /model.\n`)
       );
+      continue;
+    }
+
+    if (input === '/permits') {
+      const entries = Object.entries(toolRules);
+      if (!entries.length) {
+        console.log(C.dim(`  No per-tool rules. Global mode: ${approvalMode}. Use /allow <tool> or /deny <tool>.\n`));
+      } else {
+        console.log(`  Per-tool rules (global mode: ${approvalMode}):\n` + entries.map(([t, r]) => `    ${t}: ${r}`).join('\n') + '\n');
+      }
+      continue;
+    }
+
+    if (input.startsWith('/allow ') || input.startsWith('/deny ') || input.startsWith('/unpermit ')) {
+      const [cmd, name] = input.split(/\s+/);
+      if (!name) {
+        console.log(C.dim(`  Usage: ${cmd} <tool>   (e.g. ${cmd} bash)\n`));
+        continue;
+      }
+      try {
+        if (cmd === '/unpermit') {
+          if (!(name in toolRules)) {
+            console.log(C.dim(`  No rule for ${name}.\n`));
+            continue;
+          }
+          toolRules = clearToolRule(toolRules, name);
+        } else {
+          toolRules = setToolRule(toolRules, name, cmd === '/allow' ? 'allow' : 'deny');
+        }
+      } catch (e) {
+        console.log(C.red(`  ${e.message}\n`));
+        continue;
+      }
+      cfg.toolPermissions = toolRules;
+      await saveConfig(cfg);
+      console.log(C.dim(cmd === '/unpermit'
+        ? `  Cleared the rule for ${name}.\n`
+        : `  ${name} will now ${cmd === '/allow' ? 'always run' : 'never run'}. Saved.\n`));
       continue;
     }
 

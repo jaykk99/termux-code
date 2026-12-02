@@ -32,10 +32,21 @@ describe('parseArgs()', () => {
         forMs: null,
         commit: false,
         noCommit: false,
+        allowTools: null,
+        denyTools: null,
         error: undefined,
       }
     );
     assert.equal(opts.error, null);
+  });
+
+  it('reads --allow-tools / --deny-tools as run-only tool lists', () => {
+    assert.equal(parseArgs(['--allow-tools', 'run_tests']).allowTools, 'run_tests');
+    assert.equal(parseArgs(['--deny-tools=bash,write_file']).denyTools, 'bash,write_file');
+    assert.equal(parseArgs([]).allowTools, null);
+    assert.equal(parseArgs([]).denyTools, null);
+    assert.match(USAGE, /--allow-tools/);
+    assert.match(USAGE, /--deny-tools/);
   });
 
   it('reads --resume / -r, and starts fresh without it', () => {
