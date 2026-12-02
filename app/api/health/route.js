@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { listModels } from '../../../lib/models.mjs';
+import { directModels } from '../../../lib/models.mjs';
 import { logRequest } from '../../../lib/http.mjs';
 
 // Single source of truth for the version: package.json. The route used to
@@ -18,14 +18,14 @@ export const dynamic = 'force-dynamic';
 
 const STARTED_AT = Date.now();
 
-/** Liveness + readiness in one cheap call. No keys, no upstream fan-out. */
+/** Process liveness only. Never wait for upstream catalogues or inference. */
 export async function GET(req) {
   const started = Date.now();
   let modelCount = null;
   try {
-    modelCount = (await listModels()).length;
+    modelCount = directModels().length;
   } catch {
-    /* health still reports; the count is best-effort */
+    /* Liveness is independent of catalogue configuration. */
   }
   const payload = {
     ok: true,
@@ -33,6 +33,8 @@ export async function GET(req) {
     version: APP_VERSION,
     uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
     modelCount,
+    modelCountSource: 'configured_catalogue',
+    inferenceStatus: 'not_checked',
     node: process.version,
   };
   logRequest(req, 200, Date.now() - started);

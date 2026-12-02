@@ -114,8 +114,10 @@ after(async () => {
 });
 
 describe('GET /api/health', () => {
-  it('reports ok with the direct pool count when every live leg is down', async () => {
+  it('reports liveness without contacting any upstream provider', async () => {
+    let upstreamCalls = 0;
     fetchImpl = async () => {
+      upstreamCalls++;
       throw new Error('network down (test stub)');
     };
     const res = await healthGET(new Request(`${BASE}/api/health`));
@@ -128,6 +130,9 @@ describe('GET /api/health', () => {
     assert.equal(typeof data.uptimeSeconds, 'number');
     assert.equal(data.modelCount, directModels().length);
     assert.ok(data.modelCount > 0);
+    assert.equal(upstreamCalls, 0);
+    assert.equal(data.modelCountSource, 'configured_catalogue');
+    assert.equal(data.inferenceStatus, 'not_checked');
   });
 
   it('still reports ok when the live legs answer non-ok', async () => {
