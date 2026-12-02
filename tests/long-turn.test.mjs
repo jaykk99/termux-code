@@ -62,7 +62,10 @@ test('repeated promises with no tool calls do not falsely report implementation 
   const messages=[{role:'system',content:'sys'},{role:'user',content:'Fix the repository code'}];
   const r=await run(messages,[reply('I will fix this.'),reply('Working on it.'),reply('Done.')]);
   assert.equal(r.result,null);
-  assert.equal(r.count,4); // the first promise earns a nudge
+  // The first promise earns a nudge, the claim-only ending earns one
+  // firmer no-change retry, then the turn fails instead of reporting
+  // success. (Was 4 before the retry; the retry is the point of the fix.)
+  assert.equal(r.count,5);
 });
 
 test('diagnostics distinguish actual calls from budget and count returned results', async () => {

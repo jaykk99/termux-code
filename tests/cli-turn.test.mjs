@@ -8,8 +8,9 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession } from '../bin/termux-code.mjs';
+import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession, isNoWorkToolResult, hasImplementationChange } from '../bin/termux-code.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
+import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -106,6 +107,17 @@ describe('completeViaGateway()', () => {
     const reply = await completeViaGateway('https://gw.example.com', model, messages, null);
     assert.deepEqual(reply.assistantMessage, { role: 'assistant', content: 'plain answer' });
     assert.deepEqual(reply.toolCalls, []);
+  });
+
+  it('strips channel/thinking framing from gateway text, like the direct path does', async () => {
+    // Live 2026-12-02: a recon run's final answer was literally
+    // "<|channel>thought ..." because completeViaGateway returned the
+    // gateway text raw while complete() strips it.
+    seen = [];
+    responder = () => jsonRes({ text: '<|channel|>thought\nHere are the findings.', toolCalls: [], assistantMessage: { role: 'assistant', content: '<|channel|>thought\nHere are the findings.' } });
+    const reply = await completeViaGateway('https://gw.example.com', model, messages, null);
+    assert.equal(reply.text, 'Here are the findings.');
+    assert.equal(reply.assistantMessage.content, 'Here are the findings.');
   });
 
   it('honors a short per-request gateway deadline', async () => {
@@ -424,6 +436,227 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(executed.filter((e) => e.startsWith('read_file:')).length, 1);
       assert.ok(lines.some((line) => line.includes('Dropped 4 duplicate tool call(s)')));
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('turn() — reliability: deadlines, no-change retry, error streak, checkpoint scope', () => {
+  const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
+  const codingMessages = () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }];
+  const plainAnswer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+
+  it('stops at once when the deadline is already spent, without calling the model', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-budget-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => { calls++; return plainAnswer('done'); },
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics, deadlineMs: 0, now: () => 1000 },
+      ));
+      assert.equal(calls, 0, 'no model call starts after the deadline');
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'budget');
+      assert.equal(metrics.budgetSpent, true);
+      assert.ok(lines.some((l) => l.includes('Time budget reached')));
+      const saved = await readTaskCheckpoint(root);
+      assert.equal(saved?.stopReason, 'budget');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('stops on an aborted signal without a provider-failure box', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-abort-'));
+    const metrics = {};
+    let calls = 0;
+    const ctl = new AbortController();
+    ctl.abort();
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => { calls++; return plainAnswer('done'); },
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics, abortSignal: ctl.signal },
+      ));
+      assert.equal(calls, 0);
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'budget');
+      assert.ok(!lines.some((l) => l.includes('no provider answered')), 'a budget stop is not a provider failure');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('retries once when a coding turn ends with no file changed', async () => {
+    // Two continuation nudges (existing) + one no-change retry, then the
+    // plain no-implementation failure: the model gets a last chance to
+    // actually edit, not an endless loop of claims.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-nochange-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => { calls++; return plainAnswer('Done. The remove command is implemented and tested.'); },
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics },
+      ));
+      assert.equal(calls, 4, 'two continuations + one no-change retry + the final claim');
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'no_implementation_evidence');
+      assert.ok(lines.some((l) => l.includes('No file changed yet')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('a turn that only wrote the think plan still gets the no-change retry and fails plainly', async () => {
+    // Live 2026-12-02: a --think run wrote only TODO.md, claimed step 1
+    // done, and ended "unverified" instead of failing plainly. The plan
+    // file is scaffolding, not implementation, so the retry must fire
+    // for it and the turn must still fail.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-plan-only-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => {
+          calls++;
+          if (calls === 1) {
+            return { text: '', toolCalls: [{ name: 'write_file', args: { path: 'TODO.md', content: '1. do the thing' } }], assistantMessage: { role: 'assistant', content: '' } };
+          }
+          return { text: 'Step 1 is done, moving on.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Step 1 is done, moving on.' } };
+        },
+        // A stubbed runner: the real write_file is approval-gated, and
+        // the harness has no approval channel, so a real call would be
+        // denied and the turn would end task_blocked instead.
+        {}, { maxSteps: 24, autoContinue: false, verify: { enabled: false }, metrics, toolRunner: async (name) => (name === 'write_file' ? 'Wrote 4 lines (265 characters) to TODO.md.' : 'ok') },
+      ));
+      assert.equal(out, null, 'a plan is not an implementation');
+      assert.equal(metrics.stopReason, 'no_implementation_evidence');
+      assert.ok(lines.some((l) => l.includes('No file changed yet')), 'the firmer retry fired');
+      assert.equal(calls, 5, 'plan write + 2 continuation nudges + 1 stall nudge on the "Step 1" claim + 1 no-change retry');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('hasImplementationChange ignores the think plan but counts real files', () => {
+    assert.equal(hasImplementationChange(new Set(['TODO.md'])), false);
+    assert.equal(hasImplementationChange(new Set(['docs/TODO.md'])), false);
+    assert.equal(hasImplementationChange(new Set(['TODO.md', 'store.mjs'])), true);
+    assert.equal(hasImplementationChange(new Set(['(project files)'])), true, 'a shell write of unknown target counts');
+    assert.equal(hasImplementationChange(new Set()), false);
+  });
+
+  it('stops after six consecutive no-work steps instead of burning the budget', async () => {
+    // Live 2026-12-02: 24 steps of task refusals and malformed todo
+    // calls, killed after 1234s. The three call shapes rotate so the
+    // identical-call loop detector stays out of it: this is the streak
+    // guard's job alone. (A well-formed todo add DOES work, and a todo
+    // call with no action silently reads the list, so the test uses a
+    // genuinely unknown action for the malformed shape.)
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-streak-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => {
+          calls++;
+          const n = calls;
+          const shapes = [
+            { name: 'todo', args: { action: 'bogus', text: `step ${n}` } },
+            { name: 'task', args: { prompt: `count lines, try ${n}` } },
+            { name: 'nosuchtool', args: { n } },
+          ];
+          return { text: '', toolCalls: [shapes[(n - 1) % 3]], assistantMessage: { role: 'assistant', content: '' } };
+        },
+        {}, { maxSteps: 24, autoContinue: false, verify: { enabled: false }, metrics },
+      ));
+      assert.equal(calls, 6, 'warn at 3, stop at 6 — not the full 24-step budget');
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'repeated_failures');
+      assert.ok(lines.some((l) => l.includes('last 3 steps all failed')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('clears a stale checkpoint when the new turn is about something else', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-stale-'));
+    try {
+      await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget' }));
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'what is the weather in winnipeg' }],
+        null, root,
+        async () => plainAnswer('Cold and clear.'),
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false } },
+      ));
+      assert.equal(out, 'Cold and clear.');
+      assert.ok(lines.some((l) => l.includes('Cleared a stale task checkpoint')));
+      assert.equal(await readTaskCheckpoint(root), null, 'the stale record is gone, not left for a later run to trip over');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('still resumes a checkpoint when the new turn is about the same task', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-resume-'));
+    try {
+      await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget' }));
+      const { lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => plainAnswer('Done. The remove command is implemented and tested.'),
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false } },
+      ));
+      assert.ok(lines.some((l) => l.includes('[recovery]')));
+      assert.ok(await readTaskCheckpoint(root), 'a relating checkpoint survives the turn');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('leaves another session’s checkpoint alone', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-session-'));
+    try {
+      await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget', sessionId: 'sess-A' }));
+      const { lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'what is the weather in winnipeg' }],
+        null, root,
+        async () => plainAnswer('Cold and clear.'),
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, sessionId: 'sess-B' },
+      ));
+      assert.ok(!lines.some((l) => l.includes('Cleared a stale task checkpoint')));
+      assert.ok(!lines.some((l) => l.includes('[recovery]')));
+      assert.ok(await readTaskCheckpoint(root), 'session A’s record is untouched by session B');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('a sub-agent turn neither reads nor clears the parent checkpoint', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-subagent-'));
+    try {
+      await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget' }));
+      const { lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'count lines in the mjs files' }],
+        null, root,
+        async () => plainAnswer('40 lines.'),
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, isSubagent: true },
+      ));
+      assert.ok(!lines.some((l) => l.includes('Cleared a stale task checkpoint')));
+      assert.ok(!lines.some((l) => l.includes('[recovery]')));
+      assert.ok(await readTaskCheckpoint(root), 'the parent record survives the sub-agent turn');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('completeViaGateway throws terminal on an already-aborted signal without fetching', async () => {
+    const before = seen.length;
+    const ctl = new AbortController();
+    ctl.abort();
+    await assert.rejects(
+      () => completeViaGateway('https://gw.example', fakeModel, [{ role: 'user', content: 'hi' }], null, { signal: ctl.signal }),
+      (err) => err.terminal === true && err.aborted === true,
+    );
+    assert.equal(seen.length, before, 'no fetch is attempted after the abort');
+  });
+
+  it('isNoWorkToolResult tells stuck calls from debugging output', () => {
+    assert.equal(isNoWorkToolResult('Unknown tool: todo'), true);
+    assert.equal(isNoWorkToolResult('Unknown todo action. Use read, write, add, done or clear.'), true);
+    assert.equal(isNoWorkToolResult('Sub-agents are not available in this session. Do the work yourself inline.'), true);
+    assert.equal(isNoWorkToolResult('Error: boom'), true);
+    assert.equal(isNoWorkToolResult('Declined by the user. Ask what they would prefer instead.'), true);
+    assert.equal(isNoWorkToolResult('exit 1\n3 failed, 1 passed'), false, 'a failing test run is evidence, not a stuck call');
+    assert.equal(isNoWorkToolResult('Wrote store.mjs'), false);
   });
 });
 

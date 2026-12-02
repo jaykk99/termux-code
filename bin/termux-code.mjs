@@ -18,7 +18,7 @@ import { runTool, run as runCommand } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
@@ -42,7 +42,7 @@ import { commitWorkspace } from '../lib/autocommit.mjs';
 import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
-import { skillsNoteForPrompt, withSkills } from '../lib/skills.mjs';
+import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { exportSession } from '../lib/session-export.mjs';
@@ -69,6 +69,14 @@ const TRUNCATED_NUDGE =
 /** Sent once when the same tool call keeps repeating with the same arguments. */
 const LOOP_NUDGE =
   'You have made the same tool call several times in a row with the same arguments. It is not getting anywhere. Change approach: read the error, try a different tool or different arguments, or say plainly what is blocking you.';
+/** Sent once when a coding turn ends with no file changed at all: the
+ *  model claimed or implied the work but never edited anything. */
+const NO_CHANGE_NUDGE =
+  'You have not changed any file yet. Make the edit now with edit_file or write_file, then run the check. If you cannot do it, say so plainly in one line and stop — do not describe the plan again.';
+/** Sent when several steps in a row failed without doing any work
+ *  (unknown tool, unavailable sub-agent, malformed call, decline). */
+const ERROR_STREAK_NUDGE =
+  'Your last few steps all failed without doing any work. Stop and read the error messages: use a tool that exists, with the arguments it expects. If sub-agents are unavailable, do the work yourself inline. If you are blocked, say so in one line instead of trying again.';
 const MAX_VERIFY_ATTEMPTS = 3;
 const VERIFY_TIMEOUT_MS = 180_000;
 const HISTORY_KEEP = 200;
@@ -331,7 +339,7 @@ async function chooseModel(models, current, rl) {
  * (Vercel env); only this phone runs the tools. Returns the gateway's reply
  * in the same shape local complete() returns: { text, toolCalls, assistantMessage }.
  */
-export async function completeViaGateway(gateway, model, messages, gatewayToken, { timeoutMs = 30_000 } = {}) {
+export async function completeViaGateway(gateway, model, messages, gatewayToken, { timeoutMs = 30_000, signal } = {}) {
   // A ref'd timer, not AbortSignal.timeout: that timer is unref'd, so on a
   // quiet event loop (a stub or a hung socket with nothing else pending) the
   // process can drain before the deadline fires. This object also used to
@@ -339,6 +347,21 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   // replaced by a fixed 50s one.
   const ctl = new AbortController();
   const deadline = setTimeout(() => ctl.abort(), timeoutMs);
+  // An external signal already aborted when this call starts fires no
+  // event for the listener below, so check it up front as well.
+  if (signal?.aborted) {
+    clearTimeout(deadline);
+    const aborted = new Error('Gateway call aborted: the caller stopped the request (budget spent or cancelled).');
+    aborted.aborted = true;
+    aborted.terminal = true;
+    throw aborted;
+  }
+  // An external signal (autopilot budget) aborts this call too: the turn
+  // must stop when its deadline passes, not wait out the gateway timeout
+  // and then walk the chain. The abort is terminal — the failover chain
+  // must not retry a turn that was told to stop.
+  const onExternalAbort = () => ctl.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
   let res, data;
   try {
     res = await fetch(gateway.replace(/\/$/, '') + '/api/chat', {
@@ -356,8 +379,17 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
       if (ctl.signal.aborted) throw err;
       return {};
     });
+  } catch (err) {
+    if (signal?.aborted) {
+      const aborted = new Error('Gateway call aborted: the caller stopped the request (budget spent or cancelled).');
+      aborted.aborted = true;
+      aborted.terminal = true;
+      throw aborted;
+    }
+    throw err;
   } finally {
     clearTimeout(deadline);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
   if (!res.ok || data.error) {
     // A rejected gateway token is terminal: every model in the chain
@@ -380,12 +412,20 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
     }
     throw new Error(data.error ? renderError(data.error) : `Gateway returned HTTP ${res.status}.`);
   }
+  // Small free models leak channel/thinking framing into prose
+  // ("<|channel|>thought", "<|eom|>"): the direct path strips it in
+  // complete(), the gateway path never did, so a gateway reply could hand
+  // the raw markup to the user as the final answer (live 2026-12-02: a
+  // recon run's answer was literally "<|channel>thought ...").
+  if (typeof data.text === 'string') data.text = stripThinking(data.text);
   // The gateway reply must match local complete()'s shape: turn() pushes
   // reply.assistantMessage into the history, so a missing field poisons
   // every later message with an undefined entry (the gateway then 400s
   // BAD_MESSAGES on all failover attempts). Build it from text when absent.
   if (!data.assistantMessage) {
     data.assistantMessage = { role: 'assistant', content: data.text ?? '' };
+  } else if (typeof data.assistantMessage.content === 'string') {
+    data.assistantMessage.content = stripThinking(data.assistantMessage.content);
   }
   // toolCalls is read with .length by the turn loop; a gateway (or a stub)
   // that answers a plain question without the field used to crash the turn
@@ -452,6 +492,40 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
  *   summarize: (prompt) => Promise<string> — for context compaction
  * }
  */
+/**
+ * True when a tool result means the call never did any work: an unknown
+ * tool, a tool the session cannot run, a malformed call the dispatcher
+ * rejected, a hook/user decline, or an outright error. A shell command
+ * that ran and exited non-zero is NOT no-work — its output is evidence
+ * the model can debug from, so a failing test run never counts here.
+ * The error-streak guard below uses this to tell "stuck" from "debugging".
+ */
+// The --think plan file is scaffolding, not implementation: a turn that
+// only wrote TODO.md and claims the work is done has done no
+// implementation. The no-change retry and the no-change failure must fire
+// for that shape too (live 2026-12-02: a --think run wrote only TODO.md,
+// claimed step 1 done, and ended "unverified" instead of failing plainly).
+export function hasImplementationChange(changed) {
+  for (const p of changed ?? []) {
+    if (String(p).split('/').pop() !== 'TODO.md') return true;
+  }
+  return false;
+}
+
+export function isNoWorkToolResult(result) {
+  const text = String(result ?? '');
+  return (
+    text.startsWith('Unknown tool:') ||
+    text.startsWith('Unknown todo action') ||
+    text.startsWith('Sub-agents are not available') ||
+    text.startsWith('task needs a ') ||
+    text.startsWith('bash needs ') ||
+    text.startsWith('Declined by the user') ||
+    text.startsWith('Blocked by a project hook') ||
+    text.startsWith('Error: ')
+  );
+}
+
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
   const changed = new Set();
   let verifyAttempts = 0;
@@ -473,12 +547,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
   // A turn that stops early leaves a bounded, workspace-scoped record behind
   // so a later process can resume the thread. Best effort: a read-only
-  // workspace or a failed write must never break the turn.
+  // workspace or a failed write must never break the turn. A sub-agent turn
+  // never writes one: its state lives in the parent's transcript, and a
+  // checkpoint in the parent's workspace would hijack the parent's next turn.
   const saveTaskCheckpoint = async (stopReason) => {
-    if (!root) return;
+    if (!root || agent.isSubagent) return;
     try {
-      await writeTaskCheckpoint(root, checkpointSnapshot(progress, { prompt: originalRequest, stopReason }));
+      await writeTaskCheckpoint(root, checkpointSnapshot(progress, { prompt: originalRequest, stopReason, sessionId: agent.sessionId ?? null }));
     } catch { /* recovery is optional */ }
+  };
+  // Wall-clock deadline (autopilot): a turn that outlives its budget stops
+  // instead of running until something kills the process (live 2026-12-02:
+  // one 90s-budget turn ran 1028s). Checked before every model call and
+  // every tool call; an in-flight model call is aborted through
+  // agent.abortSignal, which the caller fires at the deadline. A running
+  // tool is never killed mid-flight — the turn stops after it returns, so
+  // no zombie work mutates files after the budget is spent. agent.now is
+  // injectable for tests; the default is the real clock.
+  const now = agent.now ?? Date.now;
+  const deadlineMs = Number.isFinite(agent.deadlineMs) ? agent.deadlineMs : null;
+  const budgetSpent = () =>
+    (deadlineMs !== null && now() >= deadlineMs) || agent.abortSignal?.aborted === true;
+  const stopForBudget = async () => {
+    metrics.stopReason = 'budget';
+    metrics.budgetSpent = true;
+    console.log(C.dim(`  [autopilot] Time budget reached; stopping this turn with ${metrics.toolResults} tool result(s) recorded.`));
+    await saveTaskCheckpoint('budget');
+    if (agent.checkpoint) {
+      try { await agent.checkpoint(); }
+      catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+    }
+    return null;
   };
   // The reasoning policy sizes one window per mode (fast 8, balanced 24, deep
   // 40), not the whole turn: a run that ends a window with tool work still in
@@ -498,6 +597,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let spent = 0;
   // Per-turn recovery counters. Each is capped so a stubborn model still stops.
   let stallNudges = 0;
+  let noChangeRetries = 0;
+  // Consecutive steps that never did any work (unknown tool, unavailable
+  // sub-agent, malformed call, decline). A model debugging real failures
+  // still gets room; a loop of refusals is warned once, then stopped.
+  let errorStreak = 0;
+  let errorWarned = false;
   // The user's own hook commands (.termux-code/hooks.json); {} when there are none.
   const hooks = agent.hooks ?? (await loadHooks(root));
   let emptyRetries = 0;
@@ -507,6 +612,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
     for (let step = 0; step < windowSize && spent < budget; step++, spent++) {
+    // The wall-clock budget outranks the step budget: a step that starts
+    // after the deadline never runs, however many steps are left.
+    if (budgetSpent()) return stopForBudget();
     // Plan-first is opt-in, and the note in the system block alone was not
     // enough: a live worker read it, then went straight at the file without
     // writing TODO.md. Put the first step in the ask itself (the last thing
@@ -567,6 +675,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch (err) {
       spin.stop();
+      // A deadline abort is a budget stop, not a provider failure: no red
+      // "no provider answered" box, no 10-minute cooldown, no hijack of
+      // the failure counters. The abort signal is the proof — the error
+      // text alone ("Upstream timed out") cannot tell them apart.
+      if (budgetSpent()) return stopForBudget();
       if (err instanceof FailoverError) {
         const lines = chainFailureLines(err, { verbose: agent.verbose });
         console.log(
@@ -685,16 +798,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (agent.checkpoint) await agent.checkpoint();
         continue;
       }
+      // The model thinks it is done but changed nothing: one firmer retry
+      // before giving up (live 2026-12-02: a --think run replied with
+      // intentions only for 24/24 steps and never touched a file; a
+      // second --think run wrote only the TODO.md plan and claimed step
+      // 1 done). The plan file does not count as a change. The retry is
+      // spent on the first such ending, so a model that still does
+      // nothing falls through to the plain failure below.
+      if (progress.coding && !hasImplementationChange(changed) && !progress.blocked && noChangeRetries < 1) {
+        noChangeRetries += 1;
+        console.log(C.dim('  [workflow] No file changed yet; asking once more for the edit itself.'));
+        messages.push({ role: 'user', content: NO_CHANGE_NUDGE });
+        stillWorking = true;
+        continue;
+      }
       // The model thinks it's done. Check its work if it changed anything.
       if (progress.coding && !progress.changed && !progress.inspected && !progress.blocked) {
         console.log(C.red('  [workflow] No project inspection or implementation occurred; task is incomplete.'));
         metrics.stopReason = 'no_implementation_evidence';
         return null;
       }
-      // A local implementation request with only inspection (or a denied edit)
-      // is not verified implementation. Preserve the explanation, but do not
-      // report a successful one-shot exit. This does not retry denied actions.
-      if (progress.coding && !progress.recon && !progress.changed && !changed.size) {
+      // A local implementation request with only inspection (or a denied edit,
+      // or only the --think plan file) is not verified implementation.
+      // Preserve the explanation, but do not report a successful one-shot
+      // exit. This does not retry denied actions.
+      if (progress.coding && !progress.recon && !progress.changed && !hasImplementationChange(changed)) {
         metrics.stopReason = progress.blocked ? 'task_blocked' : 'no_change_evidence';
         console.log(C.amber(progress.blocked
           ? '  [workflow] Task blocked; no successful implementation was observed.'
@@ -774,7 +902,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
+    // Track whether this step did any work at all: every call a no-work
+    // result (unknown tool, unavailable sub-agent, malformed call) and no
+    // file changed means the model is stuck, not debugging.
+    const changedBefore = changed.size;
+    let stepAllNoWork = reply.toolCalls.length > 0;
     for (const call of reply.toolCalls) {
+      // The wall-clock budget outranks the remaining calls in this step:
+      // a call that starts after the deadline never runs.
+      if (budgetSpent()) return stopForBudget();
       // Belt and braces next to the gateway normalisation above: a
       // malformed call must never crash the loop on call.args.path.
       if (!call.args || typeof call.args !== 'object') call.args = {};
@@ -901,10 +1037,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : '  [shell] No exit status reported; execution not verified.'));
       }
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
+      if (!isNoWorkToolResult(result)) stepAllNoWork = false;
       appendToolResult(messages, model, call, result);
       // A phone can be killed between any two tool calls: persist each completed
       // call + result, not just the beginning/end of the entire user turn.
       if (agent.checkpoint) await agent.checkpoint();
+    }
+
+    // Error-streak guard: steps that never did any work are not progress.
+    // Warn once at three, stop at six — a model debugging real failures
+    // still gets room, but a loop of refusals can never burn the whole
+    // step budget again (live 2026-12-02: 24 steps of task refusals and
+    // calls to a nonexistent todo tool, killed after 1234s).
+    if (stepAllNoWork && changed.size === changedBefore) errorStreak += 1;
+    else errorStreak = 0;
+    if (errorStreak >= 3) {
+      if (!errorWarned) {
+        errorWarned = true;
+        errorStreak = 0;
+        console.log(C.amber('  [workflow] The last 3 steps all failed without doing any work; asking the model to change approach.'));
+        messages.push({ role: 'user', content: ERROR_STREAK_NUDGE });
+        stillWorking = true;
+        continue;
+      }
+      console.log(C.red('  [workflow] Still failing without doing any work after a warning. Stopping so you can look.'));
+      metrics.stopReason = 'repeated_failures';
+      await saveTaskCheckpoint('repeated_failures');
+      return null;
     }
 
     // The reply was cut off at the token limit AND carried tool calls: the last
@@ -948,7 +1107,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     break;
   }
   metrics.stopReason = 'step_budget';
-  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. No verified completion.`));
+  // Say plainly when the budget died with nothing done: a coding turn
+  // that ran no tools and changed no files is a failed turn, not a
+  // half-finished one.
+  const noWorkNote = progress.coding && !changed.size && metrics.toolResults === 0
+    ? ' The model made no changes and ran no tools.'
+    : '';
+  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. No verified completion.${noWorkNote}`));
   await saveTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
@@ -972,7 +1137,13 @@ const recoveryNoted = new WeakSet();
 const CONCLUDED = new Set(['model_answer', 'verified_answer', 'unverified_changes', 'verification_declined']);
 
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
-  if (root && !recoveryNoted.has(messages)) {
+  // A sub-agent turn never touches checkpoints: it neither resumes the
+  // parent's record nor clears it, and runTurn() does not write one for it.
+  // The concluding clear below only removes a checkpoint THIS turn resumed:
+  // a turn that never owned the record (another session's, or one it
+  // ignored as stale) must not delete it as a side effect of finishing.
+  let resumedCheckpoint = false;
+  if (root && !agent.isSubagent && !recoveryNoted.has(messages)) {
     const recovered = await readTaskCheckpoint(root);
     if (recovered) {
       // Only resume when this turn is about the checkpoint's task: a fresh
@@ -981,7 +1152,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText = messages[i].content; break; }
       }
-      if (checkpointRelates(recovered, lastUserText)) {
+      const sessionId = agent.sessionId ?? null;
+      // A checkpoint from another session belongs to that session's run:
+      // ignore it here — do not inject it, and do not clear it either.
+      const sessionMatches = recovered.sessionId === null || sessionId === null || recovered.sessionId === sessionId;
+      if (sessionMatches && checkpointRelates(recovered, lastUserText)) {
+        resumedCheckpoint = true;
         recoveryNoted.add(messages);
         console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
         const note = { role: 'user', content: recoveryInstruction(recovered) };
@@ -991,11 +1167,19 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         if (lastUser === -1) messages.push(note);
         else messages.splice(lastUser, 0, note);
+      } else if (sessionMatches) {
+        // Stale: this turn is about something else, so the record is
+        // superseded. Clear it now, or a later run whose prompt happens
+        // to share two words will resurrect a dead task. (A later
+        // "continue" for that task starts fresh instead — the tradeoff
+        // for scoping checkpoints per run.)
+        await clearTaskCheckpoint(root);
+        console.log(C.dim('  [recovery] Cleared a stale task checkpoint from an earlier run.'));
       }
     }
   }
   const answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent);
-  if (root && CONCLUDED.has(agent?.metrics?.stopReason)) await clearTaskCheckpoint(root);
+  if (root && !agent.isSubagent && resumedCheckpoint && CONCLUDED.has(agent?.metrics?.stopReason)) await clearTaskCheckpoint(root);
   return answer;
 }
 
@@ -1480,6 +1664,14 @@ async function main(workspaceOverride = null) {
   }
 
   /**
+   * The abort signal for the turn currently running, if any. Autopilot
+   * sets it from its per-cycle AbortController so an in-flight model call
+   * stops when the run's wall-clock budget is spent; every other turn
+   * leaves it null and the completion paths behave exactly as before.
+   */
+  let activeTurnSignal = null;
+
+  /**
    * One assistant step over an arbitrary message list, through the
    * gateway when one is configured, else direct. Both modes walk the
    * failover chain: the chosen model first, then the rest of the
@@ -1495,7 +1687,7 @@ async function main(workspaceOverride = null) {
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
       ? { ...msg, content: String(msg.content || '') + '\n\n' + effortInstruction(effort) }
       : msg);
-    const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { timeoutMs: effort === 'fast' ? 12_000 : effort === 'balanced' ? 25_000 : 45_000 }), sessionBadModels, chainOpts);
+    const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { timeoutMs: effort === 'fast' ? 12_000 : effort === 'balanced' ? 25_000 : 45_000, signal: activeTurnSignal ?? undefined }), sessionBadModels, chainOpts);
     // MCP tools are passed in the shape the model's wire format expects; the
     // gateway path gets none because the gateway has its own tool list.
     // Deep turns get 120s, not 45s: the Bro gateway runs its own
@@ -1513,7 +1705,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, timeoutMs: effort === 'deep' ? 120_000 : undefined, resumeHordeJobId: extra?.resumeHordeJobId }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, timeoutMs: effort === 'deep' ? 120_000 : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
         sessionBadModels,
         chainOpts
       );
@@ -1612,6 +1804,10 @@ async function main(workspaceOverride = null) {
         maxSteps: subagentStepBudget({ deep: state.deep, parent: MAX_STEPS }),
         startBackend: ensureLocalRecon,
         autoContinue: false,
+        // A sub-agent turn never touches the parent's task checkpoint:
+        // it neither resumes it nor clears it, and it writes none of
+        // its own into the parent's workspace.
+        isSubagent: true,
       }
     );
     const report = typeof out === 'string' ? out : String(out?.text ?? '');
@@ -1667,41 +1863,60 @@ async function main(workspaceOverride = null) {
     try {
       const result = await runAutopilotLoop({
         budgetMs,
-        runCycle: async ({ cycle, remainingMs }) => {
+        runCycle: async ({ cycle, remainingMs, deadline }) => {
           if (cycle > 1) {
             console.log(C.dim(`\n  [autopilot] cycle ${cycle} · ${formatDuration(remainingMs)} left`));
             messages.push({ role: 'user', content: autopilotContinuation({ cycle, remainingMs }) });
           }
           const before = messages.length;
           let cycleAnswer = null;
+          // The wall-clock budget is enforced INSIDE the turn, not just
+          // between cycles: the AbortController fires at the deadline and
+          // the turn stops on it (runTurn checks agent.deadlineMs before
+          // every model/tool call, and the signal aborts an in-flight
+          // completion). A running tool is never killed — the turn stops
+          // after it returns, so nothing keeps mutating files after the
+          // budget is spent.
+          const cycleAgent = {
+            verify: verifyState,
+            summarize,
+            verbose: state.verbose,
+            trace: state.trace,
+            think: state.think,
+            deep: true,
+            mcpServers,
+            reconSettings: currentRecon,
+            isReconActive: () => reconActive,
+            reconState: reconSession,
+            startBackend: ensureLocalRecon,
+            spawn: runSubagent,
+            checkpoint: persist,
+            reasoning,
+            autoContinue: false,
+            sessionId: session.meta.id ?? null,
+            deadlineMs: deadline,
+          };
+          const ctl = new AbortController();
+          const budgetTimer = setTimeout(() => ctl.abort(), Math.max(0, remainingMs));
+          cycleAgent.abortSignal = ctl.signal;
+          const previousSignal = activeTurnSignal;
+          activeTurnSignal = ctl.signal;
           try {
             cycleAnswer = await turn(model, messages, rl, root, () => completeFor(messages), {
               gateway: cfg.gateway,
               gatewayToken: cfg.gatewayToken,
-            }, {
-              verify: verifyState,
-              summarize,
-              verbose: state.verbose,
-              trace: state.trace,
-              think: state.think,
-              deep: true,
-              mcpServers,
-              reconSettings: currentRecon,
-              isReconActive: () => reconActive,
-              reconState: reconSession,
-              startBackend: ensureLocalRecon,
-              spawn: runSubagent,
-              checkpoint: persist,
-              reasoning,
-              autoContinue: false,
-            });
+            }, cycleAgent);
           } catch (err) {
             console.log(C.red(`  [autopilot] cycle ${cycle} failed: ${oneLine(err?.message || err, 240)}`));
+          } finally {
+            clearTimeout(budgetTimer);
+            activeTurnSignal = previousSignal;
           }
           await persist();
           return {
             answer: typeof cycleAnswer === 'string' ? cycleAnswer : null,
             progressed: messages.length > before,
+            budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
           };
         },
       });
@@ -1733,7 +1948,10 @@ async function main(workspaceOverride = null) {
 
   /** Start an autopilot run from the REPL, then commit it when it ends. */
   const startAutopilot = async (objective, budgetMs) => {
-    messages.push({ role: 'user', content: objective });
+    // The matched skills ride in the objective message itself, not just
+    // the system prompt — small models skim the system prompt.
+    const userSkillNote = await skillsUserNote(root, objective);
+    messages.push({ role: 'user', content: objective + userSkillNote });
     await persist();
     const run = await runAutopilot(objective, budgetMs);
     await persist();
@@ -1752,7 +1970,11 @@ async function main(workspaceOverride = null) {
     let commit = null;
     let reasoning;
     const metrics = {};
-    messages.push({ role: 'user', content: prompt });
+    // The matched skills ride in the prompt message itself, not just the
+    // system prompt — small models skim the system prompt and ignore the
+    // inlined bodies there (live 2026-12-02).
+    const oneShotSkillNote = await skillsUserNote(root, prompt);
+    messages.push({ role: 'user', content: prompt + oneShotSkillNote });
     await persist();
     if (args.json) console.log = (...a) => console.error(...a); // keep stdout clean
     try {
@@ -1774,7 +1996,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, checkpoint: persist, reasoning, metrics });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -2651,6 +2873,14 @@ async function main(workspaceOverride = null) {
       const skillNote = await skillsNoteForPrompt(root, input);
       if (skillNote) messages[0] = { ...messages[0], content: withSkills(messages[0].content, skillNote) };
     }
+    // Same matched skills in the user message itself: the system-prompt
+    // inline is skimmed past by small models (live 2026-12-02), and the
+    // user message is the last thing the model reads.
+    const replSkillNote = await skillsUserNote(root, input);
+    if (replSkillNote) {
+      const lastUser = messages[messages.length - 1];
+      if (lastUser?.role === 'user') messages[messages.length - 1] = { ...lastUser, content: lastUser.content + replSkillNote };
+    }
     await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
       verify: verifyState,
       summarize,
@@ -2668,6 +2898,7 @@ async function main(workspaceOverride = null) {
       spawn: runSubagent,
       checkpoint: persist,
       reasoning,
+      sessionId: session.meta.id ?? null,
     });
     await persist();
     console.log('');

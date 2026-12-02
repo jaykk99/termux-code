@@ -269,3 +269,26 @@ test('checkpointRelates: a bare continue resumes, as do empty prompts', () => {
   assert.equal(checkpointRelates(rec('Add a remove command'), ''), true);
   assert.equal(checkpointRelates(null, 'anything'), false);
 });
+
+test('checkpointRelates: a retry is a continuation, not a new task', () => {
+  // A retry must still resume: turn() clears a checkpoint the new turn
+  // does not relate to, so "try again" after a provider failure must
+  // relate, or the retry would delete the thread it needs.
+  const rec = (prompt) => ({ prompt });
+  assert.equal(checkpointRelates(rec('Add a remove command to the todo CLI'), 'try again'), true);
+  assert.equal(checkpointRelates(rec('Add a remove command to the todo CLI'), 'retry that'), true);
+  assert.equal(checkpointRelates(rec('Ship the login form'), 'once more'), true);
+});
+
+test('checkpointSnapshot carries the session id; validate keeps it', async () => {
+  // Checkpoints are per-session, not just per-workspace: a record from
+  // session A must never resume in session B.
+  const root = await workspace();
+  const record = checkpointSnapshot({ coding: true }, { prompt: 'fix the login test', stopReason: 'step_budget', sessionId: 'sess-A' });
+  assert.equal(record.sessionId, 'sess-A');
+  assert.equal(checkpointSnapshot({ coding: true }, { prompt: 'x' }).sessionId, null, 'no session means a null scope, not a missing field');
+  await writeTaskCheckpoint(root, record);
+  const back = await readTaskCheckpoint(root);
+  assert.equal(back.sessionId, 'sess-A');
+  assert.equal(back.prompt, 'fix the login test');
+});
