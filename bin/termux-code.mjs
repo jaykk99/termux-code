@@ -33,6 +33,7 @@ import { initProjectMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
+import { clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { effortConfig, effortInstruction, EFFORT_MODES } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
@@ -432,13 +433,16 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
  *   summarize: (prompt) => Promise<string> — for context compaction
  * }
  */
-export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
+async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
   const changed = new Set();
   let verifyAttempts = 0;
   let observedCheck = null;
   let protocolRetries = 0;
   // Optional caller-owned diagnostics. These are observations, not model claims.
-  const metrics = agent.metrics || {};
+  // Attached when the caller passed none (the interactive REPL and sub-agents
+  // allocate no metrics object), so turn() can read the final stop reason and
+  // clear a recovered checkpoint once the task has concluded.
+  const metrics = agent.metrics || (agent.metrics = {});
   Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete' });
   const originalRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   // When the CLI's recon pre-flight already ran a scan (the built-in plugins,
@@ -448,6 +452,15 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // checked a scanner is not enough — the scan itself still has to happen.
   const preflightRan = messages.some((m) => m?.role === 'system' && preflightRanScan(m.content));
   const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
+  // A turn that stops early leaves a bounded, workspace-scoped record behind
+  // so a later process can resume the thread. Best effort: a read-only
+  // workspace or a failed write must never break the turn.
+  const saveTaskCheckpoint = async (stopReason) => {
+    if (!root) return;
+    try {
+      await writeTaskCheckpoint(root, checkpointSnapshot(progress, { prompt: originalRequest, stopReason }));
+    } catch { /* recovery is optional */ }
+  };
   // The reasoning policy sizes one window per mode (fast 8, balanced 24, deep
   // 40), not the whole turn: a run that ends a window with tool work still in
   // flight gets up to two automatic extensions instead of stopping to make the
@@ -559,6 +572,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
       metrics.stopReason = 'provider_error';
       console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
+      await saveTaskCheckpoint('provider_error');
       // Also checkpoint on the first completion failure, before any tool
       // result exists. Keep the provider error as the original stop reason.
       if (agent.checkpoint) {
@@ -589,6 +603,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       if (protocolRetries >= 2) {
         console.log(C.red('  [tools] This model failed to format tool requests after two retries. No action was executed. Use /model-info and choose a native-tool-capable provider with /model.\\n'));
         metrics.stopReason = 'tool_protocol_error';
+        await saveTaskCheckpoint('tool_protocol_error');
         return null;
       }
       protocolRetries += 1;
@@ -638,6 +653,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       stallNudges += 1;
       console.log(C.dim(`  [workflow] Reply was an intention, not an action; asking for the next tool call (${stallNudges}/2).`));
       messages.push({ role: 'user', content: STALL_NUDGE });
+      await saveTaskCheckpoint('stalled');
       if (agent.checkpoint) await agent.checkpoint();
       stillWorking = true;
       continue;
@@ -646,6 +662,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     if (!reply.toolCalls.length) {
       if (requestContinuation(progress, messages)) {
         console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
+        await saveTaskCheckpoint('unverified_steps');
         if (agent.checkpoint) await agent.checkpoint();
         continue;
       }
@@ -863,6 +880,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       } else {
         console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
         metrics.stopReason = 'repeated_tool_call';
+        await saveTaskCheckpoint('repeated_tool_call');
         return null;
       }
     }
@@ -880,11 +898,46 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   }
   metrics.stopReason = 'step_budget';
   console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. No verified completion.`));
+  await saveTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
     catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
   }
   return null;
+}
+
+/**
+ * One user turn, with durable recovery around it. A turn that stops early
+ * leaves a checkpoint in the workspace; the next process in the same
+ * workspace reads it back instead of restarting from nothing. A turn that
+ * concluded with an answer clears it, so a stale record is never resumed as
+ * if it were still open.
+ *
+ * The note goes in before the newest user message so the turn's own request
+ * detection still sees the real prompt, and once per conversation array so a
+ * retried turn does not repeat it.
+ */
+const recoveryNoted = new WeakSet();
+const CONCLUDED = new Set(['model_answer', 'verified_answer', 'unverified_changes', 'verification_declined']);
+
+export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
+  if (root) {
+    const recovered = await readTaskCheckpoint(root);
+    if (recovered && !recoveryNoted.has(messages)) {
+      recoveryNoted.add(messages);
+      console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
+      const note = { role: 'user', content: recoveryInstruction(recovered) };
+      let lastUser = -1;
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.role === 'user') { lastUser = i; break; }
+      }
+      if (lastUser === -1) messages.push(note);
+      else messages.splice(lastUser, 0, note);
+    }
+  }
+  const answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent);
+  if (root && CONCLUDED.has(agent?.metrics?.stopReason)) await clearTaskCheckpoint(root);
+  return answer;
 }
 
 /* ---------- entry ---------- */
