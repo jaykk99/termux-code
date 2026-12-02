@@ -18,7 +18,7 @@ import { runTool, run as runCommand } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
@@ -412,12 +412,20 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
     }
     throw new Error(data.error ? renderError(data.error) : `Gateway returned HTTP ${res.status}.`);
   }
+  // Small free models leak channel/thinking framing into prose
+  // ("<|channel|>thought", "<|eom|>"): the direct path strips it in
+  // complete(), the gateway path never did, so a gateway reply could hand
+  // the raw markup to the user as the final answer (live 2026-12-02: a
+  // recon run's answer was literally "<|channel>thought ...").
+  if (typeof data.text === 'string') data.text = stripThinking(data.text);
   // The gateway reply must match local complete()'s shape: turn() pushes
   // reply.assistantMessage into the history, so a missing field poisons
   // every later message with an undefined entry (the gateway then 400s
   // BAD_MESSAGES on all failover attempts). Build it from text when absent.
   if (!data.assistantMessage) {
     data.assistantMessage = { role: 'assistant', content: data.text ?? '' };
+  } else if (typeof data.assistantMessage.content === 'string') {
+    data.assistantMessage.content = stripThinking(data.assistantMessage.content);
   }
   // toolCalls is read with .length by the turn loop; a gateway (or a stub)
   // that answers a plain question without the field used to crash the turn

@@ -109,6 +109,17 @@ describe('completeViaGateway()', () => {
     assert.deepEqual(reply.toolCalls, []);
   });
 
+  it('strips channel/thinking framing from gateway text, like the direct path does', async () => {
+    // Live 2026-12-02: a recon run's final answer was literally
+    // "<|channel>thought ..." because completeViaGateway returned the
+    // gateway text raw while complete() strips it.
+    seen = [];
+    responder = () => jsonRes({ text: '<|channel|>thought\nHere are the findings.', toolCalls: [], assistantMessage: { role: 'assistant', content: '<|channel|>thought\nHere are the findings.' } });
+    const reply = await completeViaGateway('https://gw.example.com', model, messages, null);
+    assert.equal(reply.text, 'Here are the findings.');
+    assert.equal(reply.assistantMessage.content, 'Here are the findings.');
+  });
+
   it('honors a short per-request gateway deadline', async () => {
     seen = [];
     responder = (_url, options) => new Promise((_resolve, reject) => {

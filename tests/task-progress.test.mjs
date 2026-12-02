@@ -46,6 +46,17 @@ test('plain questions finish without forced file edits', () => {
   assert.equal(continuationInstruction(state), null);
 });
 
+test('mentioning the product name alone does not make a prompt a coding task', () => {
+  // Live 2026-12-02: a recon scan of termux-code.pages.dev classified as
+  // coding, because \bcode\b matches inside "termux-code", and the turn
+  // then demanded an edit that was never requested.
+  const state = createTaskProgress('Run a passive recon scan on https://termux-code.pages.dev using the recon_anything tool and report the findings worst-first, with severity for each.');
+  assert.equal(state.coding, false);
+  assert.equal(state.recon, true);
+  assert.equal(createTaskProgress('Add a remove command to the todo CLI').coding, true);
+  assert.equal(createTaskProgress('Fix the repository code').coding, true);
+});
+
 test('long coding tasks inspect and edit before declaring completion', () => {
   const state = createTaskProgress('Build a multi-file web app and fix the repo');
   assert.match(continuationInstruction(state), /Inspect the workspace/);
