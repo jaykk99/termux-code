@@ -120,6 +120,22 @@ describe('completeViaGateway()', () => {
     assert.ok(seen[0].options.signal.aborted);
   });
 
+  it('honors the existing deadline when response headers arrive but the JSON body stalls', async () => {
+    seen = [];
+    responder = (_url, options) => ({
+      ok: true, status: 200,
+      json: () => new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+      }),
+    });
+    await assert.rejects(
+      () => completeViaGateway('https://gw.example.com', model, messages, null, { timeoutMs: 20 }),
+      /abort|timeout/i,
+    );
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0].options.signal.aborted);
+  });
+
   it('treats a 401 as terminal so the chain does not retry the same gate', async () => {
     responder = () => jsonRes({ error: { message: 'bad token', code: 'NO_KEY' } }, { ok: false, status: 401 });
     await assert.rejects(
