@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession, isNoWorkToolResult, hasImplementationChange } from '../bin/termux-code.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { runTool } from '../lib/tools.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { FailureTracker, FailoverError } from '../lib/failover.mjs';
@@ -458,6 +459,87 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.ok(lines.some((line) => /Horde queue congested/i.test(line)));
       assert.ok(!lines.some((line) => /cool down for 10 minutes/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('repairs a failed local project check instead of accepting a premature failure summary', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-repair-check-'));
+    const metrics = {};
+    const messages = [{ role: 'user', content: 'Fix the arithmetic module' }];
+    const call = (name, args = {}) => ({
+      text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+    });
+    const sent = [];
+    try {
+      await writeFile(path.join(root, 'package.json'), '{"scripts":{"test":"node math.test.mjs"}}');
+      await writeFile(path.join(root, 'math.mjs'), 'export const add = (a,b) => a - b;');
+      await writeFile(path.join(root, 'math.test.mjs'), "import assert from 'node:assert/strict'; import { add } from './math.mjs'; assert.equal(add(5, 2), 7);");
+      const replies = [
+        call('run_tests'), plainAnswer('It failed.'),
+        call('write_file', { path: 'math.mjs', content: 'export const add = (a,b) => a + b;' }),
+        call('run_tests'), plainAnswer('Fixed.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root, async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 8, autoContinue: false, metrics, verify: { enabled: false, command: 'npm test' },
+          toolRunner: async (name, args, ctx) => {
+            const output = await runTool(name, args, {
+              ...ctx,
+              approve: async (_description, _details, tool) => tool === 'run_tests' || tool === 'write_file',
+            });
+            sent.push([name, output]);
+            return output;
+          },
+        },
+      ));
+      assert.equal(out, 'Fixed.');
+      assert.deepEqual(sent.map(([name]) => name), ['run_tests', 'write_file', 'run_tests']);
+      assert.match(sent[0][1], /^exit 1\b/);
+      assert.match(sent[2][1], /^exit 0\b/);
+      assert.ok(lines.some((line) => line.includes('one repair attempt')));
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.match(await readFile(path.join(root, 'math.mjs'), 'utf8'), /a \+ b/);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('keeps a failed project check open after the single repair prompt', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-still-failing-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root, async () => calls++ === 0
+          ? { text: '', toolCalls: [{ name: 'bash', args: { command: 'npm test' } }], assistantMessage: { role: 'assistant', content: '' } }
+          : plainAnswer('Done.'),
+        {}, { maxSteps: 8, autoContinue: false, metrics, verify: { enabled: false, command: 'npm test' },
+          toolRunner: async () => 'exit 1\nError: expected saved item' },
+      ));
+      assert.equal(out, null);
+      assert.equal(calls, 3);
+      assert.equal(lines.filter(line => line.includes('one repair attempt')).length, 1);
+      assert.equal(metrics.stopReason, 'local_check_failed');
+      assert.equal((await readTaskCheckpoint(root)).stopReason, 'local_check_failed');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('does not turn a denied or unrelated command into a project repair attempt', async () => {
+    for (const [command, result] of [
+      ['npm test', 'Declined by the user.'],
+      ['npm test', 'exit 124\nTimed out'],
+      ['node unrelated.mjs', 'exit 1\nCommand failed'],
+    ]) {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'tc-no-check-repair-'));
+      let calls = 0;
+      try {
+        const { lines } = await captureLog(() => turn(
+          fakeModel, codingMessages(), null, root, async () => calls++ === 0
+            ? { text: '', toolCalls: [{ name: 'bash', args: { command } }], assistantMessage: { role: 'assistant', content: '' } }
+            : plainAnswer('Stopped.'),
+          {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false, command: 'npm test' },
+            toolRunner: async () => result },
+        ));
+        assert.ok(!lines.some(line => line.includes('one repair attempt')));
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }
   });
 
   it('stops at once when the deadline is already spent, without calling the model', async () => {
