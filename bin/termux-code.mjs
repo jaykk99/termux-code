@@ -612,6 +612,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Per-turn recovery counters. Each is capped so a stubborn model still stops.
   let stallNudges = 0;
   let noChangeRetries = 0;
+  let failedProjectCheck = null;
+  let projectRepairPrompted = false;
+  let projectRepairPassed = false;
   // Consecutive steps that never did any work (unknown tool, unavailable
   // sub-agent, malformed call, decline). A model debugging real failures
   // still gets room; a loop of refusals is warned once, then stopped.
@@ -663,10 +666,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Compact BEFORE the call, so a long session shrinks instead of
     // overflowing a small model's context window. The budget is tunable
     // with TERMUX_CODE_COMPACT_AT_CHARS / _MESSAGES / _KEEP_RECENT_CHARS.
-    const budget = compactionBudget();
-    if (needsCompaction(messages, budget)) {
+    const contextBudget = compactionBudget();
+    if (needsCompaction(messages, contextBudget)) {
       const spinC = spinner('Compacting context');
-      const res = await compactInPlace(messages, { summarize: agent.summarize, ...budget }).catch(() => null);
+      const res = await compactInPlace(messages, { summarize: agent.summarize, ...contextBudget }).catch(() => null);
       spinC.stop();
       if (res) {
         console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'})`));
@@ -797,6 +800,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
 
     if (!reply.toolCalls.length) {
+      if (failedProjectCheck) {
+        // Repair only a check that actually ran through the normal tool gate.
+        // Do not rerun commands here or suggest an alternative to a denied call.
+        if (!progress.blocked && !projectRepairPrompted && spent + 1 < budget) {
+          projectRepairPrompted = true;
+          console.log(C.dim('  [verify] Local project check failed; allowing one repair attempt.'));
+          messages.push({ role: 'user', content: '[Local project check failed] Use the previous tool output to fix the smallest relevant source issue. If appropriate, request the same project check through its regular approval flow. Do not bypass or weaken the check. If blocked, report the blocker.' });
+          stillWorking = true;
+          continue;
+        }
+        const note = 'The local project check is still failing. Work is incomplete.';
+        if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+        console.log(C.amber('  [verify] ' + note));
+        metrics.stopReason = progress.blocked ? 'task_blocked' : 'local_check_failed';
+        await saveTaskCheckpoint(metrics.stopReason);
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
       if (requestContinuation(progress, messages)) {
         console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
         await saveTaskCheckpoint('unverified_steps');
@@ -816,6 +837,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         messages.push({ role: 'user', content: NO_CHANGE_NUDGE });
         stillWorking = true;
         continue;
+      }
+      if (projectRepairPrompted && projectRepairPassed && !progress.blocked && hasImplementationChange(changed)) {
+        metrics.verification = 'passed';
+        metrics.stopReason = 'verified_answer';
+        console.log(C.dim('  [verify] The local project check passed after repair.'));
+        if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        return reply.text ?? '';
       }
       const v = agent.verify;
       if (recoveredCoding) {
@@ -1048,10 +1076,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ok = false;
       }
       metrics.toolResults++;
-      observeTaskTool(progress, call.name, call.args, result);
-      if (wroteFiles(call.name, result) || call.name === 'bash') {
+      let projectCheck = null;
+      if (ok && !hookPre.blocked && root && (progress.coding || recoveredCoding) && !progress.recon &&
+          /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
+        const given = typeof call.args.command === 'string' ? call.args.command.trim() : '';
+        const configured = agent.verify?.command?.trim();
+        const command = call.name === 'run_tests' && !given
+          ? await detectVerifyCommand(root)
+          : (call.name === 'bash' || call.name === 'run_tests') && given === configured ? given : '';
+        const status = observedCheckStatus(command, result);
+        // Time limits and signal exits are not failing tests to repair.
+        if (status && exitCodeOf(result) < 124) projectCheck = { command, status };
+      }
+      // A real assertion or syntax error can contain "Error:"; that is not
+      // a permission denial. Retain the full output in the tool transcript.
+      observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : result);
+      if (wroteFiles(call.name, result) || call.name === 'bash' || call.name === 'run_tests') {
         // Unknown shell commands may mutate files: invalidate old evidence.
-        observedCheck = call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null;
+        projectRepairPassed = false;
+        observedCheck = projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
+      }
+      if (projectCheck?.status === 'failed') failedProjectCheck ??= projectCheck;
+      if (projectCheck?.status === 'passed' && projectCheck.command === failedProjectCheck?.command) {
+        failedProjectCheck = null;
+        projectRepairPassed = true;
       }
       metrics.observedCheck = observedCheck;
       if (wroteFiles(call.name, result)) {
