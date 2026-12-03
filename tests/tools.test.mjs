@@ -163,6 +163,34 @@ describe('web tools', () => {
 });
 
 describe('project_map', () => {
+  it('labels a truncated map without marking an exact-limit listing as partial', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-limit-'));
+    const context = {root:dir,approve};
+    try {
+      for (let i = 0; i < 200; i++) {
+        await fs.writeFile(path.join(dir, 'f' + String(i).padStart(3, '0')), '');
+      }
+      const exact = await runTool('project_map', {}, context);
+      assert.match(exact, /f199/);
+      assert.doesNotMatch(exact, /partial map/i);
+      await fs.writeFile(path.join(dir, 'f200'), '');
+      const truncated = await runTool('project_map', {}, context);
+      assert.match(truncated, /partial map/i);
+      assert.doesNotMatch(truncated, /f200/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
+  it('labels a partial map when it stops expanding deep folders', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-depth-'));
+    try {
+      await fs.mkdir(path.join(dir, 'a/b/c/d'), {recursive:true});
+      await fs.writeFile(path.join(dir, 'a/b/c/d/deeper.txt'), '');
+      const out = await runTool('project_map', {}, {root:dir,approve});
+      assert.match(out, /partial map/i);
+      assert.doesNotMatch(out, /deeper\.txt/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
   it('reports scripts from the folder mapped, not from the workspace root', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-scope-'));
     try {
