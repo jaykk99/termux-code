@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseArgs, approvalModeFor, pickModel, deniedNote, withPlanNote, withDeepNote, PLAN_NOTE, DEEP_NOTE, DEFAULT_STEPS, DEEP_STEPS, stepBudgetFor, subagentStepBudget, USAGE } from '../lib/cli-args.mjs';
+import { parseArgs, approvalModeFor, pickModel, filterModelPicker, deniedNote, withPlanNote, withDeepNote, PLAN_NOTE, DEEP_NOTE, DEFAULT_STEPS, DEEP_STEPS, stepBudgetFor, subagentStepBudget, USAGE } from '../lib/cli-args.mjs';
 
 describe('parseArgs()', () => {
   it('leaves the interactive default alone when there are no arguments', () => {
@@ -249,5 +249,20 @@ describe('--verbose', () => {
     const opts = parseArgs(['-v']);
     assert.equal(opts.version, true);
     assert.equal(opts.verbose, false);
+  });
+});
+
+describe('filterModelPicker()', () => {
+  const primary = { id: 'test/model-a', label: 'Small coding model', provider: 'local', source: 'direct' };
+  const backup = { id: 'test/model-a', label: 'Small coding backup', provider: 'remote', source: 'gateway', disabled: true };
+  const models = [primary, backup];
+  it('keeps duplicate IDs visible and narrows by multiple words across fields', () => {
+    assert.deepEqual(filterModelPicker(models, 'model-a'), models);
+    assert.deepEqual(filterModelPicker(models, '  SMALL  REMOTE '), [backup]);
+    assert.equal(filterModelPicker(models, 'local model-a')[0], primary);
+  });
+  it('never invents a model or falls back silently when no model matches', () => {
+    assert.deepEqual(filterModelPicker(models, 'other model'), []);
+    assert.equal(filterModelPicker(models, ''), models);
   });
 });
