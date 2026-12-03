@@ -28,3 +28,16 @@ test('summarizes every failed attempt without exposing raw errors or keys', () =
   assert.equal(providerFailureSummary([]), '');
   assert.equal(providerFailureSummary(undefined), '');
 });
+
+
+test('does not count skipped providers as failures', () => {
+  const skipped = {ok:false,skipped:true,error:'Horde queue already congested'};
+  const timedOut = {ok:false,error:'Horde timed out waiting in the queue.'};
+  assert.equal(providerFailureSummary([
+    timedOut,
+    skipped,
+    null,
+    {ok:true,error:'ignored'},
+  ]), providerFailureKind(timedOut.error) + ': 1');
+  assert.equal(providerFailureSummary([skipped]), '');
+});
