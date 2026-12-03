@@ -189,6 +189,9 @@ describe('approvalModeFor()', () => {
     const note = deniedNote('Run a shell command');
     assert.match(note, /declined/);
     assert.match(note, /--ask/);
+    assert.match(note, /not run.*cannot prompt/i);
+    assert.match(note, /interactive --ask session/i);
+    assert.doesNotMatch(note, /Drop --ask|only reads/i);
   });
 });
 
