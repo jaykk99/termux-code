@@ -209,6 +209,30 @@ describe('project_map', () => {
 });
 
 describe('grep tool', () => {
+  it('does not claim there were no matches when the file limit was reached', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-grep-cap-'));
+    try {
+      for (let offset = 0; offset < 4001; offset += 64) {
+        await Promise.all(Array.from({length: Math.min(64, 4001 - offset)}, (_, i) =>
+          fs.writeFile(path.join(dir, 'file-' + (offset + i)), 'ordinary content')));
+      }
+      const out = await runTool('grep', {pattern:'missing-marker'}, {root:dir,approve});
+      assert.match(out, /No matches in the files searched/);
+      assert.match(out, /Partial search: 4,000-file limit reached/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
+  it('reports when matching lines are capped', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-grep-match-cap-'));
+    try {
+      await fs.writeFile(path.join(dir, 'text'), 'needle\n'.repeat(205));
+      const out = await runTool('grep', {pattern:'needle',path:'text'}, {root:dir,approve});
+      assert.match(out, /Partial search: 200-match limit reached/);
+      assert.match(out, /text:200: needle/);
+      assert.doesNotMatch(out, /text:201:/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
   it('searches exactly the regular file specified by path', async () => {
     const out = await runTool('grep', { pattern: 'needle', path: 'real.txt' }, ctx());
     assert.match(out, /real\.txt:1: a needle in a haystack/);
