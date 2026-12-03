@@ -162,7 +162,77 @@ describe('web tools', () => {
   });
 });
 
+describe('project_map', () => {
+  it('labels a truncated map without marking an exact-limit listing as partial', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-limit-'));
+    const context = {root:dir,approve};
+    try {
+      for (let i = 0; i < 200; i++) {
+        await fs.writeFile(path.join(dir, 'f' + String(i).padStart(3, '0')), '');
+      }
+      const exact = await runTool('project_map', {}, context);
+      assert.match(exact, /f199/);
+      assert.doesNotMatch(exact, /partial map/i);
+      await fs.writeFile(path.join(dir, 'f200'), '');
+      const truncated = await runTool('project_map', {}, context);
+      assert.match(truncated, /partial map/i);
+      assert.doesNotMatch(truncated, /f200/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
+  it('labels a partial map when it stops expanding deep folders', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-depth-'));
+    try {
+      await fs.mkdir(path.join(dir, 'a/b/c/d'), {recursive:true});
+      await fs.writeFile(path.join(dir, 'a/b/c/d/deeper.txt'), '');
+      const out = await runTool('project_map', {}, {root:dir,approve});
+      assert.match(out, /partial map/i);
+      assert.doesNotMatch(out, /deeper\.txt/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
+  it('reports scripts from the folder mapped, not from the workspace root', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-scope-'));
+    try {
+      await fs.mkdir(path.join(dir, 'child'));
+      await fs.mkdir(path.join(dir, 'plain'));
+      await fs.writeFile(path.join(dir, 'package.json'), '{"scripts":{"test":"node root-test.mjs"}}');
+      await fs.writeFile(path.join(dir, 'child', 'package.json'), '{"scripts":{"test":"node child-test.mjs"}}');
+
+      const child = await runTool('project_map', {path:'child'}, {root:dir,approve});
+      assert.match(child, /child-test\.mjs/);
+      assert.doesNotMatch(child, /root-test\.mjs/);
+      assert.match(await runTool('project_map', {}, {root:dir,approve}), /root-test\.mjs/);
+      assert.doesNotMatch(await runTool('project_map', {path:'plain'}, {root:dir,approve}), /package\.json scripts/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+});
+
 describe('grep tool', () => {
+  it('does not claim there were no matches when the file limit was reached', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-grep-cap-'));
+    try {
+      for (let offset = 0; offset < 4001; offset += 64) {
+        await Promise.all(Array.from({length: Math.min(64, 4001 - offset)}, (_, i) =>
+          fs.writeFile(path.join(dir, 'file-' + (offset + i)), 'ordinary content')));
+      }
+      const out = await runTool('grep', {pattern:'missing-marker'}, {root:dir,approve});
+      assert.match(out, /No matches in the files searched/);
+      assert.match(out, /Partial search: 4,000-file limit reached/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
+  it('reports when matching lines are capped', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-grep-match-cap-'));
+    try {
+      await fs.writeFile(path.join(dir, 'text'), 'needle\n'.repeat(205));
+      const out = await runTool('grep', {pattern:'needle',path:'text'}, {root:dir,approve});
+      assert.match(out, /Partial search: 200-match limit reached/);
+      assert.match(out, /text:200: needle/);
+      assert.doesNotMatch(out, /text:201:/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+
   it('searches exactly the regular file specified by path', async () => {
     const out = await runTool('grep', { pattern: 'needle', path: 'real.txt' }, ctx());
     assert.match(out, /real\.txt:1: a needle in a haystack/);
