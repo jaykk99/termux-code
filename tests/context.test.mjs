@@ -4,6 +4,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   COMPACT_AT_CHARS,
   COMPACT_AT_MESSAGES,
@@ -70,21 +71,21 @@ describe('digest', () => {
     assert.match(d, /real request/);
   });
 
-  it('tracks files read and changed, with verbs', () => {
+  it('records file tool attempts without claiming the calls succeeded', () => {
     const d = digest([
       a('', [call('read_file', { path: 'a.js' })]),
       a('', [call('write_file', { path: 'b.js' })]),
       a('', [call('edit_file', { path: 'c.js' })]),
       a('', [call('multi_edit', { path: 'd.js' })]),
     ]);
-    assert.match(d, /Files changed: b\.js \(wrote\), c\.js \(edited\), d\.js \(edited\)/);
-    assert.match(d, /Files read: a\.js/);
+    assert.match(d, /File write attempts: b\.js \(wrote\), c\.js \(edited\), d\.js \(edited\)/);
+    assert.match(d, /File read attempts: a\.js/);
   });
 
   it('pulls patched files out of apply_patch diffs', () => {
     const patch = '--- a/old.js\n+++ b/new.js\n@@ -1 +1 @@\n-old\n+new\n';
     const d = digest([a('', [call('apply_patch', { patch })])]);
-    assert.match(d, /Files changed: new\.js \(patched\)/);
+    assert.match(d, /File write attempts: new\.js \(patched\)/);
     assert.doesNotMatch(d, /\/dev\/null/);
   });
 
@@ -262,6 +263,29 @@ describe('compactInPlace', () => {
     });
     assert.equal(res.usedModel, false);
     assert.ok(res.dropped > 0);
+  });
+
+  it('keeps the user request previously folded into a summary', async () => {
+    const msgs = bigHistory();
+    await compactInPlace(msgs, { force: true, keepChars: 75 });
+    msgs.push(u('write a README for the widget'), a('I will explain setup.'));
+    await compactInPlace(msgs, {
+      force: true, keepChars: 70, summarize: async () => 'The README is the next step.',
+    });
+    const summary = msgs.find(m => m.role === 'user').content;
+    assert.match(summary, /and make the widget refresh every minute/);
+    assert.match(summary, /write a README for the widget/);
+  });
+
+  it('does not keep the CLI process alive after a fast summary', () => {
+    const moduleUrl = new URL('../lib/context.mjs', import.meta.url).href;
+    const script = `import { compactInPlace } from ${JSON.stringify(moduleUrl)};
+      const messages = [{role:'user',content:'start'},{role:'assistant',content:'work'},{role:'user',content:'finish'}];
+      const result = await compactInPlace(messages, {force:true,keepChars:10,timeoutMs:8000,summarize:async()=>'brief'});
+      if (!result?.usedModel) process.exitCode = 1;`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 1500, encoding: 'utf8' });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
   });
 
   it('folds a previous summary in instead of stacking summaries', async () => {
