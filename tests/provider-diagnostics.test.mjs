@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { providerFailureKind, providerFailureSummary } from '../lib/provider-diagnostics.mjs';
 
 test('classifies queue timeouts, connection errors and quota failures separately', () => {
-  assert.equal(providerFailureKind('Horde timed out waiting in the queue.'), 'timeout');
+  assert.equal(providerFailureKind('Horde timed out waiting in the queue.'), 'queue timeout');
+  assert.equal(providerFailureKind('Worker queue deadline exceeded'), 'queue timeout');
+  assert.equal(providerFailureKind('Upstream timed out after 60s'), 'timeout');
+  assert.equal(providerFailureKind('HTTP 429: queue limit reached'), 'quota/rate limit');
   assert.equal(providerFailureKind('fetch failed: ENOTFOUND'), 'network');
   assert.equal(providerFailureKind('HTTP 429 Too Many Requests'), 'quota/rate limit');
   assert.equal(providerFailureKind('HTTP 401 Unauthorized'), 'auth/access');
@@ -21,7 +24,7 @@ test('summarizes every failed attempt without exposing raw errors or keys', () =
     {ok:false,error:'ETIMEDOUT'},
     {ok:true,error:'ignored'},
   ];
-  assert.equal(providerFailureSummary(attempts), 'auth/access: 1; timeout: 2; quota/rate limit: 1');
+  assert.equal(providerFailureSummary(attempts), 'auth/access: 1; queue timeout: 1; quota/rate limit: 1; timeout: 1');
   assert.equal(providerFailureSummary([]), '');
   assert.equal(providerFailureSummary(undefined), '');
 });
