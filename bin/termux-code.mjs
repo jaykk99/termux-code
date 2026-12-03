@@ -526,7 +526,7 @@ export function isNoWorkToolResult(result) {
   );
 }
 
-async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
+async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null) {
   const changed = new Set();
   let verifyAttempts = 0;
   let observedCheck = null;
@@ -553,7 +553,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const saveTaskCheckpoint = async (stopReason) => {
     if (!root || agent.isSubagent) return;
     try {
-      await writeTaskCheckpoint(root, checkpointSnapshot(progress, { prompt: originalRequest, stopReason, sessionId: agent.sessionId ?? null }));
+      // Keep the real task across repeated drops; "continue" is not a task description.
+      // Earlier evidence is saved for context only, not used as proof of completion.
+      const state = recoveredCoding ? {
+        ...progress,
+        coding: true,
+        inspected: progress.inspected || recoveredCoding.inspected,
+        changed: hasImplementationChange(changed) || recoveredCoding.changed,
+        tested: progress.tested || recoveredCoding.tested,
+        urls: [...new Set([...progress.urls, ...recoveredCoding.remainingUrls])],
+      } : progress;
+      await writeTaskCheckpoint(root, checkpointSnapshot(state, {
+        prompt: recoveredCoding?.prompt ?? originalRequest,
+        stopReason,
+        sessionId: agent.sessionId ?? recoveredCoding?.sessionId ?? null,
+      }));
     } catch { /* recovery is optional */ }
   };
   // Wall-clock deadline (autopilot): a turn that outlives its budget stops
@@ -812,6 +826,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      const v = agent.verify;
+      if (recoveredCoding) {
+        const newEdits = hasImplementationChange(changed);
+        const checkedEdits = (newEdits || recoveredCoding.changed) && observedCheck === 'passed';
+        const willVerify = newEdits && v?.enabled && v.command;
+        if (!willVerify || progress.blocked) {
+          if (!progress.blocked && checkedEdits && reply.text?.trim()) {
+            metrics.stopReason = 'verified_answer';
+            console.log(C.dim('  [recovery] A project check passed in this turn.'));
+            console.log('\n' + renderMarkdown(reply.text, width() - 2));
+            return reply.text;
+          }
+          const note = progress.blocked
+            ? 'Resumed coding task was blocked. Checkpoint kept.'
+            : 'Resumed coding task is still open: no passing check confirmed the work. Checkpoint kept.';
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.amber('  [recovery] ' + note));
+          metrics.stopReason = progress.blocked ? 'task_blocked' : 'resume_unverified';
+          await saveTaskCheckpoint(metrics.stopReason);
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
+      }
       // The model thinks it's done. Check its work if it changed anything.
       if (progress.coding && !progress.changed && !progress.inspected && !progress.blocked) {
         console.log(C.red('  [workflow] No project inspection or implementation occurred; task is incomplete.'));
@@ -832,7 +869,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Every exit below returns the final answer so a one-shot run can
       // report it (and set its exit code); null means the turn failed.
-      const v = agent.verify;
       if (!changed.size || !v?.enabled || !v.command) {
         metrics.stopReason = reply.text?.trim() ? 'model_answer' : 'empty_answer';
         if (!reply.text?.trim()) return null;
@@ -857,6 +893,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.dim('  [verify] off for this session. /verify on to re-enable.'));
           metrics.verification = 'declined';
           metrics.stopReason = 'verification_declined';
+          if (recoveredCoding) {
+            const note = 'Verification was declined. The resumed coding task is still open; checkpoint kept.';
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            console.log(C.amber('  [recovery] ' + note));
+            await saveTaskCheckpoint('verification_declined');
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
           console.log(C.amber('  [verify] Verification declined: changes are unverified. Model summary follows.'));
           if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
           return reply.text ?? '';
@@ -1125,15 +1169,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
 /**
  * One user turn, with durable recovery around it. A turn that stops early
  * leaves a checkpoint in the workspace; the next process in the same
- * workspace reads it back instead of restarting from nothing. A turn that
- * concluded with an answer clears it, so a stale record is never resumed as
- * if it were still open.
+ * workspace reads it back instead of restarting from nothing. A resumed
+ * coding task clears its checkpoint only after verification in this turn;
+ * ordinary read-only answers keep the existing completion behavior.
  *
  * The note goes in before the newest user message so the turn's own request
- * detection still sees the real prompt, and once per conversation array so a
- * retried turn does not repeat it.
+ * detection still sees the real prompt, and once per request so a retried
+ * turn does not repeat it.
  */
-const recoveryNoted = new WeakSet();
 const CONCLUDED = new Set(['model_answer', 'verified_answer', 'unverified_changes', 'verification_declined']);
 
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
@@ -1142,8 +1185,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // The concluding clear below only removes a checkpoint THIS turn resumed:
   // a turn that never owned the record (another session's, or one it
   // ignored as stale) must not delete it as a side effect of finishing.
-  let resumedCheckpoint = false;
-  if (root && !agent.isSubagent && !recoveryNoted.has(messages)) {
+  let resumedCheckpoint = null;
+  if (root && !agent.isSubagent) {
     const recovered = await readTaskCheckpoint(root);
     if (recovered) {
       // Only resume when this turn is about the checkpoint's task: a fresh
@@ -1157,8 +1200,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       // ignore it here — do not inject it, and do not clear it either.
       const sessionMatches = recovered.sessionId === null || sessionId === null || recovered.sessionId === sessionId;
       if (sessionMatches && checkpointRelates(recovered, lastUserText)) {
-        resumedCheckpoint = true;
-        recoveryNoted.add(messages);
+        resumedCheckpoint = recovered;
         console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
         const note = { role: 'user', content: recoveryInstruction(recovered) };
         let lastUser = -1;
@@ -1166,7 +1208,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           if (messages[i]?.role === 'user') { lastUser = i; break; }
         }
         if (lastUser === -1) messages.push(note);
-        else messages.splice(lastUser, 0, note);
+        else if (messages[lastUser - 1]?.content !== note.content) messages.splice(lastUser, 0, note);
       } else if (sessionMatches) {
         // Stale: this turn is about something else, so the record is
         // superseded. Clear it now, or a later run whose prompt happens
@@ -1178,8 +1220,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
     }
   }
-  const answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent);
-  if (root && !agent.isSubagent && resumedCheckpoint && CONCLUDED.has(agent?.metrics?.stopReason)) await clearTaskCheckpoint(root);
+  const recoveredCoding = resumedCheckpoint?.coding && !createTaskProgress(resumedCheckpoint.prompt).recon
+    ? resumedCheckpoint : null;
+  const answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding);
+  const reason = agent.metrics?.stopReason;
+  if (root && !agent.isSubagent && resumedCheckpoint &&
+      (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
+    await clearTaskCheckpoint(root);
+  }
   return answer;
 }
 

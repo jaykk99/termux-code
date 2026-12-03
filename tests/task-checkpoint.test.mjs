@@ -186,13 +186,13 @@ test('validation drops unknown fields and wrong statuses', () => {
   assert.deepEqual(cleaned.remainingUrls, ['https://a.test']);
 });
 
-test('a stopped turn checkpoints, and the next turn resumes then clears it', async () => {
+test('a stopped read-only turn can resume and clear its checkpoint', async () => {
   const { turn } = await import('../bin/termux-code.mjs');
   const root = await workspace();
   const model = { id: 'fake', provider: 'fake' };
 
   const metrics = {};
-  const question = [{ role: 'user', content: 'Ship the login form' }];
+  const question = [{ role: 'user', content: 'Summarize the login flow' }];
   const failed = await turn(model, question, null, root, async () => { throw new Error('network down'); }, {}, { metrics });
   assert.equal(failed, null);
   assert.equal(metrics.stopReason, 'provider_error');
@@ -200,7 +200,7 @@ test('a stopped turn checkpoints, and the next turn resumes then clears it', asy
   const saved = await readTaskCheckpoint(root);
   assert.ok(saved, 'an interrupted turn leaves a checkpoint');
   assert.equal(saved.stopReason, 'provider_error');
-  assert.match(saved.prompt, /Ship the login form/);
+  assert.match(saved.prompt, /Summarize the login flow/);
 
   const resumed = [{ role: 'user', content: 'continue' }];
   const answer = await turn(model, resumed, null, root, async () => ({
@@ -225,7 +225,7 @@ test('a concluded turn clears the checkpoint when the caller passes no metrics',
   const model = { id: 'fake', provider: 'fake' };
   await writeTaskCheckpoint(
     root,
-    checkpointSnapshot(progress(), { prompt: 'Ship the login form', stopReason: 'step_budget' }),
+    checkpointSnapshot(progress({ coding: false }), { prompt: 'Summarize the login flow', stopReason: 'step_budget' }),
   );
 
   // The interactive REPL and sub-agents hand in an options object with no
@@ -240,6 +240,78 @@ test('a concluded turn clears the checkpoint when the caller passes no metrics',
 
   assert.equal(answer, 'Done.');
   assert.equal(await readTaskCheckpoint(root), null, 'a concluded REPL turn clears the checkpoint');
+});
+
+test('coding resume keeps the real task during repeated drops and rejects an unsupported Done', async () => {
+  const { turn } = await import('../bin/termux-code.mjs');
+  const root = await workspace();
+  const model = { id: 'fake', provider: 'fake' };
+  const sessionId = 'recover-coding';
+  const request = 'Fix the arithmetic module';
+  const messages = [{ role: 'user', content: request }];
+  let calls = 0;
+  const partial = await turn(model, messages, null, root, async () => {
+    if (calls++) throw new Error('connection dropped after writing');
+    return {
+      text: '', assistantMessage: { role: 'assistant', content: '' },
+      toolCalls: [{ name: 'write_file', args: { path: 'math.mjs', content: 'export const add = (a, b) => a - b;' } }],
+    };
+  }, {}, {
+    sessionId,
+    toolRunner: async (_name, args) => {
+      await fs.writeFile(path.join(root, args.path), args.content);
+      return 'Wrote ' + args.path;
+    },
+  });
+  assert.equal(partial, null);
+  assert.equal((await readTaskCheckpoint(root)).changed, true);
+
+  messages.push({ role: 'user', content: 'continue' });
+  await turn(model, messages, null, root, async () => { throw new Error('connection still down'); }, {}, { sessionId });
+  assert.equal((await readTaskCheckpoint(root)).prompt, request);
+  assert.equal((await readTaskCheckpoint(root)).sessionId, sessionId);
+
+  messages.push({ role: 'user', content: 'continue' });
+  const metrics = {};
+  const falseDone = await turn(model, messages, null, root, async () => ({
+    text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' },
+  }), {}, { sessionId, metrics });
+  assert.equal(falseDone, null);
+  assert.equal(metrics.stopReason, 'resume_unverified');
+  assert.match(messages.at(-1).content, /still open/);
+  assert.equal((await readTaskCheckpoint(root)).prompt, request);
+
+  // Reuse the actual REPL conversation array again. The mock provider must see
+  // the recovered task, then finishes the same file and a real local check runs.
+  const thisRequest = { role: 'user', content: 'continue' };
+  messages.push(thisRequest);
+  await fs.writeFile(path.join(root, 'math.test.mjs'), [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { add } from './math.mjs';",
+    "test('adds numbers', () => assert.equal(add(2, 3), 5));",
+  ].join('\n'));
+  let resumedCalls = 0;
+  const done = await turn(model, messages, null, root, async () => {
+    const note = messages[messages.indexOf(thisRequest) - 1]?.content;
+    assert.match(note, /Request at that point: Fix the arithmetic module/);
+    assert.match(note, /made changes/);
+    if (resumedCalls++) return { text: 'Fixed.', assistantMessage: { role: 'assistant', content: 'Fixed.' }, toolCalls: [] };
+    return {
+      text: '', assistantMessage: { role: 'assistant', content: '' },
+      toolCalls: [{ name: 'write_file', args: { path: 'math.mjs', content: 'export const add = (a, b) => a + b;' } }],
+    };
+  }, {}, {
+    sessionId, metrics, verify: { enabled: true, approved: true, command: 'node --test' },
+    toolRunner: async (_name, args) => {
+      assert.match(await fs.readFile(path.join(root, args.path), 'utf8'), /a - b/);
+      await fs.writeFile(path.join(root, args.path), args.content);
+      return 'Wrote ' + args.path;
+    },
+  });
+  assert.equal(done, 'Fixed.');
+  assert.equal(metrics.verification, 'passed');
+  assert.equal(await readTaskCheckpoint(root), null);
 });
 
 test('checkpointRelates: a continuation sharing two content words resumes', () => {
