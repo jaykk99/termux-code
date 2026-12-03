@@ -703,15 +703,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               colour: C.red,
             })
         );
-        // "empty reply" is what a cold volunteer worker looks like, not a
-        // broken setup: say so instead of leaving the user to guess.
-        console.log(
-          C.dim(
-            /empty reply/i.test(String(err.message))
-              ? '  A cold worker answered with nothing — send that again in a moment, or /model to pick another brain.\n'
-              : '  Providers cool down for 10 minutes after repeated failures.\n',
-          ),
-        );
       } else {
         console.log('\n' + box(wrap(oneLine(err.message, 400), width() - 6), { title: C.red('error'), colour: C.red }));
         console.log(C.dim('  /model to switch, or check the key for this provider.\n'));

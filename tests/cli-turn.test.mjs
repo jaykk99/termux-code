@@ -444,6 +444,22 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
   const codingMessages = () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }];
   const plainAnswer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
 
+  it('does not tell the user to wait through a cooldown after a queue-only failure', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-queue-hint-'));
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => { throw new FailoverError('Horde timed out waiting in the queue.', [
+          { ok: false, provider: 'horde', modelId: 'worker', latencyMs: 1000, error: 'Horde timed out waiting in the queue.' },
+          { ok: false, skipped: true, provider: 'horde', modelId: 'other', latencyMs: 0, error: 'Shared queue congested' },
+        ]); },
+      ));
+      assert.equal(out, null);
+      assert.ok(lines.some((line) => /Horde queue congested/i.test(line)));
+      assert.ok(!lines.some((line) => /cool down for 10 minutes/i.test(line)));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('stops at once when the deadline is already spent, without calling the model', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-budget-'));
     const metrics = {};
