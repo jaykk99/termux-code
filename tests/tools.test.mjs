@@ -162,6 +162,24 @@ describe('web tools', () => {
   });
 });
 
+describe('project_map', () => {
+  it('reports scripts from the folder mapped, not from the workspace root', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-scope-'));
+    try {
+      await fs.mkdir(path.join(dir, 'child'));
+      await fs.mkdir(path.join(dir, 'plain'));
+      await fs.writeFile(path.join(dir, 'package.json'), '{"scripts":{"test":"node root-test.mjs"}}');
+      await fs.writeFile(path.join(dir, 'child', 'package.json'), '{"scripts":{"test":"node child-test.mjs"}}');
+
+      const child = await runTool('project_map', {path:'child'}, {root:dir,approve});
+      assert.match(child, /child-test\.mjs/);
+      assert.doesNotMatch(child, /root-test\.mjs/);
+      assert.match(await runTool('project_map', {}, {root:dir,approve}), /root-test\.mjs/);
+      assert.doesNotMatch(await runTool('project_map', {path:'plain'}, {root:dir,approve}), /package\.json scripts/);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+});
+
 describe('grep tool', () => {
   it('searches exactly the regular file specified by path', async () => {
     const out = await runTool('grep', { pattern: 'needle', path: 'real.txt' }, ctx());
