@@ -163,6 +163,27 @@ describe('web tools', () => {
 });
 
 describe('grep tool', () => {
+  it('searches exactly the regular file specified by path', async () => {
+    const out = await runTool('grep', { pattern: 'needle', path: 'real.txt' }, ctx());
+    assert.match(out, /real\.txt:1: a needle in a haystack/);
+    assert.doesNotMatch(out, /deep\.txt/);
+  });
+
+  it('reports a missing search path instead of a false no-match result', async () => {
+    const out = await runTool('grep', { pattern: 'needle', path: 'not-here.txt' }, ctx());
+    assert.match(out, /not-here\.txt.*not found/i);
+  });
+
+  it('does not search an explicitly named hidden file', async () => {
+    const file = path.join(root, '.grep-hidden');
+    await fs.writeFile(file, 'non-secret test marker');
+    try {
+      const out = await runTool('grep', { pattern: 'marker', path: '.grep-hidden' }, ctx());
+      assert.match(out, /excluded/i);
+      assert.doesNotMatch(out, /non-secret test marker/);
+    } finally { await fs.rm(file, { force: true }); }
+  });
+
   it('finds matches in real files, including nested ones', async () => {
     const out = await runTool('grep', { pattern: 'needle' }, ctx());
     assert.match(out, /real\.txt:1: a needle in a haystack/);
