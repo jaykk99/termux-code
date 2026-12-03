@@ -406,3 +406,42 @@ describe('per-tool approval', () => {
     await assert.rejects(fs.stat(path.join(root, 'blocked.txt')));
   });
 });
+
+describe('read_file context windows', () => {
+  it('reads a requested line range with original line numbers', async () => {
+    const out = await runTool('read_file', { path: 'real.txt', start_line: 2, end_line: 2 }, ctx());
+    assert.match(out, /2\tsecond line/);
+    assert.doesNotMatch(out, /a needle/);
+  });
+
+  it('gives a next line after truncation so later code can be read', async () => {
+    const lines = Array.from({ length: 260 }, (_, i) => 'row ' + (i + 1) + ' ' + 'x'.repeat(100));
+    await fs.writeFile(path.join(root, 'paged.txt'), lines.join('\n'));
+    const first = await runTool('read_file', { path: 'paged.txt' }, ctx());
+    assert.ok(first.length <= 20_000);
+    const next = Number(first.match(/next start_line: (\d+)/)?.[1]);
+    assert.ok(next > 1 && next < lines.length);
+    assert.doesNotMatch(first, new RegExp('\\trow ' + next + ' '));
+    const page = await runTool('read_file', { path: 'paged.txt', start_line: next }, ctx());
+    assert.ok(page.includes(next + '\t' + lines[next - 1]));
+    assert.ok(page.includes(lines.at(-1)));
+  });
+
+  it('labels an oversized single line and allows the next line to be read', async () => {
+    await fs.writeFile(path.join(root, 'wide.txt'), 'x'.repeat(30_000) + '\nnext line');
+    const first = await runTool('read_file', { path: 'wide.txt' }, ctx());
+    assert.ok(first.length <= 20_000);
+    assert.match(first, /line clipped/);
+    assert.match(first, /next start_line: 2/);
+    const second = await runTool('read_file', { path: 'wide.txt', start_line: 2 }, ctx());
+    assert.match(second, /2\tnext line/);
+  });
+
+  it('explains malformed ranges, missing files, and directories', async () => {
+    assert.match(await runTool('read_file', { path: 'real.txt', start_line: '2' }, ctx()), /positive integer/);
+    assert.match(await runTool('read_file', { path: 'real.txt', start_line: 2, end_line: 1 }, ctx()), /greater than or equal/);
+    assert.match(await runTool('read_file', { path: 'real.txt', start_line: 999 }, ctx()), /past the end/);
+    assert.match(await runTool('read_file', { path: 'missing.txt' }, ctx()), /not found.*list_dir/);
+    assert.match(await runTool('read_file', { path: 'sub' }, ctx()), /directory.*list_dir/);
+  });
+});
