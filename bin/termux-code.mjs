@@ -26,7 +26,7 @@ import { providerFailureSummary } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
-import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
+import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import { connectAll, loadMcpConfig, parseQualified, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
@@ -323,7 +323,7 @@ async function chooseModel(models, current, rl) {
       items.push(row(m, source));
     }
   }
-  const curIdx = flat.findIndex((m) => m.id === current?.id && m.source === current?.source);
+  const curIdx = flat.findIndex((m) => m.id === current?.id && m.source === current?.source && m.provider === current?.provider);
   const chosen = await pick(items, {
     title: `models (${flat.length})`,
     current: curIdx,
@@ -1273,7 +1273,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
 /* ---------- entry ---------- */
 
 export const HELP = [
-  ['/model', 'pick a model for local read/edit/bash work'],
+  ['/model [search]', 'pick a model; filter by name, ID, or provider'],
   ['/models', 'list everything reachable, grouped by source'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
@@ -1526,7 +1526,8 @@ async function main(workspaceOverride = null) {
     // A saved /model choice wins, but only while it is still uncensored: a
     // config written before the policy tightened (or by hand) must not keep
     // an aligned model in the seat.
-    models.find((m) => m.id === cfg.modelId && m.source === cfg.modelSource && isUncensoredModel(m)) ||
+    models.find((m) => m.id === cfg.modelId && m.source === cfg.modelSource &&
+      (!cfg.modelProvider || m.provider === cfg.modelProvider) && !m.disabled && isUncensoredModel(m)) ||
     defaultModel(models);
 
   // --model wins over the saved /model choice when it names something real;
@@ -2164,11 +2165,22 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/model') {
-      const next = await chooseModel(models, model, rl);
+    if (input === '/model' || /^\/model\s/.test(input)) {
+      const query = input.slice('/model'.length).trim();
+      const matches = filterModelPicker(models, query);
+      if (!matches.length) {
+        console.log(C.dim('  No configured model matched. Use /model to see all choices.\n'));
+        continue;
+      }
+      const next = query && matches.length === 1 ? matches[0] : await chooseModel(matches, model, rl);
+      if (next?.disabled && next !== model) {
+        console.log(C.dim('  That model is unavailable; keeping the current selection.\n'));
+        continue;
+      }
       if (next && next !== model) {
         model = next;
-        await saveConfig({ ...cfg, modelId: model.id, modelSource: model.source });
+        Object.assign(cfg, { modelId: model.id, modelSource: model.source, modelProvider: model.provider });
+        await saveConfig(cfg);
       }
       const note = NO_TOOLS.has(model.provider)
         ? C.dim(' — tools via text protocol (experimental; model may ignore calls)')
