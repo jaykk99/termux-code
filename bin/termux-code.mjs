@@ -928,7 +928,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       verifyAttempts++;
       console.log('\n' + toolHeader('verify', v.command));
       const spinV = spinner('Checking');
-      const output = await runCommand(v.command, root, VERIFY_TIMEOUT_MS);
+      const output = await (agent.verifyRunner ?? runCommand)(v.command, root, VERIFY_TIMEOUT_MS);
       spinV.stop();
       if (exitCodeOf(output) === 0) {
         metrics.verification = 'passed';
@@ -936,6 +936,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(toolResult(`passed (${v.command})`, { ok: true }));
         if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
         return reply.text ?? '';
+      }
+      // The project check runner's status line is distinct from the log
+      // printed by the project. An elapsed deadline is not an assertion failure
+      // and should not trigger blind code edits or another automatic run.
+      if (/^Command timed out after \d+s\.\r?(?:\n|$)/.test(output)) {
+        metrics.verification = 'timed_out';
+        metrics.stopReason = 'verification_timeout';
+        const note = 'Project verification timed out. Edits are still on disk, but the task is unverified.';
+        if (messages.at(-1) === reply.assistantMessage) {
+          messages[messages.length - 1] = { role: 'assistant', content: note };
+        }
+        const [status, ...log] = output.split('\n');
+        const tail = log.slice(-11).join('\n').slice(-6000);
+        console.log(toolResult(tail ? status + '\n' + tail : status, { ok: false }));
+        console.log(C.amber('  [verify] ' + note));
+        await saveTaskCheckpoint(metrics.stopReason);
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
       }
       metrics.verification = 'failed';
       console.log(toolResult(output.split('\n').slice(-12).join('\n'), { ok: false }));
