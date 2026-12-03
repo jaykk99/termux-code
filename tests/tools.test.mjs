@@ -209,6 +209,27 @@ describe('project_map', () => {
 });
 
 describe('grep tool', () => {
+  it('searches pasted source text literally when requested', async () => {
+    await fs.writeFile(path.join(root, 'example.js'), 'items[0].name\nitems0xname\n');
+    const out = await runTool('grep', { pattern: 'ITEMS[0].NAME', path: 'example.js', literal: true }, ctx());
+    assert.match(out, /example\.js:1: items\[0\]\.name/);
+    assert.doesNotMatch(out, /items0xname/);
+    assert.match(await runTool('grep', { pattern: '[', path: 'example.js', literal: true }, ctx()), /example\.js:1:/);
+    assert.match(await runTool('grep', { pattern: '[', path: 'example.js' }, ctx()), /Invalid regular expression/);
+    assert.match(await runTool('grep', { pattern: 'items', literal: 'true' }, ctx()), /literal must be a boolean/);
+  });
+
+  it('shares the grep deadline between directory discovery and file search', async (t) => {
+    const now = t.mock.method(Date, 'now', () => 0);
+    // Exhaust the clock at the first traversal check, before filesystem discovery.
+    now.mock.mockImplementationOnce(() => 20_000, 1);
+    const discovery = t.mock.method(fs, 'readdir');
+    const result = await runTool('grep', { pattern: 'needle' }, ctx());
+    assert.equal(discovery.mock.callCount(), 0);
+    assert.match(result, /Partial search: 15s time limit reached/);
+    assert.match(result, /No matches in the files searched/);
+  });
+
   it('does not claim there were no matches when the file limit was reached', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-grep-cap-'));
     try {
