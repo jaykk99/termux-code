@@ -1128,14 +1128,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // observer. Do not silently skip the existing approval-gated verifier
       // simply because the model chose a shell command rather than edit_file.
       if (progress.changed && !changed.size) changed.add('(project files)');
-      // Shell status describes the command, not completion of the user's task.
-      // Even a successful echo can print a message without doing any work.
-      if (call.name === 'bash') {
-        const hasExitStatus = /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''));
-        ok = ok && hasExitStatus && exitCodeOf(result) === 0;
-        console.log(C.dim(hasExitStatus
-          ? `  [shell] Command exit ${exitCodeOf(result)}; not task verification.`
-          : '  [shell] No exit status reported; execution not verified.'));
+      // Shell/test status describes a single command, not the whole task.
+      // The runner preserves the status and both output streams separately
+      // from this display, so no output cannot turn a failure into success.
+      if (call.name === 'bash' || call.name === 'run_tests') {
+        const raw = String(result ?? '');
+        const match = /^exit (\d+)\r?(?:\n|$)/.exec(raw);
+        const code = match ? Number(match[1]) : null;
+        const silent = match && raw.slice(match[0].length).trim() === '(no output)';
+        const tag = call.name === 'bash' ? 'shell' : 'test';
+        ok = ok && code === 0;
+        const status = code === null ? 'No exit status reported; execution not verified.'
+          : code === 0 ? `Command succeeded (exit 0)${silent ? ' with no output' : ''}. Not task verification.`
+          : `Command failed (exit ${code})${silent ? ' without printing a diagnostic' : ''}.`;
+        console.log(C.dim(`  [${tag}] ${status}`));
       }
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
       if (!isNoWorkToolResult(result)) stepAllNoWork = false;
