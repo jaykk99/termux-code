@@ -88,8 +88,8 @@ test('shell exit status is not presented as task verification', async (t) => {
   const output = [];
   t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
   for (const [command, response, expected] of [
-    ['echo "message only"', 'exit 0\nmessage only', 'Command exit 0; not task verification.'],
-    ['false', 'exit 1\n', 'Command exit 1; not task verification.'],
+    ['echo "message only"', 'exit 0\nmessage only', 'Command succeeded (exit 0). Not task verification.'],
+    ['false', 'exit 1\n', 'Command failed (exit 1).'],
     ['pwd', 'Declined by the user.', 'No exit status reported; execution not verified.'],
   ]) {
     const metrics = {};
