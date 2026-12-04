@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { turn } from '../bin/termux-code.mjs';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { checkpointSnapshot, checkpointPath, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 
 const model={id:'test',provider:'mock',auth:'none'};
 function reply(text='',calls=[]) {
@@ -163,4 +167,29 @@ test('declined local edit is reported as blocked and not retried', async () => {
   assert.equal(metrics.stopReason, 'task_blocked');
   assert.equal(metrics.toolResults, 1);
   assert.equal(r.count, 2);
+});
+
+
+test('stateless one-shot neither consumes nor overwrites another task checkpoint', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const prompt = 'Continue';
+  const saved = checkpointSnapshot({ coding: true, inspected: true }, {
+    prompt: 'Fix the local markdown parser', stopReason: 'provider_error', sessionId: 'named-task'
+  });
+  await writeTaskCheckpoint(root, saved);
+  const original = await fs.readFile(checkpointPath(root), 'utf8');
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: prompt }];
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const agent = { statelessOneShot: true, metrics: {} };
+  await turn(model, messages, {closed:false}, root, async () => {
+    assert.equal(messages.length, 2, 'should not inject another session’s recovery note');
+    throw new Error('Provider unavailable');
+  }, {}, agent);
+  assert.equal(agent.metrics.stopReason, 'provider_error');
+  assert.equal(await fs.readFile(checkpointPath(root), 'utf8'), original);
+  assert.ok(!logs.some(line => line.includes('[recovery]')));
+  const cli = await fs.readFile(new URL('../bin/termux-code.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /statelessOneShot: !session\.meta\.id/);
 });
