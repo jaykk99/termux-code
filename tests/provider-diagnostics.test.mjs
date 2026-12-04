@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { providerFailureKind, providerFailureSummary } from '../lib/provider-diagnostics.mjs';
+import { providerFailureKind, providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 
 test('classifies queue timeouts, connection errors and quota failures separately', () => {
   assert.equal(providerFailureKind('Horde timed out waiting in the queue.'), 'queue timeout');
@@ -40,4 +40,14 @@ test('does not count skipped providers as failures', () => {
     {ok:true,error:'ignored'},
   ]), providerFailureKind(timedOut.error) + ': 1');
   assert.equal(providerFailureSummary([skipped]), '');
+});
+
+test('shows safe route and status without copying arbitrary names, payloads, or URLs', () => {
+  assert.deepEqual(safeProviderFailureLines([
+    {provider:'horde', error:'HTTP 429 bearer should-never-print'},
+    {provider:'kilo', error:'https://example.test/private/secret returned something unrecognised'},
+    {provider:'privatekey', error:'400: details'},
+    {provider:'horde', error:'HTTP 429 different secret'},
+    {provider:'horde', skipped:true, error:'never tried'},
+  ]), ['horde: quota/rate limit (HTTP 429) ×2', 'kilo: unclassified error', 'unlabelled route: unclassified error (HTTP 400)']);
 });
