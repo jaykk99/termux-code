@@ -551,7 +551,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // never writes one: its state lives in the parent's transcript, and a
   // checkpoint in the parent's workspace would hijack the parent's next turn.
   const saveTaskCheckpoint = async (stopReason) => {
-    if (!root || agent.isSubagent) return;
+    if (!root || agent.isSubagent || agent.statelessOneShot) return;
     try {
       // Keep the real task across repeated drops; "continue" is not a task description.
       // Earlier evidence is saved for context only, not used as proof of completion.
@@ -1243,7 +1243,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // a turn that never owned the record (another session's, or one it
   // ignored as stale) must not delete it as a side effect of finishing.
   let resumedCheckpoint = null;
-  if (root && !agent.isSubagent) {
+  // An unnamed print invocation must not read, write, or clear the workspace's recovery record.
+  if (root && !agent.isSubagent && !agent.statelessOneShot) {
     const recovered = await readTaskCheckpoint(root);
     if (recovered) {
       // Only resume when this turn is about the checkpoint's task: a fresh
@@ -2102,7 +2103,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
