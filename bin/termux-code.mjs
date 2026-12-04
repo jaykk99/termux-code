@@ -1311,6 +1311,7 @@ export const HELP = [
   ['/bro-code <c>', 'save the Bro access code (never printed back)'],
   ['/sessions', 'list saved conversation sessions'],
   ['/session <n>', 'resume a session by number or id'],
+  ['/related <topic>', 'find earlier chats in this workspace without sharing them'],
   ['/new', 'start a new session'],
   ['/think', 'toggle plan-first mode (TODO.md plan, then work the steps)'],
   ['/reasoning [adaptive|fast|balanced|deep]', 'choose execution effort (adaptive by default)'],
@@ -1584,6 +1585,17 @@ async function main(workspaceOverride = null) {
   }
 
   const store = new SessionStore(SESSIONS_DIR);
+  const printRelated = async (topic, currentId, showEmpty = false) => {
+    try {
+      const matches = await store.related(topic, root, currentId);
+      for (const { id, title } of matches) {
+        console.log(C.dim(`  [related chat] ${title} · /session ${id}`));
+      }
+      if (!matches.length && showEmpty) console.log(C.dim('  No related chats saved in this workspace.'));
+    } catch {
+      if (showEmpty) console.log(C.dim('  Could not read related chats.'));
+    }
+  };
   const tracker = new FailureTracker();
   // Models a provider rejected as unknown (BAD_MODEL) this session.
   // completeWithFailover adds to this set on each rejection and skips
@@ -1640,7 +1652,7 @@ async function main(workspaceOverride = null) {
     // behind and /sessions only lists conversations that happened.
     if (!session.meta.id && !oneShot) {
       try {
-        session = { ...session, meta: await store.create('untitled') };
+        session = { ...session, meta: await store.create('untitled', null, root) };
       } catch {
         /* keep chatting; the save below reports the failure */
       }
@@ -2488,6 +2500,14 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/related' || input.startsWith('/related ')) {
+      const topic = input.slice('/related'.length).trim();
+      if (!topic) console.log(C.dim('  Usage: /related <topic>'));
+      else await printRelated(topic, session.meta.id, true);
+      console.log('');
+      continue;
+    }
+
     if (input === '/sessions') {
       const sessions = await store.list();
       if (!sessions.length) {
@@ -2534,7 +2554,7 @@ async function main(workspaceOverride = null) {
 
     if (input === '/new') {
       await persist();
-      session = { meta: await store.create('untitled'), messages: [] };
+      session = { meta: await store.create('untitled', null, root), messages: [] };
       messages.length = 0;
       state.planningObjective = null;
       state.planningPanel = null;
@@ -2967,6 +2987,10 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    // Show a breadcrumb, not old messages, on the first substantive prompt.
+    if (!messages.some(m => m.role === 'user' && !isGreeting(m.content))) {
+      await printRelated(input, session.meta.id);
+    }
     const reasoning = await prepareReasoning(input);
     console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
     messages.push({ role: 'user', content: input });

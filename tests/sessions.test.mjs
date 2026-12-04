@@ -195,3 +195,23 @@ describe('deriveTitle()', () => {
     assert.equal(deriveTitle([]), 'untitled');
   });
 });
+
+it('related chats use scoped titles, not transcript contents or other workspaces', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-related-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new SessionStore(dir);
+  const scope = path.join(dir, 'code');
+  const same = await store.create('Improve markdown parser error recovery', null, scope);
+  await store.save(same.id, [{ role: 'user', content: 'unrelated private content' }]);
+  assert.equal((await store.load(same.id)).meta.workspace, scope);
+  const transcriptOnly = await store.create('Style update', null, scope);
+  await store.save(transcriptOnly.id, [{ role: 'user', content: 'markdown parser error recovery' }]);
+  await store.create('Markdown parser error recovery', null, path.join(dir, 'other'));
+  await store.create('Markdown parser error recovery'); // Legacy data without scope.
+  await store.create('Markdown linting', null, scope); // Insufficient overlap.
+  await fs.writeFile(path.join(dir, 'corrupt.jsonl'), '{broken\n');
+  assert.deepEqual(await store.related('Could you review markdown parser recovery?', scope), [{ id: same.id, title: same.title }]);
+  assert.deepEqual(await store.related('markdown parser recovery', scope, same.id), []);
+  assert.deepEqual(await store.related('continue this please', scope), []);
+  assert.deepEqual(await store.related('private content', scope), []);
+});
