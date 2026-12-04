@@ -162,6 +162,25 @@ describe('web tools', () => {
   });
 });
 
+describe('read_files batch output', () => {
+  it('preserves every requested result, including a later error, within the output cap', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-read-cap-'));
+    try {
+      const long = Array.from({length:6}, (_, i) => 'long-' + i + '.txt');
+      await Promise.all(long.map(name => fs.writeFile(path.join(dir, name), 'short line\n'.repeat(1300))));
+      await fs.writeFile(path.join(dir, 'small.txt'), 'the last valid file');
+      const out = await runTool('read_files', {
+        paths:[...long,'small.txt','absent.txt'],
+      }, {root:dir,approve});
+      for (const name of [...long,'small.txt']) assert.ok(out.includes('--- ' + name + ' ---'), name);
+      assert.match(out, /the last valid file/);
+      assert.match(out, /absent\.txt:.*ENOENT/);
+      assert.match(out, /truncated/);
+      assert.ok(out.length <= 20_000);
+    } finally { await fs.rm(dir, {recursive:true,force:true}); }
+  });
+});
+
 describe('project_map', () => {
   it('labels a truncated map without marking an exact-limit listing as partial', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-map-limit-'));
