@@ -461,6 +461,26 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('distinguishes silent command success from a silent failure in the local test tool', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-exit-status-'));
+    try {
+      const replies = [
+        { text: '', toolCalls: [{ name: 'bash', args: { command: 'true' } }], assistantMessage: { role: 'assistant', content: '' } },
+        { text: '', toolCalls: [{ name: 'run_tests', args: { command: 'false' } }], assistantMessage: { role: 'assistant', content: '' } },
+        plainAnswer('I checked both command statuses.'),
+      ];
+      const { lines } = await captureLog(() => turn(
+        fakeModel, [{ role: 'user', content: 'Check both local command statuses' }], null, root,
+        async () => replies.shift() ?? plainAnswer('Finished checking.'), {}, {
+          maxSteps: 5, autoContinue: false, verify: { enabled: false },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.ok(lines.some(line => line.includes('[shell] Command succeeded (exit 0) with no output. Not task verification.')));
+      assert.ok(lines.some(line => line.includes('[test] Command failed (exit 1) without printing a diagnostic.')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('repairs a failed local project check instead of accepting a premature failure summary', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-repair-check-'));
     const metrics = {};
