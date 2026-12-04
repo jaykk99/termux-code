@@ -469,7 +469,8 @@ describe('compactInPlace', () => {
     const b = longSession(40);
     const r2 = await compactInPlace(b, { summarize: () => new Promise(() => {}), timeoutMs: 20 });
     assert.equal(r2.usedModel, false);
-    assert.match(b[1].content, /Files changed/);
+    assert.match(b[1].content, /File write attempts:/);
+    assert.doesNotMatch(b[1].content, /Files changed:/);
   });
 
   it('a single long tool loop (no user message in range) cuts on an assistant message', async () => {
