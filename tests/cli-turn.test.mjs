@@ -12,7 +12,7 @@ import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShot
 import { SessionStore } from '../lib/sessions.mjs';
 import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { runTool } from '../lib/tools.mjs';
+import { runTool, run } from '../lib/tools.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { FailureTracker, FailoverError } from '../lib/failover.mjs';
@@ -498,6 +498,45 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.ok(lines.some((line) => line.includes('one repair attempt')));
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.match(await readFile(path.join(root, 'math.mjs'), 'utf8'), /a \+ b/);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('preserves an edited coding task when automatic verification really times out', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-timeout-'));
+    const metrics = {};
+    const messages = codingMessages();
+    let calls = 0;
+    let checks = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root, async () => calls++ === 0 ? {
+          text: '',
+          toolCalls: [{ name: 'write_file', args: { path: 'todo.js', content: 'export const remove = () => true;' } }],
+          assistantMessage: { role: 'assistant', content: '' },
+        } : plainAnswer('Done.'), {}, {
+          maxSteps: 5, autoContinue: false, metrics, sessionId: 'local-timeout',
+          verify: { enabled: true, approved: true, command: 'npm test' },
+          verifyRunner: async (_cmd, cwd) => {
+            checks++;
+            // exec replaces the shell, so no child outside the timer holds the pipes open.
+            return run('echo starting-local-test; exec sleep 3', cwd, 100);
+          },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'verification_timeout');
+      assert.equal(metrics.verification, 'timed_out');
+      assert.equal(checks, 1);
+      assert.equal(calls, 2);
+      assert.ok(lines.some(line => line.includes('starting-local-test')));
+      assert.ok(!lines.some(line => line.includes('Done.')));
+      assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
+      const saved = await readTaskCheckpoint(root);
+      assert.equal(saved.stopReason, 'verification_timeout');
+      assert.equal(saved.prompt, 'Add a remove command to the todo CLI');
+      assert.equal(saved.sessionId, 'local-timeout');
+      assert.equal(saved.changed, true);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
