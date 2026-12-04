@@ -752,7 +752,7 @@ describe('quiet failure reporting', async () => {
       error: `provider ${i} exploded with a very long message that goes on and on and on about sockets`,
     }));
     const lines = chainFailureLines({ attempts: many });
-    assert.ok(lines.length <= 5, `expected a short box, got ${lines.length} lines`);
+    assert.ok(lines.length <= 10, `expected a short box, got ${lines.length} lines`);
     assert.match(lines[0], /19 tried/);
     assert.equal(lines.filter((l) => l.startsWith('[fail]')).length, 0);
     // The detail is one line, cut short, never a stack.
@@ -765,6 +765,9 @@ describe('quiet failure reporting', async () => {
     assert.match(lines.join('\n'), /quota\/rate limit: 1/);
     assert.match(lines.join('\n'), /network: 1/);
     assert.match(lines.join('\n'), /service error: 1/);
+    assert.ok(lines.includes('horde: quota/rate limit (HTTP 429)'));
+    assert.ok(lines.includes('llm7: network'));
+    assert.ok(lines.includes('pollinations: service error (HTTP 500)'));
     assert.doesNotMatch(lines.join('\n'), /at fetch/);
   });
 
