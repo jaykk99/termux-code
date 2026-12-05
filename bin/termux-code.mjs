@@ -1137,7 +1137,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const raw = String(result ?? '');
         const match = /^exit (\d+)\r?(?:\n|$)/.exec(raw);
         const code = match ? Number(match[1]) : null;
-        const silent = match && raw.slice(match[0].length).trim() === '(no output)';
+        const body = match ? raw.slice(match[0].length).trim() : '';
+        const silent = match && (body === '(no output)' ||
+          body === '(no stdout or stderr; the command failed without printing a reason)');
         const tag = call.name === 'bash' ? 'shell' : 'test';
         ok = ok && code === 0;
         const status = code === null ? 'No exit status reported; execution not verified.'
