@@ -217,6 +217,29 @@ test('one-shot read strips the page to text', async () => {
   assert.equal(approvals.length, 0);
 });
 
+test('a broken Chromium wrapper falls back to a direct read, not an access-check bypass', async () => {
+  const { ctx } = ctxSpy();
+  const { deps } = oneShotDeps();
+  const url = 'https://example.com/';
+  const requests = [];
+  let status = 200;
+  deps.execFileFn = async () => { throw Object.assign(new Error('Chromium executable missing'), { code: 127 }); };
+  deps.fetchFn = async (target) => {
+    requests.push(target);
+    return new Response(status === 200 ? 'Documentation text' : 'Access denied', { status });
+  };
+  const readable = await runBrowser({ action: 'read', url }, ctx, deps);
+  assert.match(readable, /^\(text-only read — Chromium could not start\)/);
+  assert.match(readable, /Documentation text/);
+  status = 403;
+  const blocked = await runBrowser({ action: 'read', url }, ctx, deps);
+  assert.match(blocked, /HTTP 403 without usable page content/);
+  assert.deepEqual(requests, [url, url]);
+  const shot = await runBrowser({ action: 'screenshot', url }, ctx, deps);
+  assert.match(shot, /Browser screenshot failed/);
+  assert.deepEqual(requests, [url, url]);
+});
+
 test('one-shot screenshot writes through the chromium flag, inside the workspace', async () => {
   const { ctx } = ctxSpy();
   const { deps, calls } = oneShotDeps();
