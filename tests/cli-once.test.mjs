@@ -209,6 +209,26 @@ describe('termux-code CLI without a REPL', () => {
     assert.deepEqual(payload.outcome, { status: 'answered', label: 'Model answered', reason: 'model_answer', toolResults: 0 });
   });
 
+  it('returns one parseable JSON error and a nonzero exit for startup failures', async () => {
+    const seenBefore = stub.seen.length;
+    for (const [flags, reason] of [
+      [['--not-a-real-flag'], 'invalid_arguments'],
+      [['-p', 'Summarize', '-C', path.join(ctx.project, 'no-such-folder')], 'invalid_workspace'],
+      [['-p', 'Summarize', '--allow-tools', 'not_a_real_tool'], 'invalid_tool_rule'],
+      [['--autopilot'], 'missing_objective'],
+      [['-p', 'Summarize', '--model', 'not-a-real-model-id'], 'model_not_found'],
+    ]) {
+      const out = await runCli(['--json', ...flags], ctx);
+      assert.equal(out.code, 2, reason);
+      assert.equal(out.stdout.trim().split('\n').length, 1, reason);
+      const payload = JSON.parse(out.stdout);
+      assert.equal(payload.ok, false);
+      assert.equal(payload.error.code, reason);
+      assert.deepEqual(payload.outcome, { status: 'blocked', reason, toolResults: 0 });
+    }
+    assert.equal(stub.seen.length, seenBefore, 'startup errors must not reach the model');
+  });
+
   it('accepts the prompt on stdin', async () => {
     const out = await new Promise((resolve) => {
       const child = spawn(process.execPath, [BIN], {

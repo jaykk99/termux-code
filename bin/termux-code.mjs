@@ -1393,11 +1393,23 @@ async function main(workspaceOverride = null) {
   // Before this, the CLI ignored argv entirely: `--help` and `--version`
   // started a full session and printed the banner instead.
   const args = parseArgs(process.argv.slice(2));
+  const startupFailure = (code, message, { exitCode = 2, hint, close } = {}) => {
+    process.exitCode = exitCode;
+    if (args.json) {
+      console.log(JSON.stringify({
+        ok: false,
+        answer: null,
+        error: { code, message },
+        outcome: { status: 'blocked', reason: code, toolResults: 0 },
+      }));
+    } else {
+      console.error(C.red('termux-code: ' + message));
+      if (hint) console.error(C.dim('  ' + hint));
+    }
+    close?.();
+  };
   if (args.error) {
-    console.error(C.red(`termux-code: ${args.error}`));
-    console.error(C.dim('  termux-code --help for the usage'));
-    process.exitCode = 2;
-    return;
+    return startupFailure('invalid_arguments', args.error, { hint: 'termux-code --help for usage' });
   }
   if (args.help) {
     console.log(USAGE);
@@ -1411,9 +1423,11 @@ async function main(workspaceOverride = null) {
     try {
       process.chdir(workspaceOverride || args.cwd);
     } catch (err) {
-      console.error(C.red(`termux-code: cannot use ${args.cwd}: ${err.message}`));
-      process.exitCode = 2;
-      return;
+      const cause = err.code === 'ENOENT' ? 'directory not found'
+        : err.code === 'ENOTDIR' ? 'not a directory'
+        : err.code === 'EACCES' || err.code === 'EPERM' ? 'permission denied'
+        : 'directory could not be opened';
+      return startupFailure('invalid_workspace', `cannot use ${JSON.stringify(workspaceOverride || args.cwd)}: ${cause}`);
     }
   }
   approvalMode = approvalModeFor(args);
@@ -1431,10 +1445,9 @@ async function main(workspaceOverride = null) {
   const oneShot = Boolean(prompt);
   MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps, deep: oneShot && args.deep });
   if (args.autopilot && !oneShot) {
-    console.error(C.red('termux-code: --autopilot and --for need an objective.'));
-    console.error(C.dim('  termux-code --for 45m "fix the failing tests"'));
-    process.exitCode = 2;
-    return;
+    return startupFailure('missing_objective', '--autopilot and --for need an objective.', {
+      hint: 'termux-code --for 45m "fix the failing tests"',
+    });
   }
 
   const root = process.cwd();
@@ -1452,9 +1465,7 @@ async function main(workspaceOverride = null) {
     try {
       names = parseToolList(csv);
     } catch (e) {
-      console.error(C.red(`termux-code: ${flag}: ${e.message}`));
-      process.exitCode = 2;
-      return;
+      return startupFailure('invalid_tool_rule', `${flag}: ${e.message}`);
     }
     for (const name of names) toolRules[name] = rule;
   }
@@ -1561,27 +1572,20 @@ async function main(workspaceOverride = null) {
   if (args.model) {
     const chosen = pickModel(models, args.model);
     if (!chosen) {
-      console.error(
-        C.red(`termux-code: no model matches ${JSON.stringify(args.model)}.`) +
-          C.dim(' Run /models inside the REPL to see the catalogue.')
-      );
-      process.exitCode = 2;
-      return;
+      return startupFailure('model_not_found', `no model matches ${JSON.stringify(args.model)}.`, {
+        hint: 'Check the model name or omit --model.',
+        close: () => rl.close(),
+      });
     }
     model = chosen;
   }
 
   if (!model) {
-    console.log(
-      box(
-        wrap(
-          'No uncensored models are reachable. AI Horde needs no key at all, so this usually means no network, or no uncensored worker is online right now. Set a gateway with /gateway once you have one.',
-          width() - 6
-        ),
-        { title: C.red('no models'), colour: C.red }
-      )
-    );
-    return;
+    return startupFailure('no_models', 'No model is available to start a task.', {
+      exitCode: 1,
+      hint: 'Check your connection and configured provider settings.',
+      close: () => rl.close(),
+    });
   }
 
   const store = new SessionStore(SESSIONS_DIR);
