@@ -385,6 +385,7 @@ describe('todo and remember', () => {
       const once = withMemory('SYSTEM', note);
       assert.equal(withMemory(once, note), once);
       assert.equal(withMemory(once, ''), 'SYSTEM');
+      assert.equal(withMemory(once + '\nLATER GUIDANCE', ''), 'SYSTEM\nLATER GUIDANCE');
       assert.match(await runTool('remember', { action: 'clear' }, c), /cleared/);
       assert.equal(await memoryNote(dir), '');
     } finally {

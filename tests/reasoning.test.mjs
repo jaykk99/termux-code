@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, resolvePlanningObjective, parsePlanningVote } from '../lib/reasoning.mjs';
+import { adaptiveTurnMode, chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, resolvePlanningObjective, parsePlanningVote } from '../lib/reasoning.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
 
 describe('adaptive reasoning classification', () => {
@@ -207,4 +207,13 @@ describe('planning reviewer deadline', () => {
     assert.equal(result.reviewers,6);
     assert.equal(started.length,6);
   });
+});
+
+it('keeps interactive effort adaptive even with a stale fixed setting', () => {
+  const mode = adaptiveTurnMode({ legacyMode: 'fast' });
+  assert.equal(mode, 'adaptive');
+  assert.equal(reasoningPolicy('What is a closure?', mode).effort, 'fast');
+  assert.equal(reasoningPolicy('Fix the label in the settings dialog', mode).effort, 'balanced');
+  assert.equal(reasoningPolicy('Refactor the parser across multiple files', mode).effort, 'deep');
+  assert.equal(adaptiveTurnMode({ oneShot: true, legacyMode: 'fast' }), 'fast');
 });

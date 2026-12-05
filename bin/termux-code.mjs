@@ -36,10 +36,10 @@ import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
-import { effortConfig, effortInstruction, EFFORT_MODES } from '../lib/effort.mjs';
+import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
-import { REASONING_MODES, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
+import { adaptiveTurnMode, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
@@ -119,9 +119,9 @@ function gatewayHeaders(cfg) {
  * leaving session.meta undefined and crashing persist() on
  * session.meta.id before the first model call.
  */
-export async function resolveOneShotSession(store, sessionId) {
+export async function resolveOneShotSession(store, sessionId, workspace = null) {
   if (!sessionId) return { meta: { id: null, title: 'untitled' }, messages: [] };
-  return (await store.load(sessionId)) || { meta: await store.create('untitled', sessionId), messages: [] };
+  return (await store.load(sessionId)) || { meta: await store.create('untitled', sessionId, workspace), messages: [] };
 }
 
 /**
@@ -593,14 +593,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     return null;
   };
-  // The reasoning policy sizes one window per mode (fast 8, balanced 24, deep
-  // 40), not the whole turn: a run that ends a window with tool work still in
-  // flight gets up to two automatic extensions instead of stopping to make the
-  // user type "continue". Eight steps is a sensible first window for a small
-  // question; it is not enough for the tasks that end up classified as small.
-  // The same rule covers agent.maxSteps (a caller can still ask for three
-  // windows of two). Either way a window is at most 40 and the turn at most
-  // three windows, so a looping model still stops.
+  // Effort sizes a window, not the whole turn. A capped number of extra
+  // windows is available when work is still in flight.
   const windowSize = Math.min(agent.reasoning?.maxSteps ?? agent.maxSteps ?? MAX_STEPS, 40);
   // Four extensions (five windows) instead of two: a job that was still making
   // real progress used to be cut off at three windows and handed back half done.
@@ -1316,10 +1310,6 @@ export const HELP = [
   ['/session <n>', 'resume a session by number or id'],
   ['/related <topic>', 'find earlier chats in this workspace without sharing them'],
   ['/new', 'start a new session'],
-  ['/think', 'toggle plan-first mode (TODO.md plan, then work the steps)'],
-  ['/reasoning [adaptive|fast|balanced|deep]', 'choose execution effort (adaptive by default)'],
-  ['/effort <mode>', 'alias for /reasoning: auto, fast, balanced, or deep'],
-  ['/deep', 'toggle deep work: acceptance criteria, todo ledger, more steps, auto-continue'],
   ['/loop <time> <goal>', 'autopilot: work toward a goal for up to <time>, then commit'],
   ['/model-info', 'show selected model provenance and verification limits'],
   ['/keys', 'show which provider keys are set'],
@@ -1420,7 +1410,6 @@ async function main(workspaceOverride = null) {
     }
   }
   approvalMode = approvalModeFor(args);
-  MAX_STEPS = stepBudgetFor(args);
 
   // A piped prompt counts as one-shot too, and one-shot without --yes
   // only reads: an unattended run must not edit the phone.
@@ -1433,6 +1422,7 @@ async function main(workspaceOverride = null) {
     }
   }
   const oneShot = Boolean(prompt);
+  MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps, deep: oneShot && args.deep });
   if (args.autopilot && !oneShot) {
     console.error(C.red('termux-code: --autopilot and --for need an objective.'));
     console.error(C.dim('  termux-code --for 45m "fix the failing tests"'));
@@ -1609,7 +1599,7 @@ async function main(workspaceOverride = null) {
   // script that runs fifty prompts must not fill the session list.
   let session;
   if (oneShot) {
-    session = await resolveOneShotSession(store, args.session);
+    session = await resolveOneShotSession(store, args.session, root);
   } else if (args.resume) {
     session = await resumeSession(store);
   } else {
@@ -1633,18 +1623,6 @@ async function main(workspaceOverride = null) {
   const projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
   const refreshProjectContext = () =>
     applyProjectInstructions(messages, withPlanNote(SYSTEM_PROMPT, state?.think || false), projectNote);
-
-  // Project memory (the `remember` tool) rides on the system prompt, so every
-  // turn of the session sees the facts Jay asked to keep. withMemory strips
-  // any earlier copy first, so resuming a session cannot duplicate it.
-  const memory = await memoryNote(root);
-  if (memory) {
-    if (messages[0]?.role === 'system') {
-      messages[0] = { ...messages[0], content: withMemory(messages[0].content, memory) };
-    } else {
-      messages.unshift({ role: 'system', content: withMemory(SYSTEM_PROMPT, memory) });
-    }
-  }
 
   /** Persist the conversation without ever breaking the loop. A failed
    *  save is no longer silent: if the phone can't write, Jay should know
@@ -1712,25 +1690,25 @@ async function main(workspaceOverride = null) {
    * Session-level switches that the REPL can change at runtime. Quiet is
    * the default: a failed provider is a detail, not news.
    */
-  // One setting, two names: /reasoning picks the mode, /effort is its alias.
-  // The mode drives the per-turn policy (step and verify budgets) and, through
-  // state.turnEffort, the failover/timeout effort the model call sees. Deep
-  // work pins the mode to deep and raises the cap to the --deep budget.
+  // Interactive effort is always adaptive. Explicit legacy launch flags
+  // still work for one-shot scripts; a saved interactive setting cannot pin it.
   const state = {
     verbose: Boolean(args.verbose),
-    think: Boolean(args.think),
-    deep: Boolean(args.deep),
-    reasoning: args.reasoning ?? (REASONING_MODES.includes(cfg.reasoning) ? cfg.reasoning : 'adaptive'),
+    think: oneShot && Boolean(args.think),
+    deep: oneShot && Boolean(args.deep),
     turnEffort: 'fast',
     planningObjective: null,
     planningPanel: null,
   };
   const prepareReasoning = async (text, transcript = messages) => {
     const { objective, continued } = resolvePlanningObjective(text, state.planningObjective);
-    const policy = reasoningPolicy(objective, state.deep ? 'deep' : state.reasoning, MAX_STEPS);
+    const policy = reasoningPolicy(objective, adaptiveTurnMode({ deep: state.deep, oneShot, legacyMode: args.reasoning }), MAX_STEPS);
     if (state.deep) policy.maxSteps = MAX_STEPS;
     state.turnEffort = policy.effort;
     if (transcript[0]?.role === 'system') {
+      // Saved decisions are project-local and re-read each turn, including
+      // after /new. Never add raw messages from another conversation.
+      transcript[0] = { ...transcript[0], content: withMemory(transcript[0].content, await memoryNote(root)) };
       const cachedPanel = continued && policy.effort === 'deep' ? state.planningPanel : null;
       const panel = cachedPanel || await adaptivePanel({
         prompt: objective, effort: policy.effort, models: freeInferenceModels(models, freeOnly), primary: model, tracker,
@@ -2190,18 +2168,8 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/reasoning' || input.startsWith('/reasoning ')) {
-      const choice = input.slice('/reasoning'.length).trim().toLowerCase();
-      if (!choice) {
-        console.log(C.dim(`  reasoning: ${state.reasoning} (adaptive chooses fast/balanced/deep per prompt)\n`));
-      } else if (!REASONING_MODES.includes(choice)) {
-        console.log(C.dim('  Usage: /reasoning adaptive|fast|balanced|deep\n'));
-      } else {
-        state.reasoning = choice;
-        cfg.reasoning = choice;
-        await saveConfig(cfg);
-        console.log(C.dim(`  reasoning set to ${choice}\n`));
-      }
+    if (/^\/(?:reasoning|think|effort|deep)(?:\s|$)/.test(input)) {
+      console.log(C.dim('  Thinking effort is automatic and adjusts to each request.\n'));
       continue;
     }
 
@@ -2445,61 +2413,12 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/effort' || input.startsWith('/effort ')) {
-      const wanted = input.slice('/effort'.length).trim().toLowerCase();
-      if (!wanted) console.log(C.dim('  Thinking effort: ' + state.reasoning + ' (adaptive chooses by task)\n'));
-      else if (EFFORT_MODES.includes(wanted)) {
-        state.reasoning = wanted === 'auto' ? 'adaptive' : wanted;
-        console.log(C.dim('  Thinking effort set to ' + wanted + '.\n'));
-      } else console.log(C.dim('  Usage: /effort auto|fast|balanced|deep\n'));
-      continue;
-    }
-
     if (input === '/model-info') {
       console.log(C.dim('  Selected: ' + model.provider + '/' + model.id + ' (' + model.source + ')\n' +
         (NO_TOOLS.has(model.provider)
           ? '  Tools: text protocol only, no native function calling. For reliable agent actions choose a tool-capable model.\n'
           : '  Tools: native function calling (where supported by the selected endpoint).\n') +
         '  Classification: model name/provider allowlist. This is not proof that a hosted model is unfiltered; providers can change routing and models may decline requests.\n'));
-      continue;
-    }
-
-    if (input === '/think') {
-      state.think = !state.think;
-      messages[0] = {
-        ...(messages[0] || { role: 'system' }),
-        role: 'system',
-        content: withPlanNote(messages[0]?.content ?? SYSTEM_PROMPT, state.think),
-      };
-      console.log(
-        C.dim(
-          state.think
-            ? '  plan-first on — the next turn writes a 5-step TODO.md and works it in order.\n'
-            : '  plan-first off.\n'
-        )
-      );
-      continue;
-    }
-
-    if (input === '/deep' || input.startsWith('/deep ')) {
-      const arg = input.slice('/deep'.length).trim();
-      if (arg === 'on') state.deep = true;
-      else if (arg === 'off') state.deep = false;
-      else state.deep = !state.deep;
-      // An explicit -n still wins; deep mode only changes the default.
-      MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps, deep: state.deep });
-      messages[0] = {
-        ...(messages[0] || { role: 'system' }),
-        role: 'system',
-        content: withDeepNote(messages[0]?.content ?? SYSTEM_PROMPT, state.deep),
-      };
-      console.log(
-        C.dim(
-          state.deep
-            ? `  deep work on — ${MAX_STEPS} tool steps per window, up to ${MAX_STEPS * 5} before it stops; it carries on by itself past the first window.\n`
-            : '  deep work off.\n'
-        )
-      );
       continue;
     }
 
