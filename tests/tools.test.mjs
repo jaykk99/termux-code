@@ -163,6 +163,34 @@ describe('web tools', () => {
 });
 
 describe('read_files batch output', () => {
+  it('resumes on the next unread line without skipping a boundary line', async () => {
+    const file = path.join(root, 'batch-resume.txt');
+    const rows = Array.from({ length: 160 }, (_, i) => 'line-' + (i + 1) + ' ' + 'x'.repeat(110));
+    await fs.writeFile(file, rows.join('\n'));
+    try {
+      const batch = await runTool('read_files', { paths: ['batch-resume.txt', 'sub'] }, ctx());
+      const next = Number(batch.match(/start_line: (\d+)/)?.[1]);
+      assert.ok(next > 1 && next < rows.length);
+      assert.ok(batch.includes((next - 1) + ': ' + rows[next - 2]));
+      assert.ok(!batch.includes('\n' + next + ': '));
+      assert.match(batch, /sub: directory; use list_dir/);
+      const followup = await runTool('read_file', { path: 'batch-resume.txt', start_line: next }, ctx());
+      assert.ok(followup.startsWith(String(next).padStart(5) + '\t' + rows[next - 1]));
+    } finally { await fs.rm(file, { force: true }); }
+  });
+
+  it('points to line 1 when a first line does not fit in the batch', async () => {
+    const file = path.join(root, 'batch-long-line.txt');
+    await fs.writeFile(file, 'x'.repeat(7000) + '\nsecond line');
+    try {
+      const batch = await runTool('read_files', { paths: ['batch-long-line.txt'] }, ctx());
+      assert.match(batch, /start_line: 1/);
+      assert.doesNotMatch(batch, /second line/);
+      const followup = await runTool('read_file', { path: 'batch-long-line.txt', start_line: 1 }, ctx());
+      assert.match(followup, /second line/);
+    } finally { await fs.rm(file, { force: true }); }
+  });
+
   it('preserves every requested result, including a later error, within the output cap', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-read-cap-'));
     try {
@@ -329,12 +357,14 @@ describe('grep tool', () => {
     await fs.writeFile(path.join(root, 'blob.bin'), Buffer.concat([Buffer.from('needle'), Buffer.from([0, 1, 2])]));
     const out = await runTool('grep', { pattern: 'needle' }, { root, approve });
     assert.ok(!out.includes('blob.bin'), out);
+    assert.match(await runTool('grep', { pattern: 'needle', path: 'blob.bin' }, ctx()), /not searched.*binary/);
   });
 
   it('skips files over the size cap instead of reading them whole', async () => {
     await fs.writeFile(path.join(root, 'huge.txt'), 'needle ' + 'x'.repeat(1_100_000));
     const out = await runTool('grep', { pattern: 'needle' }, ctx());
     assert.ok(!out.includes('huge.txt'), out);
+    assert.match(await runTool('grep', { pattern: 'needle', path: 'huge.txt' }, ctx()), /not searched.*size limit/);
     assert.match(out, /real\.txt:1/);
   });
 
