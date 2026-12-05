@@ -741,13 +741,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // that the prose is the answer rather than a slow model looping.
     if (!reply.toolCalls.length && reply.textProtocolErrors?.length) {
       if (protocolRetries >= 2) {
-        console.log(C.red('  [tools] This model failed to format tool requests after two retries. No action was executed. Use /model-info and choose a native-tool-capable provider with /model.\\n'));
+        console.log(C.red('  [tools] Stopped: the model still returned an invalid tool request after two retries. No tool ran for that reply.'));
+        if (metrics.toolResults > 0) {
+          console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Task completion is not verified.`));
+        }
         metrics.stopReason = 'tool_protocol_error';
         await saveTaskCheckpoint('tool_protocol_error');
         return null;
       }
       protocolRetries += 1;
-      console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} unwrapped tool request(s); no action executed. Retrying in <tool_call> format (${protocolRetries}/2).`));
+      console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Retrying in <tool_call> format (${protocolRetries}/2).`));
       messages.push({
         role: 'user',
         content: `<tool_result name="error">\nThe proposed tool request was NOT executed:\n${reply.textProtocolErrors[0]}\nTo ACT, send ONLY <tool_call>{"name":"list_dir","args":{"path":"."}}</tool_call> (replace the example with the intended known tool and its valid args), then STOP. Do not explain, describe, fence, or simulate the call.\n</tool_result>`,

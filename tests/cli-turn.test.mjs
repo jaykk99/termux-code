@@ -247,10 +247,30 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       ));
       assert.equal(attempts, 3, 'only two resend attempts');
       assert.equal(out, null, 'must not mark a task successful without a real call');
-      assert.ok(lines.some(line => line.includes('No action was executed')));
+      assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
+      assert.ok(!lines.some(line => line.includes('Earlier tool results recorded')));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('does not erase an earlier directory result in the protocol stop message', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-format-progress-'));
+    const invalid = {
+      text: 'invalid', toolCalls: [], textProtocolErrors: ['invalid'],
+      assistantMessage: { role: 'assistant', content: 'invalid' },
+    };
+    const replies = [invalid, invalid, toolReply(), invalid];
+    try {
+      await writeFile(path.join(root, 'local-marker.txt'), 'local test only');
+      const { out, lines } = await captureLog(() => turn(fakeModel, system(), null, root,
+        async () => replies.shift(), {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false } }));
+      assert.equal(out, null);
+      assert.equal(replies.length, 0);
+      assert.ok(lines.some(line => line.includes('local-marker.txt')));
+      assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Task completion is not verified.')));
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('carries on past the first window while tools are still being used', async () => {
