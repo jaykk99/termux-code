@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkpointSnapshot, checkpointPath, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 
+import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
+
 const model={id:'test',provider:'mock',auth:'none'};
 function reply(text='',calls=[]) {
   return {text,toolCalls:calls,assistantMessage:{role:'assistant',content:text||null,
@@ -192,4 +194,18 @@ test('stateless one-shot neither consumes nor overwrites another task checkpoint
   assert.ok(!logs.some(line => line.includes('[recovery]')));
   const cli = await fs.readFile(new URL('../bin/termux-code.mjs', import.meta.url), 'utf8');
   assert.match(cli, /statelessOneShot: !session\.meta\.id/);
+});
+
+test('result labels describe observed verification rather than reply or shell success', () => {
+  const passed = turnOutcome({stopReason:'verified_answer', verification:'passed', toolResults:3});
+  assert.equal(passed.status, 'verified');
+  assert.match(outcomeLine(passed), /Project checks passed.*3 tool results/);
+  assert.equal(turnOutcome({stopReason:'verified_answer', observedCheck:'passed'}).status, 'unverified');
+  assert.equal(turnOutcome({stopReason:'unverified_changes', observedCheck:'passed'}).status, 'unverified');
+  assert.equal(turnOutcome({stopReason:'verification_failed', toolResults:4}).status, 'blocked');
+  const failure = turnOutcome({stopReason:'provider_error', toolResults:1});
+  assert.equal(failure.status, 'interrupted');
+  assert.match(outcomeLine(failure), /Model provider failed.*1 tool result recorded/);
+  assert.equal(turnOutcome({stopReason:'tool_protocol_error', toolResults:2}).status, 'interrupted');
+  assert.equal(outcomeLine(turnOutcome({stopReason:'model_answer'})), '');
 });
