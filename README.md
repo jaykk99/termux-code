@@ -361,7 +361,9 @@ In one-shot JSON, check `outcome.status` for `verified`, `unverified`,
 `blocked`, `interrupted`, or `answered`. `ok` and the exit code preserve
 their previous meaning (whether a model answer was returned); they are not
 proof that edits passed project checks. Explicit autopilot runs report their
-own status in `autopilot` instead.
+own status in `autopilot` instead. Startup failures in JSON mode return one object
+with `ok: false`, an `error.code`, and a nonzero exit status, before any tool
+runs.
 
 The CLI takes flags, not just slash commands, so it also works from a
 script or an agent:
