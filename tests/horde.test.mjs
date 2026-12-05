@@ -191,22 +191,24 @@ describe('callHorde() via complete()', () => {
     assert.equal(reply.text, 'hello uncensored');
   });
 
-  it('refuses an any-worker job when the status fetch fails', async () => {
-    let submitted = false;
-    responder = async (url) => {
-      if (url.includes('/status/models')) throw new Error('status down');
-      if (url.endsWith('/async')) {
-        submitted = true;
-        return jsonRes({ id: 'job2' });
-      }
-      return jsonRes({ done: true, generations: [{ text: 'hello any' }] });
-    };
-    await assert.rejects(
-      () => complete(hordeModel, [{ role: 'user', content: 'say hi' }], {}),
-      /no uncensored workers online/,
-    );
-    assert.equal(submitted, false);
-  });
+  for (const [reason, probe, expected] of [
+    ['network failure', () => { throw new Error('status down'); }, /worker status unavailable/],
+    ['HTTP error', () => ({ ok: false, status: 503 }), /worker status unavailable/],
+    ['malformed JSON', () => ({ ok: true, json: async () => { throw new Error('invalid JSON'); } }), /worker status unavailable/],
+    ['unexpected payload', () => jsonRes({ error: 'bad response' }), /worker status unavailable/],
+    ['empty worker list', () => jsonRes([]), /no uncensored workers online/],
+  ]) {
+    it(`reports ${reason} without submitting a job`, async () => {
+      const requests = [];
+      responder = async (url) => {
+        requests.push(url);
+        return probe();
+      };
+      await assert.rejects(() => complete(hordeModel, [{ role: 'user', content: 'say hi' }], {}), expected);
+      assert.equal(requests.length, 1);
+      assert.match(requests[0], /\/status\/models/);
+    });
+  }
 
   const errRes = (status, body) => ({
     ok: false,
