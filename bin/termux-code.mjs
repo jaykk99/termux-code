@@ -1735,7 +1735,7 @@ async function main(workspaceOverride = null) {
       transcript[0] = {
         ...transcript[0],
         content: await withReconPreflight(
-          withReasoningNote(transcript[0].content, policy.effort),
+          withReasoningNote(transcript[0].content, policy.effort, { prompt: text }),
           text,
           {
             // A resolver, not a snapshot: when the scanner is started during

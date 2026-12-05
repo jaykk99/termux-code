@@ -217,3 +217,17 @@ it('keeps interactive effort adaptive even with a stale fixed setting', () => {
   assert.equal(reasoningPolicy('Refactor the parser across multiple files', mode).effort, 'deep');
   assert.equal(adaptiveTurnMode({ oneShot: true, legacyMode: 'fast' }), 'fast');
 });
+
+it('gives an ordinary local task a fresh, bounded checklist without copying the prompt', () => {
+  const first = withReasoningNote('SYSTEM', 'balanced', { prompt: 'Fix the parser in this project; UNIQUE_USER_TEXT' });
+  assert.match(first, /Local task checklist/);
+  assert.match(first, /smallest relevant set of workspace files/);
+  assert.match(first, /check each requested outcome/);
+  assert.doesNotMatch(first, /UNIQUE_USER_TEXT/);
+  const review = withReasoningNote(first, 'balanced', { prompt: 'Review the parser code' });
+  assert.match(review, /Do not edit unless/);
+  assert.equal((review.match(/Local task checklist/g)||[]).length, 1);
+  for (const prompt of ['What is a closure?', 'continue', 'fix the remote scan in the project', 'inspect code at https://example.com']) {
+    assert.doesNotMatch(withReasoningNote(review, 'fast', { prompt }), /Local task checklist/);
+  }
+});

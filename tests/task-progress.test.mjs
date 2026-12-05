@@ -124,3 +124,9 @@ test('failed or missing shell results cannot count as successful local edits', (
     assert.equal(state.changed, false, result);
   }
 });
+
+test('read-only review does not become implementation merely because it says code', () => {
+  assert.equal(createTaskProgress('Review the parser code').coding, false);
+  assert.equal(createTaskProgress('Could you explain how to fix the parser code?').coding, false);
+  assert.equal(createTaskProgress('Review the parser code and then fix the bug').coding, true);
+});
