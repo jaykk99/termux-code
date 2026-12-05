@@ -51,3 +51,10 @@ test('shows safe route and status without copying arbitrary names, payloads, or 
     {provider:'horde', skipped:true, error:'never tried'},
   ]), ['horde: quota/rate limit (HTTP 429) ×2', 'kilo: unclassified error', 'unlabelled route: unclassified error (HTTP 400)']);
 });
+
+test('distinguishes an unreadable Horde feed from no eligible workers', () => {
+  assert.deepEqual(safeProviderFailureLines([
+    { provider: 'horde', error: 'AI Horde: worker status unavailable; availability could not be verified.' },
+    { provider: 'horde', error: 'AI Horde: no uncensored workers online (refusing an any-worker job).' },
+  ]), ['horde: worker status unavailable', 'horde: no eligible workers']);
+});
