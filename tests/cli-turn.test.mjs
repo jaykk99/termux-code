@@ -376,7 +376,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     try {
       await writeFile(path.join(root, 'failing.test.mjs'), "throw new Error('fixture failure');\n");
       await writeFile(path.join(root, 'passing.test.mjs'), "export const fixture = true;\n");
-      const results = ['node failing.test.mjs', 'node passing.test.mjs'];
+      const results = ['node --test failing.test.mjs', 'node --test passing.test.mjs'];
       const { out, lines } = await captureLog(() => turn(
         fakeModel, [{role:'system',content:'sys'},{role:'user',content:'Run both local tests'}],
         null, root, async () => {
@@ -400,7 +400,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-rerun-test-'));
     const metrics = {};
     let calls = 0;
-    const command = 'node fixture.test.mjs';
+    const command = 'node --test fixture.test.mjs';
     const file = path.join(root, 'fixture.test.mjs');
     const check = { name: 'run_tests', args: { command } };
     try {
@@ -419,6 +419,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
         },
       ));
       assert.equal(out, 'The rerun passed.');
+      assert.equal(metrics.toolResults, 3);
       assert.notEqual(metrics.stopReason, 'local_check_failed');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
