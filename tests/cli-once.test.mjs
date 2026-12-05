@@ -659,6 +659,24 @@ describe('sub-agents and MCP tools in a real run', () => {
     }
   });
 
+  it('attaches the local task checklist to a relevant request without asking for a mode', async () => {
+    const stub = await stubGateway([toolCall('read_file', { path: 'parser.mjs' }), FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      await fs.writeFile(path.join(ctx.project, 'parser.mjs'), 'export const parserFixture = 1;\n');
+      const result = await runCli(['-p', 'Review the parser code'], ctx);
+      assert.equal(result.code, 0, result.stderr);
+      const system = stub.seen[0].messages[0].content;
+      assert.match(system, /Local task checklist/);
+      assert.match(system, /Do not edit unless/);
+      assert.equal(stub.seen.length, 2);
+      assert.match(JSON.stringify(stub.seen[1].messages), /parserFixture/);
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
   it('loads saved project decisions into fresh CLI chats without attaching old transcripts', async () => {
     const stub = await stubGateway([FINAL]);
     const ctx = await sandbox(stub.url);
