@@ -542,3 +542,22 @@ describe('actionable tool failures', () => {
     assert.ok(out.length < 250);
   });
 });
+
+it('runs a real Node test from the test tool even when launched under node:test', async () => {
+  const project = await fs.mkdtemp(path.join(root, 'nested-test-'));
+  const check = { root: project, approve };
+  try {
+    await fs.writeFile(path.join(project, 'package.json'), JSON.stringify({ scripts: { test: 'node --test sample.test.mjs' } }));
+    const file = path.join(project, 'sample.test.mjs');
+    await fs.writeFile(file, "import { test } from 'node:test';\ntest('nested canary', () => { throw new Error('nested canary deliberately failed'); });\n");
+    const failed = await runTool('run_tests', {}, check);
+    assert.match(failed, /^exit 1\n/, failed);
+    assert.match(failed, /nested canary deliberately failed/);
+    await fs.writeFile(file, "import { test } from 'node:test';\ntest('nested canary', () => {});\n");
+    const passed = await runTool('run_tests', {}, check);
+    assert.match(passed, /^exit 0\n/, passed);
+    assert.match(passed, /nested canary/);
+  } finally {
+    await fs.rm(project, { recursive: true, force: true });
+  }
+});
