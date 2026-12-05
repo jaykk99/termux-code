@@ -369,6 +369,60 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
   });
 
 
+  it('does not accept a passing unrelated check after an explicitly requested test fails', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-unresolved-test-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      await writeFile(path.join(root, 'failing.test.mjs'), "throw new Error('fixture failure');\n");
+      await writeFile(path.join(root, 'passing.test.mjs'), "export const fixture = true;\n");
+      const results = ['node failing.test.mjs', 'node passing.test.mjs'];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, [{role:'system',content:'sys'},{role:'user',content:'Run both local tests'}],
+        null, root, async () => {
+          const command = results[calls++];
+          return command
+            ? { text: '', toolCalls: [{ name: 'run_tests', args: { command } }], assistantMessage: { role: 'assistant', content: '' } }
+            : { text: 'Both checks passed.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Both checks passed.' } };
+        }, {}, {
+          maxSteps: 5, autoContinue: false, verify: { enabled: false }, metrics,
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, null, lines.join("\n"));
+      assert.equal(metrics.stopReason, 'local_check_failed');
+      assert.equal(metrics.verification, 'failed');
+      assert.ok(!lines.some(line => line.includes('Both checks passed.')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('accepts a fresh passing result from the same local check after a fix', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-rerun-test-'));
+    const metrics = {};
+    let calls = 0;
+    const command = 'node fixture.test.mjs';
+    const file = path.join(root, 'fixture.test.mjs');
+    const check = { name: 'run_tests', args: { command } };
+    try {
+      await writeFile(file, "throw new Error('fixture failure');\n");
+      const actions = [check, { name: 'write_file', args: { path: 'fixture.test.mjs', content: 'export const fixture = true;\n' } }, check];
+      const { out } = await captureLog(() => turn(
+        fakeModel, [{role:'system',content:'sys'},{role:'user',content:'Run the local check'}],
+        null, root, async () => {
+          const action = actions[calls++];
+          return action
+            ? { text: '', toolCalls: [action], assistantMessage: { role: 'assistant', content: '' } }
+            : { text: 'The rerun passed.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'The rerun passed.' } };
+        }, {}, {
+          maxSteps: 5, autoContinue: false, verify: { enabled: false }, metrics,
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, 'The rerun passed.');
+      assert.notEqual(metrics.stopReason, 'local_check_failed');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('reports observed failed checks without claiming automatic verification', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-check-evidence-'));
     const metrics = {};
