@@ -531,6 +531,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const changed = new Set();
   let verifyAttempts = 0;
   let observedCheck = null;
+  // Explicit local test requests are independent: an exit 0 on one command
+  // does not resolve another command's failed result.
+  const incompleteLocalChecks = new Map();
   let protocolRetries = 0;
   // Optional caller-owned diagnostics. These are observations, not model claims.
   // Attached when the caller passed none (the interactive REPL and sub-agents
@@ -812,6 +815,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
         metrics.stopReason = progress.blocked ? 'task_blocked' : 'local_check_failed';
+        await saveTaskCheckpoint(metrics.stopReason);
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
+      if (incompleteLocalChecks.size) {
+        const failed = [...incompleteLocalChecks.values()].includes('failed');
+        metrics.verification = failed ? 'failed' : 'runner_error';
+        metrics.stopReason = failed ? 'local_check_failed' : 'verification_runner_error';
+        const note = failed
+          ? 'A requested local check still has a failing result. Task completion is not verified.'
+          : 'A requested local check could not finish. Task completion is not verified.';
+        if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+        console.log(C.amber('  [verify] ' + note));
         await saveTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
@@ -1107,6 +1123,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const status = observedCheckStatus(command, result);
         // Time limits and signal exits are not failing tests to repair.
         if (status && exitCodeOf(result) < 124) projectCheck = { command, status };
+      }
+      if (root && !progress.recon && !hookPre.blocked && (call.name === 'run_tests' || projectCheck)) {
+        const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
+        const key = call.name === 'run_tests' ? given : projectCheck?.command;
+        const output = String(result ?? '');
+        if (/^exit 0\r?(?:\n|$)/.test(output)) {
+          incompleteLocalChecks.delete(key);
+        } else if (call.name === 'run_tests' && !projectCheck) {
+          if (/^exit [1-9]\d*\r?(?:\n|$)/.test(output)) incompleteLocalChecks.set(key, 'failed');
+          else if (/^(?:No test command found|Command (?:not started|stopped:|terminated by |timed out ))/.test(output)) {
+            incompleteLocalChecks.set(key, 'runner_error');
+          }
+        }
       }
       // A real assertion or syntax error can contain "Error:"; that is not
       // a permission denial. Retain the full output in the tool transcript.
