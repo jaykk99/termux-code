@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMARY_SYSTEM } from '../lib/context.mjs';
+import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
@@ -2109,6 +2110,7 @@ async function main(workspaceOverride = null) {
       console.log = realLog;
     }
     await persist();
+    const outcome = autopilot ? null : turnOutcome(metrics);
     if (args.json) {
       const ok = typeof answer === 'string';
       realLog(
@@ -2121,6 +2123,7 @@ async function main(workspaceOverride = null) {
           steps: reasoning.maxSteps, // backward-compatible configured budget
           stepBudget: reasoning.maxSteps,
           execution: autopilot ? null : metrics,
+          outcome,
           reasoning: reasoning.effort,
           savedSession: session.meta.id || null,
           autopilot: autopilot
@@ -2143,6 +2146,10 @@ async function main(workspaceOverride = null) {
             : null,
         })
       );
+    }
+    if (!args.json && outcome) {
+      const line = outcomeLine(outcome);
+      if (line) console.log(C.dim(line));
     }
     if (typeof answer !== 'string') process.exitCode = 1;
     if (rl.close) rl.close();
@@ -2951,6 +2958,7 @@ async function main(workspaceOverride = null) {
       const lastUser = messages[messages.length - 1];
       if (lastUser?.role === 'user') messages[messages.length - 1] = { ...lastUser, content: lastUser.content + replSkillNote };
     }
+    const metrics = {};
     await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
       verify: verifyState,
       summarize,
@@ -2968,8 +2976,11 @@ async function main(workspaceOverride = null) {
       spawn: runSubagent,
       checkpoint: persist,
       reasoning,
+      metrics,
       sessionId: session.meta.id ?? null,
     });
+    const line = outcomeLine(turnOutcome(metrics));
+    if (line) console.log(C.dim(line));
     await persist();
     console.log('');
   }

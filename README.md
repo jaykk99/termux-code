@@ -355,6 +355,14 @@ are suggested locally; a new chat does not silently attach their transcripts.
 
 ## Command line
 
+The terminal shows a short result after verified work, unverified edits, or
+an interruption. A tool result alone does not mean the task succeeded.
+In one-shot JSON, check `outcome.status` for `verified`, `unverified`,
+`blocked`, `interrupted`, or `answered`. `ok` and the exit code preserve
+their previous meaning (whether a model answer was returned); they are not
+proof that edits passed project checks. Explicit autopilot runs report their
+own status in `autopilot` instead.
+
 The CLI takes flags, not just slash commands, so it also works from a
 script or an agent:
 

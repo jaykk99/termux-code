@@ -206,6 +206,7 @@ describe('termux-code CLI without a REPL', () => {
     assert.equal(payload.execution.completionCalls, 1);
     assert.equal(payload.execution.toolResults, 0);
     assert.equal(payload.execution.stopReason, 'model_answer');
+    assert.deepEqual(payload.outcome, { status: 'answered', label: 'Model answered', reason: 'model_answer', toolResults: 0 });
   });
 
   it('accepts the prompt on stdin', async () => {
