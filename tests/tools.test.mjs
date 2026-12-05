@@ -16,7 +16,7 @@ import { promises as fs } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { runTool } from '../lib/tools.mjs';
+import { run, runTool } from '../lib/tools.mjs';
 
 let root;
 const approve = async () => true;
@@ -513,5 +513,32 @@ describe('read_file context windows', () => {
     assert.match(await runTool('read_file', { path: 'real.txt', start_line: 999 }, ctx()), /past the end/);
     assert.match(await runTool('read_file', { path: 'missing.txt' }, ctx()), /not found.*list_dir/);
     assert.match(await runTool('read_file', { path: 'sub' }, ctx()), /directory.*list_dir/);
+  });
+});
+
+describe('actionable tool failures', () => {
+  it('rejects malformed test overrides and argument containers before approval', async () => {
+    let approvals = 0;
+    const context = { root, approve: async () => { approvals++; return true; } };
+    for (const command of [null, {}, ['node', '--test'], '  ']) {
+      assert.match(await runTool('run_tests', { command }, context), /command must be a non-empty string/);
+    }
+    assert.match(await runTool('run_tests', [], context), /arguments must be a JSON object/);
+    assert.equal(approvals, 0);
+  });
+  it('explains a missing folder and a file passed to list_dir', async () => {
+    assert.match(await runTool('list_dir', { path: 'not-there' }, ctx()), /directory not found/);
+    assert.match(await runTool('list_dir', { path: 'real.txt' }, ctx()), /not a directory.*read_file/);
+  });
+  it('distinguishes quiet command success, quiet failure, and launch failure', async () => {
+    assert.match(await run('exit 0', root), /^exit 0\n\(no output\)$/);
+    assert.match(await run('exit 1', root), /^exit 1\n.*failed without printing a reason/);
+    assert.match(await run('exit 0', path.join(root, 'not-there')), /Command not started.*workspace and shell/);
+    assert.match(await run('exit 0\0', root), /Command not started.*NUL/);
+  });
+  it('reports an output limit without returning a wall of captured data', async () => {
+    const out = await run("node -e 'process.stdout.write(\"x\".repeat(9*1024*1024))'", root);
+    assert.match(out, /output exceeded the 8 MiB capture limit/);
+    assert.ok(out.length < 250);
   });
 });

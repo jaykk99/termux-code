@@ -580,6 +580,33 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('keeps changes unverified when the check cannot launch, without a repair loop', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-check-launch-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root, async () => calls++ === 0 ? {
+          text: '',
+          toolCalls: [{ name: 'write_file', args: { path: 'todo.js', content: 'export const remove = () => true;' } }],
+          assistantMessage: { role: 'assistant', content: '' },
+        } : plainAnswer('Done.'), {}, {
+          maxSteps: 5, autoContinue: false, metrics, sessionId: 'local-launch',
+          verify: { enabled: true, approved: true, command: 'npm test' },
+          verifyRunner: (_cmd, cwd) => run('exit 0', path.join(cwd, 'missing-workspace')),
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'verification_runner_error');
+      assert.equal(metrics.verification, 'runner_error');
+      assert.equal(calls, 2);
+      assert.ok(lines.some(line => line.includes('Command not started')));
+      assert.ok(!lines.some(line => line.includes('Done.')));
+      assert.equal((await readTaskCheckpoint(root)).stopReason, 'verification_runner_error');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('keeps a failed project check open after the single repair prompt', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-still-failing-'));
     const metrics = {};

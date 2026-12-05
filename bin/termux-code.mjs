@@ -936,12 +936,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         return reply.text ?? '';
       }
       // The project check runner's status line is distinct from the log
-      // printed by the project. An elapsed deadline is not an assertion failure
-      // and should not trigger blind code edits or another automatic run.
-      if (/^Command timed out after \d+s\.\r?(?:\n|$)/.test(output)) {
-        metrics.verification = 'timed_out';
-        metrics.stopReason = 'verification_timeout';
-        const note = 'Project verification timed out. Edits are still on disk, but the task is unverified.';
+      // printed by the project. Infrastructure problems are not assertion
+      // failures and should not cause the model to rewrite the project.
+      const timedOut = /^Command timed out after \d+s\.\r?(?:\n|$)/.test(output);
+      const runnerError = /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output);
+      if (timedOut || runnerError) {
+        metrics.verification = timedOut ? 'timed_out' : 'runner_error';
+        metrics.stopReason = timedOut ? 'verification_timeout' : 'verification_runner_error';
+        const note = timedOut
+          ? 'Project verification timed out. Edits are still on disk, but the task is unverified.'
+          : 'The project check could not finish. Edits are still on disk, but the task is unverified.';
         if (messages.at(-1) === reply.assistantMessage) {
           messages[messages.length - 1] = { role: 'assistant', content: note };
         }
@@ -1133,7 +1137,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const raw = String(result ?? '');
         const match = /^exit (\d+)\r?(?:\n|$)/.exec(raw);
         const code = match ? Number(match[1]) : null;
-        const silent = match && raw.slice(match[0].length).trim() === '(no output)';
+        const body = match ? raw.slice(match[0].length).trim() : '';
+        const silent = match && (body === '(no output)' ||
+          body === '(no stdout or stderr; the command failed without printing a reason)');
         const tag = call.name === 'bash' ? 'shell' : 'test';
         ok = ok && code === 0;
         const status = code === null ? 'No exit status reported; execution not verified.'
