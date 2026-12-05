@@ -658,6 +658,46 @@ describe('sub-agents and MCP tools in a real run', () => {
     }
   });
 
+  it('loads saved project decisions into fresh CLI chats without attaching old transcripts', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const stateDir = path.join(ctx.project, '.termux-code');
+      const sessionsDir = path.join(ctx.home, '.termux-code', 'sessions');
+      await fs.mkdir(stateDir);
+      await fs.mkdir(sessionsDir, { recursive: true });
+      const memory = path.join(stateDir, 'memory.md');
+      await fs.writeFile(memory, '- 2026-12-05: Use pnpm for this repository.\n');
+      await fs.writeFile(path.join(sessionsDir, 'old.jsonl'), [
+        { type: 'meta', id: 'old', workspace: ctx.project, title: 'Parser package testing' },
+        { type: 'msg', role: 'user', content: 'RAW_OLD_CHAT_MUST_NOT_BE_SENT' },
+      ].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+      const first = await runCli(['--session', 'new', '-p', 'Which package manager?'], ctx);
+      assert.equal(first.code, 0, first.stderr);
+      assert.match(stub.seen[0].messages[0].content, /Use pnpm/);
+      assert.doesNotMatch(JSON.stringify(stub.seen[0].messages), /RAW_OLD_CHAT/);
+      assert.doesNotMatch(await fs.readFile(path.join(sessionsDir, 'new.jsonl'), 'utf8'), /RAW_OLD_CHAT/);
+      const other = path.join(ctx.home, 'other');
+      await fs.mkdir(other);
+      const unrelated = await runCli(['-p', 'Which package manager?'], { ...ctx, project: other });
+      assert.equal(unrelated.code, 0, unrelated.stderr);
+      assert.doesNotMatch(JSON.stringify(stub.seen[1].messages), /Use pnpm/);
+
+      // A repository may not redirect automatic memory reads to external files.
+      await fs.unlink(memory);
+      const external = path.join(ctx.home, 'outside.txt');
+      await fs.writeFile(external, '- 2026-12-05: DO_NOT_SHARE_THIS\n');
+      await fs.symlink(external, memory);
+      const fresh = await runCli(['-p', 'Which package manager?'], ctx);
+      assert.equal(fresh.code, 0, fresh.stderr);
+      assert.doesNotMatch(JSON.stringify(stub.seen[2].messages), /DO_NOT_SHARE_THIS/);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
   it('--think puts the plan step into the ask, not only the system note', async () => {
     const stub = await stubGateway([FINAL]);
     const ctx = await sandbox(stub.url);

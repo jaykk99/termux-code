@@ -340,22 +340,18 @@ on every model.
 
 ## Adaptive reasoning (Termux CLI)
 
-The CLI defaults to **adaptive** execution effort on each user turn. It uses a
-local deterministic task classifier (no extra model call and no user prompts
-sent to a classifier): simple questions use **fast**, routine edits use
-**balanced**, and complex refactors/audits use **deep**. These modes change
-how much planning and verification the agent is instructed to do, plus a
-bounded tool-step budget (8/24/40 per window, with up to two automatic
-extensions while tool work is still in flight, so a turn is never cut off at
-eight steps) and retry budget for failing project checks (1/2/3). Any file edits still go through the existing verification
-mechanism. This improves the execution workflow; it does not increase a
-model's underlying intelligence.
+Interactive thinking is **always adaptive**. A simple question uses fast
+effort, a typical edit uses balanced effort, and a complex change uses deep
+effort. No thinking command is needed. An old saved setting will not pin
+interactive chats to fast or deep. Each effort uses the existing per-window
+step and verification budgets; the CLI can still stop at a blocker. This
+changes how the CLI manages work, not what the model knows. Legacy thinking
+flags remain available for existing one-shot scripts.
 
-Inside the REPL use `/reasoning` to inspect the current setting or
-`/reasoning fast|balanced|deep|adaptive` to choose and persist a setting.
-For a one-shot run use `--reasoning=deep -p "refactor this module"`.
-The explicit `--max-steps` remains an upper limit. Responses to unrelated
-prompts do not accumulate reasoning instructions in saved sessions.
+**Continuity:** Saved project notes are loaded from the current workspace
+before each turn, including after starting a new chat. Ask Termux Code to
+remember a project decision you want available next time. Matching older chats
+are suggested locally; a new chat does not silently attach their transcripts.
 
 ## Command line
 
@@ -381,7 +377,7 @@ termux-code --version                    # version from package.json
 | `-m`, `--model <id>` | Start on this model, by id or label substring; a typo fails with exit 2 |
 | `-C`, `--cwd <dir>` | Workspace root (default: the current directory) |
 | `-n`, `--max-steps <n>` | Tool steps per turn (default 40, or 120 with `--deep`) |
-| `--deep` | Deep work: explicit acceptance criteria, a todo ledger, 120 tool steps, and it carries on past the budget instead of stopping half done (also `/deep`) |
+| `--deep` | Deep work: explicit acceptance criteria, a todo ledger, 120 tool steps, and it carries on past the budget instead of stopping half done (legacy one-shot flag) |
 | `--autopilot` | Long-task mode: keep advancing one goal, turn after turn, until it reports `TASK COMPLETE`/`BLOCKED` or the 2h default budget runs out; commits when it ends |
 | `--for <time>` | Autopilot with a time budget — `90s`, `30m`, `2h`, `1h30m`; a bare number means minutes; implies `--autopilot` |
 | `--commit` | One-shot: commit the workspace when the run finishes (never pushes) |
@@ -452,8 +448,6 @@ does not bury the conversation you were actually in.
 | --- | --- |
 | `/model` | Pick a model for local read/edit/bash work |
 | `/models` | Show what's available, grouped by source |
-| `/think` | Toggle plan-first: write a 5-step `TODO.md`, then work it in order (also `--think`) |
-| `/deep` | Toggle deep work: acceptance criteria, a todo ledger, 120 tool steps, and automatic continuation past the budget (also `--deep`) |
 | `/loop <time> <goal>` | Autopilot: work toward the goal for up to `<time>` (`30m`, `2h`, `1h30m`), then commit |
 | `/keys` | Show which provider keys are set |
 | `/key NAME value` | Save a provider key (`VENICE_API_KEY`, `OPENROUTER_API_KEY`, …) and switch its provider on |
