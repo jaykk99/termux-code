@@ -995,9 +995,10 @@ describe('runFailoverTurn()', () => {
         return replyFor(m);
       }, new Set()));
     assert.equal(out.text, 'from b');
+    assert.deepEqual(out.responseRoute, { id: 'b', provider: 'llm7', source: 'direct' });
     const chain = lines.filter((l) => l.includes('[chain]'));
     assert.equal(chain.length, 1);
-    assert.match(chain[0], /1 provider failed, answered by llm7\/b/);
+    assert.match(chain[0], /1 failed attempt, answered by llm7\/b/);
   });
 
   it('throws FailoverError when every candidate fails', async () => {

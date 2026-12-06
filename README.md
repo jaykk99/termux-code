@@ -361,7 +361,10 @@ In one-shot JSON, check `outcome.status` for `verified`, `unverified`,
 `blocked`, `interrupted`, or `answered`. `ok` and the exit code preserve
 their previous meaning (whether a model answer was returned); they are not
 proof that edits passed project checks. Explicit autopilot runs report their
-own status in `autopilot` instead. Startup failures in JSON mode return one object
+own status in `autopilot` instead. For ordinary runs, `model` is the
+selected model; `execution.lastResponseRoute` names the last route that
+returned a reply, including any built-in fallback. A route label does not
+claim to identify the underlying worker of a hosted gateway. Startup failures in JSON mode return one object
 with `ok: false`, an `error.code`, and a nonzero exit status, before any tool
 runs.
 
