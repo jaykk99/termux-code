@@ -10,6 +10,8 @@ itself.
 
 From a repository checkout, run `node scripts/prompt-scorecard.mjs` to see the ten local workflow prompts and their results. See the [benchmark guide](benchmarks/README.md) for recording future runs, JSON output, and comparing changes without counting controlled fixtures as live success.
 
+The ten long "crazy task" prompts have their own controlled suite and a before/after report: [benchmarks/crazy-tasks-report.md](benchmarks/crazy-tasks-report.md), run with `node benchmarks/run-crazy-tasks.mjs`.
+
 ## Local workspace diagnostics
 
 Run `termux-code-doctor` in a project directory (or pass a directory path).

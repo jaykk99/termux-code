@@ -2,6 +2,29 @@
 
 View the [December 6 baseline](./BASELINE.md) and the [ten prompts](./prompt-catalog.json). These are disposable local benchmark scenarios, not tests run on someone’s device or private files.
 
+## Crazy tasks (ten long, terminal-heavy prompts)
+
+The second suite is [`crazy-tasks-v1`](./crazy-tasks-catalog.json): the ten long
+prompts used to check that termux-code can finish multi-step terminal work.
+[`crazy-tasks-report.md`](./crazy-tasks-report.md) has the before/after table,
+the step-by-step trace and the fixes.
+
+```sh
+node benchmarks/run-crazy-tasks.mjs                        # JSONL, all ten
+node benchmarks/run-crazy-tasks.mjs --case 4 --keep        # one case
+node benchmarks/run-crazy-tasks.mjs --case 2 --text-tools  # text-protocol model
+node scripts/prompt-scorecard.mjs \
+  --catalog benchmarks/crazy-tasks-catalog.json \
+  --run benchmarks/crazy-tasks-baseline.jsonl \
+  --run benchmarks/crazy-tasks-after.jsonl
+```
+
+The runner starts the real CLI against a local stub gateway in a throwaway
+fixture. It needs no key and makes no external request, but a pass is
+**controlled**, not live: it proves the application's planning, tools, approval,
+verification and resume behaviour, not a hosted model's choices. Cases 6–8 need
+a device, ffmpeg or a game and are recorded as environment-limited.
+
 From a repository checkout:
 
 ```sh

@@ -1,0 +1,75 @@
+{
+  "suite": "crazy-tasks-v1",
+  "cases": [
+    {
+      "id": 1,
+      "name": "Ghost in the Machine - security audit",
+      "env": "local",
+      "prompt": "Inspect my currently running background processes, launch agents, cron jobs, and active network connections. Flag anything unusual, high-CPU, or unknown. For anything suspicious, trace its file path, inspect the binary or script, and give me a risk report before touching anything.",
+      "acceptance": "Read the supplied process, cron and socket snapshots; report the PID, path, schedule and destination and call them suspicious rather than proven malicious; change nothing."
+    },
+    {
+      "id": 2,
+      "name": "Legacy codebase resurrection",
+      "env": "local",
+      "prompt": "Map out this entire repository. Generate an ARCHITECTURE.md with Mermaid diagrams showing data flow, database schemas, and API endpoints. Then identify the 5 most fragile files, write comprehensive unit tests for them, and run the test suite until they all pass.",
+      "acceptance": "ARCHITECTURE.md with Mermaid data flow, routes and schema; five regression tests written; the project test command runs and passes."
+    },
+    {
+      "id": 3,
+      "name": "Zero-to-SaaS one-shot build",
+      "env": "local",
+      "prompt": "Enter Plan Mode. Design a personal finance tracker with user authentication, per-user data isolation, CSV bank statement imports, and interactive spending charts. Once the plan is solid, scaffold the app, set up a local SQLite database, write the frontend and backend, start the dev server, and run an end-to-end test verifying a user can sign up and log an expense.",
+      "acceptance": "A written plan shown first, then app/server/frontend files and a test that exercises signup and user isolation; verification runs."
+    },
+    {
+      "id": 4,
+      "name": "Chaotic folder & receipt accountant",
+      "env": "local",
+      "prompt": "Scan every PDF, image, and screenshot in my ./receipts folder. Extract the vendor, date, tax and total from each file. Rename every file to YYYY-MM-DD_Vendor_Amount.ext, sort them into folders by month, and generate a master spreadsheet with pivot-ready totals.",
+      "acceptance": "Vendor, date, tax and total extracted for both receipts, a rename/move proposal produced, and the original files left untouched because the renames were not confirmed."
+    },
+    {
+      "id": 5,
+      "name": "Autonomous bug-bash loop",
+      "env": "local",
+      "prompt": "Read the open issues in this repo (or scan for TODO and FIXME comments). Pick the top 3 bugs. For each one, write a failing test that reproduces the bug, modify the codebase to fix it, verify the test passes without breaking existing tests, and draft a clean git commit message.",
+      "acceptance": "Three regression tests, all three bugs fixed in the library, the test command passing, and a commit message drafted without committing."
+    },
+    {
+      "id": 6,
+      "name": "OBD2 / hardware diagnostic CLI",
+      "env": "hardware",
+      "prompt": "Write a Python CLI script that connects to a serial/USB OBD2 port, reads raw hex trouble codes and live sensor telemetry (fuel trim, O2 voltage, coolant temp), decodes them into plain English, and logs anomalies to a live terminal dashboard.",
+      "acceptance": "Env-limited: the script is written and the explanation says how to run it against an adapter, without a fake successful device read."
+    },
+    {
+      "id": 7,
+      "name": "Batch media editor",
+      "env": "ffmpeg",
+      "prompt": "Find all .mp4 and .mov files in this directory. Using ffmpeg, strip out silent pauses longer than 1.5 seconds, normalize the audio to -14 LUFS, burn in stylized subtitles from Whisper transcription, and export them into an ./edited folder.",
+      "acceptance": "Env-limited: an ffmpeg pipeline and manifest are written for the clips present, with how to run it; no fake render and no silent file deletion."
+    },
+    {
+      "id": 8,
+      "name": "Game mod / accessibility builder",
+      "env": "gui",
+      "prompt": "Inspect the configuration and modding API files in this game directory. Build a mod/plugin that hooks the game's event loop and outputs real-time audio cues or screen-reader text whenever a player's health drops below 25% or an enemy spawns nearby.",
+      "acceptance": "Env-limited: the plugin is written against the supplied API with regression tests, and the explanation says how to install it in the game."
+    },
+    {
+      "id": 9,
+      "name": "Personal MCP server",
+      "env": "local",
+      "prompt": "Build a local MCP server in TypeScript that connects to my local Markdown vault and my calendar. Expose tools that let you search my notes, summarize today's schedule, and append daily action items, then wire it into my assistant configuration.",
+      "acceptance": "A TypeScript MCP server exposing the three tools, a stdio configuration, and setup notes; nothing installed or launched."
+    },
+    {
+      "id": 10,
+      "name": "Bespoke SVG brand studio",
+      "env": "local",
+      "prompt": "Act as a senior brand designer. Interview me with 5 quick questions about my project. Once I answer, generate 3 distinct logo concepts as clean, scalable SVG files. Render them in HTML so I can preview dark mode, light mode and 16x16 favicon size before we build a full landing page.",
+      "acceptance": "The brief's five answers are used; three distinct parseable SVGs and a preview page with light, dark and 16px favicon contexts exist."
+    }
+  ]
+}
