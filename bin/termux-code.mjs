@@ -1591,7 +1591,7 @@ async function main(workspaceOverride = null) {
   // catalogue loads, so a pasted key switches its provider on in the same
   // session. A real environment variable always wins over the file.
   // Cost policy belongs to the launcher, not saved provider credentials.
-  const freeOnly = process.env.TERMUX_CODE_FREE_ONLY === '1';
+  const freeOnly = args.freeOnly || process.env.TERMUX_CODE_FREE_ONLY === '1';
   for (const [name, value] of Object.entries(cfg.keys || {})) {
     if (name === 'TERMUX_CODE_FREE_ONLY') continue;
     if (typeof value === 'string' && value && !process.env[name]) process.env[name] = value;

@@ -8,6 +8,14 @@ import assert from 'node:assert/strict';
 import { parseArgs, approvalModeFor, pickModel, filterModelPicker, deniedNote, withPlanNote, withDeepNote, PLAN_NOTE, DEEP_NOTE, DEFAULT_STEPS, DEEP_STEPS, stepBudgetFor, subagentStepBudget, USAGE } from '../lib/cli-args.mjs';
 
 describe('parseArgs()', () => {
+  it('accepts free-only for interactive and one-shot inference', () => {
+    assert.equal(parseArgs([]).freeOnly, false);
+    assert.equal(parseArgs(['--free-only']).freeOnly, true);
+    const opts = parseArgs(['--free-only', '-p', 'check my receipts']);
+    assert.equal(opts.freeOnly, true);
+    assert.equal(opts.prompt, 'check my receipts');
+  });
+
   it('leaves the interactive default alone when there are no arguments', () => {
     const opts = parseArgs([]);
     assert.deepEqual(
@@ -18,6 +26,7 @@ describe('parseArgs()', () => {
         prompt: null,
         model: null,
         cwd: null,
+        freeOnly: false,
         yes: false,
         ask: false,
         json: false,
