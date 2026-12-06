@@ -1450,6 +1450,7 @@ async function main(workspaceOverride = null) {
   const localPrograms = new Map([
     ['--receipt-workbook', './receipt-workbook.py'],
     ['--obd2', './obd2-dashboard.py'],
+    ['--edit-media', './edit-media.py'],
     ['--process-report', './process-report.py'],
   ]);
   const localProgram = localPrograms.get(process.argv[2]);

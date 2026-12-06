@@ -772,3 +772,7 @@ Run `termux-code --receipt-workbook ./receipts` to extract supported image and P
 Run `termux-code --obd2 --simulate --once` to try sample readings offline. For an ELM327 serial adapter, use `termux-code --obd2 --port /dev/ttyUSB0 --baud 38400 --log anomalies.jsonl` with Python 3 and pyserial installed. The reader requests stored trouble codes, bank 1 fuel trim, bank 1 sensor 1 oxygen voltage, and coolant temperature. Unsupported PIDs appear as unavailable. Ctrl-C ends live display.
 
 For a read-only Linux or Android process snapshot, run `termux-code --process-report`. It reports CPU use over a measured interval, visible executable paths, review flags, startup directory entries and socket information from `ss` when available. A missing executable path can reflect ordinary process visibility limits. The output includes local addresses and paths.
+
+### Batch-edit videos offline
+
+Run `termux-code --edit-media ./videos --model /path/to/ggml-tiny.en.bin` with FFmpeg (including libass), ffprobe, Python 3, pywhispercpp and a local whisper.cpp GGML model. It cuts silent pauses of at least 1.5 seconds from both tracks, transcribes the edited timeline, burns in captions, and targets −14 LUFS. Complete MP4s appear under `edited/`. Existing exports are preserved. Use a working directory on a filesystem that supports hard links.
