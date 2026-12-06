@@ -308,6 +308,27 @@ app never re-reads a model's answer looking for a refusal (the old
 `isRefusalReply` retry and the greeting shortcut are gone). Tool output and
 file contents are passed through unchanged.
 
+### Tool calling and failures
+
+- Every tool carries a real manual: purpose, when to use it, when not to,
+  the complete parameter schema (required, optional, enums) and a worked
+  call. `read_image`, `glob`, `grep`, `web_search`, `fetch_url`, `task` and
+  `process` are first-class tools, not shell wrappers.
+- Arguments are validated against the schema before anything runs. A bad
+  argument (or cut-off JSON) gets ONE repair round-trip: the validation
+  error plus the exact minimal call, then the model retries. A tool never
+  runs with arguments it did not receive.
+- Several calls per turn are normal; independent reads and searches run in
+  parallel. The step budget prints `[step n/total]` each step and says
+  `[continuing]` at each new window, so long work is visibly progressing.
+- `--debug-tools` (alias `--debug`) prints model → tool → arguments → result
+  status for every call. `/tools` lists the set from inside the session.
+- Failures are one plain line: what failed, which path or command, the
+  likely cause and the exact next step. `EACCES`/`EPERM`, `ENOENT`,
+  `ENOSPC`, a nonzero exit, a timeout and "command not found" each get
+  their own wording (`lib/errors.mjs`). A stack trace is never shown unless
+  `--debug` is on, and an unhandled rejection cannot end the session.
+
 ### Editing, rollback and background jobs
 
 - `read_file`/`read_files` are remembered; `edit_file`, `multi_edit`,
@@ -593,7 +614,8 @@ does not bury the conversation you were actually in.
 | `/fork [title]` | Fork this session into a new one and continue there |
 | `/resume` | Reopen the newest saved session |
 | `/cost` | Tokens and rough cost for this session |
-| `/doctor` | Check node, git, provider keys and the registered tool set |
+| `/tools [filter]` | List the tools this session can call, with what each is for |
+| `/doctor` | Check node, git, permissions on the app folder and home, writable workspace, free disk, provider keys and reachability (network checks are skipped without a key) |
 | `/loop <time> <goal>` | Autopilot: work toward the goal for up to `<time>` (`30m`, `2h`, `1h30m`), then commit |
 | `/keys` | Show which provider keys are set |
 | `/key NAME value` | Save a provider key (`VENICE_API_KEY`, `OPENROUTER_API_KEY`, …) and switch its provider on |

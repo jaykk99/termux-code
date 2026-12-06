@@ -16,7 +16,10 @@ import { SESSION_COMMANDS, SESSION_COMMAND_TOOL, runSessionCommand } from '../li
 describe('session_command is a real tool', () => {
   it('is in the schema the model is given, with a closed list of commands', () => {
     const tool = TOOL_SCHEMA.find((t) => t.name === 'session_command');
-    assert.deepEqual(tool, SESSION_COMMAND_TOOL);
+    // The shipped copy carries the documented description (lib/tool-docs.mjs);
+    // the contract that matters here is the name and the closed command list.
+    assert.equal(tool.name, SESSION_COMMAND_TOOL.name);
+    assert.deepEqual(tool.parameters, SESSION_COMMAND_TOOL.parameters);
     assert.deepEqual(tool.parameters.properties.command.enum, [...SESSION_COMMANDS]);
     // The description has to say the thing the prompt cannot enforce alone.
     assert.match(tool.description, /Never answer a request for one of these with "run \/command"/);

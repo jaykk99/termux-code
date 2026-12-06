@@ -1,0 +1,150 @@
+/**
+ * Tool definitions are the model's manual, and argument validation is the
+ * gate before anything runs. These tests keep both honest: every tool states
+ * a purpose, when to use it, when not to, and a worked call; every argument
+ * has a type and a description; a bad argument produces ONE repair
+ * instruction containing an exact minimal valid call.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { TOOL_SCHEMA } from '../lib/tools.mjs';
+import {
+  validateToolArgs,
+  validateCall,
+  minimalExample,
+  exampleCall,
+  looksTruncatedJson,
+  toolSchema,
+} from '../lib/tool-schema.mjs';
+
+describe('every tool definition is a usable manual', () => {
+  for (const tool of TOOL_SCHEMA) {
+    it(`${tool.name} documents purpose, usage, avoidance and an example`, () => {
+      assert.equal(typeof tool.description, 'string');
+      assert.match(tool.description, /^Purpose: .+\./, tool.name);
+      assert.match(tool.description, /Use when: /, tool.name);
+      assert.match(tool.description, /Do not use when: /, tool.name);
+      assert.ok(
+        tool.description.includes(`Example: {"name":"${tool.name}","args":`),
+        `${tool.name} needs a complete worked call`,
+      );
+      assert.ok(Array.isArray(tool.parameters.required), `${tool.name} required is an array`);
+      assert.equal(tool.parameters.type, 'object');
+      for (const key of tool.parameters.required) {
+        assert.ok(tool.parameters.properties[key], `${tool.name}.${key} is required but not declared`);
+      }
+      for (const [key, prop] of Object.entries(tool.parameters.properties)) {
+        assert.ok(prop.description, `${tool.name}.${key} has no description`);
+        // http_request.json accepts any JSON value, so it is the one property
+        // deliberately declared without a single type.
+        if (!(tool.name === 'http_request' && key === 'json')) {
+          assert.ok(prop.type || prop.enum, `${tool.name}.${key} has no type or enum`);
+        }
+      }
+    });
+  }
+
+  it('ships the image reader and the first-class search tools', () => {
+    for (const name of ['read_image', 'glob', 'grep', 'web_search', 'fetch_url', 'task', 'process']) {
+      assert.ok(toolSchema(name), `${name} is registered`);
+    }
+  });
+});
+
+describe('validateToolArgs', () => {
+  it('rejects a missing required argument with one repair instruction', () => {
+    const got = validateToolArgs('read_file', {});
+    assert.equal(got.ok, false);
+    assert.match(got.errors.join(' '), /path is required \(string\)/);
+    assert.match(got.instruction, /^INVALID_ARGS: read_file:/);
+    assert.match(got.instruction, /Nothing ran/);
+    assert.ok(got.instruction.includes(exampleCall('read_file')), got.instruction);
+  });
+
+  it('the example in the repair instruction is valid JSON that passes validation', () => {
+    for (const tool of TOOL_SCHEMA) {
+      const example = minimalExample(tool.name);
+      const parsed = JSON.parse(JSON.stringify(example));
+      const check = validateToolArgs(tool.name, parsed);
+      assert.equal(check.ok, true, `${tool.name}: ${check.errors.join('; ')}`);
+    }
+  });
+
+  it('rejects the wrong primitive type and names it', () => {
+    const got = validateToolArgs('read_file', { path: 7 });
+    assert.equal(got.ok, false);
+    assert.match(got.errors[0], /path must be a string, got 7/);
+  });
+
+  it('normalises a numeric string but rejects a fraction for an integer', () => {
+    const ok = validateToolArgs('read_file', { path: 'a.mjs', start_line: '2' });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.value.start_line, 2);
+    const bad = validateToolArgs('read_file', { path: 'a.mjs', start_line: 2.5 });
+    assert.equal(bad.ok, false);
+    assert.match(bad.errors[0], /whole number/);
+  });
+
+  it('does not quietly turn "true" into a boolean', () => {
+    const got = validateToolArgs('grep', { pattern: 'x', literal: 'true' });
+    assert.equal(got.ok, false);
+    assert.match(got.errors[0], /literal must be true or false/);
+  });
+
+  it('enforces enums', () => {
+    const got = validateToolArgs('todo', { action: 'delete' });
+    assert.equal(got.ok, false);
+    assert.match(got.errors[0], /action must be one of "read", "write", "add", "done", "clear"/);
+  });
+
+  it('enforces array bounds and item types', () => {
+    const single = validateToolArgs('read_files', { paths: 'a.mjs' });
+    assert.equal(single.ok, false);
+    assert.match(single.errors[0], /paths must be an array/);
+
+    const many = validateToolArgs('read_files', { paths: Array.from({ length: 9 }, (_, i) => `f${i}.mjs`) });
+    assert.equal(many.ok, false);
+    assert.match(many.errors[0], /takes at most 8 item/);
+
+    const wrongItem = validateToolArgs('read_files', { paths: ['a.mjs', 2] });
+    assert.equal(wrongItem.ok, false);
+    assert.match(wrongItem.errors[0], /paths\[1\] must be a string/);
+  });
+
+  it('keeps extra keys a model adds instead of dropping them', () => {
+    const got = validateToolArgs('list_dir', { path: '.', n: 4 });
+    assert.equal(got.ok, true);
+    assert.equal(got.value.n, 4);
+  });
+
+  it('an unknown tool is named as such, not validated silently', () => {
+    const got = validateToolArgs('mystery_tool', {});
+    assert.equal(got.ok, false);
+    assert.match(got.instruction, /^UNKNOWN_TOOL: mystery_tool/);
+  });
+});
+
+describe('validateCall — bad JSON is repaired once, never half-run', () => {
+  it('detects truncation', () => {
+    assert.equal(looksTruncatedJson('{"command":"echo hi"'), true);
+    assert.equal(looksTruncatedJson('{"a":[1,2'), true);
+    assert.equal(looksTruncatedJson('{"a":1}'), false);
+    assert.equal(looksTruncatedJson('{"a":"}"}'), false);
+  });
+
+  it('explains cut-off JSON and asks for a smaller complete call', () => {
+    const got = validateCall({ name: 'write_file', args: { _invalidJson: '{"path":"a.txt","content":"line one' } });
+    assert.equal(got.ok, false);
+    assert.match(got.instruction, /not valid JSON \(they stop mid-value/);
+    assert.match(got.instruction, /Nothing ran/);
+    assert.match(got.instruction, /write it in parts/);
+    assert.ok(got.instruction.includes('{"name":"write_file","args":{"path":"value","content":"value"}}'), got.instruction);
+  });
+
+  it('explains malformed-but-complete JSON without the truncation wording', () => {
+    const got = validateCall({ name: 'bash', args: { _invalidJson: "{'command':'ls'}" } });
+    assert.equal(got.ok, false);
+    assert.match(got.instruction, /not valid JSON/);
+    assert.doesNotMatch(got.instruction, /cut off/);
+  });
+});

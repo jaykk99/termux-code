@@ -13,7 +13,15 @@ const ok = (data) => new Response(JSON.stringify(data), { status: 200, headers: 
 describe('ReconAnything routing', () => {
   it('is a native agent tool, including on gateway models', () => {
     const tool = TOOL_SCHEMA.find((t) => t.name === 'recon_anything');
-    assert.deepEqual(tool, RECON_TOOL);
+    // The shipped copy carries the documented description (lib/tool-docs.mjs);
+    // name and parameters are the contract this test owns.
+    assert.equal(tool.name, RECON_TOOL.name);
+    // Same contract (one required action, same actions), with the shipped
+    // copy carrying descriptions where the raw definition had none.
+    assert.deepEqual(tool.parameters.required, RECON_TOOL.parameters.required);
+    assert.deepEqual(Object.keys(tool.parameters.properties).sort(), Object.keys(RECON_TOOL.parameters.properties).sort());
+    assert.deepEqual(tool.parameters.properties.action.enum, RECON_TOOL.parameters.properties.action.enum);
+    assert.match(tool.description, /Purpose: Run the local ReconAnything scanner/);
     assert.equal(tool.parameters.properties.authorized, undefined, 'no authorization flag to set');
   });
 

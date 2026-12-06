@@ -28,6 +28,7 @@ describe('parseArgs()', () => {
         cwd: null,
         freeOnly: false,
         allModels: false,
+        debugTools: false,
         yes: false,
         ask: false,
         json: false,

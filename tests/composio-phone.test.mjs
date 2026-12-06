@@ -61,6 +61,7 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
       'project_map',
     'read_file',
     'read_files',
+    'read_image',
     'read_range',
     'recon_anything',
     'remember',

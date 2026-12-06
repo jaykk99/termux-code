@@ -24,6 +24,10 @@ import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, norma
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
+import { validateCall } from '../lib/tool-schema.mjs';
+import { explainError, explainCommand } from '../lib/errors.mjs';
+import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
+import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
@@ -764,6 +768,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
     if (budgetSpent()) return stopForBudget();
+    // Visible budget: the ceiling is real and finite, so a long job shows
+    // where it is instead of looking stuck. A new window says so explicitly.
+    const stepBudget = Math.max(1, budget);
+    if (step === 0 && window > 0) {
+      console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
+    } else if (agent.showStepCounter !== false) {
+      console.log(C.dim(`  [step ${spent + 1}/${stepBudget}]`));
+    }
     // Plan-first is opt-in, and the note in the system block alone was not
     // enough: a live worker read it, then went straight at the file without
     // writing TODO.md. Put the first step in the ask itself (the last thing
@@ -1164,16 +1176,43 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
+    // Schema gate: validate every call's arguments BEFORE anything runs. A
+    // bad argument gets one repair round-trip — the validation error plus a
+    // minimal valid call — instead of ending the turn on a typo. A second
+    // identical failure is reported and skipped, so a stubborn model cannot
+    // loop on it.
+    const heldResults = new Map();
+    if (reply.toolCalls.length) {
+      const repairs = (agent.argRepairs ||= new Map());
+      for (const call of reply.toolCalls) {
+        const verdict = validateCall(call);
+        if (verdict.ok) {
+          call.args = verdict.value;
+          continue;
+        }
+        const sig = `${call.name}:${JSON.stringify(call.args ?? {})}`;
+        const used = repairs.get(sig) || 0;
+        if (used < 1) {
+          repairs.set(sig, used + 1);
+          heldResults.set(call, verdict.instruction);
+          console.log(C.amber(`  [args] ${call.name}: ${verdict.errors.join('; ')} — one correction requested.`));
+        } else {
+          heldResults.set(call, `${verdict.instruction} This call already used its one repair; nothing ran for it.`);
+          console.log(C.red(`  [args] ${call.name}: still invalid after one repair; skipped.`));
+        }
+      }
+    }
     // Track whether this step did any work at all: every call a no-work
     // result (unknown tool, unavailable sub-agent, malformed call) and no
     // file changed means the model is stuck, not debugging.
     // Read-only calls have no side effects and need no approval, so a batch
     // of them runs together; hooks can block a read, so a hooked project
     // keeps the sequential path. Results stay in the model's order.
+    const runnableCalls = reply.toolCalls.filter((call) => !heldResults.has(call));
     let prefetched = null;
-    if (parallelReadCalls(reply.toolCalls) && !hooks.length) {
+    if (parallelReadCalls(runnableCalls) && !hooks.length) {
       const started = Date.now();
-      prefetched = await runReadsTogether(reply.toolCalls, (call) =>
+      prefetched = await runReadsTogether(runnableCalls, (call) =>
         (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false }));
       console.log(C.dim(`  [parallel] ${reply.toolCalls.length} read-only calls finished in ${Date.now() - started}ms`));
     }
@@ -1213,12 +1252,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       call.args.text ||
       '';
       console.log('\n' + toolHeader(call.name, arg));
+      if (agent.debugTools) {
+        console.log(C.grey(`  [tools] model=${model.provider}/${model.id} tool=${call.name} args=${oneLine(JSON.stringify(call.args ?? {}), 240)}`));
+      }
       let result;
       let ok = true;
       let hookPre = { blocked: false, reason: '', notes: [] };
       let defaultTestCommand = null;
       try {
-        if (prefetched?.has(call)) {
+        if (heldResults.has(call)) {
+          // Invalid arguments: the model gets the validation error and the
+          // exact minimal call to send back. Nothing touched the workspace.
+          result = heldResults.get(call);
+          ok = false;
+        } else if (prefetched?.has(call)) {
           result = prefetched.get(call);
         } else if (call.args && typeof call.args._error === 'string') {
           // The gateway refused oversized arguments; say why, don't run.
@@ -1321,8 +1368,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
         }
       } catch (err) {
-        result = `Error: ${err.message}`;
+        // One plain line, never a stack: what failed, which path or command,
+        // the likely cause, and the next step. --debug adds the stack.
+        result = 'Error: ' + explainError(err, {
+          path: call.args?.path,
+          command: call.args?.command,
+          target: call.args?.url || call.args?.from || call.args?.target,
+        }) + (agent.debugTools && err?.stack ? `\n${err.stack}` : '');
         ok = false;
+      }
+      if (agent.debugTools) {
+        const first = String(result ?? '').split('\n')[0].slice(0, 160);
+        console.log(C.grey(`  [tools] ${call.name} → ${ok ? 'ok' : 'failed'} · ${String(result ?? '').length} chars · ${first}`));
       }
       metrics.toolResults++;
       let projectCheck = null;
@@ -1385,13 +1442,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           body === '(no stdout or stderr; the command failed without printing a reason)');
         const tag = call.name === 'bash' ? 'shell' : 'test';
         ok = ok && code === 0;
-        const status = code === null ? 'No exit status reported; execution not verified.'
-          : code === 0 ? `Command succeeded (exit 0)${silent ? ' with no output' : ''}. Not task verification.`
-          : `Command failed (exit ${code})${silent ? ' without printing a diagnostic' : ''}.`;
+        // A nonzero exit names the command, quotes the first reason and gives
+        // the next step. A success stays one short line: it is not a verdict on
+        // the task, only on that command.
+        let status;
+        if (code === null) {
+          status = 'No exit status reported; execution not verified.';
+        } else if (code === 0) {
+          status = `Command succeeded (exit 0)${silent ? ' with no output' : ''}. Not task verification.`;
+        } else {
+          const detail = explainCommand({ code, command: call.args.command, output: body }) || '';
+          if (/^(?:Command not found|Permission denied|Disk full|Killed|Stopped by|Timed out)/.test(detail)) {
+            status = detail;
+          } else {
+            const rest = detail.replace(/^Command failed \(exit \d+\)[^.]*\.\s*/, '');
+            status = `Command failed (exit ${code})${silent ? ' without printing a diagnostic' : ''}.${rest ? ' ' + rest : ''}`;
+          }
+        }
         console.log(C.dim(`  [${tag}] ${status}`));
       }
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
-      if (!isNoWorkToolResult(result)) stepAllNoWork = false;
+      // A rejected-arguments repair is not progress by itself: if the model
+      // keeps sending unsupported arguments, the no-work streak must still
+      // stop the turn. A corrected call that runs does reset it.
+      if (!heldResults.has(call) && !isNoWorkToolResult(result)) stepAllNoWork = false;
       appendToolResult(messages, model, call, result);
       // The todo tool is the model's own plan. Render it every time it
       // changes, so a long job can be watched step by step instead of only
@@ -1591,7 +1665,19 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   }
   const recoveredCoding = resumedCheckpoint?.coding && !createTaskProgress(resumedCheckpoint.prompt).recon
     ? resumedCheckpoint : null;
-  const answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding);
+  // Last line of defence for the session: a throw from the turn itself (a
+  // checkpoint write, a hook, something unforeseen) is reported in one plain
+  // line and the REPL survives. A caller-requested abort still propagates:
+  // that is a deliberate cancellation, not an internal failure.
+  let answer;
+  try {
+    answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding);
+  } catch (err) {
+    if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
+    console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
+    if (agent.metrics) agent.metrics.stopReason = 'internal_error';
+    return null;
+  }
   const reason = agent.metrics?.stopReason;
   if (root && !agent.isSubagent && resumedCheckpoint &&
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
@@ -1608,7 +1694,8 @@ export const HELP = [
   ['/resume', 'reopen the newest saved session'],
   ['/fork [title]', 'fork this session into a new one and continue there'],
   ['/cost', 'tokens and rough cost so far this session'],
-  ['/doctor', 'check node, git, provider keys and the tool set'],
+  ['/tools [filter]', 'list the tools this session can call'],
+  ['/doctor', 'check node, git, permissions, disk, keys and provider reachability'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
   ['/plan [go|off]', 'plan first, read-only; /plan go approves it and builds'],
@@ -1695,6 +1782,18 @@ function quietIo() {
 }
 
 async function main(workspaceOverride = null) {
+  // A stray rejection or uncaught throw must not dump a stack or end the
+  // session. Report it in the same plain language as every other failure and
+  // keep the REPL alive; --debug adds the stack for a report.
+  const debugStacks = process.argv.includes('--debug') || process.argv.includes('--debug-tools');
+  process.on('unhandledRejection', (reason) => {
+    console.log('\n' + C.red('  [error] ') + explainError(reason) + C.dim(' The session is still running.'));
+    if (debugStacks) console.log(C.dim(String(reason?.stack || reason || '')));
+  });
+  process.on('uncaughtException', (err) => {
+    console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
+    if (debugStacks) console.log(C.dim(String(err?.stack || '')));
+  });
   // ---- command line --------------------------------------------------
   // Before this, the CLI ignored argv entirely: `--help` and `--version`
   // started a full session and printed the banner instead.
@@ -2493,7 +2592,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, debugTools: args.debugTools === true, destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -3037,19 +3136,30 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/doctor') {
-      const rows = [];
-      const major = Number(process.versions.node.split('.')[0]);
-      rows.push(`${major >= 18 ? C.green('✓') : C.red('✗')} node ${process.versions.node}${major >= 18 ? '' : ' (18+ required)'}`);
-      const git = await runCommand('git --version', root, 5_000).catch(() => 'git not found');
-      rows.push(`${/^exit 0/.test(git) ? C.green('✓') : C.red('✗')} ${(git.split('\n')[1] || 'git not found').trim()}`);
+      const spinD = spinner('Checking the setup');
       const cat = catalogueModels(process.env, { includeStock: allModels });
       const keys = [...new Set(cat.filter((m) => m.envKey).map((m) => m.envKey))];
-      for (const key of keys) {
-        rows.push(process.env[key] ? `${C.green('✓')} ${key} set` : `${C.amber('○')} ${key} not set`);
-      }
-      rows.push(`${C.green('✓')} ${TOOL_SCHEMA.length} tools registered`);
-      rows.push(`${C.green('✓')} model ${model.provider}/${model.id}${model.envKey && !process.env[model.envKey] ? ` (needs ${model.envKey})` : ''}`);
+      const report = await doctorChecks({ root, env: process.env, keys })
+        .catch((err) => ({ rows: [{ level: 'fail', label: `doctor could not run: ${explainError(err)}` }], ok: false }));
+      spinD.stop();
+      const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
+      const rows = report.rows.map((r) => `${mark[r.level] || '·'} ${r.label}${r.hint ? '\n    ' + C.dim(r.hint) : ''}`);
+      rows.push('', C.dim(`${doctorSummary(report.rows)} · ${TOOL_SCHEMA.length} tools · model ${model.provider}/${model.id}`));
       console.log('\n' + box(rows, { title: 'doctor' }) + '\n');
+      continue;
+    }
+
+    if (input === '/tools' || input.startsWith('/tools ')) {
+      const filter = input.slice('/tools'.length).trim().toLowerCase();
+      const matched = TOOL_SCHEMA.filter((t) => {
+        if (!filter) return true;
+        const purpose = TOOL_DOCS[t.name]?.purpose || t.description || '';
+        return t.name.toLowerCase().includes(filter) || purpose.toLowerCase().includes(filter);
+      });
+      const rows = matched.map((t) => `${C.amber(t.name)} — ${TOOL_DOCS[t.name]?.purpose || oneLine(t.description, 70)}`);
+      if (!rows.length) rows.push(C.dim(`No tool matches ${JSON.stringify(filter)}.`));
+      rows.push('', C.dim(`${TOOL_SCHEMA.length} tools · /tools <word> to filter · --debug-tools traces every call`));
+      console.log('\n' + box(rows, { title: 'tools' }) + '\n');
       continue;
     }
 
@@ -3472,6 +3582,7 @@ async function main(workspaceOverride = null) {
       checkpoint: persist,
       projectConfig,
       snapshotSteps: true,
+      debugTools: args.debugTools === true,
       reasoning,
       metrics,
       sessionId: session.meta.id ?? null,

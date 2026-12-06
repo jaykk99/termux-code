@@ -30,6 +30,8 @@ describe('parallel read-only tools', () => {
       return 'fine';
     });
     assert.equal(results.get(calls[0]), 'fine');
-    assert.equal(results.get(calls[1]), 'Error: ENOENT');
+    // One failed read keeps its own result and explains itself in plain words.
+    assert.match(results.get(calls[1]), /^Error: File not found \(ENOENT\): missing/);
+    assert.match(results.get(calls[1]), /Next: /);
   });
 });

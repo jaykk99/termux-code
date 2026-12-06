@@ -129,11 +129,15 @@ describe('complete() — OpenAI-shaped tool calls', () => {
     });
   });
 
-  it('falls back to empty args for irrecoverable JSON instead of throwing', async () => {
+  it('keeps unparseable arguments for one repair instead of throwing or running empty', async () => {
     seen = [];
     responder = respondWithCall('not json at all');
     const reply = await complete(model, [{ role: 'user', content: 'go' }], {});
-    assert.deepEqual(reply.toolCalls, [{ id: 'c1', name: 'write_file', args: {} }]);
+    assert.equal(reply.toolCalls.length, 1);
+    assert.equal(reply.toolCalls[0].name, 'write_file');
+    // Not {}: the loop needs the raw text to tell the model its JSON was bad,
+    // and a tool must never run with arguments it did not receive.
+    assert.equal(reply.toolCalls[0].args._invalidJson, 'not json at all');
   });
 });
 
