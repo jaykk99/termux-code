@@ -138,3 +138,24 @@ test('negative edit constraints do not turn local read-only work into an edit re
   assert.equal(createTaskProgress('Fix the parser module. Do not create files.').coding, true);
   assert.equal(createTaskProgress('Do not write new files; update the existing project code.').coding, true);
 });
+
+test('error text embedded in local reads does not block a repair', () => {
+  for (const [tool, response] of [
+    ['read_file', '    1\tError: Parser could not handle empty input.'],
+    ['read_files', '--- build.log ---\n1: Error: Parser could not handle empty input.'],
+  ]) {
+    const state = createTaskProgress('Fix the parser module');
+    observeTaskTool(state, tool, {}, response);
+    assert.equal(state.blocked, false);
+    assert.match(continuationInstruction(state), /No successful file edits/);
+  }
+});
+
+test('actual read dispatch errors still block automated continuation', () => {
+  for (const tool of ['read_file', 'read_files']) {
+    const state = createTaskProgress('Fix the parser module');
+    observeTaskTool(state, tool, {}, 'Error: Could not read requested file.');
+    assert.equal(state.blocked, true);
+    assert.equal(continuationInstruction(state), null);
+  }
+});

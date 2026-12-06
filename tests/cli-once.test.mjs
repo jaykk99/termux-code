@@ -819,3 +819,26 @@ it('distinguishes a one-shot approval blocker from a declined verification', asy
     await fs.rm(ctx.home, { recursive: true, force: true });
   }
 });
+
+it('keeps a local repair moving after reading ordinary error text from disk', async () => {
+  const call = (name, args) => ({ text: '', toolCalls: [{ name, args }] });
+  const stub = await stubGateway([
+    call('read_file', { path: 'build.log' }),
+    { text: 'The failure has been understood.' },
+    call('write_file', { path: 'parser.mjs', content: 'export const supported = true;\n' }),
+    { text: 'Updated the parser.' },
+  ]);
+  const ctx = await sandbox(stub.url);
+  try {
+    await fs.writeFile(path.join(ctx.project, 'build.log'), 'Error: Parser could not handle empty input.\n');
+    const result = await runCli(['--ask', '--json', '--allow-tools', 'write_file', '-p',
+      'Fix the parser module based on the error in build.log.'], ctx);
+    assert.ok(stub.seen.length >= 4, result.stderr);
+    assert.match(JSON.stringify(stub.seen[2].messages), /no successful file edits|no change|task completion check/i);
+    assert.equal(await fs.readFile(path.join(ctx.project, 'parser.mjs'), 'utf8'), 'export const supported = true;\n');
+    assert.match(JSON.parse(result.stdout).outcome.reason, /^unverified_changes$/);
+  } finally {
+    await new Promise((resolve) => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
