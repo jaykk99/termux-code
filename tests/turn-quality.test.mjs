@@ -1,0 +1,206 @@
+/**
+ * The real-model quality controls, exercised through the actual turn loop
+ * with real local tools and a scripted completion sequence. No provider.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { turn } from '../bin/termux-code.mjs';
+
+const MODEL = { id: 'mock', provider: 'mock', auth: 'none' };
+const RL = { closed: false, question: (_q, cb) => cb('y') };
+const tmp = () => mkdtemp(path.join(os.tmpdir(), 'tc-quality-'));
+
+function call(id, name, args) {
+  return {
+    text: '',
+    toolCalls: [{ id, name, args }],
+    assistantMessage: {
+      role: 'assistant', content: null,
+      tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+    },
+  };
+}
+const done = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+const plan = (items) => call('p', 'todo', { action: 'write', items });
+
+async function drive(root, prompt, replies) {
+  const messages = [
+    { role: 'system', content: 's' },
+    { role: 'user', content: prompt },
+  ];
+  let i = 0;
+  const log = console.log;
+  console.log = () => {};
+  let answer;
+  try {
+    answer = await turn(MODEL, messages, RL, root, async () => replies[i++] ?? done('fallback'), {}, {
+      verify: { enabled: false },
+      qualityGates: true,
+    });
+  } finally {
+    console.log = log;
+  }
+  return { answer, messages };
+}
+
+const toolText = (messages) => messages.filter((m) => m.role === 'tool').map((m) => String(m.content));
+
+test('a coding turn cannot make its first change before recording a todo plan', async () => {
+  const root = await tmp();
+  try {
+    const { answer, messages } = await drive(root, 'create a script file app.js that fixes the parser', [
+      call('w1', 'write_file', { path: 'app.js', content: 'console.log(1);\n' }),
+      plan(['Inspect the parser', 'Write app.js', 'Run it']),
+      call('w2', 'write_file', { path: 'app.js', content: 'console.log(2);\n' }),
+      done('done'),
+      done('done final'),
+    ]);
+    assert.equal(answer, 'done final');
+    const contents = toolText(messages);
+    assert.ok(contents.some((c) => /Before changing anything/.test(c)) === false, 'the nudge is a user message, not a tool result');
+    assert.ok(messages.some((m) => m.role === 'user' && /Before changing anything/.test(String(m.content))), 'the planning instruction was sent');
+    assert.equal(await readFile(path.join(root, 'app.js'), 'utf8'), 'console.log(2);\n', 'the first ungated write never ran');
+    assert.ok(messages.some((m) => m.role === 'user' && /no verification has passed/.test(String(m.content))), 'artifact finish required a check');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a final claim after a failed tool gets the real error back and a different-approach instruction', async () => {
+  const root = await tmp();
+  try {
+    const { messages } = await drive(root, 'create a script file app.js that fixes the parser', [
+      plan(['Reproduce the failure', 'Fix it', 'Verify it']),
+      call('b1', 'bash', { command: `node -e "console.error('BOOM');process.exit(3)"` }),
+      done('Everything works now.'),
+      call('w1', 'write_file', { path: 'app.js', content: 'console.log(1);\n' }),
+      done('done'),
+      done('done final'),
+    ]);
+    const retry = messages.filter((m) => m.role === 'user' && /failed and you have not recovered/.test(String(m.content)));
+    assert.equal(retry.length, 1);
+    assert.match(String(retry[0].content), /BOOM/);
+    assert.match(String(retry[0].content), /different approach/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the same file read twice carries a you-have-already-seen-this note', async () => {
+  const root = await tmp();
+  try {
+    await import('node:fs/promises').then((fs) => fs.writeFile(path.join(root, 'a.txt'), 'alpha\n'));
+    const { messages } = await drive(root, 'inspect the notes and tell me what they say', [
+      call('r1', 'read_file', { path: 'a.txt' }),
+      call('r2', 'read_file', { path: 'a.txt' }),
+      done('alpha'),
+    ]);
+    const reads = toolText(messages).filter((c) => c.includes('alpha'));
+    assert.equal(reads.length, 2);
+    assert.match(reads[1], /already seen this file/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('three one-file reads trigger the parallel-reads nudge once', async () => {
+  const root = await tmp();
+  try {
+    const fs = await import('node:fs/promises');
+    for (const n of ['a.txt', 'b.txt', 'c.txt']) await fs.writeFile(path.join(root, n), n + '\n');
+    const { messages } = await drive(root, 'inspect these notes and summarize them', [
+      call('r1', 'read_file', { path: 'a.txt' }),
+      call('r2', 'read_file', { path: 'b.txt' }),
+      call('r3', 'read_file', { path: 'c.txt' }),
+      done('a, b, c'),
+    ]);
+    const joined = toolText(messages).join('\n');
+    assert.equal((joined.match(/Several independent files are being read/g) || []).length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a single huge write is refused before disk; a chunked write then succeeds', async () => {
+  const root = await tmp();
+  try {
+    const body = 'x'.repeat(30_000);
+    const { messages } = await drive(root, 'create a script file big.txt and fill it', [
+      plan(['Write a skeleton', 'Add the rest in chunks', 'Verify the file']),
+      call('w1', 'write_file', { path: 'big.txt', content: body }),
+      call('w2', 'write_file', { path: 'big.txt', content: 'skeleton\n' }),
+      done('saved'),
+      done('saved final'),
+    ]);
+    const contents = toolText(messages).join('\n');
+    assert.match(contents, /Large write refused: 30000 characters/);
+    assert.match(contents, /skeleton first/);
+    assert.equal(await readFile(path.join(root, 'big.txt'), 'utf8'), 'skeleton\n', 'the oversized write never reached disk');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the plan gate answers every dropped call so the transcript stays provider-valid', async () => {
+  const root = await tmp();
+  try {
+    const { messages } = await drive(root, 'create a script file app.js that fixes the parser', [
+      call('w1', 'write_file', { path: 'app.js', content: 'console.log(1);\n' }),
+      plan(['Inspect', 'Write app.js', 'Run it']),
+      call('w2', 'write_file', { path: 'app.js', content: 'console.log(2);\n' }),
+      done('done'),
+      done('done final'),
+    ]);
+    const notRun = toolText(messages).filter((c) => /^Not run: record a plan/.test(c));
+    assert.equal(notRun.length, 1, 'the dropped call has a tool result');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a write after earlier reads still needs a plan', async () => {
+  const root = await tmp();
+  try {
+    const fs = await import('node:fs/promises');
+    await fs.writeFile(path.join(root, 'a.txt'), 'alpha\n');
+    const { messages } = await drive(root, 'create a script file app.js that fixes the parser', [
+      call('r1', 'read_file', { path: 'a.txt' }),
+      call('w1', 'write_file', { path: 'app.js', content: 'console.log(1);\n' }),
+      plan(['Read a.txt', 'Write app.js', 'Run it']),
+      call('w2', 'write_file', { path: 'app.js', content: 'console.log(2);\n' }),
+      done('done'),
+      done('done final'),
+    ]);
+    assert.equal(await readFile(path.join(root, 'app.js'), 'utf8'), 'console.log(2);\n');
+    assert.ok(messages.some((m) => m.role === 'user' && /Before changing anything/.test(String(m.content))));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a policy refusal does not trigger the different-approach retry nudge', async () => {
+  const root = await tmp();
+  try {
+    const messages = [{ role: 'system', content: 's' }, { role: 'user', content: 'run a shell command' }];
+    const replies = [call('b1', 'bash', { command: 'echo nope' }), done('could not run it')];
+    let i = 0;
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await turn(MODEL, messages, RL, root, async () => replies[i++] ?? done('fallback'), {}, {
+        verify: { enabled: false },
+        qualityGates: true,
+        allowedTools: ['read_file'],
+        agentName: 'reviewer',
+      });
+    } finally { console.log = log; }
+    assert.ok(toolText(messages).some((c) => /not available to subagent/.test(c)));
+    assert.equal(messages.filter((m) => m.role === 'user' && /failed and you have not recovered/.test(String(m.content))).length, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

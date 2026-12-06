@@ -8,7 +8,7 @@
  */
 
 import readline from 'node:readline';
-import { promises as fs, existsSync } from 'node:fs';
+import { promises as fs, existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
@@ -58,10 +58,12 @@ import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, su
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, findAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
+import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE } from '../lib/turn-quality.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
+import { runBenchCommand } from '../lib/bench-live.mjs';
 import { exportSession } from '../lib/session-export.mjs';
 import { LOCAL_RECON_URL, startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
@@ -771,6 +773,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Stop hooks may veto finishing; two vetoes is the cap so a broken hook
   // cannot keep the turn alive forever.
   let stopHookBlocks = 0;
+  // Quality controls for real multi-step work. Only active when the caller
+  // (the CLI/bench, not the scripted benchmark harnesses) asks for them.
+  let planGateUsed = false;
+  let retryNudged = false;
+  let verifyNudged = false;
+  let parallelNoteUsed = false;
+  let singleReadStreak = 0;
+  let lastToolFailure = null;
+  const seenReads = new Map();
   const recentCalls = [];
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
@@ -1002,6 +1013,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           continue;
         }
       }
+      // A final answer after an unrecovered tool error is the "first error
+      // stops it" failure: hand the actual error back once and ask for a
+      // different approach instead of accepting a claim.
+      if (agent.qualityGates && lastToolFailure && !retryNudged && !progress.blocked) {
+        retryNudged = true;
+        const failure = lastToolFailure;
+        lastToolFailure = null;
+        console.log(C.amber('  [quality] Last tool failed; asking for a different approach before finishing.'));
+        messages.push({ role: 'user', content: retryDifferentApproach(failure, { changed: [...changed], read: [...seenReads.keys()].slice(0, 8) }) });
+        stillWorking = true;
+        continue;
+      }
       if (failedProjectCheck) {
         // Repair only a check that actually ran through the normal tool gate.
         // Do not rerun commands here or suggest an alternative to a denied call.
@@ -1032,6 +1055,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         await saveTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
+      }
+      // Verify before finish: an artifact-producing task may not end on the
+      // model's word alone when no check has passed. Auto-detection runs a
+      // real command when it can; when it cannot, the model gets one explicit
+      // chance to run its own check (or say plainly what is unverified).
+      if (agent.qualityGates && progress.coding && hasImplementationChange(changed) && !verifyNudged &&
+          !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
+          (!agent.verify?.enabled || !agent.verify?.command)) {
+        verifyNudged = true;
+        console.log(C.amber('  [quality] Changes have no passing check; asking for verification before finishing.'));
+        messages.push({ role: 'user', content: VERIFY_BEFORE_FINISH_NUDGE });
+        stillWorking = true;
+        continue;
       }
       if (requestContinuation(progress, messages)) {
         console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
@@ -1238,6 +1274,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
     }
+    // Plan first: a multi-step implementation that writes before recording a
+    // plan gets one explicit correction. Without this a real model often
+    // dives into the first file and loses the rest of the request. The gate
+    // fires once, so a model that ignores it still runs (no livelock).
+    if (agent.qualityGates && !agent.isSubagent && !planGateUsed &&
+        needsPlanFirst({ enabled: true, coding: progress.coding, step: spent, planSteps, toolCalls: reply.toolCalls })) {
+      planGateUsed = true;
+      console.log(C.dim('  [quality] No plan recorded yet; asking for one before the first change.'));
+      messages.push({ role: 'user', content: PLAN_FIRST_NUDGE });
+      // The calls were dropped, so every one needs a tool result. Providers
+      // reject an assistant tool_calls message left unanswered; a synthetic
+      // "not run" result keeps the transcript valid and still costs a step.
+      for (const call of reply.toolCalls) {
+        appendToolResult(messages, model, call, 'Not run: record a plan with the todo tool before making changes, then send these calls again.');
+      }
+      stillWorking = true;
+      continue;
+    }
+
     // Track whether this step did any work at all: every call a no-work
     // result (unknown tool, unavailable sub-agent, malformed call) and no
     // file changed means the model is stuck, not debugging.
@@ -1293,6 +1348,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       let result;
       let ok = true;
+      let policyRefusal = false;
       let hookPre = { blocked: false, reason: '', notes: [] };
       let defaultTestCommand = null;
       try {
@@ -1301,6 +1357,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // dispatcher: a named sub-agent cannot reach a tool it was not given.
           result = deniedToolMessage({ name: agent.agentName || 'this sub-agent', tools: agent.allowedTools }, call.name);
           ok = false;
+          policyRefusal = true;
+        } else if (agent.qualityGates && call.name === 'write_file' && String(call.args?.content ?? '').length > 24_000) {
+          // Refuse before disk so a truncated reply can never leave a half
+          // file behind. The model gets the skeleton+chunks instruction.
+          result = largeWriteRefusal(String(call.args?.content ?? '').length);
+          ok = false;
+          policyRefusal = true;
         } else if (heldResults.has(call)) {
           // Invalid arguments: the model gets the validation error and the
           // exact minimal call to send back. Nothing touched the workspace.
@@ -1315,20 +1378,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else if (excludedPathReason(agent.projectConfig, call)) {
           result = excludedPathReason(agent.projectConfig, call);
           ok = false;
+          policyRefusal = true;
         } else if (commandBlockReason(agent.projectConfig, call)) {
           result = commandBlockReason(agent.projectConfig, call);
           ok = false;
+          policyRefusal = true;
         } else if (agent.planMode?.() && planModeBlock(call.name)) {
           // Plan mode refuses anything that is not read-only, whatever the
           // model was told. The reason goes back so it can finish the plan.
           result = planModeBlock(call.name);
           ok = false;
+          policyRefusal = true;
         } else if (call.name === 'bash' && destructiveShellReason(call.args.command) &&
           !(await approveDestructiveStep(rl, destructiveShellReason(call.args.command), call.args.command, agent))) {
           // A delete, move, rename or overwrite needs an explicit yes. This
           // runs before the tool runner, so a refused command never starts.
           result = destructiveRefusal(destructiveShellReason(call.args.command), call.args.command);
           ok = false;
+          policyRefusal = true;
         } else if (
           (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts })).blocked
         ) {
@@ -1338,6 +1405,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // before any branch that acts.
           result = `Blocked by a project hook: ${hookPre.reason}`;
           ok = false;
+          policyRefusal = true;
         } else if (isGatewayTool(call.name)) {
           // Composio tools run server-side through the gateway, where the
           // Composio key lives — never on the phone, which holds no key.
@@ -1507,11 +1575,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         console.log(C.dim(`  [${tag}] ${status}`));
       }
+      // Notes the model can act on, derived from observed state only.
+      let qualityNotes = '';
+      const rkey = agent.qualityGates ? readKey(call) : null;
+      if (rkey && ok) {
+        if (seenReads.has(rkey)) qualityNotes += alreadyReadNote(seenReads.get(rkey));
+        else seenReads.set(rkey, spent);
+      }
+      if (ok && agent.qualityGates && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) seenReads.clear();
+      const onlyRead = agent.qualityGates && reply.toolCalls.length === 1 && ['read_file', 'read_files', 'read_range'].includes(call.name);
+      singleReadStreak = onlyRead ? singleReadStreak + 1 : 0;
+      if (singleReadStreak >= 3 && !parallelNoteUsed) {
+        parallelNoteUsed = true;
+        qualityNotes += PARALLEL_READS_NOTE;
+      }
+      if (qualityNotes) result = String(result ?? '') + qualityNotes;
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
       // A rejected-arguments repair is not progress by itself: if the model
       // keeps sending unsupported arguments, the no-work streak must still
       // stop the turn. A corrected call that runs does reset it.
       if (!heldResults.has(call) && !isNoWorkToolResult(result)) stepAllNoWork = false;
+      // Only a genuine tool error earns the retry nudge. A policy refusal
+      // must not be framed as "try a different approach", which could read
+      // as an invitation to route around it.
+      if (ok) lastToolFailure = null;
+      else if (!policyRefusal && !POLICY_REFUSAL.test(String(result ?? ''))) {
+        lastToolFailure = { name: call.name, args: call.args, result: String(result ?? '').slice(0, 1200) };
+      }
       appendToolResult(messages, model, call, result);
       // The todo tool is the model's own plan. Render it every time it
       // changes, so a long job can be watched step by step instead of only
@@ -1828,6 +1918,13 @@ function quietIo() {
 }
 
 async function main(workspaceOverride = null) {
+  // `bench` is a measurement instrument, not a chat: it never starts a
+  // session, never loads the model catalogue into the REPL, and exits with a
+  // score. It is intercepted before every other argument path.
+  if (process.argv[2] === 'bench') {
+    process.exitCode = await runBenchCommand(process.argv.slice(3));
+    return;
+  }
   // A stray rejection or uncaught throw must not dump a stack or end the
   // session. Report it in the same plain language as every other failure and
   // keep the REPL alive; --debug adds the stack for a report.
@@ -2541,6 +2638,7 @@ async function main(workspaceOverride = null) {
             reconState: reconSession,
             startBackend: ensureLocalRecon,
             spawn: spawnAgent,
+            qualityGates: !args.scripted,
             checkpoint: persist,
             reasoning,
             autoContinue: false,
@@ -2676,7 +2774,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -3786,6 +3884,7 @@ async function main(workspaceOverride = null) {
       destructiveMode: 'ask',
       checkpoint: persist,
       projectConfig,
+      qualityGates: !args.scripted,
       snapshotSteps: true,
       debugTools: args.debugTools === true,
       timeouts,
@@ -3822,7 +3921,15 @@ async function main(workspaceOverride = null) {
 
 // Only run the CLI when executed directly: importing this file (e.g. from
 // tests/cli-turn.test.mjs) must not start the interactive loop.
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+// Resolve the invocation path: npm installs the `termux-code` bin as a
+// symlink, so comparing the unresolved argv path to import.meta.url made a
+// globally installed CLI exit silently without running main().
+let isMain = false;
+try {
+  isMain = Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+} catch {
+  isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+}
 if (isMain) {
   main().catch((err) => {
     console.error(C.red(err.stack || err.message));

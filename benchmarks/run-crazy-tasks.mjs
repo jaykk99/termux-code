@@ -71,7 +71,7 @@ function toolEnv() {
   return env;
 }
 
-function missingTools() {
+export function missingTools() {
   return ['ffmpeg', 'ffprobe', 'python'].filter((k) => !existsSync(TOOLS[k])).map((k) => TOOLS[k]);
 }
 
@@ -962,6 +962,7 @@ async function runCase(caseDef, files, { keep = false, textTools = false } = {})
       '--session', `crazy-${caseDef.id}`,
       '-p', caseDef.prompt,
       '--json',
+      '--scripted',
     ], sandbox);
     let result = { ok: false, answer: null, execution: null };
     try { result = JSON.parse(run.out.trim().split('\n').filter(Boolean).at(-1) || '{}'); } catch {}
@@ -1000,6 +1001,30 @@ function argSet(argv) {
     else throw new Error('unknown argument ' + a);
   }
   return opts;
+}
+
+export { TOOLS };
+
+/**
+ * The ten prompts with their fixtures and independent checks, for live runs
+ * (`termux-code bench ten --live`). `replies` are intentionally dropped: a
+ * live provider writes its own transcript.
+ */
+export async function loadTenTasks() {
+  const catalog = JSON.parse(await fs.readFile(CATALOG, 'utf8'));
+  return catalog.cases.map((c) => {
+    const files = CASES[c.id] || {};
+    return {
+      id: c.id,
+      name: c.name,
+      prompt: c.prompt,
+      acceptance: c.acceptance,
+      requiresTools: [6, 7, 8].includes(c.id),
+      before: files.fixture ? (dir) => files.fixture(dir, TOOLS) : null,
+      prepare: files.prepare ? (dir) => files.prepare(dir, TOOLS) : null,
+      check: files.check ? (dir, result, ctx) => files.check(dir, result, ctx.trace, TOOLS) : null,
+    };
+  });
 }
 
 export async function main(argv = process.argv.slice(2)) {

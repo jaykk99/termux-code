@@ -46,6 +46,7 @@ describe('parseArgs()', () => {
         noCommit: false,
         allowTools: null,
         denyTools: null,
+        scripted: false,
         error: undefined,
       }
     );

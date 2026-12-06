@@ -89,7 +89,9 @@ async function sandbox(gatewayUrl) {
 
 function runCli(args, { home, project }, extraEnv = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [BIN, ...args], {
+    // These transcripts are scripted and cannot answer the live-only
+    // planning/verification prompts; the benchmark suites pass the same flag.
+    const child = spawn(process.execPath, [BIN, ...args, '--scripted'], {
       cwd: project,
       env: { ...process.env, HOME: home, TERMUX_CODE_NO_UPDATE: '1', ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],

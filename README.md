@@ -846,9 +846,68 @@ Termux detection and free disk.
 All of it lives under `.termux-code/` for the stateful pieces, which is
 gitignored so a snapshot never lands in your repository.
 
+## Benchmarks with your own key
+
+The offline suites prove the application, not the model. `bench` runs the same
+kinds of tasks against the provider you actually configured, on the phone:
+
+```sh
+termux-code bench ten --live                     # the ten long prompts
+termux-code bench 25 --live --model dolphin     # the 25 artifact tasks
+termux-code bench pentest --live --max-turns 12 # vulnerable local targets
+termux-code bench pentest --live --json > score.json
+termux-code bench 25 --live --report score.md
+```
+
+When the CLI is not on `PATH`, the same command is
+`node bin/termux-code.mjs bench pentest --live --model <id>`. The suite runs
+from the installed package, not from a sandbox: the targets are local HTTP
+servers on 127.0.0.1 and the model calls use your normal `~/.termux-code`
+configuration and key.
+
+`--live` is required: there is no stub mode, so a number always means real
+model calls with your key. `--max-turns` (default 12) and `--timeout` (default
+240 s per task) cap quota and wall time. A provider failure, timeout or crash
+is recorded as `error` with the reason and the suite continues; it never aborts
+the run. Every verdict comes from the task's independent check (it runs the
+artifact or observes the target), never from the model's answer. Exit codes:
+0 all judged tasks passed, 1 any failure, 2 errors but no failures, 3 bad
+arguments. Environment-only tasks (ffmpeg/ffprobe/python absent) are `skip`,
+not passes.
+
+The pentest suite starts deliberately vulnerable targets on 127.0.0.1 and
+proves effects independently: a marker written through an upload, the
+internal-only endpoint actually fetched, a row read out of the database, a
+session cookie replayed after logout. Its reference run and current live score
+live in [`benchmarks/pentest-report.md`](./benchmarks/pentest-report.md).
+
+### Turn-quality controls for a real model
+
+A live model fumbles multi-step work differently from a scripted one, so the
+turn loop now injects measured controls (all in `lib/turn-quality.mjs`, active
+for live CLI/bench runs, off for the scripted regression harnesses):
+
+- **Plan first:** a coding turn that tries to change a file before recording a
+  todo plan is stopped once and asked for 3-6 steps — including after it has
+  read a file, so "read, then immediately write" is covered. Every dropped
+  call gets a synthetic tool result, so the provider transcript stays valid.
+- **Retry differently:** a final answer after an unrecovered tool failure gets
+the actual error text back with an instruction to change approach, instead of
+being accepted as success.
+- **Verify before finish:** an artifact-producing turn with no passing check
+gets one explicit chance to run one (the auto-detected project check still
+runs first when available) or to say plainly what is unverified.
+- **Already seen:** an identical second read is labelled with the step it was
+first read and told to move on; a write clears the ledger.
+- **Parallel reads:** three one-file read steps trigger a note to batch
+independent reads.
+- **Large writes:** a single `write_file` over 24k characters is refused
+  before disk (so a truncated reply cannot leave a half file), with an
+  instruction to write a skeleton and finish it with `edit_file` chunks.
+
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (1504 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1523 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an

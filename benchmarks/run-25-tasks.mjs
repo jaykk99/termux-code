@@ -49,7 +49,7 @@ export function toolEnv() {
 
 /* ---------- case loading ---------- */
 
-async function loadCases() {
+export async function loadCases() {
   const files = (await fs.readdir(CASES_DIR).catch(() => []))
     .filter((f) => /^cases-\d.*\.mjs$/.test(f))
     .sort();
@@ -172,7 +172,7 @@ export function traceFrom(stream) {
 
 /* ---------- independent-check context ---------- */
 
-function checkContext(dir, trace, prompt) {
+export function checkContext(dir, trace, prompt) {
   const env = toolEnv();
   const run = (cmd, args = [], opts = {}) => new Promise((resolve) => {
     execFile(cmd, args, {
@@ -221,6 +221,7 @@ async function runCase(caseDef, { keep = false } = {}) {
       '-p', caseDef.prompt,
       '--json',
       '--yes',
+      '--scripted',
     ], sandbox, caseDef.timeoutMs || DEFAULT_TIMEOUT_MS);
     let result = { ok: false, answer: null, execution: null };
     try {
