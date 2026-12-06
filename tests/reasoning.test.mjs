@@ -231,3 +231,23 @@ it('gives an ordinary local task a fresh, bounded checklist without copying the 
     assert.doesNotMatch(withReasoningNote(review, 'fast', { prompt }), /Local task checklist/);
   }
 });
+
+it('routine workflows receive relevant, replaceable acceptance checks', () => {
+  const cases = [
+    ['Inspect background processes and cron jobs', '--process-report'],
+    ['Map architecture in Mermaid', 'real entry point'],
+    ['Create a personal finance tracker', 'two fixture accounts'],
+    ['Export receipts to Excel', '--receipt-workbook'],
+    ['Fix bugs marked FIXME', 'failing assertion'],
+    ['OBD2 serial telemetry', '--simulate'],
+    ['Burn Whisper subtitles with ffmpeg', 'edited timeline'],
+    ['Give a game audio cues', 'threshold crossing'],
+    ['Use MCP to search my notes', 'tools/list'],
+    ['Design an SVG logo', 'five questions'],
+  ];
+  for (const [prompt, expected] of cases) {
+    const note = withReasoningNote('system', 'balanced', { prompt });
+    assert.ok(note.includes(expected), prompt);
+    assert.ok(!withReasoningNote(note, 'fast', { prompt: 'hello' }).includes('Workflow check:'));
+  }
+});
