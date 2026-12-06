@@ -51,8 +51,9 @@ fi
 # --- launcher ----------------------------------------------------------------
 
 mkdir -p "$BIN_DIR"
+launcher_bash="$(type -P bash)"
 cat > "$BIN_DIR/termux-code" <<LAUNCHER
-#!/data/data/com.termux/files/usr/bin/env bash
+#!$launcher_bash
 exec node "$DEST/bin/termux-code.mjs" "\$@"
 LAUNCHER
 chmod +x "$BIN_DIR/termux-code"
