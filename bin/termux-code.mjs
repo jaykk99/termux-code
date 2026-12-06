@@ -38,11 +38,12 @@ import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
-import { connectAll, loadMcpConfig, parseQualified, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
+import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
+import { loadMemoryHierarchy, nearestMemoryFile, createMemoryState, subdirMemoryNote } from '../lib/memory.mjs';
 import { loadProjectConfig, isCommandAllowed, isPathExcluded } from '../lib/project-config.mjs';
-import { initProjectMemory } from '../lib/init.mjs';
+import { initTermuxMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
@@ -1257,7 +1258,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (reply.toolCalls.length) {
       const repairs = (agent.argRepairs ||= new Map());
       for (const call of reply.toolCalls) {
-        const verdict = validateCall(call);
+        const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
+          (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
         if (verdict.ok) {
           call.args = verdict.value;
           continue;
@@ -1439,6 +1441,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
           result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
+            // The read_resource tool resolves server + URI against the same live
+            // list the namespaced MCP tools use.
+            mcpServers: agent.mcpServers || [],
             // Real CLI sessions load a config (defaults require reads); direct
             // turn() callers with no config keep the old tool behavior.
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
@@ -1574,6 +1579,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
         console.log(C.dim(`  [${tag}] ${status}`));
+      }
+      // Subdirectory TERMUX.md is injected the first time a file there is
+      // touched, not for the whole session.
+      if (ok && agent.memoryState) {
+        const note = await subdirMemoryNote(root, call, agent.memoryState);
+        if (note) result = String(result ?? '') + note;
       }
       // Notes the model can act on, derived from observed state only.
       let qualityNotes = '';
@@ -1863,7 +1874,8 @@ export const HELP = [
   ['/context', 'show how much context the session uses'],
   ['/clear', 'forget this conversation'],
   ['/map', 'summarize this project: stack, files, entry points, scripts'],
-  ['/init [--force]', 'write MEMORY.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
+  ['/init [--force]', 'write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
+  ['/memory', 'show loaded memory files and open the nearest TERMUX.md for editing'],
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
   ['/cwd', 'show the workspace root'],
   ['/repo <owner/repo|path>', 'connect to a GitHub or local repository workspace'],
@@ -2098,32 +2110,36 @@ async function main(workspaceOverride = null) {
   // MCP servers: a project's .mcp.json plus mcpServers in the CLI config,
   // each { url, headers? }. Connected once at startup; a server that is down
   // is named once and skipped rather than stopping the CLI.
-  const mcpConfig = await loadMcpConfig(root, cfg.mcpServers).catch(() => ({}));
-  const mcpServers = Object.keys(mcpConfig).length ? await connectAll(mcpConfig).catch(() => []) : [];
+  // Settings-shaped MCP config: ~/.termux-code/settings.json and
+  // .termux-code/settings.json (project wins), plus legacy .mcp.json and the
+  // old saved config. Stdio and HTTP/SSE entries are both handled.
+  const mcpLoaded = await loadMcpSettings(root, { config: cfg.mcpServers || {} })
+    .catch(() => ({ servers: {}, meta: { errors: [], counts: { servers: 0 }, userFile: '', projectFile: '' } }));
+  let mcpConfig = mcpLoaded.servers;
+  let mcpMeta = mcpLoaded.meta;
+  const mcpServers = Object.keys(mcpConfig).length ? await connectAll(mcpConfig, { policy: timeouts }).catch(() => []) : [];
   // `let`, not `const`: /mcp add/remove/reload rebuilds these in place so
   // the next turn — and the sub-agent runner, which holds the same array
   // reference — sees the new servers without a restart.
   let mcpLive = mcpServers.filter((s) => s.ready);
-  let mcpToolsOAI = mcpToolsForOpenAI(mcpLive);
-  let mcpToolsAnthropic = mcpToolsForAnthropic(mcpLive);
+  let mcpToolsOAI = mcpToolsForOpenAI(mcpLive, { docFormat: true });
+  let mcpToolsAnthropic = mcpToolsForAnthropic(mcpLive, { docFormat: true });
   const rebuildMcpTools = () => {
     mcpLive = mcpServers.filter((s) => s.ready);
-    mcpToolsOAI = mcpToolsForOpenAI(mcpLive);
-    mcpToolsAnthropic = mcpToolsForAnthropic(mcpLive);
+    mcpToolsOAI = mcpToolsForOpenAI(mcpLive, { docFormat: true });
+    mcpToolsAnthropic = mcpToolsForAnthropic(mcpLive, { docFormat: true });
   };
   /** Reconnect every configured server, replacing the live array in place. */
-  const refreshMcpLive = async (config) => {
-    const fresh = await reconnectMcpServers(config).catch(() => []);
+  const refreshMcpLive = async (config = mcpConfig) => {
+    for (const s of mcpServers) { try { await s.close?.(); } catch { /* best effort */ } }
+    const fresh = await connectAll(config, { policy: timeouts }).catch(() => []);
     mcpServers.splice(0, mcpServers.length, ...fresh);
     rebuildMcpTools();
     return fresh;
   };
   if (mcpServers.length && !(args.json && oneShot)) {
-    console.log(
-      mcpLive.length
-        ? C.dim(`  [mcp] ${mcpLive.map((s) => `${s.name} (${s.tools.length} tools)`).join(', ')}\n`)
-        : C.red(`  [mcp] no server connected: ${mcpServers.map((s) => `${s.name}: ${s.error}`).join('; ')}\n`)
-    );
+    console.log(C.dim('  [mcp] ' + formatMcpStatus(mcpServers).map((l) => l.trim()).join(' · ') + '\n'));
+    for (const e of mcpMeta.errors || []) console.log(C.amber('  [mcp] ' + e + '\n'));
   }
 
   // The input interface is created BEFORE the catalogue loads: piped stdin
@@ -2143,6 +2159,8 @@ async function main(workspaceOverride = null) {
   const { commands: customCommands, rejected: rejectedCommands } = await loadCommands(root, { reserved: builtinCommandNames });
   const { agents: namedAgents, rejected: rejectedAgents } = await loadAgents(root);
   const hooksReport = await loadHooksReport(root);
+  let memory = await loadMemoryHierarchy(root);
+  const memoryState = createMemoryState(root, memory.files.map((f) => f.path));
   // The task tool's description enumerates the agents, so the main model can
   // choose one itself instead of the user having to name it every time.
   const taskSchema = TOOL_SCHEMA.find((t) => t.name === 'task');
@@ -2639,6 +2657,7 @@ async function main(workspaceOverride = null) {
             startBackend: ensureLocalRecon,
             spawn: spawnAgent,
             qualityGates: !args.scripted,
+            memoryState,
             checkpoint: persist,
             reasoning,
             autoContinue: false,
@@ -2774,7 +2793,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -3365,7 +3384,14 @@ async function main(workspaceOverride = null) {
     if (input === '/context') {
       const chars = contextChars(messages);
       const budget = compactionBudget();
-      console.log(C.dim(`  ${messages.length} messages · ~${Math.round(chars / 1000)}k chars · compacts automatically past ${Math.round(budget.maxChars / 1000)}k chars or ${budget.maxMessages} messages`) + '\n');
+      console.log(C.dim(`  ${messages.length} messages · ~${Math.round(chars / 1000)}k chars · compacts automatically past ${Math.round(budget.maxChars / 1000)}k chars or ${budget.maxMessages} messages`));
+      const pct = budget.maxChars ? Math.round((memory.totalChars / budget.maxChars) * 1000) / 10 : 0;
+      console.log(C.dim(`  memory: ${memory.totalChars}/${memory.limit} chars allowed (${pct}% of the compaction budget across ${memory.files.length} file(s))`));
+      for (const f of memory.files) {
+        console.log(C.dim(`    ${f.chars} chars · ${path.basename(f.path)} [${f.scope}]${f.truncated ? ' · truncated' : ''}`));
+      }
+      for (const n of memory.notes) console.log(C.amber('  ' + n));
+      console.log('');
       continue;
     }
 
@@ -3420,6 +3446,14 @@ async function main(workspaceOverride = null) {
         (namedAgents.length ? C.dim(' · ' + namedAgents.map((a) => `${a.name} [${a.scope}]`).join(', ')) : ''));
       rows.push(C.dim(`    user ${path.join(os.homedir(), '.termux-code', 'agents')} · project ${path.join(root, '.termux-code', 'agents')}`));
       for (const r of rejectedAgents) rows.push(C.amber(`    agent rejected: ${r.file} (${r.reason})`));
+      rows.push(`${memory.files.length ? C.green('✓') : C.dim('○')} memory: ${memory.totalChars} chars loaded from ${memory.files.length} file(s) (${memory.limit} cap)`);
+      for (const f of memory.files) rows.push(C.dim(`    ${f.chars} chars · ${f.path}${f.truncated ? ' · truncated' : ''}`));
+      for (const n of memory.notes) rows.push(C.amber('    ' + n));
+      rows.push(`${mcpServers.length ? C.green('✓') : C.dim('○')} mcp: ${mcpServers.length} server(s)` +
+        (mcpServers.length ? C.dim(' · ' + mcpServers.map((s) => `${s.name}:${s.disabled ? 'disabled' : s.ready ? 'ready' : 'error'}`).join(', ')) : ''));
+      rows.push(C.dim(`    user ${mcpMeta.userFile || '(none)'} · project ${mcpMeta.projectFile || '(none)'}`));
+      for (const line of formatMcpStatus(mcpServers)) if (!/^\s*No MCP/.test(line)) rows.push(C.dim('    ' + line.trim()));
+      for (const e of mcpMeta.errors || []) rows.push(C.amber('    mcp error: ' + e));
       rows.push('', C.dim(`${doctorSummary(report.rows)} · ${TOOL_SCHEMA.length} tools · model ${model.provider}/${model.id}`));
       console.log('\n' + box(rows, { title: 'doctor' }) + '\n');
       continue;
@@ -3484,12 +3518,33 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/memory') {
+      const nearest = await nearestMemoryFile(root, root);
+      const lines = memory.files.length
+        ? memory.files.map((f) => `${f.skipped ? C.dim('○') : C.green('✓')} ${f.path}\n    ${C.dim(`${f.chars} chars of ${f.size} bytes${f.truncated ? ' · truncated' : ''} [${f.scope}]`)}`)
+        : [C.dim('No TERMUX.md, AGENTS.md or CLAUDE.md memory file is loaded. /init writes one.')];
+      console.log('\n' + box(lines, { title: 'memory' }) + '\n');
+      if (nearest) {
+        if (!process.stdin.isTTY || args.json) {
+          console.log(C.dim(`  Edit: ${nearest}\n`));
+        } else {
+          const editor = process.env.EDITOR || process.env.VISUAL || 'nano';
+          const opened = spawnSync(editor, [nearest], { stdio: 'inherit' });
+          if (opened.error) console.log(C.amber(`  Could not start ${editor}; edit ${nearest} by hand.\n`));
+          else memory = await loadMemoryHierarchy(root);
+        }
+      } else {
+        console.log(C.dim('  No TERMUX.md in this workspace yet. /init writes one from the repo.\n'));
+      }
+      continue;
+    }
+
     if (input === '/init' || input === '/init --force') {
-      const res = await initProjectMemory(root, { force: input.includes('--force') }).catch(
+      const res = await initTermuxMemory(root, { force: input.includes('--force') }).catch(
         (err) => ({ ok: false, reason: err.message })
       );
       if (res.ok) console.log(C.green(`  wrote ${res.path} — edit it by hand, the CLI reads it as background context every session.`) + '\n');
-      else if (res.reason === 'exists') console.log(C.amber('  MEMORY.md already exists. /init --force to overwrite it.') + '\n');
+      else if (res.reason === 'exists') console.log(C.amber('  TERMUX.md already exists. /init --force to overwrite it.') + '\n');
       else console.log(C.red(`  /init failed: ${res.reason}`) + '\n');
       continue;
     }
@@ -3649,14 +3704,18 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/mcp' || input.startsWith('/mcp ')) {
-      const usage = '  Usage: /mcp · /mcp add <name> <url> ["Header: value"] · /mcp test <name> · /mcp remove <name> · /mcp reload\n';
+      const usage = '  Usage: /mcp · /mcp add <name> <url> ["Header: value"] · /mcp test <name> · /mcp restart <name> · /mcp prompt <server> <name> [json] · /mcp remove <name> · /mcp reload\n';
       const [sub, ...mcpArgs] = input.slice(4).trim().split(/\s+/).filter(Boolean);
       try {
         if (!sub || sub === 'list') {
-          const live = mcpServers.length
-            ? '  live: ' + mcpServers.map((s) => (s.ready ? `${s.name} (${s.tools.length} tools)` : `${s.name}: ${s.error}`)).join(', ')
-            : '  live: none connected';
-          console.log(formatServerList(cfg.mcpServers || {}).join('\n') + '\n' + C.dim(live) + '\n');
+          console.log('\n' + box(formatMcpStatus(mcpServers), { title: 'MCP servers' }) + '\n');
+          console.log(C.dim(`  user: ${mcpMeta.userFile || '(none)'} · project: ${mcpMeta.projectFile || '(none)'}`));
+          for (const e of mcpMeta.errors || []) console.log(C.amber('  ' + e));
+          for (const s of mcpServers) {
+            if (s.resources?.length) console.log(C.dim(`  ${s.name} resources: ${s.resources.map((r) => r.uri || r.name).slice(0, 8).join(', ')}`));
+            if (s.prompts?.length) console.log(C.dim(`  ${s.name} prompts: ${s.prompts.map((p) => p.name).slice(0, 8).join(', ')}`));
+          }
+          console.log('');
         } else if (sub === 'add') {
           const [name, url, ...headerParts] = mcpArgs;
           if (!name || !url) {
@@ -3678,7 +3737,8 @@ async function main(workspaceOverride = null) {
             // server can be retried with /mcp test once it is reachable.
             // A same-named project .mcp.json entry is replaced in the live
             // list: the saved config wins over the project file, as at boot.
-            const connected = await connectAll({ [name]: cfg.mcpServers[name] }).catch(() => []);
+            const connected = await connectAll({ [name]: cfg.mcpServers[name] }, { policy: timeouts }).catch(() => []);
+            mcpConfig = { ...mcpConfig, [name]: cfg.mcpServers[name] };
             const at = mcpServers.findIndex((s) => s.name === name);
             if (at >= 0) mcpServers.splice(at, 1);
             if (connected.length) mcpServers.push(...connected);
@@ -3690,22 +3750,38 @@ async function main(workspaceOverride = null) {
                 : C.dim(`  MCP server "${name}" saved but not connected: ${live?.error || 'unknown error'}. /mcp test ${name} retries it.\n`)
             );
           }
-        } else if (sub === 'test') {
+        } else if (sub === 'test' || sub === 'restart') {
           const [name] = mcpArgs;
           if (!name) {
             console.log(C.dim(usage));
+          } else if (!mcpConfig[name]) {
+            console.log(C.dim(`  No MCP server named "${name}" is configured.\n`));
           } else {
-            const config = await loadMcpConfig(root, cfg.mcpServers).catch(() => ({}));
-            const entry = config[name];
-            if (!entry) {
-              console.log(C.dim(`  No MCP server named "${name}" is configured.\n`));
+            const [fresh] = await connectAll({ [name]: mcpConfig[name] }, { policy: timeouts }).catch(() => []);
+            const at = mcpServers.findIndex((s) => s.name === name);
+            if (at >= 0) { try { await mcpServers[at].close?.(); } catch { /* gone */ } mcpServers.splice(at, 1); }
+            if (fresh) mcpServers.push(fresh);
+            rebuildMcpTools();
+            console.log(
+              fresh?.ready
+                ? C.dim(`  ${name} is up: ${fresh.tools.length} tools · ${fresh.resources.length} resources · ${fresh.prompts.length} prompts.\n`)
+                : C.red(`  ${name} is not reachable: ${fresh?.error || 'unknown error'}${fresh?.errorCode === 'ENOENT' ? ' (check the command, or `pkg install` it)' : ''}\n`)
+            );
+          }
+        } else if (sub === 'prompt') {
+          const [name, promptName, ...rest] = mcpArgs;
+          if (!name || !promptName) {
+            console.log(C.dim(usage));
+          } else {
+            let promptArgs = {};
+            if (rest.length) {
+              try { promptArgs = JSON.parse(rest.join(' ')); } catch { promptArgs = null; }
+            }
+            if (promptArgs === null) {
+              console.log(C.amber('  Prompt arguments must be one JSON object, e.g. {\"topic\":\"auth\"}.\n'));
             } else {
-              const result = await testMcpServer(name, entry);
-              console.log(
-                result.ready
-                  ? C.dim(`  ${name} is up: ${result.tools.length} tool(s): ${result.tools.join(', ') || 'none listed'}.\n`)
-                  : C.red(`  ${name} is not reachable: ${result.error}\n`)
-              );
+              const text = await getMcpPrompt(mcpServers, name, promptName, promptArgs);
+              console.log('\n' + box(String(text).split('\n'), { title: `mcp prompt ${name}/${promptName}` }) + '\n');
             }
           }
         } else if (sub === 'remove') {
@@ -3720,23 +3796,23 @@ async function main(workspaceOverride = null) {
               cfg.mcpServers = servers;
               await saveConfig(cfg);
               const at = mcpServers.findIndex((s) => s.name === name);
-              if (at >= 0) mcpServers.splice(at, 1);
+              if (at >= 0) { try { await mcpServers[at].close?.(); } catch { /* gone */ } mcpServers.splice(at, 1); }
+              delete mcpConfig[name];
               rebuildMcpTools();
-              const projectConfig = await loadMcpConfig(root, {}).catch(() => ({}));
+              const still = (await loadMcpSettings(root, { config: cfg.mcpServers || {} }).catch(() => ({ servers: {} }))).servers[name];
               console.log(
                 C.dim(`  MCP server "${name}" removed from the saved config.\n`) +
-                  (projectConfig[name] ? C.dim(`  Note: ${name} is still in this project's .mcp.json, so it comes back on /mcp reload.\n`) : '')
+                  (still ? C.dim(`  Note: ${name} is still defined by a project/user settings.json or .mcp.json, so it returns on /mcp reload.\n`) : '')
               );
             }
           }
         } else if (sub === 'reload') {
-          const config = await loadMcpConfig(root, cfg.mcpServers).catch(() => ({}));
-          await refreshMcpLive(config);
-          console.log(
-            mcpLive.length
-              ? C.dim(`  [mcp] ${mcpLive.map((s) => `${s.name} (${s.tools.length} tools)`).join(', ')}\n`)
-              : C.red(`  [mcp] no server connected: ${mcpServers.map((s) => `${s.name}: ${s.error}`).join('; ') || 'none configured'}\n`)
-          );
+          const loaded = await loadMcpSettings(root, { config: cfg.mcpServers || {} });
+          mcpConfig = loaded.servers;
+          mcpMeta = loaded.meta;
+          await refreshMcpLive(mcpConfig);
+          console.log('\n' + box(formatMcpStatus(mcpServers), { title: 'MCP servers' }) + '\n');
+          for (const e of mcpMeta.errors || []) console.log(C.amber('  ' + e));
         } else {
           console.log(C.dim(usage));
         }
@@ -3885,6 +3961,7 @@ async function main(workspaceOverride = null) {
       checkpoint: persist,
       projectConfig,
       qualityGates: !args.scripted,
+      memoryState,
       snapshotSteps: true,
       debugTools: args.debugTools === true,
       timeouts,

@@ -246,13 +246,30 @@ runs one directly.
 
 Start in the project directory, or use `termux-code -C /path/to/project`.
 Use `/map` to inspect the repository structure, `/context` to inspect the
-session context, and `/help` to list available commands. Use `/init` to
-write `MEMORY.md` from the project itself — stack, scripts, layout — so
-later sessions start with that context; it refuses to overwrite an
-existing `MEMORY.md` unless given `--force`. The workspace
-inventory reports conventional marker names, not their contents.
-`MEMORY.md` is project-specific reference data; oversized or symlinked
-memory files are ignored.
+session context (including how much of the window memory files occupy), and
+`/help` to list available commands. Use `/init` to write `TERMUX.md` from
+the project itself — stack, scripts, layout — so later sessions start with
+that context; it refuses to overwrite an existing `TERMUX.md` unless given
+`--force`. `/memory` lists the loaded files and opens the nearest
+`TERMUX.md` in `$EDITOR` (or prints its path when input is not a TTY).
+The workspace inventory reports conventional marker names, not their
+contents. Memory files are reference data; symlinked files are ignored, not
+followed.
+
+Memory follows Claude Code's `CLAUDE.md` shape, with `TERMUX.md` as the file
+name:
+
+| File | Scope | When |
+| --- | --- | --- |
+| `~/.termux-code/TERMUX.md` | user | every session, every project |
+| `<project>/TERMUX.md` | project | every session in that project |
+| `<project>/AGENTS.md` (or `CLAUDE.md`) | project | every session; `AGENTS.md` wins when both exist |
+| `<project>/<subdir>/TERMUX.md` | directory | the first time the agent touches a file there |
+
+Startup memory is capped at 24k characters total and 12k per file; a cut
+file carries a `[truncated: …]` note in the prompt, and `/doctor` shows each
+file's size. A subdirectory file is injected once per session, so it guides
+the work without filling the window on every step.
 
 Adaptive mode selects an execution effort from the request. It is a
 client-side policy, not a guarantee that the provider supports native
@@ -416,8 +433,9 @@ file contents are passed through unchanged.
   for dev servers that outlive one tool call.
 - The prompt line carries a status bar: model, session tokens, cwd, git
   branch and `*` for a dirty tree.
-- `AGENTS.md` (or `CLAUDE.md`) and `MEMORY.md` are read as project briefs on
-  every session. `.termux-code/config` can set `allowed_commands`,
+- `TERMUX.md`, `AGENTS.md` (or `CLAUDE.md`) and legacy `MEMORY.md` are read
+  as background context on every session; subdirectory `TERMUX.md` files are
+  injected on first touch. `.termux-code/config` can set `allowed_commands`,
   `excluded_paths`, `require_reads` and `max_steps`.
 
 ```json
@@ -455,19 +473,54 @@ Termux command page. The chat itself lives in Termux on the phone.
   workspace, key in `COMPOSIO_API_KEY`), `run_terminal` (a sandboxed
   shell on the host — no provider keys in its environment), `fetch_url`
   and `web_search`. Every tool call is audit-logged to `.data/audit.log`.
-- **MCP servers.** A workspace `.mcp.json` (Claude's file and key, so an
-  existing config works unchanged) and/or `mcpServers` in
-  `~/.termux-code/config.json` are connected at startup — each entry
-  `{ "url": "https://…", "headers": { … } }`. Their tools appear to the model
-  as `mcp__<server>__<tool>`, every call is approval-gated (a remote server is
-  code this CLI cannot inspect), and a server that is down is named once and
-  skipped instead of blocking the session. The small-model prompt lists at most
-  eight MCP tools, with the rest as a count. Manage them live with `/mcp`:
-  `/mcp add <name> <url> ["Header: value"]` saves a server and connects it
-  in the running session, `/mcp test <name>` checks one and lists its tools,
-  `/mcp remove <name>` drops it from the saved config, `/mcp reload`
-  reconnects everything. Auth headers are stored in config.json (mode 0600)
-  and never printed back.
+- **MCP servers.** termux-code is an MCP client configured the way Claude
+  Code is: `mcpServers` in `~/.termux-code/settings.json` (user) and
+  `.termux-code/settings.json` (project, wins per server). Legacy workspace
+  `.mcp.json` and old `mcpServers` in `~/.termux-code/config.json` still load
+  below those. Stdio entries use `command`/`args`/`env`; remote entries use
+  `url`/`headers` (HTTP or SSE, chosen by the server). `disabled: true` keeps
+  an entry without starting it, and `timeout` (ms) overrides the per-server
+  handshake/call bound.
+
+  ```json
+  {
+    "mcpServers": {
+      "filesystem": {
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data/data/com.termux/files/home"],
+        "env": { "TMPDIR": "${TMPDIR}" },
+        "timeout": 30000
+      },
+      "remote-docs": {
+        "url": "https://mcp.example.com/sse",
+        "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+        "disabled": false
+      }
+    }
+  }
+  ```
+
+  `${VAR}` in `env` and `headers` is expanded from the environment (a
+  missing variable is an error for that server, never an empty secret), and
+  header values are never printed by `/mcp`, `/doctor` or logs. Tools appear
+  as `mcp__<server>__<tool>` with their real JSON schema rendered as
+  `Purpose: / Use when: / parameters`, and they pass through the same argument
+  validation, `PreToolUse` hooks, approval and error mapping as built-ins.
+  `resources/list` and `prompts/list` load at connect time; the model reads a
+  resource through the `read_resource` tool (`server` + `uri`), so no custom
+  prompt syntax is needed. stdio accepts both newline and Content-Length
+  framing, the initialize handshake and calls are bounded by
+  `lib/timeouts.mjs`, and a crashed stdio server reconnects with backoff on
+  the next call.
+
+  `/mcp` shows each server's state, tool/resource/prompt counts and error,
+  plus which settings files were read; `/mcp restart <name>` reconnects one,
+  `/mcp add <name> <url> ["Header: value"]` saves and connects a remote server
+  this session, `/mcp test <name>` checks it, `/mcp prompt <server> <name>
+  [json]` renders a server prompt, `/mcp remove <name>` drops the saved entry,
+  and `/mcp reload` re-reads all settings. A missing binary is
+  reported as `not installed, try pkg install …`, not a stack trace. The
+  small-model prompt lists at most eight MCP tools, with the rest as a count.
 - **Sub-agents and project checks.** `task` spawns a sub-agent with a fresh
   context and its own step budget (research, read a repo, draft code) and
   returns only its report, so a side quest does not fill the main
@@ -708,10 +761,11 @@ does not bury the conversation you were actually in.
 | `/failover` | Show provider failover status |
 | `/verify [on\|off\|<cmd>]` | Auto-check changes with the project's tests (default: on, detected) |
 | `/compact` | Summarize older context now |
-| `/context` | Show how much context the session uses |
+| `/context` | Show how much context the session uses, including the memory breakdown |
 | `/clear` | Forget the conversation, keep the session |
 | `/map` | Print the project map: languages, manifests, entry points, scripts, directories |
-| `/init [--force]` | Write MEMORY.md from this project: stack, scripts, layout (refuses to overwrite unless --force) |
+| `/init [--force]` | Write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force) |
+| `/memory` | Show loaded memory files and open the nearest TERMUX.md in $EDITOR |
 | `/undo [id]` | Restore the newest checkpoint, or the one named |
 | `/cwd` | Show the workspace root |
 | `/exit` | Quit |
@@ -907,13 +961,15 @@ independent reads.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (1523 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1545 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an
 unattended run declines a shell command and tells the model so. The
 uncovered core modules have suites too: context compaction, plan-and-verify,
-the text tool-calling protocol, the MCP client, unified-diff patching, the
+the text tool-calling protocol, the MCP client (stdio and SSE stubs, schema
+conversion, reconnect, hooks/allowlist and redaction), the TERMUX.md memory
+hierarchy and subdirectory injection, unified-diff patching, the
 TUI primitives, gateway-tool dispatch, the audit log, the token store, and
 the frontier tools (globbing, outlining, repo map, diffs, git, HTTP,
 downloads, JSON paths, todo, memory, checkpoints, ports and sysinfo).
