@@ -754,3 +754,38 @@ describe('sub-agents and MCP tools in a real run', () => {
     }
   });
 });
+
+describe('local test evidence in the real CLI', () => {
+  const call = (name, args) => ({ text: '', toolCalls: [{ name, args }] });
+  for (const [label, first, second, repair] of [
+    ['explicit then default', { command: 'npm test' }, {}, true],
+    ['default then explicit', {}, { command: 'npm test' }, true],
+    ['unrelated passing test', { command: 'npm test' }, { command: 'node --test unrelated.test.mjs' }, false],
+  ]) {
+    it(`matches the actual check: ${label}`, async () => {
+      const replies = [call('read_file', { path: 'math.mjs' }), call('run_tests', first)];
+      if (repair) replies.push(call('write_file', { path: 'math.mjs', content: 'export const sum = (a,b) => a+b;\n' }));
+      replies.push(call('run_tests', second), { text: 'The checks passed.' });
+      const stub = await stubGateway(replies);
+      const ctx = await sandbox(stub.url);
+      try {
+        await fs.writeFile(path.join(ctx.project, 'package.json'), JSON.stringify({ scripts: { test: 'node --test math.test.mjs' } }));
+        await fs.writeFile(path.join(ctx.project, 'math.mjs'), 'export const sum = (a,b) => a-b;\n');
+        await fs.writeFile(path.join(ctx.project, 'math.test.mjs'),
+          "import assert from 'node:assert/strict'; import { sum } from './math.mjs'; assert.equal(sum(7,2),9);\n");
+        await fs.writeFile(path.join(ctx.project, 'unrelated.test.mjs'), 'export const unrelated = 1;\n');
+        const result = await runCli(['--yes', '--json', '-p', 'Run the fixture checks and report their outcome.'], ctx);
+        assert.match(result.stderr, /Command failed \(exit 1\)/);
+        assert.match(result.stderr, /Command succeeded \(exit 0\)/);
+        const payload = JSON.parse(result.stdout);
+        assert.equal(payload.outcome.toolResults, repair ? 4 : 3);
+        assert.equal(result.code, repair ? 0 : 1, result.stderr);
+        assert.equal(payload.outcome.status, repair ? 'verified' : 'blocked');
+        if (!repair) assert.equal(payload.outcome.reason, 'local_check_failed');
+      } finally {
+        await new Promise((resolve) => stub.server.close(resolve));
+        await fs.rm(ctx.home, { recursive: true, force: true });
+      }
+    });
+  }
+});

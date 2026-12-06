@@ -1034,6 +1034,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       let result;
       let ok = true;
       let hookPre = { blocked: false, reason: '', notes: [] };
+      let defaultTestCommand = null;
       try {
         if (call.args && typeof call.args._error === 'string') {
           // The gateway refused oversized arguments; say why, don't run.
@@ -1074,6 +1075,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // "mcpServers is not defined" on every MCP call).
           result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, (d, detail) => approve(rl, d, detail));
         } else {
+          // Snapshot the same default the runner is about to select. Match
+          // evidence by command, not whether the model named it explicitly.
+          if (root && !progress.recon && call.name === 'run_tests' && call.args.command === undefined) {
+            defaultTestCommand = await detectVerifyCommand(root);
+          }
           result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
             approve: (d, detail, tool) => approve(rl, d, detail, tool),
@@ -1120,8 +1126,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : '';
         const configured = agent.verify?.command?.trim();
-        const command = call.name === 'run_tests' && !given
-          ? await detectVerifyCommand(root)
+        const command = call.name === 'run_tests' && call.args.command === undefined
+          ? defaultTestCommand
           : (call.name === 'bash' || call.name === 'run_tests') && given === configured ? given : '';
         const status = observedCheckStatus(command, result);
         // Time limits and signal exits are not failing tests to repair.
@@ -1129,10 +1135,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (root && !progress.recon && !hookPre.blocked && (call.name === 'run_tests' || projectCheck)) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
-        const key = call.name === 'run_tests' ? given : projectCheck?.command;
+        const key = call.name === 'run_tests' ? given ?? defaultTestCommand : projectCheck?.command;
         const output = String(result ?? '');
         if (/^exit 0\r?(?:\n|$)/.test(output)) {
           incompleteLocalChecks.delete(key);
+          if (call.name === 'run_tests' && call.args.command === undefined) incompleteLocalChecks.delete(null);
         } else if (call.name === 'run_tests' && !projectCheck) {
           if (/^exit [1-9]\d*\r?(?:\n|$)/.test(output)) incompleteLocalChecks.set(key, 'failed');
           else if (/^(?:No test command found|Command (?:not started|stopped:|terminated by |timed out ))/.test(output)) {
