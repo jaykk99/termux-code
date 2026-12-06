@@ -131,6 +131,17 @@ the fallback, and `/bro off` removes it. When the phone chats through
 the deployment gateway instead of directly, the deployment itself needs
 `BRO_BASE_URL` in its environment for Bro to appear in its catalogue.
 
+## Plan mode
+
+`/plan` makes the agent read-only: it can read, search and fetch pages, but
+every tool that writes files, runs a command or calls an outside service is
+refused, so it cannot change anything while it works out a plan. Describe the
+job, review the numbered plan it gives you, then `/plan go` approves it and the
+agent builds and verifies it. `/plan off` leaves plan mode without approving,
+and `/plan status` shows where you are. This is enforced in the tool gate, not
+just requested of the model, and a tool that is not on the short read-only list
+(including every MCP and Composio tool) is refused by default.
+
 ## Skills and hooks
 
 **Skills** are reusable instructions for a kind of job. Put a `SKILL.md` in

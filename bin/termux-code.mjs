@@ -45,6 +45,7 @@ import { commitWorkspace } from '../lib/autocommit.mjs';
 import { adaptiveTurnMode, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
+import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
@@ -1056,6 +1057,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // The gateway refused oversized arguments; say why, don't run.
           result = call.args._error;
           ok = false;
+        } else if (agent.planMode?.() && planModeBlock(call.name)) {
+          // Plan mode refuses anything that is not read-only, whatever the
+          // model was told. The reason goes back so it can finish the plan.
+          result = planModeBlock(call.name);
+          ok = false;
         } else if (
           (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args })).blocked
         ) {
@@ -1361,6 +1367,7 @@ export const HELP = [
   ['/models', 'list everything reachable, grouped by source'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
+  ['/plan [go|off]', 'plan first, read-only; /plan go approves it and builds'],
   ['/verbose [on|off]', 'show every provider the failover chain tried'],
   ['/gateway <url>', 'point at a different deployment'],
   ['/gateway off', 'drop the gateway, use keyless direct models'],
@@ -1786,6 +1793,8 @@ async function main(workspaceOverride = null) {
    * Session-level switches that the REPL can change at runtime. Quiet is
    * the default: a failed provider is a detail, not news.
    */
+  // Plan mode (/plan): read-only until the user approves with /plan go.
+  const planState = { on: false };
   // Interactive effort is always adaptive. Explicit legacy launch flags
   // still work for one-shot scripts; a saved interactive setting cannot pin it.
   const state = {
@@ -2153,7 +2162,7 @@ async function main(workspaceOverride = null) {
     // The matched skills ride in the objective message itself, not just
     // the system prompt — small models skim the system prompt.
     const userSkillNote = await skillsUserNote(root, objective);
-    messages.push({ role: 'user', content: objective + userSkillNote });
+    messages.push({ role: 'user', content: objective + userSkillNote + (planState.on ? PLAN_NOTE : '') });
     await persist();
     const run = await runAutopilot(objective, budgetMs);
     await persist();
@@ -2205,7 +2214,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -2261,7 +2270,31 @@ async function main(workspaceOverride = null) {
   for (;;) {
     const raw = await ask(rl, `${C.amber('❯')} `);
     if (raw === null) break; // stdin closed (Ctrl-D / piped EOF)
-    const input = raw.trim();
+    let input = raw.trim();
+    if (input === '/plan' || input.startsWith('/plan ')) {
+      const action = parsePlanArg(input.slice('/plan'.length));
+      if (action === null) {
+        console.log(C.dim('  usage: /plan (on) | /plan go (approve and build) | /plan off | /plan status') + '\n');
+        continue;
+      }
+      if (action === 'status') {
+        console.log(C.dim(`  plan mode ${planState.on ? 'on: read-only until you run /plan go' : 'off'}`) + '\n');
+        continue;
+      }
+      if (action === 'on') {
+        planState.on = true;
+        console.log(C.dim('  plan mode on: the agent can read and plan but not change anything. Describe the job, then /plan go to build it.') + '\n');
+        continue;
+      }
+      const wasOn = planState.on;
+      planState.on = false;
+      if (action === 'off' || !wasOn) {
+        console.log(C.dim(wasOn ? '  plan mode off' : '  plan mode was not on') + '\n');
+        continue;
+      }
+      console.log(C.dim('  plan approved: building it now') + '\n');
+      input = PLAN_APPROVED; // falls through as an ordinary request
+    }
     if (!input) continue;
     if (input === '/exit' || input === '/quit') break;
 
