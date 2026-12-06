@@ -153,21 +153,94 @@ is used. The agent sees only the name and description, and reads the full file
 with `read_file` when a task matches. A project skill overrides a user skill of
 the same name.
 
-**Hooks** are your own commands around tool calls, in `.termux-code/hooks.json`:
+**Hooks** are your own shell commands around tool calls and at the end of a
+turn. Put them under `hooks` in `~/.termux-code/settings.json` (every project)
+or `.termux-code/settings.json` (this project). A project event replaces the
+user's list for that event; a project file that defines no `hooks` block leaves
+the user's hooks in force.
 
 ```json
 {
-  "PreToolUse":  [{ "matcher": "bash|write_file", "command": "./scripts/guard.sh" }],
-  "PostToolUse": [{ "matcher": "write_file|edit_file", "command": "npx prettier --write ." }]
+  "hooks": {
+    "PreToolUse":  [{ "matcher": "bash|write_file", "command": "./scripts/guard.sh" }],
+    "PostToolUse": [{ "matcher": "write_*", "command": "npx prettier --write ." }],
+    "Stop":        [{ "matcher": "*", "command": "./scripts/finish-check.sh" }]
+  }
 }
 ```
 
-The command gets `{event, tool, args, result?}` as JSON on stdin and runs in the
-project folder with a 10 s default timeout (`timeoutMs`, max 60 s). A
-`PreToolUse` hook that exits 2 blocks the call and its stderr is shown to the
-model; other non-zero exits are reported but do not block. `PostToolUse` output
-is appended to the tool result. Hooks apply to the local file and shell tools.
-A missing or malformed `hooks.json` means no hooks.
+Every hook gets exactly this JSON on stdin and runs in the project folder:
+
+```json
+{"hook_event_name":"PreToolUse","session_id":"…","cwd":"/path/to/project","tool_name":"bash","tool_input":{"command":"rm -rf build"},"tool_response":null}
+```
+
+`PostToolUse` fills `tool_response` with the tool's result; `Stop` sets
+`tool_name` to null and `tool_response` to the final message. Exit `0` allows,
+exit `2` blocks — for a tool hook the call does not run and the hook's stderr
+becomes the tool result the model sees; for `Stop` the model gets the stderr
+back and must keep working (at most two vetoes, so a broken hook cannot keep
+the turn alive). Any other exit is a warning and the turn continues. A hook
+that hangs is killed at its `timeoutMs` (default 30 s, hard cap 120 s, also
+`TERMUX_CODE_HOOK_TIMEOUT_MS` / `TERMUX_CODE_HOOK_MAX_MS`) and never kills the
+session. `matcher` is an anchored regex (`bash|write_file`) or a glob
+(`write_*`, `*`). `/hooks` lists what loaded and from where;
+`/hooks test PreToolUse bash` runs the matching hook against a sample payload.
+A legacy `.termux-code/hooks.json` is still read when neither settings file
+defines `hooks`.
+
+## Custom slash commands
+
+A Markdown file in `.termux-code/commands/` (project) or
+`~/.termux-code/commands/` (user) becomes `/name`. The project file wins for
+the same name; a name that collides with a built-in is rejected at load time
+(`/doctor` names the file) rather than shadowing `/model` or `/help`.
+
+```markdown
+---
+description: Review a diff
+argument-hint: <file> [focus]
+allowed-tools: read_file, grep, bash
+---
+Review @$1 with focus on $2. The full request was: $ARGUMENTS
+
+!git diff --stat
+```
+
+`$ARGUMENTS` is the rest of the line; `$1`…`$9` are quote-aware arguments.
+A line starting with `!` runs through `sh` in the project root and its
+stdout/stderr is injected; `@file` inlines a file (bounded, and `..`/absolute
+paths are refused). `!` lines expand first, so an argument or included file can
+never turn into a shell command. `allowed-tools` is parsed and shown by
+`/help`; this CLI approves ordinary tools automatically, so it is descriptive
+here rather than a per-command switch.
+
+## Named subagents
+
+A Markdown file in `.termux-code/agents/` (project) or
+`~/.termux-code/agents/` (user) defines a named subagent. Project wins for the
+same name.
+
+```markdown
+---
+name: reviewer
+description: Reviews a diff for real defects only
+tools: read_file, grep, bash
+model: fast
+---
+You review a diff for correctness. Cite the file and line of every finding.
+```
+
+`tools` is an enforced allowlist (Claude names such as `Read`, `Grep`, `Bash`
+are mapped). A tool outside it is refused with an error naming the agent and
+its allowlist, before hooks, approvals or the dispatcher run. `task` is always
+denied, so subagents cannot nest. `model` is matched against the session's
+model list (exact id, exact label, then substring) and falls back to the
+session model. Each run starts a fresh context with only its system prompt and
+the one job — never the parent's transcript — and returns one final report.
+The main model's `task` tool description enumerates the loaded agents, so it
+can delegate by itself; `/agents` lists them and `/agents run <name> <prompt>`
+runs one directly.
 
 ## Local coding workflow and execution limits
 
@@ -615,7 +688,9 @@ does not bury the conversation you were actually in.
 | `/resume` | Reopen the newest saved session |
 | `/cost` | Tokens and rough cost for this session |
 | `/tools [filter]` | List the tools this session can call, with what each is for |
-| `/doctor` | Check node, git, permissions on the app folder and home, writable workspace, free disk, provider keys and reachability (network checks are skipped without a key) |
+| `/doctor` | Check node, git, permissions on the app folder and home, writable workspace, free disk, provider keys, reachability, and whether hooks/commands/agents loaded and from where (network checks are skipped without a key) |
+| `/hooks` | List hooks per event with scope and timeout; `/hooks test <Event> [tool]` runs a sample payload |
+| `/agents` | List named subagents; `/agents run <name> <prompt>` starts one in a fresh context |
 | `/loop <time> <goal>` | Autopilot: work toward the goal for up to `<time>` (`30m`, `2h`, `1h30m`), then commit |
 | `/keys` | Show which provider keys are set |
 | `/key NAME value` | Save a provider key (`VENICE_API_KEY`, `OPENROUTER_API_KEY`, …) and switch its provider on |
@@ -773,7 +848,7 @@ gitignored so a snapshot never lands in your repository.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (1135 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1504 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an

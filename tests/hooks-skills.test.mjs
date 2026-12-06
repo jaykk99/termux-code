@@ -16,11 +16,12 @@ async function writeHooks(root, obj) {
 test('hooks: missing or malformed config means no hooks', async () => {
   const root = await tmp();
   try {
-    assert.deepEqual(await loadHooks(root), {});
+    const empty = { PreToolUse: [], PostToolUse: [], Stop: [] };
+    assert.deepEqual(await loadHooks(root), empty);
     await writeHooks(root, '{not json');
-    assert.deepEqual(await loadHooks(root), {});
+    assert.deepEqual(await loadHooks(root), empty);
     await writeHooks(root, { PreToolUse: [{ command: '' }, { nope: 1 }] });
-    assert.deepEqual(await loadHooks(root), {});
+    assert.deepEqual(await loadHooks(root), empty);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -59,7 +60,7 @@ test('hooks: the command receives the call as JSON on stdin; a timeout does not 
   const root = await tmp();
   try {
     await writeHooks(root, {
-      PostToolUse: [{ matcher: 'write_file', command: `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);console.log(j.event+':'+j.tool+':'+j.args.path+':'+j.result)})"` }],
+      PostToolUse: [{ matcher: 'write_file', command: `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);console.log(j.hook_event_name+':'+j.tool_name+':'+j.tool_input.path+':'+j.tool_response)})"` }],
       PreToolUse: [{ matcher: 'bash', command: 'sleep 5', timeoutMs: 200 }],
     });
     const hooks = await loadHooks(root);
@@ -69,7 +70,7 @@ test('hooks: the command receives the call as JSON on stdin; a timeout does not 
     const pre = await runPreHooks(hooks, { root, tool: 'bash', args: {} });
     assert.ok(Date.now() - t0 < 3000);
     assert.equal(pre.blocked, false);
-    assert.match(pre.notes[0], /exited 124/);
+    assert.match(pre.notes[0], /timed out after 200ms/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

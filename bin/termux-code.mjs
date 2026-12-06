@@ -54,7 +54,10 @@ import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAu
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { adaptiveTurnMode, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
-import { loadHooks, runPreHooks, runPostHooks } from '../lib/hooks.mjs';
+import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
+import { loadCommands, expandCommand } from '../lib/commands.mjs';
+import { loadAgents, findAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
+import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
@@ -765,6 +768,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let emptyRetries = 0;
   let truncations = 0;
   let loopWarned = false;
+  // Stop hooks may veto finishing; two vetoes is the cap so a broken hook
+  // cannot keep the turn alive forever.
+  let stopHookBlocks = 0;
   const recentCalls = [];
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
@@ -977,6 +983,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
 
     if (!reply.toolCalls.length) {
+      // Stop hooks are the user's last word on a finished answer. Exit 2
+      // sends stderr back as the model's next instruction; any other
+      // failure is a warning only. Bounded so a veto loop still ends.
+      if (reply.text?.trim() && stopHookBlocks < 2 && summarizeHooks(hooks).length) {
+        const stop = await runStopHooks(hooks, {
+          root,
+          sessionId: agent.sessionId,
+          policy: agent.timeouts,
+          lastMessage: reply.text,
+        });
+        for (const note of stop.notes || []) console.log(C.amber('  [hook] ' + note));
+        if (stop.blocked) {
+          stopHookBlocks += 1;
+          console.log(C.amber('  [hook] Stop blocked; handing the reason back to the model.'));
+          messages.push({ role: 'user', content: `[Stop hook] ${stop.reason}\nAddress this before finishing, then give the final answer again.` });
+          stillWorking = true;
+          continue;
+        }
+      }
       if (failedProjectCheck) {
         // Repair only a check that actually ran through the normal tool gate.
         // Do not rerun commands here or suggest an alternative to a denied call.
@@ -1221,7 +1246,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // keeps the sequential path. Results stay in the model's order.
     const runnableCalls = reply.toolCalls.filter((call) => !heldResults.has(call));
     let prefetched = null;
-    if (parallelReadCalls(runnableCalls) && !hooks.length) {
+    if (parallelReadCalls(runnableCalls) && !summarizeHooks(hooks).length && !agent.allowedTools) {
       const started = Date.now();
       prefetched = await runReadsTogether(runnableCalls, (call) =>
         (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false }));
@@ -1271,7 +1296,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       let hookPre = { blocked: false, reason: '', notes: [] };
       let defaultTestCommand = null;
       try {
-        if (heldResults.has(call)) {
+        if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this sub-agent', tools: agent.allowedTools }, call.name)) {
+          // The allowlist is enforced here, before hooks, approvals or the
+          // dispatcher: a named sub-agent cannot reach a tool it was not given.
+          result = deniedToolMessage({ name: agent.agentName || 'this sub-agent', tools: agent.allowedTools }, call.name);
+          ok = false;
+        } else if (heldResults.has(call)) {
           // Invalid arguments: the model gets the validation error and the
           // exact minimal call to send back. Nothing touched the workspace.
           result = heldResults.get(call);
@@ -1300,7 +1330,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = destructiveRefusal(destructiveShellReason(call.args.command), call.args.command);
           ok = false;
         } else if (
-          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args })).blocked
+          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts })).blocked
         ) {
           // PreToolUse gates every outbound action, not just local tools:
           // MCP and Composio calls used to run before this check, so a hook
@@ -1371,7 +1401,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             onSlow: agent.onSlow,
           });
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result });
+          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
           if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
         }
         // PostToolUse runs after remote calls too, with the same notes the
@@ -1380,7 +1410,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // post-hook fires for it.)
         if (!hookPre.blocked && (isGatewayTool(call.name) || parseQualified(call.name))) {
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result });
+          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
           if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
         }
       } catch (err) {
@@ -2010,6 +2040,24 @@ async function main(workspaceOverride = null) {
   if (!oneShot) await loadHistory(rl);
 
   const projectConfig = await loadProjectConfig(root);
+  // Custom slash commands and named sub-agents are loaded once per process
+  // from the user dir and the project dir (project wins for the same name).
+  const builtinCommandNames = HELP.map(([cmd]) => String(cmd).trim().split(/\s+/)[0].replace(/^\//, '')).filter(Boolean);
+  const { commands: customCommands, rejected: rejectedCommands } = await loadCommands(root, { reserved: builtinCommandNames });
+  const { agents: namedAgents, rejected: rejectedAgents } = await loadAgents(root);
+  const hooksReport = await loadHooksReport(root);
+  // The task tool's description enumerates the agents, so the main model can
+  // choose one itself instead of the user having to name it every time.
+  const taskSchema = TOOL_SCHEMA.find((t) => t.name === 'task');
+  if (taskSchema) taskSchema.description = agentTaskDescription(namedAgents);
+  const spawnAgent = (prompt, context = '', agentName = null) => {
+    if (!agentName) return runSubagent(prompt, context);
+    const def = findAgent(namedAgents, agentName);
+    if (!def) {
+      return `No agent named "${agentName}". Available: ${namedAgents.map((a) => a.name).join(', ') || 'none'}. Omit agent for a general sub-agent, or use /agents to list them.`;
+    }
+    return runSubagent(prompt, context, def);
+  };
 
   const boot = spinner('Loading models');
   let models = await loadCatalogue(cfg, freeOnly, allModels);
@@ -2270,14 +2318,17 @@ async function main(workspaceOverride = null) {
    * for the rest of the session. Sign-in is never required to keep
    * chatting; a fresh session retries the gateway.
    */
-  const completeFor = async (msgs) => {
+  const completeFor = async (msgs, preferredModel = null) => {
+    const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
+    const primary = preferredModel || model;
+    const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
     const effort = state.think ? 'deep' : state.turnEffort;
     const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
     const chainOpts = { verbose: state.verbose, ...effortConfig(effort), onRetry: printRetry };
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
       ? { ...msg, content: String(msg.content || '') + '\n\n' + effortInstruction(effort) }
       : msg);
-    const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { policy: timeouts, signal: activeTurnSignal ?? undefined, onRetry: printRetry, maxAttempts: 2 }), sessionBadModels, chainOpts);
+    const gatewayTurn = () => runFailoverTurn(primary, chain, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { policy: timeouts, signal: activeTurnSignal ?? undefined, onRetry: printRetry, maxAttempts: 2 }), sessionBadModels, chainOpts);
     // MCP tools are passed in the shape the model's wire format expects; the
     // gateway path gets none because the gateway has its own tool list.
     // Deep turns get 120s, not 45s: the Bro gateway runs its own
@@ -2287,8 +2338,8 @@ async function main(workspaceOverride = null) {
     // re-queued the same Horde work direct — slower, not faster. The
     // server route keeps its 45s cap (60s maxDuration); this is CLI-only.
     const directTurn = () => {
-      const eligible = freeInferenceModels(models, freeOnly);
-      const selected = freeInferenceModels([model], freeOnly)[0] || defaultModel(eligible);
+      const eligible = freeInferenceModels(chain, freeOnly);
+      const selected = freeInferenceModels([primary], freeOnly)[0] || defaultModel(eligible);
       if (!selected) throw new Error('No eligible free inference model is available.');
       return runFailoverTurn(
         selected,
@@ -2360,22 +2411,27 @@ async function main(workspaceOverride = null) {
    * fill the main conversation with its transcript. It reports back in text;
    * the main session decides what to do with that.
    */
-  const runSubagent = async (taskPrompt, extraContext = '') => {
-    const sub = [
-      {
-        role: 'system',
-        content:
-          SYSTEM_PROMPT +
-          '\n\n## Sub-agent\nYou are a sub-agent working for the main session. Do exactly this one task, do not ask questions, and finish with a short report: what you did, what you found, and anything left undone.',
-      },
-      { role: 'user', content: extraContext ? `${taskPrompt}\n\n[context]\n${extraContext}` : taskPrompt },
-    ];
+  const runSubagent = async (taskPrompt, extraContext = '', agentDef = null) => {
+    // A named agent gets its own instructions, tool allowlist and model; an
+    // unnamed task keeps the generic sub-agent contract. buildSubagentRun is
+    // pure and tested: the sub-agent's message list starts empty apart from
+    // its system prompt and this one job — never the parent's history.
+    const run = buildSubagentRun({
+      baseSystem: SYSTEM_PROMPT,
+      agentDef,
+      prompt: taskPrompt,
+      context: extraContext,
+      model: resolveAgentModel(agentDef?.model, models, model),
+      parentModel: model,
+    });
+    const sub = run.messages;
+    const subModel = run.model || model;
     const out = await turn(
-      model,
+      subModel,
       sub,
       rl,
       root,
-      () => completeFor(sub),
+      () => completeFor(sub, run.model),
       { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken },
       // No spawn: a sub-agent must not start another one, or a misbehaving
       // model can nest tasks until the step budget is the only limit.
@@ -2398,6 +2454,11 @@ async function main(workspaceOverride = null) {
         // it neither resumes it nor clears it, and it writes none of
         // its own into the parent's workspace.
         isSubagent: true,
+        // Enforced in the turn loop before hooks/approvals/dispatch.
+        allowedTools: run.allowedTools,
+        agentName: run.agentName,
+        timeouts,
+        sessionId: session.meta.id ?? null,
       }
     );
     const report = typeof out === 'string' ? out : String(out?.text ?? '');
@@ -2479,7 +2540,7 @@ async function main(workspaceOverride = null) {
             isReconActive: () => reconActive,
             reconState: reconSession,
             startBackend: ensureLocalRecon,
-            spawn: runSubagent,
+            spawn: spawnAgent,
             checkpoint: persist,
             reasoning,
             autoContinue: false,
@@ -2615,7 +2676,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -2702,14 +2763,92 @@ async function main(workspaceOverride = null) {
     if (input === '/exit' || input === '/quit') break;
 
     if (input === '/help') {
-      console.log(
-        '\n' +
-          box(
-            HELP.map(([cmd, desc]) => `${C.amber(cmd.padEnd(15))} ${C.dim(desc)}`),
-            { title: 'commands' }
-          ) +
-          '\n'
-      );
+      const lines = HELP.map(([cmd, desc]) => `${C.amber(cmd.padEnd(15))} ${C.dim(desc)}`);
+      if (customCommands.length) {
+        lines.push('', C.amber('custom commands') + C.dim('  (.termux-code/commands)'),
+          ...customCommands.map((c) => `${C.amber(('/' + c.name).padEnd(15))} ${C.dim(c.description || 'custom command')} ${C.grey('[' + c.scope + (c.argumentHint ? ' · ' + c.argumentHint : '') + ']')}`));
+      }
+      if (namedAgents.length) {
+        lines.push('', C.amber('subagents') + C.dim('  (/agents run <name> <prompt>)'),
+          ...namedAgents.map((a) => `${C.amber(a.name.padEnd(15))} ${C.dim(a.description || 'named subagent')} ${C.grey('[' + a.scope + ']')}`));
+      }
+      if (rejectedCommands.length) {
+        lines.push('', C.dim(`  ${rejectedCommands.length} command file(s) rejected — /doctor for the reasons.`));
+      }
+      console.log('\n' + box(lines, { title: 'commands' }) + '\n');
+      continue;
+    }
+
+    if (input === '/hooks' || input.startsWith('/hooks ')) {
+      const rest = input.slice('/hooks'.length).trim();
+      const [sub, eventName, toolName] = rest.split(/\s+/).filter(Boolean);
+      if (sub === 'test') {
+        const event = HOOK_EVENTS.find((e) => e.toLowerCase() === String(eventName || '').toLowerCase());
+        if (!event) {
+          console.log(C.dim(`  Usage: /hooks test <${HOOK_EVENTS.join('|')}> [tool-name]\n`));
+          continue;
+        }
+        const tool = toolName || (event === 'Stop' ? 'Stop' : 'bash');
+        const matching = (hooksReport.hooks?.[event] ?? []).filter((h) => matchTool(h.matcher, tool));
+        if (!matching.length) {
+          console.log(C.dim(`  No ${event} hook matches "${tool}".\n`));
+          continue;
+        }
+        for (const hook of matching) {
+          const payload = buildHookPayload({
+            event,
+            sessionId: session.meta.id ?? null,
+            cwd: root,
+            tool: event === 'Stop' ? null : tool,
+            args: event === 'Stop' ? null : { path: 'README.md', command: 'echo hi' },
+            result: event === 'Stop' ? 'sample final answer' : 'sample tool result',
+          });
+          const r = await runHook(hook, payload, { cwd: root, policy: timeouts });
+          console.log(C.dim(`  ${event}: ${hook.command} → exit ${r.code}${r.timedOut ? ' (timed out)' : ''}`));
+          if (r.stdout) console.log(C.dim('    stdout: ' + oneLine(r.stdout, 300)));
+          if (r.stderr) console.log(C.dim('    stderr: ' + oneLine(r.stderr, 300)));
+        }
+        console.log('');
+        continue;
+      }
+      const lines = summarizeHooks(hooksReport.hooks);
+      const meta = hooksReport.meta || {};
+      console.log('\n' + box(lines.length ? lines : ['No hooks configured.'], { title: 'hooks' }) + '\n');
+      console.log(C.dim(`  user: ${meta.userFile}${meta.userFile && existsSync(meta.userFile) ? '' : ' (none)'}`));
+      console.log(C.dim(`  project: ${meta.projectFile}${meta.projectFile && existsSync(meta.projectFile) ? '' : ' (none)'}${meta.legacy ? ' · legacy hooks.json in use' : ''}`));
+      if (meta.errors?.length) for (const e of meta.errors) console.log(C.amber('  ' + e));
+      if (rejectedCommands.length) console.log(C.amber(`  ${rejectedCommands.length} command file(s) rejected; /doctor for reasons.`));
+      console.log(C.dim('  Test one: /hooks test <PreToolUse|PostToolUse|Stop> [tool-name]\n'));
+      continue;
+    }
+
+    if (input === '/agents' || input.startsWith('/agents ')) {
+      const rest = input.slice('/agents'.length).trim();
+      const [sub, name, ...promptWords] = rest.split(/\s+/).filter(Boolean);
+      if (sub === 'run') {
+        const job = promptWords.join(' ').trim();
+        if (!name || !job) {
+          console.log(C.dim('  Usage: /agents run <name> <prompt>\n'));
+          continue;
+        }
+        console.log(C.dim(`  [agent] ${name} starting in a fresh context…`));
+        const report = await spawnAgent(job, '', name);
+        console.log('\n' + wrap(String(report), width() - 2).join('\n') + '\n');
+        continue;
+      }
+      if (!namedAgents.length) {
+        console.log(C.dim('  No named subagents. Add .termux-code/agents/<name>.md with name, description, tools and model front matter.\n'));
+        continue;
+      }
+      const lines = namedAgents.map((a) => {
+        const tools = a.tools == null ? 'all except task' : a.tools.length ? a.tools.join(', ') : 'none';
+        return `${C.amber(a.name.padEnd(16))} ${C.dim(a.description || '')}\n${' '.repeat(18)}${C.grey(`${a.scope} · model ${a.model || 'session'} · tools: ${tools}`)}`;
+      });
+      console.log('\n' + box(lines, { title: 'subagents' }) + '\n');
+      if (rejectedAgents.length) {
+        for (const r of rejectedAgents) console.log(C.amber(`  ${r.file}: ${r.reason}`));
+        console.log('');
+      }
       continue;
     }
 
@@ -3170,6 +3309,19 @@ async function main(workspaceOverride = null) {
       const rows = report.rows.map((r) => `${mark[r.level] || '·'} ${r.label}${r.hint ? '\n    ' + C.dim(r.hint) : ''}`);
       rows.push('', `${C.green('✓')} deadlines: ${timeoutSummary(timeouts)} · tools ${Math.round(timeouts.toolMs / 1000)}s (max ${Math.round(timeouts.toolMaxMs / 1000)}s) · summary ${Math.round(timeouts.summaryMs / 1000)}s`);
       rows.push(C.dim(`    --timeout <seconds> sets the provider waits; TERMUX_CODE_*_TIMEOUT_MS overrides each value, TERMUX_CODE_TOOL_TIMEOUT_MS / _TOOL_MAX_MS the tool ones. Heartbeat every ${Math.round(timeouts.heartbeatMs / 1000)}s.`));
+      const hookCounts = hooksReport.meta?.counts || {};
+      const hookTotal = Object.values(hookCounts).reduce((n, v) => n + v, 0);
+      rows.push('', `${hookTotal ? C.green('✓') : C.dim('○')} hooks: ${HOOK_EVENTS.map((e) => `${e} ${hookCounts[e] || 0}`).join(' · ')}`);
+      rows.push(C.dim(`    user ${hooksReport.meta?.userFile || '(none)'}${existsSync(hooksReport.meta?.userFile || '') ? '' : ' (missing)'} · project ${hooksReport.meta?.projectFile || '(none)'}${existsSync(hooksReport.meta?.projectFile || '') ? '' : ' (missing)'}${hooksReport.meta?.legacy ? ' · legacy hooks.json' : ''}`));
+      for (const e of hooksReport.meta?.errors || []) rows.push(C.amber('    hook error: ' + e));
+      rows.push(`${customCommands.length ? C.green('✓') : C.dim('○')} commands: ${customCommands.length} loaded` +
+        (customCommands.length ? C.dim(' · ' + customCommands.map((c) => `/${c.name} [${c.scope}]`).join(', ')) : ''));
+      rows.push(C.dim(`    user ${path.join(os.homedir(), '.termux-code', 'commands')} · project ${path.join(root, '.termux-code', 'commands')}`));
+      for (const r of rejectedCommands) rows.push(C.amber(`    command rejected: ${r.file} (${r.reason})`));
+      rows.push(`${namedAgents.length ? C.green('✓') : C.dim('○')} subagents: ${namedAgents.length} loaded` +
+        (namedAgents.length ? C.dim(' · ' + namedAgents.map((a) => `${a.name} [${a.scope}]`).join(', ')) : ''));
+      rows.push(C.dim(`    user ${path.join(os.homedir(), '.termux-code', 'agents')} · project ${path.join(root, '.termux-code', 'agents')}`));
+      for (const r of rejectedAgents) rows.push(C.amber(`    agent rejected: ${r.file} (${r.reason})`));
       rows.push('', C.dim(`${doctorSummary(report.rows)} · ${TOOL_SCHEMA.length} tools · model ${model.provider}/${model.id}`));
       console.log('\n' + box(rows, { title: 'doctor' }) + '\n');
       continue;
@@ -3515,7 +3667,35 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    // A custom command is expanded here, after every built-in has had its
+    // chance: project/user files can never shadow /model, /help or another
+    // built-in; such a file is rejected at load time with a clear reason.
+    let expandedFromCommand = false;
     if (input.startsWith('/')) {
+      const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(input);
+      const name = match?.[1] || '';
+      const command = customCommands.find((c) => c.name.toLowerCase() === name.toLowerCase());
+      const clash = rejectedCommands.find((r) => String(r.name).toLowerCase() === name.toLowerCase());
+      if (command) {
+        try {
+          const expanded = await expandCommand(command, match?.[2] || '', { root, policy: timeouts });
+          const allowed = expanded.allowedTools.length ? ` · allowed-tools: ${expanded.allowedTools.join(', ')}` : '';
+          console.log(C.dim(`  [command /${command.name} · ${command.scope}${allowed}]`));
+          input = expanded.prompt;
+          expandedFromCommand = true;
+        } catch (err) {
+          console.log(C.red('  ' + String(err?.message || err).slice(0, 300) + '\n'));
+          continue;
+        }
+      } else if (clash) {
+        const why = clash.reason === 'built-in'
+          ? `The command name /${name} is reserved by a built-in command. Rename ${clash.file} to use a different name.`
+          : `Command ${clash.file} could not be loaded (${clash.reason}).`;
+        console.log(C.red('  ' + why + '\n'));
+        continue;
+      }
+    }
+    if (!expandedFromCommand && input.startsWith('/')) {
       console.log(C.dim(`  Unknown command. /help for the list.\n`));
       continue;
     }
@@ -3594,14 +3774,13 @@ async function main(workspaceOverride = null) {
       trace: state.trace,
       think: state.think,
       deep: state.deep,
-      spawn: runSubagent,
+      spawn: spawnAgent,
       mcpServers,
       reconSettings: currentRecon,
       isReconActive: () => reconActive,
       reconState: reconSession,
       startBackend: ensureLocalRecon,
       session: sessionCommands,
-      spawn: runSubagent,
       // Destructive shell steps always ask in the REPL, even though ordinary
       // tool calls are approved automatically.
       destructiveMode: 'ask',
