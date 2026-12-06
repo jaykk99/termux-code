@@ -789,3 +789,33 @@ describe('local test evidence in the real CLI', () => {
     });
   }
 });
+
+it('distinguishes a one-shot approval blocker from a declined verification', async () => {
+  const call = (name, args) => ({ text: '', toolCalls: [{ name, args }] });
+  const stub = await stubGateway([
+    call('write_file', { path: 'math.mjs', content: 'export const value = 3;\n' }),
+    call('run_tests', {}),
+    { text: 'The fixture passed.' },
+  ]);
+  const ctx = await sandbox(stub.url);
+  try {
+    await fs.writeFile(path.join(ctx.project, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node fixture.mjs' } }));
+    await fs.writeFile(path.join(ctx.project, 'fixture.mjs'),
+      "import assert from 'node:assert/strict'; import {appendFileSync} from 'node:fs'; import {value} from './math.mjs'; assert.equal(value,3); appendFileSync('checked.txt','once\\n');\n");
+    const result = await runCli(['--ask', '--allow-tools', 'write_file,run_tests', '--json', '-p',
+      'Edit math.mjs to export value 3 and run the declared local test.'], ctx);
+    assert.equal(result.code, 0, result.stderr);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.outcome.status, 'unverified');
+    assert.equal(payload.outcome.reason, 'verification_declined');
+    assert.equal(payload.execution.verificationApproval, 'unavailable_in_one_shot');
+    assert.match(payload.outcome.label, /needs interactive approval/i);
+    assert.match(result.stderr, /Verification needs interactive approval/);
+    // The explicitly allowed tool ran once; no automatic rerun gained approval.
+    assert.equal(await fs.readFile(path.join(ctx.project, 'checked.txt'), 'utf8'), 'once\n');
+  } finally {
+    await new Promise((resolve) => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});

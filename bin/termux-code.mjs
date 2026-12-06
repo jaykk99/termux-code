@@ -929,15 +929,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.dim('  [verify] off for this session. /verify on to re-enable.'));
           metrics.verification = 'declined';
           metrics.stopReason = 'verification_declined';
+          const unavailable = approvalMode === 'deny';
+          if (unavailable) metrics.verificationApproval = 'unavailable_in_one_shot';
+          const explanation = unavailable
+            ? 'Verification needs interactive approval'
+            : 'Verification was declined';
           if (recoveredCoding) {
-            const note = 'Verification was declined. The resumed coding task is still open; checkpoint kept.';
+            const note = explanation + '. The resumed coding task is still open; checkpoint kept.';
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             console.log(C.amber('  [recovery] ' + note));
             await saveTaskCheckpoint('verification_declined');
             if (agent.checkpoint) await agent.checkpoint();
             return null;
           }
-          console.log(C.amber('  [verify] Verification declined: changes are unverified. Model summary follows.'));
+          console.log(C.amber('  [verify] ' + explanation + ': changes are unverified. Model summary follows.'));
           if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
           return reply.text ?? '';
         }
