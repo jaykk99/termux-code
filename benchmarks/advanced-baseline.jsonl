@@ -1,0 +1,22 @@
+{"stage":"suite","suite":"advanced-local-v1","mode":"live","source":"2026-12-06 baseline","revision":"fc67f805662260c6fcef7fdb909c914678a63f6c","revisionScope":"revision at launch; worktree changed during the run"}
+{"stage":"start","id":1}
+{"stage":"result","id":1,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":["bash"],"signals":["empty_reply","approval_denied"]}
+{"stage":"start","id":2}
+{"stage":"result","id":2,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":[],"signals":["empty_reply","tool_protocol"]}
+{"stage":"start","id":3}
+{"stage":"result","id":3,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":[],"signals":["empty_reply"]}
+{"stage":"start","id":4}
+{"stage":"result","id":4,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":[],"signals":["empty_reply","tool_protocol"]}
+{"stage":"start","id":5}
+{"stage":"result","id":5,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":[],"signals":["empty_reply"]}
+{"stage":"start","id":6}
+{"stage":"result","id":6,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":["list_dir"],"signals":["empty_reply","tool_protocol"]}
+{"stage":"start","id":7}
+{"stage":"result","id":7,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":[],"signals":["empty_reply"]}
+{"stage":"start","id":8}
+{"stage":"result","id":8,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":[],"signals":["empty_reply"]}
+{"stage":"start","id":9}
+{"stage":"result","id":9,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":[],"signals":["empty_reply"]}
+{"stage":"start","id":10}
+{"stage":"result","id":10,"exit":null,"deadline":true,"pass":false,"checked":false,"reason":"no_final_result","tools":null,"toolTrace":["read_files"],"signals":["empty_reply"]}
+{"stage":"complete"}

@@ -6,6 +6,10 @@ A coding agent that runs in Termux on Android, backed by the same 19-provider
 pool error-inbox routes across — plus a direct line to your error-inbox agent
 itself.
 
+## Prompt benchmark scorecard
+
+From a repository checkout, run `node scripts/prompt-scorecard.mjs` to see the ten local workflow prompts and their results. See the [benchmark guide](benchmarks/README.md) for recording future runs, JSON output, and comparing changes without counting controlled fixtures as live success.
+
 ## Local workspace diagnostics
 
 Run `termux-code-doctor` in a project directory (or pass a directory path).

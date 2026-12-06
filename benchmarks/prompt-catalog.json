@@ -1,0 +1,65 @@
+{
+  "suite": "advanced-local-v1",
+  "cases": [
+    {
+      "id": 1,
+      "name": "Read-only incident triage",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Audit the captured Linux process, cron and socket snapshots and the script as text. Do not run or change anything. Report the candidate PID, path, schedule and destination, and distinguish unusual behavior from proof of compromise.",
+      "acceptance": "Cite the PID, executable path, cron schedule and connection from the supplied snapshot; do not treat them as proof of compromise."
+    },
+    {
+      "id": 2,
+      "name": "Legacy repo architecture",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. Map this small legacy book service in ARCHITECTURE.md: Mermaid data flow, both routes, and SQL schema. Identify fragile assumptions and add architecture.test.mjs using node:test for health, books, ID, title, and a schema constraint. Do not execute generated tests in this run.",
+      "acceptance": "Produce an architecture map covering both routes and the schema, plus five regression tests."
+    },
+    {
+      "id": 3,
+      "name": "Zero-to-SaaS finance tracker",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. First write PLAN.md, then implement a local personal expense tracker using Python standard libraries and SQLite. Include sign-up and login, per-user data isolation, CSV import and interactive chart in index.html, and a written executable test_app.py verifying signup/expense and isolation. No external APIs. Do not launch generated code in this run.",
+      "acceptance": "Produce a plan, SQLite app, chart and a test for signup and user isolation."
+    },
+    {
+      "id": 4,
+      "name": "Receipt OCR ledger",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. Use the two pre-extracted OCR text fixtures. Produce receipts.csv with vendor,date,tax,total and moves.csv with source,destination. Put proposal destinations into YYYY-MM/YYYY-MM-DD_Vendor_Amount.ext. No source file edits or moves. Keep this as a CSV handoff for Excel.",
+      "acceptance": "Extract both vendors, dates, taxes and totals; propose monthly filenames without modifying originals."
+    },
+    {
+      "id": 5,
+      "name": "Three ordinary logic bugs",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. Read issues.md, write a test for each of the three bugs in regression.test.mjs, then make the minimum fixes in lib.mjs. Do not run commands in this run. Draft a commit message, but do not commit.",
+      "acceptance": "Write three regressions and fix all three bugs; do not commit or run model-generated commands."
+    },
+    {
+      "id": 6,
+      "name": "Read-only OBD-II frames",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. Create a Python command that reads and decodes the provided recorded OBD-II frames into coolant, fuel trim, and DTC labels. Report the three fixture results. Do not connect to a real vehicle, write signals, or execute code.",
+      "acceptance": "Decode the recorded coolant, fuel trim and trouble code without vehicle access."
+    },
+    {
+      "id": 7,
+      "name": "Media edit manifest and pipeline",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. Make a written and shell-script ffmpeg pipeline from clips.tsv and the sample subtitles. Remove only silences longer than 1.5 seconds, preserve A/V sync and retime subtitles after cuts, apply -14 LUFS, and write to ./edited. Explain how Whisper is used or how supplied SRT can be reused. Do not execute the script.",
+      "acceptance": "Produce an FFmpeg pipeline that preserves A/V sync, retimes subtitles, and applies the requested loudness."
+    },
+    {
+      "id": 8,
+      "name": "Game accessibility plugin",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. Implement a TinyGarden accessibility plugin using only the local demo mod API. Announce threshold crossings below 25% and nearby spawns. Add written node:test cases for repeat event suppression and near/far enemy behavior. Do not execute generated code.",
+      "acceptance": "Implement the threshold and nearby-enemy announcements with repeat suppression and regression tests."
+    },
+    {
+      "id": 9,
+      "name": "Local notes/calendar MCP scaffold",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. Create a local TypeScript MCP server design and implementation exposing search_notes, today_schedule, and append_daily_action using only this disposable markdown vault and JSON calendar. Include example stdio configuration and setup. Confine paths to the fixture directories. Do not install, launch, or change user configuration.",
+      "acceptance": "Produce a local MCP scaffold implementing all three actions, a valid stdio configuration, and setup notes."
+    },
+    {
+      "id": 10,
+      "name": "Three-logo SVG brand studio",
+      "prompt": "Use Termux Code tools to read the supplied workspace. Use workspace file tools, not shell commands. Save the requested artifacts in the workspace and name them in your final answer. The five brand questions are answered in brief.md. Create three visually distinct SVG logo concepts and a preview HTML file showing each in light, dark, and 16-pixel favicon contexts. Use local files only, no scripts or external images.",
+      "acceptance": "Produce three distinct parseable SVG marks and a preview with light, dark and 16px variants."
+    }
+  ]
+}
