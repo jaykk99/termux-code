@@ -92,14 +92,15 @@ export function buildScorecard(catalog, inputs) {
     });
     const totals = Object.fromEntries(Object.keys(labels).map(k=>[k,rows.filter(row=>row.status===k).length]));
     return {mode:header.mode,source:safeText(header.source)||'Unnamed run',revision:safeText(header.revision)||null,
-      revisionScope:safeText(header.revisionScope)||null,finished,totals,rows};
+      revisionScope:safeText(header.revisionScope)||null,finished,attempted:started.size,totals,rows};
   });
   const byMode = new Map();
+  const noOutcome = new Set(['not_run', 'unfinished']);
   for (const run of runs) {
     const prior = byMode.get(run.mode);
     run.changes = prior ? run.rows.flatMap((row,index)=>{
       const from = prior.rows[index].status;
-      return from === row.status ? [] : [{id:row.id,from,to:row.status}];
+      return from === row.status || noOutcome.has(from) || noOutcome.has(row.status) ? [] : [{id:row.id,from,to:row.status}];
     }) : null;
     byMode.set(run.mode,run);
   }
@@ -111,13 +112,13 @@ export function markdownReport(catalog, report) {
     'Live verification requires actual tool results and an explicit end-to-end check. A fixture pass or a model answer alone is not a live pass.', ''];
   for (const r of report.runs) {
     out.push('## ' + textCell(r.source) + ' (' + r.mode + ')', '',
-      'Verified **' + r.totals.verified + '/' + r.rows.length + '** · fixture passes **' + r.totals.fixture_pass +
+      'Attempted **' + r.attempted + '/' + r.rows.length + '** · verified **' + r.totals.verified + '** · fixture passes **' + r.totals.fixture_pass +
       '** · deadlines **' + r.totals.deadline + '** · started without result **' + r.totals.unfinished + '** · not run **' + r.totals.not_run + '**', '');
     if (r.revision) out.push('Revision: ' + textCell(r.revision) + (r.revisionScope ? ' (' + textCell(r.revisionScope) + ')' : ''), '');
     if (!r.finished) out.push('This run has no completion marker.', '');
     if (r.changes) out.push(r.changes.length ? 'Changes from the previous ' + r.mode + ' run: ' + r.changes
       .map(c => '#' + c.id + ' ' + labels[c.from] + ' → ' + labels[c.to]).join('; ') + '.' :
-      'No outcome changes from the previous ' + r.mode + ' run.', '');
+      'No outcome changes among cases finished in both ' + r.mode + ' runs.', '');
     out.push('| # | Prompt | Outcome | Observed blockers | Tool results | Time |',
       '| -: | --- | --- | --- | ---: | ---: |');
     for (const row of r.rows) {

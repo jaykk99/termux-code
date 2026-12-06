@@ -6,7 +6,7 @@ Live verification requires actual tool results and an explicit end-to-end check.
 
 ## 2026-12-06 baseline (live)
 
-Verified **0/10** · fixture passes **0** · deadlines **10** · started without result **0** · not run **0**
+Attempted **10/10** · verified **0** · fixture passes **0** · deadlines **10** · started without result **0** · not run **0**
 
 Revision: fc67f805662260c6fcef7fdb909c914678a63f6c (revision at launch; worktree changed during the run)
 

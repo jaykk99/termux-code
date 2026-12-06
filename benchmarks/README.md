@@ -10,7 +10,7 @@ node scripts/prompt-scorecard.mjs --json
 node scripts/prompt-scorecard.mjs --run benchmarks/advanced-baseline.jsonl --run ./next-run.jsonl
 ```
 
-Pass runs oldest to newest. The scorecard compares each run with the previous run of the same mode. Use `--catalog path.json` with a different suite. Change the suite ID when changing the prompts or acceptance criteria. The tracker is offline: it never calls a model, executes a test payload, or reads chat history.
+Pass runs oldest to newest. The scorecard compares each run with the previous run of the same mode. It reports changes for cases that returned a result in both runs so a focused rerun does not show changes for untouched prompts. Use `--catalog path.json` with a different suite. Change the suite ID when changing the prompts or acceptance criteria. The tracker is offline: it never calls a model, executes a test payload, or reads chat history.
 
 ## Recording a run
 

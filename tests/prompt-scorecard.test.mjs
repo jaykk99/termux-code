@@ -18,6 +18,7 @@ test('the historical CLI snapshot scores zero verified, not merely zero attempte
   const script=fileURLToPath(new URL('../scripts/prompt-scorecard.mjs',import.meta.url));
   const result=JSON.parse(execFileSync(process.execPath,[script,'--json'],{encoding:'utf8',timeout:5000}));
   assert.equal(result.runs[0].totals.deadline,10);
+  assert.equal(result.runs[0].attempted,10);
   assert.equal(result.runs[0].totals.verified,0);
   assert.ok(result.runs[0].rows.every(r=>r.signals.includes('empty_reply')));
   assert.equal(result.runs[0].rows.filter(r=>r.signals.includes('tool_protocol')).length,3);
@@ -47,7 +48,7 @@ test('keeps partial, deadlines, provider errors and missing runs distinct',()=>{
 });
 
 test('compares each run only to its previous run of the same mode',()=>{
-  const first=run('live',[start(1),{stage:'result',id:1,deadline:true},end]);
+  const first=run('live',[start(1),{stage:'result',id:1,deadline:true},start(2),{stage:'result',id:2,deadline:true},end]);
   const middle=run('offline',[start(1),evidence,end]);
   const last=run('live',[start(1),evidence,end]);
   const report=buildScorecard(catalog,[first,middle,last]);
