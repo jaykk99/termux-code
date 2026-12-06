@@ -21,7 +21,6 @@ import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
-import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -35,6 +34,7 @@ import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList 
 import { connectAll, loadMcpConfig, parseQualified, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
+import { loadProjectConfig, isCommandAllowed, isPathExcluded } from '../lib/project-config.mjs';
 import { initProjectMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
@@ -138,13 +138,17 @@ export async function resolveOneShotSession(store, sessionId, workspace = null) 
  * catalogue by any path. Here there is nothing to fall back to — no match
  * means no model, and main() says so instead of running an aligned one.
  */
+/** The free DeepSeek V4.1 Flash Uncensored endpoint is the default seat. */
+export const PREFERRED_DEFAULT = 'dealignai-deepseek-v4.1-flash-uncensored-fp8:free';
+
 export function defaultModel(models) {
   return (
-    // A keyed route beats the volunteer queue. Horde workers are 1B–35B with a
-    // 512-token output cap, so seating one while a real uncensored model is
-    // configured (OpenRouter, Venice, Naga, DeepInfra — any key in the pool) is
-    // the difference between a chat toy and something that can hold a
-    // high-level coding task together.
+    // The free, 1M-context DeepSeek Uncensored endpoint first: it is the
+    // reason the catalogue exists, and it needs only ONEAI_API_KEY.
+    models.find((m) => m.id === PREFERRED_DEFAULT && isUncensoredModel(m)) ||
+    // Then any free uncensored route, then a keyed uncensored route. Horde
+    // workers are 1B–35B with a 512-token output cap, so they stay last.
+    models.find((m) => m.free === true && m.provider !== 'horde' && m.provider !== 'bro' && isUncensoredModel(m)) ||
     models.find((m) => m.provider !== 'horde' && isUncensoredModel(m) && (m.auth === 'bearer' || m.auth === 'none')) ||
     models.find((m) => m.provider !== 'horde' && isUncensoredModel(m)) ||
     models.find((m) => m.provider === 'horde' && isUncensoredModel(m)) ||
@@ -153,19 +157,78 @@ export function defaultModel(models) {
   );
 }
 
+/** Files a tool batch will write, for the per-step rollback snapshot. */
+export function writeTargets(calls = []) {
+  const out = new Set();
+  for (const call of Array.isArray(calls) ? calls : []) {
+    if (call?.name === 'apply_patch') {
+      const patch = String(call.args?.patch ?? '');
+      for (const m of patch.matchAll(/^\+\+\+\s+(?:b\/)?([^\t\n]+)/gm)) {
+        const p = m[1].trim();
+        if (p && p !== '/dev/null') out.add(p);
+      }
+    } else if (['write_file', 'edit_file', 'multi_edit'].includes(call?.name) && call.args?.path) {
+      out.add(String(call.args.path));
+    }
+  }
+  return [...out].slice(0, 50);
+}
+
+/** Workspace exclusion/command policy from .termux-code/config, if any. */
+export function excludedPathReason(config, call) {
+  const candidates = [];
+  if (typeof call?.args?.path === 'string') candidates.push(call.args.path);
+  if (Array.isArray(call?.args?.paths)) candidates.push(...call.args.paths);
+  if (call?.name === 'apply_patch') candidates.push(...writeTargets([call]));
+  const hit = candidates.find((p) => typeof p === 'string' && isPathExcluded(config, p));
+  return hit ? `${hit} is excluded by .termux-code/config (excluded_paths).` : null;
+}
+
+export function commandBlockReason(config, call) {
+  if (!['bash', 'run_tests'].includes(call?.name)) return null;
+  const command = String(call.args?.command ?? '').trim();
+  if (!command) return null;
+  return isCommandAllowed(config, command) ? null : `Command not allowed by .termux-code/config (allowed_commands): ${oneLine(command, 80)}`;
+}
+
+/** Branch and dirty state for the status bar; bounded and failure-tolerant. */
+export function gitBranchState(root) {
+  const run = (args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 2_000 });
+  const head = run(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (head.status !== 0) return null;
+  const branch = String(head.stdout ?? '').trim();
+  if (!branch) return null;
+  const dirty = run(['status', '--porcelain']);
+  return { branch, dirty: dirty.status === 0 && String(dirty.stdout ?? '').trim().length > 0 };
+}
+
+/** One stable line: model, session tokens, cwd and git state. */
+export function statusBarText({ model, metrics, root }) {
+  const used = (metrics?.usage?.prompt || 0) + (metrics?.usage?.completion || 0);
+  const git = gitBranchState(root);
+  return [
+    `${model?.provider || '?'}/${model?.id || '?'}`,
+    used ? `${used} tok` : '0 tok',
+    path.basename(root || process.cwd()),
+    git ? `${git.branch}${git.dirty ? '*' : ''}` : 'no git',
+  ].join(' · ');
+}
+
 // Free-only mode fails closed on missing price metadata and opaque brokers.
 export function freeInferenceModels(models, freeOnly = false) {
   return (Array.isArray(models) ? models : []).filter(m => !freeOnly || (m?.free === true && m.provider !== 'bro'));
 }
 
-async function loadCatalogue(cfg, freeOnly) {
+async function loadCatalogue(cfg, freeOnly, allModels = false) {
   // Uncensored-only, enforced on the phone too (lib/uncensored.mjs): the
   // gateway's /api/models applies the same filter server-side, but the
   // CLI never trusts a catalogue it is handed — a gateway at any URL
   // could return aligned models, and they must not become pickable or
   // runnable here. Local discovery is filtered at the source already;
   // the extra pass costs nothing.
-  const onlyUncensored = (list) => freeInferenceModels(list, freeOnly).filter(isUncensoredModel);
+  const onlyUncensored = (list) => freeInferenceModels(list, freeOnly)
+    .filter((m) => allModels || m.stock !== true)
+    .filter(isUncensoredModel);
   // Remote gateways can bill or select their own upstream routes.
   if (cfg.gateway && !freeOnly) {
     try {
@@ -184,12 +247,12 @@ async function loadCatalogue(cfg, freeOnly) {
     }
   }
   try {
-    const local = await listModels();
+    const local = await listModels(process.env, { includeStock: allModels });
     if (local.length) return onlyUncensored(local);
   } catch {
     /* ignore */
   }
-  return onlyUncensored(directModels());
+  return onlyUncensored(directModels(process.env, { includeStock: allModels }));
 }
 
 /* ---------- command history + sessions ---------- */
@@ -1115,6 +1178,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.dim(`  [parallel] ${reply.toolCalls.length} read-only calls finished in ${Date.now() - started}ms`));
     }
 
+    // Rollback point for this step: snapshot only the files this batch will
+    // write. A bad edit can be undone with /undo without losing earlier work.
+    const stepTargets = writeTargets(reply.toolCalls);
+    if (stepTargets.length && agent.snapshotSteps === true) {
+      const snap = await (agent.toolRunner || runTool)('checkpoint', { action: 'create', paths: stepTargets }, {
+        root,
+        approve: async () => true,
+      }).catch(() => null);
+      if (/^Created checkpoint/.test(String(snap ?? ''))) console.log(C.dim(`  [checkpoint] ${oneLine(snap, 90)}`));
+    }
+
     const changedBefore = changed.size;
     let stepAllNoWork = reply.toolCalls.length > 0;
     for (const call of reply.toolCalls) {
@@ -1149,6 +1223,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else if (call.args && typeof call.args._error === 'string') {
           // The gateway refused oversized arguments; say why, don't run.
           result = call.args._error;
+          ok = false;
+        } else if (excludedPathReason(agent.projectConfig, call)) {
+          result = excludedPathReason(agent.projectConfig, call);
+          ok = false;
+        } else if (commandBlockReason(agent.projectConfig, call)) {
+          result = commandBlockReason(agent.projectConfig, call);
           ok = false;
         } else if (agent.planMode?.() && planModeBlock(call.name)) {
           // Plan mode refuses anything that is not read-only, whatever the
@@ -1203,6 +1283,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
           result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
+            // Real CLI sessions load a config (defaults require reads); direct
+            // turn() callers with no config keep the old tool behavior.
+            requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
             approve: (d, detail, tool) => approve(rl, d, detail, tool),
             // The task tool: a sub-agent with a fresh context (set up in
             // main() and handed in through the agent context — turn() cannot
@@ -1523,6 +1606,7 @@ export const HELP = [
   ['/model [search]', 'pick a model; filter by name, ID, or provider'],
   ['/models [--free]', 'list the catalogue with free/paid, tools, context and the key to set'],
   ['/resume', 'reopen the newest saved session'],
+  ['/fork [title]', 'fork this session into a new one and continue there'],
   ['/cost', 'tokens and rough cost so far this session'],
   ['/doctor', 'check node, git, provider keys and the tool set'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
@@ -1760,6 +1844,7 @@ async function main(workspaceOverride = null) {
   // session. A real environment variable always wins over the file.
   // Cost policy belongs to the launcher, not saved provider credentials.
   const freeOnly = args.freeOnly || process.env.TERMUX_CODE_FREE_ONLY === '1';
+  const allModels = args.allModels === true || process.env.TERMUX_CODE_ALL_MODELS === '1';
   for (const [name, value] of Object.entries(cfg.keys || {})) {
     if (name === 'TERMUX_CODE_FREE_ONLY') continue;
     if (typeof value === 'string' && value && !process.env[name]) process.env[name] = value;
@@ -1806,8 +1891,10 @@ async function main(workspaceOverride = null) {
     : readline.createInterface({ input: process.stdin, output: process.stdout });
   if (!oneShot) await loadHistory(rl);
 
+  const projectConfig = await loadProjectConfig(root);
+
   const boot = spinner('Loading models');
-  let models = await loadCatalogue(cfg, freeOnly);
+  let models = await loadCatalogue(cfg, freeOnly, allModels);
   boot.stop();
   if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
 
@@ -2041,6 +2128,19 @@ async function main(workspaceOverride = null) {
    * leaves it null and the completion paths behave exactly as before.
    */
   let activeTurnSignal = null;
+  let activeTurnAbort = null;
+
+  // Ctrl-C stops the running turn, not the session: the abort controller is
+  // wired into every model call, and the REPL prompt comes back. At an idle
+  // prompt it closes the CLI as before.
+  process.on('SIGINT', () => {
+    if (activeTurnAbort) {
+      try { activeTurnAbort.abort(); } catch { /* already aborted */ }
+      console.log(C.amber('\n  [interrupt] stopping this turn; session kept.'));
+      return;
+    }
+    if (rl?.close) rl.close();
+  });
 
   /**
    * One assistant step over an arbitrary message list, through the
@@ -2271,7 +2371,9 @@ async function main(workspaceOverride = null) {
           const budgetTimer = setTimeout(() => ctl.abort(), Math.max(0, remainingMs));
           cycleAgent.abortSignal = ctl.signal;
           const previousSignal = activeTurnSignal;
+          const previousAbort = activeTurnAbort;
           activeTurnSignal = ctl.signal;
+          activeTurnAbort = ctl;
           try {
             cycleAnswer = await turn(model, messages, rl, root, () => completeFor(messages), {
               gateway: cfg.gateway,
@@ -2282,6 +2384,7 @@ async function main(workspaceOverride = null) {
           } finally {
             clearTimeout(budgetTimer);
             activeTurnSignal = previousSignal;
+            activeTurnAbort = previousAbort;
           }
           await persist();
           return {
@@ -2444,6 +2547,7 @@ async function main(workspaceOverride = null) {
   }
 
   for (;;) {
+    if (!args.json && process.stdin.isTTY) console.log(C.dim('  ' + statusBarText({ model, metrics: state.lastMetrics || {}, root })));
     const raw = await ask(rl, `${C.amber('❯')} `);
     if (raw === null) break; // stdin closed (Ctrl-D / piped EOF)
     let input = raw.trim();
@@ -2497,7 +2601,7 @@ async function main(workspaceOverride = null) {
       if (!matches.length) {
         // A catalogue entry the user can unlock is more useful than a bare
         // "no match": name the exact env var that key-gates it.
-        const gated = catalogueModels().filter((m) => m.missingKey && filterModelPicker([m], query).length);
+        const gated = catalogueModels(process.env, { includeStock: allModels }).filter((m) => m.missingKey && filterModelPicker([m], query).length);
         if (gated.length) {
           console.log('\n' + box(gated.map((m) => `${m.label} needs ${C.amber(m.missingKey)} — set it with /key ${m.missingKey} <value> or export ${m.missingKey}=…`), { title: 'key needed' }) + '\n');
           continue;
@@ -2524,7 +2628,8 @@ async function main(workspaceOverride = null) {
 
     if (input === '/models' || /^\/models\s/.test(input)) {
       const freeOnlyList = /\s--free\b/.test(input);
-      let rows = catalogueModels();
+      const withStock = allModels || /\s--all\b/.test(input);
+      let rows = catalogueModels(process.env, { includeStock: withStock });
       // Live-discovered models (Kilo, Horde, error-inbox) cannot be in the
       // static registry; add the ones this session actually loaded.
       const known = new Set(rows.map((m) => `${m.provider}/${m.id}`));
@@ -2541,7 +2646,7 @@ async function main(workspaceOverride = null) {
           : C.amber(m.missingKey ? `set ${m.missingKey}` : 'no base URL');
         return `${m.free ? C.green('free') : C.grey('paid')}  ${m.label} ${C.dim(`· ${m.provider} · ${caps.join(' · ')} · ${state}`)}`;
       });
-      console.log('\n' + box(lines.length ? lines : ['No models in this filter.'], { title: freeOnlyList ? 'free models' : 'models' }) + '\n');
+      console.log('\n' + box(lines.length ? lines : ['No models in this filter.'], { title: freeOnlyList ? 'free models' : withStock ? 'models (including stock)' : 'models' }) + '\n');
       continue;
     }
 
@@ -2701,7 +2806,7 @@ async function main(workspaceOverride = null) {
       cfg.keys = { ...(cfg.keys || {}), [name]: value };
       await saveConfig(cfg);
       process.env[name] = value;
-      models = await loadCatalogue(cfg, freeOnly);
+      models = await loadCatalogue(cfg, freeOnly, allModels);
       console.log(
         C.dim(`  ${name} set for this session and saved. ${models.length} model(s) available now — /models, then /model.\n`)
       );
@@ -2828,6 +2933,25 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/fork' || input.startsWith('/fork ')) {
+      const title = input.slice('/fork'.length).trim();
+      await persist();
+      try {
+        const meta = await store.fork(session.meta.id, title || null);
+        const loaded = await store.load(meta.id);
+        session = loaded;
+        messages.length = 0;
+        state.planningObjective = null;
+        state.planningPanel = null;
+        messages.push(...(loaded.messages.length ? loaded.messages : [{ role: 'system', content: SYSTEM_PROMPT }]));
+        refreshProjectContext();
+        console.log('  ' + sessionHeadline(session) + C.dim(' (forked)') + '\n');
+      } catch (err) {
+        console.log(C.dim(`  Fork failed: ${err.message}\n`));
+      }
+      continue;
+    }
+
     if (input.startsWith('/rename')) {
       const title = input.slice(7).trim();
       if (!title) {
@@ -2918,7 +3042,7 @@ async function main(workspaceOverride = null) {
       rows.push(`${major >= 18 ? C.green('✓') : C.red('✗')} node ${process.versions.node}${major >= 18 ? '' : ' (18+ required)'}`);
       const git = await runCommand('git --version', root, 5_000).catch(() => 'git not found');
       rows.push(`${/^exit 0/.test(git) ? C.green('✓') : C.red('✗')} ${(git.split('\n')[1] || 'git not found').trim()}`);
-      const cat = catalogueModels();
+      const cat = catalogueModels(process.env, { includeStock: allModels });
       const keys = [...new Set(cat.filter((m) => m.envKey).map((m) => m.envKey))];
       for (const key of keys) {
         rows.push(process.env[key] ? `${C.green('✓')} ${key} set` : `${C.amber('○')} ${key} not set`);
@@ -3260,16 +3384,11 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    // A bare greeting never reaches the model: small free models invent
-    // jobs for themselves when handed tools and silence ("let me grab
-    // your IP"), so answer conversationally and ask what comes next.
-    // Zero tool calls, by construction — no completion happens at all.
     const interview = brandInterview(input);
-    if (interview || isGreeting(input)) {
-      const reply = interview || greetingReply();
+    if (interview) {
       messages.push({ role: 'user', content: input });
-      messages.push({ role: 'assistant', content: reply });
-      console.log('\n' + wrap(reply, width() - 2).join('\n'));
+      messages.push({ role: 'assistant', content: interview });
+      console.log('\n' + wrap(interview, width() - 2).join('\n'));
       await persist();
       console.log('');
       continue;
@@ -3286,7 +3405,7 @@ async function main(workspaceOverride = null) {
     }
 
     // Show a breadcrumb, not old messages, on the first substantive prompt.
-    if (!messages.some(m => m.role === 'user' && !isGreeting(m.content))) {
+    if (!messages.some(m => m.role === 'user')) {
       await printRelated(input, session.meta.id);
     }
     const reasoning = await prepareReasoning(input);
@@ -3328,6 +3447,10 @@ async function main(workspaceOverride = null) {
       if (lastUser?.role === 'user') messages[messages.length - 1] = { ...lastUser, content: lastUser.content + replSkillNote };
     }
     const metrics = {};
+    const turnCtl = new AbortController();
+    activeTurnSignal = turnCtl.signal;
+    activeTurnAbort = turnCtl;
+    try {
     await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
       verify: verifyState,
       summarize,
@@ -3347,10 +3470,20 @@ async function main(workspaceOverride = null) {
       // tool calls are approved automatically.
       destructiveMode: 'ask',
       checkpoint: persist,
+      projectConfig,
+      snapshotSteps: true,
       reasoning,
       metrics,
       sessionId: session.meta.id ?? null,
     });
+    } catch (err) {
+      if (!turnCtl.signal.aborted) throw err;
+      console.log(C.dim('  [interrupt] turn stopped; the session is still here.'));
+    } finally {
+      activeTurnSignal = null;
+      activeTurnAbort = null;
+    }
+    state.lastMetrics = metrics;
     const line = outcomeLine(turnOutcome(metrics));
     if (line) console.log(C.dim(line));
     await persist();

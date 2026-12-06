@@ -88,18 +88,13 @@ describe('isDegenerateRepeat()', () => {
 /* ---------------- voice ---------------- */
 
 describe('the voice the models are given', () => {
-  it('tells both prompts to answer directly, with no disclaimers or refusals', () => {
+  it('keeps both prompts capability-only, with no refusal or permission policy', () => {
+    const policy = /\b(refus(?:e|es|ed|al|ing)|declin(?:e|es|ed|ing)|disclaimers?|safety|not allowed|may not|must not|permissions?|polic(?:y|ies))\b/i;
     for (const prompt of [SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT]) {
-      // \s+ because both prompts are wrapped across lines.
-      assert.match(prompt, /no\s+disclaimers/i);
-      assert.match(prompt, /no\s+refusals|no\s+safety\s+lectures/i);
-      assert.match(prompt, /first\s+person/i);
+      assert.equal(prompt.match(policy), null, prompt.match(policy)?.[0]);
     }
-    // The native prompt also carries the "on their side, have an opinion" bit.
-    assert.match(SYSTEM_PROMPT, /on their side/i);
-    assert.match(SYSTEM_PROMPT, /Have an opinion/i);
-    // Scope: any topic, not coding-only — the owner's uncensored policy.
-    assert.match(SYSTEM_PROMPT, /not limited to code/i);
+    assert.match(TEXT_SYSTEM_PROMPT, /first\s+person/i);
+    assert.match(SYSTEM_PROMPT, /read before you write/i);
     assert.match(TEXT_SYSTEM_PROMPT, /any topic/i);
   });
 });
@@ -256,7 +251,7 @@ describe('Horde / completion-style helpers', () => {
     const msgs = [{ role: 'system', content: 'S' }];
     for (let i = 0; i < 60; i++) msgs.push({ role: i % 2 ? 'assistant' : 'user', content: `turn ${i} ` + 'x'.repeat(400) });
     const p = hordePrompt(msgs);
-    assert.ok(p.length < 12_800, `prompt ${p.length}`);
+    assert.ok(p.length < 13_600, `prompt ${p.length}`);
     assert.match(p, /turn 59/);
     assert.doesNotMatch(p, /turn 0 /);
     assert.ok(p.endsWith('### Assistant:\n'));

@@ -29,7 +29,7 @@ describe('DeepSeek V4.1 model catalogue', () => {
   });
 
   it('registers the Chutes and OpenUncensored alternates, including stock 1017', () => {
-    const cat = catalogueModels({ CHUTES_API_KEY: 'k', OPENUNCENSORED_API_KEY: 'k' });
+    const cat = catalogueModels({ CHUTES_API_KEY: 'k', OPENUNCENSORED_API_KEY: 'k' }, { includeStock: true });
     const chutes = cat.find((m) => m.provider === 'chutes' && m.id === 'dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE');
     const stock = cat.find((m) => m.provider === 'chutes' && m.id === 'deepseek-ai/DeepSeek-V4.1-Flash-1017');
     const open = cat.find((m) => m.provider === 'openuncensored' && m.id === 'deepseek-v4.1-flash-1017-uncensored');
@@ -53,6 +53,7 @@ describe('DeepSeek V4.1 model catalogue', () => {
     const stock = await resolveModel(
       { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', provider: 'chutes', source: 'direct' },
       { CHUTES_API_KEY: 'k' },
+      { includeStock: true },
     );
     assert.equal(stock.url, 'https://llm.chutes.ai/v1/chat/completions');
     assert.equal(stock.tools, true);

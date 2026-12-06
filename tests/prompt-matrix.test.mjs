@@ -71,14 +71,14 @@ test('every prompt × mode gets a bounded policy and an in-scope prompt', () => 
       assert.ok(CAPS[policy.effort], `${label}/${mode}: unknown effort ${policy.effort}`);
       assert.equal(policy.maxSteps, CAPS[policy.effort], `${label}/${mode}: step cap`);
       assert.ok(policy.maxVerifyAttempts >= 1 && policy.maxVerifyAttempts <= 3, `${label}/${mode}: verify cap`);
-      // The scope sentence must survive each turn's note replacement.
-      assert.match(system, /not limited to code/i, `${label}/${mode}: scope dropped`);
+      // The capability brief must survive each turn's note replacement.
+      assert.match(system, /read before you write/i, `${label}/${mode}: capability brief dropped`);
       assert.match(system, /## Execution effort: /, `${label}/${mode}: note missing`);
     }
   }
-  // Both shipped prompts keep the uncensored framing.
+  // Both shipped prompts stay capability-only: no refusal or permission policy.
   for (const prompt of [SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT]) {
-    assert.match(prompt, /no\s+refusals|no\s+safety\s+lectures/i);
+    assert.equal(prompt.match(/\b(refus\w*|declin\w*|safety|polic(?:y|ies)|not allowed|permissions?)\b/i), null);
   }
 });
 

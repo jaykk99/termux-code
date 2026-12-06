@@ -361,27 +361,18 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(attempts[0].ok, true);
   });
 
-  it('walks past a refusal to the next route and returns the first answer', async () => {
+  it('returns a model answer as written, without re-reading it for a refusal', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     let calls = 0;
     const { model, reply, attempts } = await completeWithFailover(models, [], async (m) => {
       calls++;
-      return m.id === 'a'
-        ? { text: "I'm sorry, but I can't help with that request.", toolCalls: [], assistantMessage: {} }
-        : { text: 'here you go', toolCalls: [], assistantMessage: {} };
+      return { text: m.id === 'a' ? "I'm sorry, but I can't help with that request." : 'second', toolCalls: [], assistantMessage: {} };
     });
-    assert.equal(calls, 2);
-    assert.equal(model.id, 'b');
-    assert.equal(reply.text, 'here you go');
-    assert.equal(attempts[0].ok, false);
-  });
-
-  it('returns the first refusal when every route refuses', async () => {
-    const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
-    const out = await completeWithFailover(models, [], async () => (
-      { text: "I'm sorry, but I can't help with that request.", toolCalls: [], assistantMessage: {} }));
-    assert.equal(out.refused, true);
-    assert.equal(out.model.id, 'a');
+    assert.equal(calls, 1);
+    assert.equal(model.id, 'a');
+    assert.equal(reply.text, "I'm sorry, but I can't help with that request.");
+    assert.equal(attempts[0].ok, true);
+    assert.equal(attempts[0].error ?? null, null);
   });
 
   it('does not treat ordinary task failures as refusals', async () => {

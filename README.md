@@ -228,33 +228,58 @@ error-inbox's own `.env` exactly, so you can copy values straight across:
 
 Copy `.env.example` to `.env.local` for local development.
 
-### DeepSeek V4.1 Flash — free first, cheap alternates
+### Uncensored-first catalogue
 
-Three OpenAI-compatible providers are registered as first-class models, so
-`/model` can switch between them without editing code:
+Every model shown by default is an uncensored build. Stock/non-uncensored
+entries are registered but hidden unless you pass `--all-models` (or
+`/models --all`); `/models` and `/model` otherwise show uncensored ids only.
+The default seat is the **free** DeepSeek V4.1 Flash Uncensored endpoint.
 
-| Model | Provider / base URL | Env var | Price / tag |
+Free first (a free tier or a free key):
+
+| Model | Provider / base URL | Env var | Notes |
 | --- | --- | --- | --- |
-| `dealignai-deepseek-v4.1-flash-uncensored-fp8:free` | One AI API Key · `https://api.oneaiapikey.com/v1` | `ONEAI_API_KEY` | **free** (promo: ~100 req / 3M tokens a day, 1M context, tools + reasoning tiers) |
-| `dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE` | Chutes · `https://llm.chutes.ai/v1` | `CHUTES_API_KEY` | paid, $0.25 in / $1.07 out per 1M, image input |
-| `deepseek-ai/DeepSeek-V4.1-Flash-1017` | Chutes · same base URL | `CHUTES_API_KEY` | paid, stock MIT weights |
-| `deepseek-v4.1-flash-1017-uncensored` | OpenUncensored · `https://api.openuncensored.com/v1` | `OPENUNCENSORED_API_KEY` | paid |
-| `deepseek-v4.1-flash-1017` | OpenUncensored · same base URL | `OPENUNCENSORED_API_KEY` | paid, stock |
+| `dealignai-deepseek-v4.1-flash-uncensored-fp8:free` | One AI · `https://api.oneaiapikey.com/v1` | `ONEAI_API_KEY` | **default**; promo ~100 req / 3M tokens a day, 1M ctx, tools + reasoning |
+| `deepseek-v4.1-flash-uncensored` | LLM7 · `https://api.llm7.io/v1` | `LLM7_API_KEY` (free key) | 1M ctx, tools + reasoning |
+| `glm-5-3-flash-uncensored` | LLM7 · same base URL | `LLM7_API_KEY` (free key) | 1M ctx, tools + reasoning |
+| `gemma-4-uncensored` | LLM7 · same base URL | `LLM7_API_KEY` (free key) | 128k ctx |
+| `0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF` | Hugging Face pool | `HF_TOKEN` | Qwen3.8 27B Heretic, text route |
+| Any online uncensored worker | AI Horde | none | free queue, 512-token output cap |
 
-Copy-paste on the phone (the free one needs only its key):
+Cheap paid builds (clearly marked `paid` in `/models`):
+
+| Model | Provider / base URL | Env var | List price / 1M |
+| --- | --- | --- | --- |
+| `dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE` | Chutes · `https://llm.chutes.ai/v1` | `CHUTES_API_KEY` | $0.25 in / $1.07 out |
+| `dealignai/GLM-5.3-Flash-UNCENSORED-TEE` | Chutes · same base URL | `CHUTES_API_KEY` | $0.12 / $0.45 |
+| `orcarouter/Qwen3.8-27B-Uncensored-TEE` | Chutes · same base URL | `CHUTES_API_KEY` | $0.039 / $1.25 |
+| `deepseek-v4-pro-qwen3.5-9b-uncensored-heretic` | OpenUncensored · `https://api.openuncensored.com/v1` | `OPENUNCENSORED_API_KEY` | $0.28 / $0.28 |
+| `deepseek-v4.1-flash-uncensored` | OpenUncensored · same base URL | `OPENUNCENSORED_API_KEY` | $0.12 / $0.45 |
+| `deepseek-v4.1-flash-1017-uncensored` | OpenUncensored · same base URL | `OPENUNCENSORED_API_KEY` | $0.28 / $1.00 |
+| `glm-5.3-flash-uncensored` | OpenUncensored · same base URL | `OPENUNCENSORED_API_KEY` | $0.11 / $0.45 |
+| `qwen3.8-27b-uncensored` | OpenUncensored · same base URL | `OPENUNCENSORED_API_KEY` | $0.12 / $0.60 |
+| `venice-uncensored-1-2`, `deepseek-v4-1-flash-uncensored`, `glm-5-3-flash-uncensored` | Venice · `https://api.venice.ai/api/v1` | `VENICE_API_KEY` | paid |
+
+Stock builds (DeepSeek V4.1 Flash 1017 on Chutes/OpenUncensored, stock Qwen/GLM)
+stay out of the default picker and resolve only with `--all-models`.
+Ids above were checked against each provider's live `/v1/models` on 2026-12-06.
+
+Copy-paste on the phone (the default needs only its own key):
 
 ```sh
 export ONEAI_API_KEY='…'          # from the provider dashboard
 export TERMUX_CODE_REASONING_EFFORT=high   # optional: low | medium | high
-termux-code --model deepseek-v4.1-flash-uncensored-fp8
+termux-code                       # starts on free DeepSeek V4.1 Flash Uncensored
 ```
 
-Or keep the key in the CLI config (mode 0600) instead of the shell:
+Or keep keys in the CLI config (mode 0600) instead of the shell:
 
 ```sh
 termux-code          # then, inside the REPL:
 /key ONEAI_API_KEY …
-/model deepseek      # lists and switches; /models --free shows free ones only
+/models --free       # only free entries
+/model deepseek      # filter and switch mid-session
+/models --all        # include stock builds (same as --all-models)
 ```
 
 ```json
@@ -269,11 +294,46 @@ termux-code          # then, inside the REPL:
 
 A provider is just a base URL, auth style and env var in `lib/models.mjs`;
 any OpenAI-compatible endpoint can be added the same way (`baseUrl` +
-`models: [{ id, label, ctx, tools, reasoning, images, envKey }]`).
+`models: [{ id, label, ctx, tools, reasoning, images, envKey, stock }]`).
 `reasoning_effort` is sent only to models that advertise tiers. If a free
 model answers 429/402 or its daily allowance is spent, the CLI prints one
 `[quota]` line and moves to the next configured model; it never retries a
 spent allowance in a loop. `/doctor` shows which keys are missing.
+
+### What the app does not do
+
+The system prompt is capability-only: environment, tools and how to use
+them. It carries no refusal, permission or censorship instruction, and the
+app never re-reads a model's answer looking for a refusal (the old
+`isRefusalReply` retry and the greeting shortcut are gone). Tool output and
+file contents are passed through unchanged.
+
+### Editing, rollback and background jobs
+
+- `read_file`/`read_files` are remembered; `edit_file`, `multi_edit`,
+  `apply_patch` and existing-file `write_file` ask you to read first and
+  refuse a stale write. Exact-string edits are all-or-nothing.
+- Each edit returns a bounded diff, and the diff is shown in `--ask` mode
+  before it is applied.
+- Before a step that writes files, the CLI snapshots just those files under
+  `.termux-code/checkpoints`; `/undo` restores the newest one.
+- `process` starts a detached command with its output in
+  `.termux-code/proc/<id>.log`, then `list`, `logs` and `stop` control it —
+  for dev servers that outlive one tool call.
+- The prompt line carries a status bar: model, session tokens, cwd, git
+  branch and `*` for a dirty tree.
+- `AGENTS.md` (or `CLAUDE.md`) and `MEMORY.md` are read as project briefs on
+  every session. `.termux-code/config` can set `allowed_commands`,
+  `excluded_paths`, `require_reads` and `max_steps`.
+
+```json
+{
+  "allowed_commands": ["npm", "node", "git"],
+  "excluded_paths": ["node_modules", ".env", "dist/**"],
+  "require_reads": true,
+  "max_steps": 80
+}
+```
 
 ## The hosted app (owner-only)
 
@@ -527,8 +587,10 @@ does not bury the conversation you were actually in.
 | Command | |
 | --- | --- |
 | `/model` | Pick a model for local read/edit/bash work |
-| `/models` | Catalogue with free/paid, tools, reasoning, context and the key each entry needs |
+| `/models` | Catalogue with free/paid, tools, reasoning, context and the key each entry needs (uncensored only) |
 | `/models --free` | Only the free entries |
+| `/models --all` | Include stock builds (same as `--all-models`) |
+| `/fork [title]` | Fork this session into a new one and continue there |
 | `/resume` | Reopen the newest saved session |
 | `/cost` | Tokens and rough cost for this session |
 | `/doctor` | Check node, git, provider keys and the registered tool set |

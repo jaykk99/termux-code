@@ -29,6 +29,26 @@ describe('project-scoped instructions', () => {
     applyProjectInstructions(msgs, 'Base', '\nNew project data');
     assert.equal(msgs.length, 2);
   });
+  it('reads an AGENTS.md or CLAUDE.md brief automatically', async () => {
+    const d = await mkdtemp(path.join(os.tmpdir(), 'tc-brief-'));
+    try {
+      await writeFile(path.join(d, 'AGENTS.md'), 'Use pnpm and the src/ layout.');
+      assert.match(await projectInstructions(d), /Use pnpm and the src\/ layout/);
+      assert.match(await projectInstructions(d), /Project brief AGENTS.md/);
+      await writeFile(path.join(d, 'CLAUDE.md'), 'CLAUDE brief should not shadow AGENTS.');
+      assert.doesNotMatch(await projectInstructions(d), /CLAUDE brief should not shadow/);
+    } finally { await rm(d, { recursive: true, force: true }); }
+  });
+
+  it('falls back to CLAUDE.md when there is no AGENTS.md', async () => {
+    const d = await mkdtemp(path.join(os.tmpdir(), 'tc-claude-brief-'));
+    try {
+      await writeFile(path.join(d, 'CLAUDE.md'), 'Run the suite with node --test.');
+      assert.match(await projectInstructions(d), /Run the suite with node --test/);
+      assert.match(await projectInstructions(d), /Project brief CLAUDE.md/);
+    } finally { await rm(d, { recursive: true, force: true }); }
+  });
+
   it('truncates memory before injection', async () => {
     const d = await mkdtemp(path.join(os.tmpdir(), 'tc-big-memory-'));
     try {

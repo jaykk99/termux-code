@@ -480,11 +480,15 @@ describe('keyed uncensored catalogue (Venice, Naga, OpenRouter, DeepInfra, LLM7)
     assert.equal(PROVIDERS.naga.url, 'https://api.naga.ac/v1/chat/completions');
   });
 
-  it('gates only the LLM7 uncensored Gemma entry on LLM7_API_KEY', () => {
+  it('gates the LLM7 uncensored entries on LLM7_API_KEY', () => {
     const keyless = directModels(EMPTY_ENV).filter((m) => m.provider === 'llm7');
     assert.ok(!keyless.some((m) => m.id === 'gemma-4-uncensored'));
     const keyed = directModels({ LLM7_API_KEY: 'x' }).filter((m) => m.provider === 'llm7');
-    assert.deepEqual(keyed.map((m) => m.id), ['gemma-4-uncensored']);
+    assert.deepEqual(keyed.map((m) => m.id).sort(), [
+      'deepseek-v4.1-flash-uncensored',
+      'gemma-4-uncensored',
+      'glm-5-3-flash-uncensored',
+    ]);
   });
 
   it('gives the existing OpenRouter and DeepInfra keys a runnable uncensored entry', () => {

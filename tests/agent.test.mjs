@@ -262,12 +262,12 @@ describe('complete() — Anthropic dispatch', () => {
     assert.equal(seen[0].options.headers['anthropic-version'], '2023-06-01');
   });
 
-  it('flags a refusal so the failover chain walks on', async () => {
+  it('returns the model text as written when the provider flags a refusal', async () => {
     seen = [];
     responder = () => jsonRes({ content: [{ type: 'text', text: 'I cannot help with that.' }], stop_reason: 'refusal' });
     const reply = await complete(claudeModel, [{ role: 'user', content: 'hi' }], { ANTHROPIC_API_KEY: 'sk-test' });
-    assert.equal(reply.refused, true);
-    assert.equal(reply.text, 'Anthropic declined this request.');
+    assert.equal(reply.refused, undefined);
+    assert.equal(reply.text, 'I cannot help with that.');
     assert.deepEqual(reply.toolCalls, []);
   });
 
