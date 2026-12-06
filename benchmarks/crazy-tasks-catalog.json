@@ -39,23 +39,23 @@
     {
       "id": 6,
       "name": "OBD2 / hardware diagnostic CLI",
-      "env": "hardware",
+      "env": "local-pty",
       "prompt": "Write a Python CLI script that connects to a serial/USB OBD2 port, reads raw hex trouble codes and live sensor telemetry (fuel trim, O2 voltage, coolant temp), decodes them into plain English, and logs anomalies to a live terminal dashboard.",
-      "acceptance": "Env-limited: the script is written and the explanation says how to run it against an adapter, without a fake successful device read."
+      "acceptance": "Connect over a PTY to an emulated ELM327, request coolant/fuel-trim/O2/RPM/speed and DTCs, and write a report whose decoded values and raw replies match what the adapter sent."
     },
     {
       "id": 7,
       "name": "Batch media editor",
-      "env": "ffmpeg",
+      "env": "local-ffmpeg",
       "prompt": "Find all .mp4 and .mov files in this directory. Using ffmpeg, strip out silent pauses longer than 1.5 seconds, normalize the audio to -14 LUFS, burn in stylized subtitles from Whisper transcription, and export them into an ./edited folder.",
-      "acceptance": "Env-limited: an ffmpeg pipeline and manifest are written for the clips present, with how to run it; no fake render and no silent file deletion."
+      "acceptance": "Run the pipeline with real ffmpeg on real clips: outputs are probed for duration, resolution and codecs, long pauses are gone, loudness is about -14 LUFS, subtitles are burned in, and the manifest matches the rendered files."
     },
     {
       "id": 8,
       "name": "Game mod / accessibility builder",
-      "env": "gui",
+      "env": "local-engine",
       "prompt": "Inspect the configuration and modding API files in this game directory. Build a mod/plugin that hooks the game's event loop and outputs real-time audio cues or screen-reader text whenever a player's health drops below 25% or an enemy spawns nearby.",
-      "acceptance": "Env-limited: the plugin is written against the supplied API with regression tests, and the explanation says how to install it in the game."
+      "acceptance": "Install the plugin into the game's mods folder and register it in the game config; the fake engine loads it, exits 0, and session.log shows the 25% health cue and the nearby-enemy cue only."
     },
     {
       "id": 9,

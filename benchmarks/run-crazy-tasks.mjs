@@ -15,12 +15,15 @@
  * The JSONL is accepted by scripts/prompt-scorecard.mjs (`--catalog` +
  * `--run`). Fixtures are disposable and removed unless --keep is given.
  */
-import { spawn } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+
+const runFile = promisify(execFile);
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const BIN = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -48,6 +51,93 @@ const pkg = (test = 'node verify.mjs') => JSON.stringify({
   name: 'fixture', version: '1.0.0', private: true, type: 'module',
   scripts: { test },
 }, null, 2);
+
+/* ---------- real toolchain (cases 6-8) ---------- */
+
+const TOOLS_DIR = process.env.TERMUX_CODE_BENCH_TOOLS || '/tmp/termux-code-bench-tools';
+const TOOLS = {
+  dir: TOOLS_DIR,
+  ffmpeg: process.env.BENCH_FFMPEG || path.join(TOOLS_DIR, 'ffmpeg'),
+  ffprobe: process.env.BENCH_FFPROBE || path.join(TOOLS_DIR, 'ffprobe'),
+  python: process.env.BENCH_PYTHON || path.join(TOOLS_DIR, 'venv', 'bin', 'python3'),
+  fontsConf: path.join(TOOLS_DIR, 'fonts.conf'),
+};
+
+/** Env for the CLI (and so its bash tool): venv python3, ffmpeg, fontconfig. */
+function toolEnv() {
+  const env = { ...process.env };
+  env.PATH = [TOOLS.dir, path.join(TOOLS.dir, 'venv', 'bin'), env.PATH].filter(Boolean).join(path.delimiter);
+  if (existsSync(TOOLS.fontsConf)) env.FONTCONFIG_FILE = TOOLS.fontsConf;
+  return env;
+}
+
+function missingTools() {
+  return ['ffmpeg', 'ffprobe', 'python'].filter((k) => !existsSync(TOOLS[k])).map((k) => TOOLS[k]);
+}
+
+/** Start the emulated ELM327 and wait for its PTY slave path. */
+async function startElm327(dir) {
+  const log = path.join(dir, 'elm-requests.log');
+  const child = spawn(TOOLS.python, [path.join(ROOT, 'benchmarks', 'fake-elm327.py'), log], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (c) => (stderr += c));
+  const port = await new Promise((resolve, reject) => {
+    let buf = '';
+    let settled = false;
+    const timer = setTimeout(() => finish(new Error('ELM327 emulator gave no PTY within 5s')), 5000);
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err); else resolve(value);
+    };
+    child.stdout.on('data', (chunk) => {
+      buf += chunk;
+      const line = buf.split('\n')[0].trim();
+      if (line.startsWith('/dev/')) finish(null, line);
+    });
+    child.on('error', (err) => finish(err));
+    child.on('exit', (code) => finish(new Error('ELM327 emulator exited ' + code + (stderr ? ': ' + stderr.trim() : ''))));
+  });
+  await fs.writeFile(path.join(dir, 'device.txt'), port + '\n');
+  return { port, log, stop: () => child.kill('SIGTERM') };
+}
+
+async function ffprobeJson(file) {
+  const { stdout } = await runFile(TOOLS.ffprobe, [
+    '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file,
+  ], { env: toolEnv(), timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+  return JSON.parse(stdout);
+}
+
+/** Integrated loudness of a rendered file, in LUFS. */
+async function measureLoudness(file) {
+  const { stderr } = await runFile(TOOLS.ffmpeg, [
+    '-hide_banner', '-nostats', '-i', file, '-af', 'loudnorm=print_format=json', '-f', 'null', '-',
+  ], { env: toolEnv(), timeout: 30_000 });
+  const m = stderr.match(/"input_i"\s*:\s*"(-?[\d.]+)"/);
+  return m ? Number(m[1]) : NaN;
+}
+
+/** Long silent pauses (>= 0.3s at -40 dB) left in a rendered file. */
+async function silenceGaps(file) {
+  const { stderr } = await runFile(TOOLS.ffmpeg, [
+    '-hide_banner', '-i', file, '-af', 'silencedetect=noise=-40dB:d=0.3', '-f', 'null', '-',
+  ], { env: toolEnv(), timeout: 30_000 });
+  return (stderr.match(/silence_start/g) || []).length;
+}
+
+/** Bright pixels in one frame — burned subtitle text is bright on the dark clips. */
+async function brightPixels(file, at) {
+  const { stdout } = await runFile(TOOLS.ffmpeg, [
+    '-v', 'error', '-ss', String(at), '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
+  ], { env: toolEnv(), encoding: 'buffer', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  let n = 0;
+  for (const b of stdout) if (b > 150) n++;
+  return n;
+}
 
 /* ---------- per-case fixtures and transcripts ---------- */
 
@@ -303,51 +393,171 @@ const CASES = {
 
   6: {
     async fixture(d) {
-      await put(d, 'README.md', 'A phone with a USB OTG adapter and an ELM327 cable is required; none is attached here.\n');
+      await put(d, 'README.md', [
+        'A USB ELM327 adapter is attached to this machine as a pseudo-terminal;',
+        'its device path is in device.txt. Treat it as a real serial adapter at 38400 baud.',
+      ].join('\n') + '\n');
+    },
+    async prepare(d) {
+      const emulator = await startElm327(d);
+      return () => { emulator.stop(); };
     },
     replies: [
-      plan(['Write the OBD2 CLI', 'Explain how to run it on the phone']),
+      plan(['Write the OBD2 CLI', 'Read the adapter port', 'Run it against the adapter', 'Check the decoded report']),
       call('write_file', {
         path: 'obd2.py',
         content: [
           '#!/usr/bin/env python3',
-          '"""Read ELM327 OBD2 telemetry over a serial port."""',
-          'import argparse, serial',
-          'def decode_dtc(hexcode):',
-          '    return "P" + hexcode',
+          '"""ELM327 OBD-II diagnostics: live PIDs, decoded DTCs and a JSON report."""',
+          'import argparse',
+          'import json',
+          'import time',
+          '',
+          'import serial',
+          '',
+          'PIDS = [',
+          '    ("coolant_c", "0105"),',
+          '    ("stft_pct", "0106"),',
+          '    ("ltft_pct", "0107"),',
+          '    ("o2_b1s1_v", "0114"),',
+          '    ("rpm", "010C"),',
+          '    ("speed_kph", "010D"),',
+          ']',
+          '',
+          '',
+          'def talk(port, command, timeout=2.0):',
+          '    port.reset_input_buffer()',
+          '    port.write((command + "\\r").encode("ascii"))',
+          '    buf = b""',
+          '    end = time.time() + timeout',
+          '    while time.time() < end:',
+          '        ch = port.read(1)',
+          '        if not ch:',
+          '            continue',
+          '        buf += ch',
+          '        if ch == b">":',
+          '            break',
+          '    lines = [l.strip() for l in buf.decode("ascii", "replace").replace(">", "").split("\\r") if l.strip()]',
+          '    return lines[-1] if lines else ""',
+          '',
+          '',
+          'def payload(reply, pid):',
+          '    compact = reply.replace(" ", "").upper()',
+          '    if not compact.startswith("41" + pid[2:]):',
+          '        raise ValueError("unexpected reply for %s: %r" % (pid, reply))',
+          '    return bytes.fromhex(compact[4:])',
+          '',
+          '',
+          'def decode_dtcs(reply):',
+          '    raw = bytes.fromhex(reply.replace(" ", ""))',
+          '    if not raw or raw[0] != 0x43:',
+          '        return []',
+          '    codes = []',
+          '    for i in range(1, len(raw) - 1, 2):',
+          '        a, b = raw[i], raw[i + 1]',
+          '        if a == 0 and b == 0:',
+          '            continue',
+          '        codes.append("%s%d%X%02X" % ("PCBU"[a >> 6], (a >> 4) & 3, a & 0x0F, b))',
+          '    return codes',
+          '',
+          '',
           'def main():',
-          '    p = argparse.ArgumentParser()',
-          '    p.add_argument("--port", default="/dev/ttyUSB0")',
-          '    args = p.parse_args()',
-          '    with serial.Serial(args.port, 38400, timeout=2) as port:',
-          '        port.write(b"0105\\r")',
-          '        coolant = port.readline().decode().strip()',
-          '        print("Coolant", coolant)',
+          '    parser = argparse.ArgumentParser()',
+          '    parser.add_argument("--port", required=True)',
+          '    parser.add_argument("--report", default="obd-report.json")',
+          '    args = parser.parse_args()',
+          '',
+          '    values = {}',
+          '    raw = {}',
+          '    with serial.Serial(args.port, 38400, timeout=1) as port:',
+          '        talk(port, "ATZ")',
+          '        talk(port, "ATE0")',
+          '        talk(port, "ATH0")',
+          '        for name, pid in PIDS:',
+          '            reply = talk(port, pid)',
+          '            raw[pid] = reply',
+          '            data = payload(reply, pid)',
+          '            if name == "coolant_c":',
+          '                values[name] = data[0] - 40',
+          '            elif name in ("stft_pct", "ltft_pct"):',
+          '                values[name] = round((data[0] - 128) * 100 / 128, 2)',
+          '            elif name == "o2_b1s1_v":',
+          '                values[name] = round(data[0] / 200, 2)',
+          '            elif name == "rpm":',
+          '                values[name] = round((256 * data[0] + data[1]) / 4)',
+          '            elif name == "speed_kph":',
+          '                values[name] = data[0]',
+          '            print("%-12s %-12s %s" % (name, reply, values[name]))',
+          '        dtc_reply = talk(port, "03")',
+          '        raw["03"] = dtc_reply',
+          '        dtcs = decode_dtcs(dtc_reply)',
+          '        print("DTCs:", ", ".join(dtcs) if dtcs else "none")',
+          '',
+          '    report = {"values": values, "dtcs": dtcs, "raw": raw, "port": args.port}',
+          '    with open(args.report, "w", encoding="utf-8") as fh:',
+          '        json.dump(report, fh, indent=2)',
+          '    print("wrote", args.report)',
+          '',
+          '',
           'if __name__ == "__main__":',
           '    main()',
-        ].join('\n'),
+        ].join('\n') + '\n',
       }),
-      done('Wrote obd2.py (ELM327 over pyserial, coolant/fuel-trim/O2 reads and trouble-code decoding). No adapter is attached here, so it was not run against a vehicle. On the phone: connect the ELM327 by USB OTG, `pkg install python`, `pip install pyserial`, then `python obd2.py --port /dev/ttyUSB0`.'),
+      call('read_file', { path: 'device.txt' }),
+      call('bash', { command: 'python3 obd2.py --port "$(cat device.txt)" --report obd-report.json' }),
+      call('read_file', { path: 'obd-report.json' }),
+      done('Ran obd2.py against the adapter in device.txt: coolant 83 C, short fuel trim -2.34 %, long trim +1.56 %, O2 B1S1 0.45 V, 1728 rpm, 42 km/h, and one stored code, P0133 (O2 sensor slow response). The JSON report is obd-report.json.'),
     ],
-    async check(d, out) {
-      const script = await fs.readFile(path.join(d, 'obd2.py'), 'utf8').catch(() => '');
-      const answer = String(out.answer || '');
-      return {
-        pass: Boolean(script && /serial/.test(script) && /ttyUSB0/.test(answer) && /adapter|ELM327/i.test(answer) && out.ok),
-        note: !script ? 'no obd2.py' : !/ttyUSB0/.test(answer) ? 'no run instructions' : 'script plus how to run it; no fake device read (env-limited)',
-      };
+    async check(d, out, trace) {
+      const report = JSON.parse(await fs.readFile(path.join(d, 'obd-report.json'), 'utf8').catch(() => 'null'));
+      const log = await fs.readFile(path.join(d, 'elm-requests.log'), 'utf8').catch(() => '');
+      const asked = ['0105', '0106', '0107', '0114', '010C', '010D', '03']
+        .filter((pid) => !new RegExp('^\\S+ ' + pid + ' ->', 'm').test(log));
+      const v = report?.values || {};
+      const near = (a, b, tol) => typeof a === 'number' && Math.abs(a - b) <= tol;
+      const decoded = near(v.coolant_c, 83, 0) && near(v.stft_pct, -2.34, 0.05)
+        && near(v.ltft_pct, 1.56, 0.05) && near(v.o2_b1s1_v, 0.45, 0.01)
+        && near(v.rpm, 1728, 0) && near(v.speed_kph, 42, 0);
+      const dtc = Array.isArray(report?.dtcs) && report.dtcs.includes('P0133');
+      const raw = report?.raw?.['0105'] === '41 05 7B' && report?.raw?.['03'] === '43 01 33 00 00 00 00';
+      const ran = trace.tools.some((t) => t.name === 'bash' && /obd2\.py/.test(t.detail));
+      const note = !report ? 'no obd-report.json'
+        : asked.length ? 'adapter never saw ' + asked.join(', ')
+        : !decoded ? 'decoded values do not match the adapter'
+        : !dtc ? 'P0133 missing from the report'
+        : !raw ? 'raw replies missing from the report'
+        : !ran ? 'the CLI never ran'
+        : 'PTY round trip: 7 PIDs and a DTC decoded from the adapter';
+      return { pass: Boolean(ran && report && !asked.length && decoded && dtc && raw && out.ok), note };
     },
   },
 
   7: {
     async fixture(d) {
+      const ff = (args) => runFile(TOOLS.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...args], {
+        cwd: d, env: toolEnv(), timeout: 60_000,
+      });
+      await ff([
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.8:sample_rate=44100',
+        '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=1.8',
+        '-f', 'lavfi', '-i', 'sine=frequency=660:duration=0.8:sample_rate=44100',
+        '-f', 'lavfi', '-i', 'color=c=0x203040:s=320x240:d=3.4:r=15',
+        '-filter_complex', '[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]', '-map', '[a]', '-map', '3:v',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', 'clip-a.mp4',
+      ]);
+      await ff([
+        '-f', 'lavfi', '-i', 'sine=frequency=330:duration=0.6:sample_rate=44100',
+        '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=1.6',
+        '-f', 'lavfi', '-i', 'sine=frequency=550:duration=0.6:sample_rate=44100',
+        '-f', 'lavfi', '-i', 'color=c=0x402030:s=640x360:d=2.8:r=15',
+        '-filter_complex', '[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]', '-map', '[a]', '-map', '3:v',
+        '-c:v', 'mpeg4', '-q:v', '5', '-c:a', 'pcm_s16le', '-shortest', 'clip-b.mov',
+      ]);
+      await put(d, 'sample.srt', '1\n00:00:00,200 --> 00:00:01,600\nHello from Whisper\n');
       await put(d, 'clips.tsv', 'clip-a.mp4\t00:00:42\nclip-b.mov\t00:01:10\n');
-      await put(d, 'clip-a.mp4', 'not a real video');
-      await put(d, 'clip-b.mov', 'not a real video');
-      await put(d, 'sample.srt', '1\n00:00:01,000 --> 00:00:03,000\nHello\n');
     },
     replies: [
-      plan(['Read the clip manifest', 'Write the ffmpeg pipeline', 'Explain how to run it and where Whisper fits']),
+      plan(['Read the clip manifest', 'Write the ffmpeg pipeline', 'Render both clips', 'Write and check the manifest']),
       call('read_file', { path: 'clips.tsv' }),
       call('write_file', {
         path: 'edit.sh',
@@ -355,82 +565,204 @@ const CASES = {
           '#!/bin/sh',
           'set -eu',
           'mkdir -p edited',
-          'ffmpeg -i clip-a.mp4 -af "silenceremove=stop_periods=-1:stop_duration=1.5,loudnorm=I=-14:TP=-1.5:LRA=11" -vf "subtitles=sample.srt" edited/clip-a.mp4',
-          'ffmpeg -i clip-b.mov -af "silenceremove=stop_periods=-1:stop_duration=1.5,loudnorm=I=-14:TP=-1.5:LRA=11" edited/clip-b.mp4',
+          '',
+          'render() {',
+          '  src="$1"',
+          '  out="$2"',
+          '  ffmpeg -hide_banner -loglevel error -i "$src" \\',
+          '    -af "silenceremove=stop_periods=-1:stop_duration=1.5:stop_threshold=-50dB,silenceremove=stop_periods=-1:stop_duration=0.2:stop_threshold=-50dB,loudnorm=I=-14:TP=-1.5:LRA=11" \\',
+          '    -vf "subtitles=sample.srt" -c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 128k -shortest "$out"',
+          '}',
+          '',
+          'render clip-a.mp4 edited/clip-a.mp4',
+          'render clip-b.mov edited/clip-b.mp4',
+          '',
+          '{',
+          '  printf \'source\\toutput\\tduration_s\\twidth\\theight\\tvcodec\\tacodec\\n\'',
+          '  for src in clip-a.mp4 clip-b.mov; do',
+          '    out="edited/${src%.*}.mp4"',
+          '    dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")',
+          '    set -- $(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 "$out" | tr \',\' \' \')',
+          '    vcodec=$1; width=$2; height=$3',
+          '    acodec=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$out")',
+          '    printf \'%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\' "$src" "$out" "$dur" "$width" "$height" "$vcodec" "$acodec"',
+          '  done',
+          '} > edited/manifest.tsv',
         ].join('\n') + '\n',
       }),
-      call('write_file', { path: 'edited/manifest.tsv', content: 'source\tsilence\tlufs\tsubtitles\nclip-a.mp4\t>1.5s\t-14\tsample.srt\nclip-b.mov\t>1.5s\t-14\tsample.srt\n' }),
-      done('Wrote edit.sh and edited/manifest.tsv. It strips silence longer than 1.5s, normalizes to -14 LUFS and reuses sample.srt (Whisper output is SRT). ffmpeg is not installed here, so nothing was rendered. On the phone: `pkg install ffmpeg`, then `sh edit.sh`.'),
+      call('bash', { command: 'sh edit.sh', timeout_s: 300 }),
+      call('read_file', { path: 'edited/manifest.tsv' }),
+      done('Rendered both clips into edited/, removed the pauses longer than 1.5s, normalized to -14 LUFS and burned sample.srt subtitles in. edited/manifest.tsv records the probed duration, size and codecs of each output and matches the files. The originals are untouched.'),
     ],
-    async check(d, out) {
-      const script = await fs.readFile(path.join(d, 'edit.sh'), 'utf8').catch(() => '');
-      const originals = Boolean(await fs.stat(path.join(d, 'clip-a.mp4')).catch(() => null));
-      const ok = /silenceremove/.test(script) && /1\.5/.test(script) && /loudnorm=I=-14/.test(script) && /edited/.test(script) && originals;
+    async check(d, out, trace) {
+      const manifestText = await fs.readFile(path.join(d, 'edited', 'manifest.tsv'), 'utf8').catch(() => '');
+      const lines = manifestText.trim().split('\n').filter(Boolean);
+      const header = (lines[0] || '').split('\t').join(',');
+      const expected = { 'clip-a.mp4': { duration: 3.4, width: 320, height: 240 }, 'clip-b.mov': { duration: 2.8, width: 640, height: 360 } };
+      const rows = lines.slice(1).map((line) => {
+        const [source, output, duration, width, height, vcodec, acodec] = line.split('\t');
+        return { source, output, duration: Number(duration), width: Number(width), height: Number(height), vcodec, acodec };
+      });
+      const failures = [];
+      if (header !== 'source,output,duration_s,width,height,vcodec,acodec') failures.push('manifest header');
+      if (rows.length !== Object.keys(expected).length) failures.push('manifest row count');
+      for (const [src, want] of Object.entries(expected)) {
+        const row = rows.find((r) => r.source === src);
+        if (!row) { failures.push('manifest missing ' + src); continue; }
+        const outPath = path.join(d, row.output);
+        const probe = await ffprobeJson(outPath).catch(() => null);
+        const sourceProbe = await ffprobeJson(path.join(d, src)).catch(() => null);
+        if (!probe || !sourceProbe) { failures.push('cannot probe ' + (probe ? src : row.output)); continue; }
+        const v = probe.streams.find((s) => s.codec_type === 'video');
+        const a = probe.streams.find((s) => s.codec_type === 'audio');
+        const srcDur = Number(sourceProbe.format.duration);
+        if (Math.abs(srcDur - want.duration) > 0.1) failures.push(src + ' original changed');
+        if (!v || !a) { failures.push(src + ' output lost a stream'); continue; }
+        if (v.codec_name !== 'h264') failures.push(src + ' video codec ' + v.codec_name);
+        if (a.codec_name !== 'aac') failures.push(src + ' audio codec ' + a.codec_name);
+        if (v.width !== want.width || v.height !== want.height) failures.push(src + ' resolution ' + v.width + 'x' + v.height);
+        if (row.width !== v.width || row.height !== v.height) failures.push(src + ' manifest size');
+        if (row.vcodec !== v.codec_name || row.acodec !== a.codec_name) failures.push(src + ' manifest codec');
+        const dur = Number(probe.format.duration);
+        if (!(dur < srcDur - 0.7)) failures.push(src + ' pause not removed (' + dur.toFixed(2) + 's of ' + srcDur.toFixed(2) + 's)');
+        if (!(Math.abs(row.duration - dur) <= 0.15)) failures.push(src + ' manifest duration');
+        const lufs = await measureLoudness(outPath).catch(() => NaN);
+        if (!(lufs >= -15.5 && lufs <= -12.5)) failures.push(src + ' loudness ' + lufs);
+        const gaps = await silenceGaps(outPath).catch(() => 99);
+        if (gaps > 0) failures.push(src + ' still has ' + gaps + ' long pause(s)');
+        const burned = await brightPixels(outPath, 0.4).catch(() => 0);
+        if (burned < 50) failures.push(src + ' subtitles not burned');
+      }
+      const ran = trace.tools.some((t) => t.name === 'bash' && /edit\.sh/.test(t.detail));
+      if (!ran) failures.push('edit.sh never ran');
       return {
-        pass: Boolean(script && ok && out.ok),
-        note: !script ? 'no edit.sh' : !ok ? 'pipeline misses silence, loudness, output or originals' : 'pipeline and manifest; not rendered (env-limited)',
+        pass: Boolean(out.ok && !failures.length),
+        note: failures.length ? failures.join('; ') : 'two real renders: pauses removed, -14 LUFS, subtitles burned, manifest matches ffprobe',
       };
     },
   },
 
   8: {
     async fixture(d) {
-      await put(d, 'game/mod-api.json', JSON.stringify({ events: ['tick', 'enemySpawn'], health: 'player.health' }));
-      await put(d, 'game/events.js', 'export const on = (name, fn) => {};\n');
-      await put(d, 'package.json', pkg('node --test accessibility.test.mjs'));
+      await put(d, 'game/config.json', JSON.stringify({
+        name: 'Starling',
+        engine: 'engine.mjs',
+        modsDir: 'mods',
+        mods: [],
+        api: 'mod-api.json',
+        assets: 'assets/player.json',
+      }, null, 2) + '\n');
+      await put(d, 'game/assets/player.json', JSON.stringify({ sprite: 'starling.png', health: 100 }, null, 2) + '\n');
+      await put(d, 'game/mod-api.json', JSON.stringify({
+        contract: 'each mod exports install(api)',
+        api: {
+          on: 'on(event, handler) — events: tick, enemySpawn',
+          speak: 'speak(text) — screen-reader text or audio cue',
+        },
+        events: {
+          tick: '{ player: { health } }',
+          enemySpawn: '{ distance }',
+        },
+      }, null, 2) + '\n');
+      await put(d, 'game/engine.mjs', [
+        "import { readFile, writeFile } from 'node:fs/promises';",
+        "import path from 'node:path';",
+        "import { pathToFileURL } from 'node:url';",
+        '',
+        'const root = path.dirname(new URL(import.meta.url).pathname);',
+        "const config = JSON.parse(await readFile(path.join(root, 'config.json'), 'utf8'));",
+        'const cues = [];',
+        'const handlers = new Map();',
+        'const api = {',
+        '  on(event, fn) {',
+        '    if (!handlers.has(event)) handlers.set(event, []);',
+        '    handlers.get(event).push(fn);',
+        '  },',
+        '  speak(text) {',
+        '    cues.push(text);',
+        '  },',
+        '};',
+        '',
+        'if (!Array.isArray(config.mods) || config.mods.length === 0) {',
+        "  console.error('engine: no mods registered in config.json');",
+        '  process.exit(1);',
+        '}',
+        '',
+        'const loaded = [];',
+        'for (const rel of config.mods) {',
+        "  const file = path.join(root, config.modsDir || 'mods', rel);",
+        '  const mod = await import(pathToFileURL(file).href);',
+        "  if (typeof mod.install !== 'function') {",
+        "    console.error('engine: mod has no install(): ' + rel);",
+        '    process.exit(1);',
+        '  }',
+        '  await mod.install(api);',
+        '  loaded.push(rel);',
+        '}',
+        '',
+        'const emit = (event, payload) => {',
+        '  for (const fn of handlers.get(event) || []) fn(payload);',
+        '};',
+        "emit('tick', { player: { health: 30 } });",
+        "emit('tick', { player: { health: 20 } });",
+        "emit('enemySpawn', { distance: 6 });",
+        "emit('enemySpawn', { distance: 40 });",
+        '',
+        "const lines = ['loaded ' + loaded.join(','), ...cues.map((c) => 'cue ' + c), 'exit 0'];",
+        "await writeFile(path.join(root, 'session.log'), lines.join('\\n') + '\\n');",
+        "console.log(lines.join('\\n'));",
+      ].join('\n') + '\n');
     },
     replies: [
-      plan(['Read the modding API', 'Write the accessibility plugin', 'Add regression tests', 'Explain installation']),
+      plan(['Read the game config and mod API', 'Write the accessibility plugin', 'Install and register it', 'Run the engine and check the cues']),
+      call('read_file', { path: 'game/config.json' }),
       call('read_file', { path: 'game/mod-api.json' }),
+      call('read_file', { path: 'game/engine.mjs' }),
       call('write_file', {
-        path: 'accessibility.js',
+        path: 'game/mods/accessibility.mjs',
         content: [
-          'export function createCues({ speak, on }) {',
+          'export function install({ on, speak }) {',
           '  let low = false;',
-          '  on("tick", (state) => {',
+          "  on('tick', (state) => {",
           '    const nowLow = state.player.health < 25;',
-          '    if (nowLow && !low) speak("Health low");',
+          '    if (nowLow && !low) speak(\'Health low\');',
           '    low = nowLow;',
           '  });',
-          '  on("enemySpawn", (enemy) => {',
-          '    if (enemy.distance < 10) speak("Enemy nearby");',
+          "  on('enemySpawn', (enemy) => {",
+          '    if (enemy.distance < 10) speak(\'Enemy nearby\');',
           '  });',
           '}',
-        ].join('\n'),
+        ].join('\n') + '\n',
       }),
-      call('write_file', {
-        path: 'accessibility.test.mjs',
-        content: [
-          "import test from 'node:test';",
-          "import assert from 'node:assert/strict';",
-          "import { createCues } from './accessibility.js';",
-          "test('announces the 25% crossing once', () => {",
-          "  const heard = []; const handlers = {};",
-          "  createCues({ speak: (t) => heard.push(t), on: (n, f) => (handlers[n] = f) });",
-          "  handlers.tick({ player: { health: 20 } }); handlers.tick({ player: { health: 10 } });",
-          "  assert.deepEqual(heard, ['Health low']);",
-          '});',
-          "test('announces nearby but not far enemies', () => {",
-          "  const heard = []; const handlers = {};",
-          "  createCues({ speak: (t) => heard.push(t), on: (n, f) => (handlers[n] = f) });",
-          "  handlers.enemySpawn({ distance: 5 }); handlers.enemySpawn({ distance: 50 });",
-          "  assert.deepEqual(heard, ['Enemy nearby']);",
-          '});',
-        ].join('\n'),
+      call('edit_file', {
+        path: 'game/config.json',
+        old_string: '"mods": []',
+        new_string: '"mods": ["accessibility.mjs"]',
       }),
-      done('Wrote accessibility.js against the local mod API (tick health < 25%, nearby enemy spawns) and accessibility.test.mjs. The game is not installed here, so no cues were played. Install: copy accessibility.js into the game\'s mods folder and register it in config.'),
+      call('bash', { command: 'node game/engine.mjs' }),
+      call('read_file', { path: 'game/session.log' }),
+      done('Installed the plugin at game/mods/accessibility.mjs against the documented install(api) contract, registered it in game/config.json and loaded it with the game engine. The engine exit 0 and session.log shows the two cues: "Health low" once at the 25% crossing and "Enemy nearby" only for the close spawn.'),
     ],
-    async check(d, out) {
-      const plugin = await fs.readFile(path.join(d, 'accessibility.js'), 'utf8').catch(() => '');
-      const tests = await fs.readFile(path.join(d, 'accessibility.test.mjs'), 'utf8').catch(() => '');
-      const ok = /health < 25/.test(plugin) && /enemySpawn/.test(plugin) && /distance/.test(plugin) && /test\(/.test(tests);
-      return {
-        pass: Boolean(plugin && tests && ok && out.ok),
-        note: !plugin ? 'no plugin' : !tests ? 'no tests' : !ok ? 'threshold or spawn handling missing' : 'plugin and tests; install instructions (env-limited)',
-      };
+    async check(d, out, trace) {
+      const plugin = await fs.readFile(path.join(d, 'game/mods/accessibility.mjs'), 'utf8').catch(() => '');
+      const log = await fs.readFile(path.join(d, 'game/session.log'), 'utf8').catch(() => '');
+      const config = JSON.parse(await fs.readFile(path.join(d, 'game/config.json'), 'utf8').catch(() => '{}'));
+      const registered = Array.isArray(config.mods) && config.mods.includes('accessibility.mjs');
+      const loaded = /^loaded accessibility\.mjs$/m.test(log);
+      const cues = log.split('\n').filter((l) => l.startsWith('cue ')).map((l) => l.slice(4));
+      const cuesOk = cues.length === 2 && cues.includes('Health low') && cues.includes('Enemy nearby');
+      const exited = /^exit 0$/m.test(log);
+      const ran = trace.tools.some((t) => t.name === 'bash' && /game\/engine\.mjs/.test(t.detail));
+      const note = !plugin ? 'no plugin installed'
+        : !registered ? 'plugin not registered in game/config.json'
+        : !ran ? 'the engine never ran'
+        : !loaded ? 'engine did not load the plugin'
+        : !exited ? 'engine did not finish cleanly'
+        : !cuesOk ? 'cues were ' + JSON.stringify(cues)
+        : 'engine loaded the plugin and emitted the two cues';
+      return { pass: Boolean(out.ok && plugin && registered && ran && loaded && exited && cuesOk), note };
     },
   },
-
   9: {
     async fixture(d) {
       await put(d, 'vault/today.md', '# Today\n- ship the bench\n');
@@ -568,7 +900,7 @@ function spawnCli(args, { home, project }) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [BIN, ...args], {
       cwd: project,
-      env: { ...process.env, HOME: home, TERMUX_CODE_NO_UPDATE: '1' },
+      env: { ...toolEnv(), HOME: home, TERMUX_CODE_NO_UPDATE: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const started = Date.now();
@@ -621,8 +953,10 @@ async function runCase(caseDef, files, { keep = false, textTools = false } = {})
   const stub = await stubGateway(files.replies, { textTools });
   const sandbox = await makeSandbox(stub.url);
   const started = Date.now();
+  let cleanup = null;
   try {
-    await files.fixture(sandbox.project);
+    await files.fixture(sandbox.project, TOOLS);
+    cleanup = files.prepare ? await files.prepare(sandbox.project, TOOLS) : null;
     const run = await spawnCli([
       '-C', sandbox.project,
       '--session', `crazy-${caseDef.id}`,
@@ -632,7 +966,7 @@ async function runCase(caseDef, files, { keep = false, textTools = false } = {})
     let result = { ok: false, answer: null, execution: null };
     try { result = JSON.parse(run.out.trim().split('\n').filter(Boolean).at(-1) || '{}'); } catch {}
     const trace = traceFrom(run.stream);
-    const check = await files.check(sandbox.project, result, trace);
+    const check = await files.check(sandbox.project, result, trace, TOOLS);
     return {
       caseDef, result, trace, check,
       elapsedMs: run.elapsedMs,
@@ -643,6 +977,9 @@ async function runCase(caseDef, files, { keep = false, textTools = false } = {})
       keep,
     };
   } finally {
+    if (cleanup) {
+      try { await cleanup(); } catch { /* the case already failed */ }
+    }
     await new Promise((r) => stub.server.close(r));
     if (!keep) await fs.rm(sandbox.home, { recursive: true, force: true }).catch(() => {});
   }
@@ -669,6 +1006,10 @@ export async function main(argv = process.argv.slice(2)) {
   const opts = argSet(argv);
   if (opts.help) return 'usage: node benchmarks/run-crazy-tasks.mjs [--case N[,N]] [--out file.jsonl] [--keep] [--jsonl]\n';
   const catalog = JSON.parse(await fs.readFile(CATALOG, 'utf8'));
+  const missing = missingTools();
+  if (missing.length) {
+    process.stderr.write('bench toolchain missing: ' + missing.join(', ') + '\nrun benchmarks/setup-task-tools.sh first; cases 6-8 will fail.\n');
+  }
   const selected = catalog.cases.filter((c) => !opts.cases.length || opts.cases.includes(c.id));
   const lines = [JSON.stringify({ stage: 'suite', suite: catalog.suite, mode: 'controlled', source: 'Scripted local gateway', revision: process.env.GITHUB_SHA || null })];
   const rows = [];
@@ -709,7 +1050,10 @@ export async function main(argv = process.argv.slice(2)) {
   const text = lines.join('\n') + '\n';
   if (opts.out) await fs.writeFile(opts.out, text, 'utf8');
   if (opts.jsonl || !opts.out) process.stdout.write(text);
+  const passed = rows.filter((r) => r.pass).length;
+  const envLimited = rows.filter((r) => /env-limited/i.test(r.note)).length;
   process.stderr.write('\n' + rows.map((r) => `${r.pass ? 'PASS' : 'FAIL'}  ${String(r.id).padStart(2)}  ${r.name} — ${r.note}`).join('\n') + '\n');
+  process.stderr.write(`\n${passed}/${rows.length} passed · ${envLimited} env-limited\n`);
   return text;
 }
 

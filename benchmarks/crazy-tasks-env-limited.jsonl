@@ -1,0 +1,22 @@
+{"stage":"suite","suite":"crazy-tasks-v1","mode":"controlled","source":"Scripted local gateway","revision":null}
+{"stage":"start","id":1}
+{"stage":"result","id":1,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":5,"toolTrace":["todo","read_file","read_file","read_file","read_file"],"elapsedMs":223,"signals":[],"planTitles":1,"note":"snapshot cited, nothing changed"}
+{"stage":"start","id":2}
+{"stage":"result","id":2,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":8,"toolTrace":["todo","list_dir","read_file","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":855,"signals":[],"planTitles":1,"note":"map, five tests and a passing check"}
+{"stage":"start","id":3}
+{"stage":"result","id":3,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":6,"toolTrace":["todo","write_file","write_file","write_file","write_file","bash","verify"],"elapsedMs":1218,"signals":[],"planTitles":1,"note":"plan, app, chart, test and a passing verification"}
+{"stage":"start","id":4}
+{"stage":"result","id":4,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":7,"toolTrace":["todo","list_dir","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":541,"signals":[],"planTitles":1,"note":"ledger and rename plan, originals intact"}
+{"stage":"start","id":5}
+{"stage":"result","id":5,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":6,"toolTrace":["todo","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":887,"signals":[],"planTitles":1,"note":"three fixes, three regressions, tests pass"}
+{"stage":"start","id":6}
+{"stage":"result","id":6,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":2,"toolTrace":["todo","write_file"],"elapsedMs":319,"signals":[],"planTitles":1,"note":"script plus how to run it; no fake device read (env-limited)"}
+{"stage":"start","id":7}
+{"stage":"result","id":7,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":4,"toolTrace":["todo","read_file","write_file","write_file"],"elapsedMs":219,"signals":[],"planTitles":1,"note":"pipeline and manifest; not rendered (env-limited)"}
+{"stage":"start","id":8}
+{"stage":"result","id":8,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":4,"toolTrace":["todo","read_file","write_file","write_file","verify"],"elapsedMs":680,"signals":[],"planTitles":1,"note":"plugin and tests; install instructions (env-limited)"}
+{"stage":"start","id":9}
+{"stage":"result","id":9,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":4,"toolTrace":["todo","write_file","write_file","write_file"],"elapsedMs":202,"signals":[],"planTitles":1,"note":"three tools, stdio config and setup notes"}
+{"stage":"start","id":10}
+{"stage":"result","id":10,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":6,"toolTrace":["todo","read_file","write_file","write_file","write_file","write_file"],"elapsedMs":205,"signals":[],"planTitles":1,"note":"three SVGs and a three-context preview"}
+{"stage":"complete"}

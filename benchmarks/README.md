@@ -20,10 +20,27 @@ node scripts/prompt-scorecard.mjs \
 ```
 
 The runner starts the real CLI against a local stub gateway in a throwaway
-fixture. It needs no key and makes no external request, but a pass is
-**controlled**, not live: it proves the application's planning, tools, approval,
-verification and resume behaviour, not a hosted model's choices. Cases 6–8 need
-a device, ffmpeg or a game and are recorded as environment-limited.
+fixture. It needs no key, but a pass is **controlled**, not live: it proves the
+application's planning, tools, approval, verification and resume behaviour, not
+a hosted model's choices.
+
+Cases 6–8 now run against real machinery instead of being environment-limited:
+an emulated ELM327 on a PTY (pyserial talks to it over a real serial path), real
+ffmpeg renders on real encoded clips (probed for duration, resolution, codecs
+and loudness, with burned-in subtitles checked at the pixel level), and a fake
+game whose engine imports and runs the generated plugin. Install the toolchain
+first:
+
+```sh
+sh benchmarks/setup-task-tools.sh
+```
+
+It puts static ffmpeg/ffprobe, a pyserial venv and a subtitle font under
+`$TERMUX_CODE_BENCH_TOOLS` (default `/tmp/termux-code-bench-tools`). On Termux,
+use `pkg install ffmpeg python` and `pip install pyserial`, then point that
+variable at a directory with the same layout (or set `BENCH_FFMPEG`,
+`BENCH_FFPROBE`, `BENCH_PYTHON`). The car, the footage and the game are still
+simulations; the transport, encoder and plugin loader are real.
 
 From a repository checkout:
 

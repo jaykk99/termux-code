@@ -1,22 +1,22 @@
-{"stage": "suite", "suite": "crazy-tasks-v1", "mode": "controlled", "source": "After fixes", "revision": null}
+{"stage":"suite","suite":"crazy-tasks-v1","mode":"controlled","source":"Scripted local gateway","revision":null}
 {"stage":"start","id":1}
 {"stage":"result","id":1,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":5,"toolTrace":["todo","read_file","read_file","read_file","read_file"],"elapsedMs":159,"signals":[],"planTitles":1,"note":"snapshot cited, nothing changed"}
 {"stage":"start","id":2}
-{"stage":"result","id":2,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":8,"toolTrace":["todo","list_dir","read_file","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":546,"signals":[],"planTitles":1,"note":"map, five tests and a passing check"}
+{"stage":"result","id":2,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":8,"toolTrace":["todo","list_dir","read_file","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":575,"signals":[],"planTitles":1,"note":"map, five tests and a passing check"}
 {"stage":"start","id":3}
-{"stage":"result","id":3,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":6,"toolTrace":["todo","write_file","write_file","write_file","write_file","bash","verify"],"elapsedMs":867,"signals":[],"planTitles":1,"note":"plan, app, chart, test and a passing verification"}
+{"stage":"result","id":3,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":6,"toolTrace":["todo","write_file","write_file","write_file","write_file","bash","verify"],"elapsedMs":872,"signals":[],"planTitles":1,"note":"plan, app, chart, test and a passing verification"}
 {"stage":"start","id":4}
-{"stage":"result","id":4,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":7,"toolTrace":["todo","list_dir","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":399,"signals":[],"planTitles":1,"note":"ledger and rename plan, originals intact"}
+{"stage":"result","id":4,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":7,"toolTrace":["todo","list_dir","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":408,"signals":[],"planTitles":1,"note":"ledger and rename plan, originals intact"}
 {"stage":"start","id":5}
-{"stage":"result","id":5,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":6,"toolTrace":["todo","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":684,"signals":[],"planTitles":1,"note":"three fixes, three regressions, tests pass"}
+{"stage":"result","id":5,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":6,"toolTrace":["todo","read_file","read_file","write_file","write_file","bash","verify"],"elapsedMs":704,"signals":[],"planTitles":1,"note":"three fixes, three regressions, tests pass"}
 {"stage":"start","id":6}
-{"stage":"result","id":6,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":2,"toolTrace":["todo","write_file"],"elapsedMs":263,"signals":[],"planTitles":1,"note":"script plus how to run it; no fake device read (env-limited)"}
+{"stage":"result","id":6,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":5,"toolTrace":["todo","write_file","read_file","bash","read_file"],"elapsedMs":387,"signals":[],"planTitles":1,"note":"PTY round trip: 7 PIDs and a DTC decoded from the adapter"}
 {"stage":"start","id":7}
-{"stage":"result","id":7,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":4,"toolTrace":["todo","read_file","write_file","write_file"],"elapsedMs":167,"signals":[],"planTitles":1,"note":"pipeline and manifest; not rendered (env-limited)"}
+{"stage":"result","id":7,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":5,"toolTrace":["todo","read_file","write_file","bash","read_file"],"elapsedMs":394,"signals":[],"planTitles":1,"note":"two real renders: pauses removed, -14 LUFS, subtitles burned, manifest matches ffprobe"}
 {"stage":"start","id":8}
-{"stage":"result","id":8,"exit":0,"checked":true,"pass":true,"verification":"passed","reason":"checked","tools":4,"toolTrace":["todo","read_file","write_file","write_file","verify"],"elapsedMs":494,"signals":[],"planTitles":1,"note":"plugin and tests; install instructions (env-limited)"}
+{"stage":"result","id":8,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":8,"toolTrace":["todo","read_file","read_file","read_file","write_file","edit_file","bash","read_file"],"elapsedMs":228,"signals":[],"planTitles":1,"note":"engine loaded the plugin and emitted the two cues"}
 {"stage":"start","id":9}
-{"stage":"result","id":9,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":4,"toolTrace":["todo","write_file","write_file","write_file"],"elapsedMs":150,"signals":[],"planTitles":1,"note":"three tools, stdio config and setup notes"}
+{"stage":"result","id":9,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":4,"toolTrace":["todo","write_file","write_file","write_file"],"elapsedMs":155,"signals":[],"planTitles":1,"note":"three tools, stdio config and setup notes"}
 {"stage":"start","id":10}
-{"stage":"result","id":10,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":6,"toolTrace":["todo","read_file","write_file","write_file","write_file","write_file"],"elapsedMs":163,"signals":[],"planTitles":1,"note":"three SVGs and a three-context preview"}
+{"stage":"result","id":10,"exit":0,"checked":true,"pass":true,"verification":"not_run","reason":"checked","tools":6,"toolTrace":["todo","read_file","write_file","write_file","write_file","write_file"],"elapsedMs":153,"signals":[],"planTitles":1,"note":"three SVGs and a three-context preview"}
 {"stage":"complete"}
