@@ -39,6 +39,7 @@ describe('parseArgs()', () => {
         reasoning: null,
         deep: false,
         maxSteps: null,
+        timeout: null,
         autopilot: false,
         forMs: null,
         commit: false,
@@ -166,6 +167,14 @@ describe('parseArgs()', () => {
     assert.equal(opts.maxSteps, 7);
     assert.equal(opts.yes, true);
     assert.equal(opts.error, null);
+  });
+
+  it('reads --timeout seconds and rejects a value outside 5..3600', () => {
+    const opts = parseArgs(['--timeout', '600', '-p', 'hi']);
+    assert.equal(opts.timeout, 600);
+    assert.equal(opts.prompt, 'hi');
+    assert.match(parseArgs(['--timeout', '2']).error, /5 to 3600/);
+    assert.match(parseArgs(['--timeout', 'soon']).error, /5 to 3600/);
   });
 
   it('rejects unknown options instead of silently ignoring them', () => {

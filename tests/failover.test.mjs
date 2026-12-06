@@ -1055,7 +1055,9 @@ describe('explicit provider quota', () => {
       if (m.provider === 'kilo') throw Object.assign(new Error('429'), { status:429, retryAfterSeconds:90 });
       return { text:'ok', toolCalls:[], assistantMessage:{role:'assistant',content:'ok'} };
     }, tracker, { maxRetryDelayMs:0, maxAttempts:2 });
-    assert.deepEqual(seen, ['a','c']);
+    // One extra try on the same route for the 429 (bounded backoff), then the
+    // quota guard skips the rest of that provider.
+    assert.deepEqual(seen, ['a','a','c']);
     assert.equal(result.model.id,'c');
     assert.equal(tracker.isQuotaBlocked('kilo'),true);
     assert.deepEqual(buildFailoverPlan(models,tracker).map(m=>m.id),['c']);

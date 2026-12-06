@@ -7,6 +7,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox } from '../lib/agent.mjs';
+import { resolveTimeouts } from '../lib/timeouts.mjs';
 
 const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
   ok, status, statusText: '',
@@ -164,18 +165,19 @@ describe('complete() — opts.timeoutMs override', () => {
   });
 });
 
-describe('completionTimeoutMs() — Bro always gets 120s', () => {
-  it('gives Bro the full gateway queue window whatever the effort', () => {
-    assert.equal(completionTimeoutMs({ provider: 'bro' }, 'fast'), 120_000);
-    assert.equal(completionTimeoutMs({ provider: 'bro' }, 'balanced'), 120_000);
-    assert.equal(completionTimeoutMs({ provider: 'bro' }, 'deep'), 120_000);
+describe('completionTimeoutMs() — no effort-based total cap', () => {
+  it('uses the first-token deadline for every effort and provider', () => {
+    const policy = resolveTimeouts({});
+    for (const model of [{ provider: 'horde' }, { provider: 'bro' }, null]) {
+      for (const effort of ['fast', 'balanced', 'deep', undefined]) {
+        assert.equal(completionTimeoutMs(model, effort, policy), 180_000);
+      }
+    }
   });
 
-  it('keeps the fast/balanced/default ladder for every other provider', () => {
-    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'fast'), 12_000);
-    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'balanced'), 25_000);
-    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'deep'), 45_000);
-    assert.equal(completionTimeoutMs(null, 'fast'), 12_000);
+  it('honours TERMUX_CODE_FIRST_TOKEN_TIMEOUT_MS', () => {
+    const policy = resolveTimeouts({ TERMUX_CODE_FIRST_TOKEN_TIMEOUT_MS: '240000' });
+    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'deep', policy), 240_000);
   });
 
   it('a Bro attempt that answers at 12.5s succeeds on fast effort', async () => {

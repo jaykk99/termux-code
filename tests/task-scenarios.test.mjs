@@ -161,7 +161,9 @@ describe('provider quotas do not produce duplicate jobs', () => {
       return reply;
     }, new FailureTracker(), { maxRetryDelayMs: 0 });
 
-    assert.deepEqual(asked, ['kilo/dolphin-a', 'horde/any'], 'the second kilo job must be skipped');
+    // One bounded retry on the same route for the 429 (requirement: retry rate
+    // limits with backoff), then the whole kilo provider is parked.
+    assert.deepEqual(asked, ['kilo/dolphin-a', 'kilo/dolphin-a', 'horde/any'], 'the second kilo job must be skipped');
     assert.equal(result.model.provider, 'horde');
     assert.equal(result.attempts.length, 2);
     assert.equal(result.attempts[0].ok, false);

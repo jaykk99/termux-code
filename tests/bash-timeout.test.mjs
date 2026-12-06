@@ -28,7 +28,9 @@ describe('command timeouts', () => {
       const tool = TOOL_SCHEMA.find((t) => t.name === name);
       assert.equal(tool.parameters.properties.timeout_s.type, 'number', name);
     }
-    assert.equal(CMD_TIMEOUT_MAX_MS, 900_000);
+    assert.equal(CMD_TIMEOUT_MAX_MS, 3_600_000);
+    const bash = TOOL_SCHEMA.find((t) => t.name === 'bash');
+    assert.match(bash.parameters.properties.timeout_s.description, /3,600/);
   });
 
   it('lets a command outlive the default when the model asks for more time', async () => {
@@ -51,12 +53,12 @@ describe('command timeouts', () => {
   });
 
   it('refuses an unusable timeout without running the command', async () => {
-    for (const bad of [0, -1, 901, 'soon']) {
+    for (const bad of [0, -1, 3601, 'soon']) {
       const out = await runTool('bash', {
         command: 'echo should-not-run > marker.txt',
         timeout_s: bad,
       }, { root, approve });
-      assert.match(out, /timeout_s must be a number of seconds from 1 to 900/);
+      assert.match(out, /timeout_s must be a number of seconds from 1 to 3600/);
       await assert.rejects(fs.stat(path.join(root, 'marker.txt')));
     }
   });

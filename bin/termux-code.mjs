@@ -28,6 +28,9 @@ import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
+import { resolveTimeouts, timeoutSummary, retryLine } from '../lib/timeouts.mjs';
+import { requestWithRetry, readBodyText, abortError } from '../lib/http-client.mjs';
+import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
@@ -89,6 +92,7 @@ const NO_CHANGE_NUDGE =
 const ERROR_STREAK_NUDGE =
   'Your last few steps all failed without doing any work. Stop and read the error messages: use a tool that exists, with the arguments it expects. If sub-agents are unavailable, do the work yourself inline. If you are blocked, say so in one line instead of trying again.';
 const MAX_VERIFY_ATTEMPTS = 3;
+/** Falls back to the old 3m only for callers that pass no timeout policy. */
 const VERIFY_TIMEOUT_MS = 180_000;
 const HISTORY_KEEP = 200;
 
@@ -449,57 +453,57 @@ async function chooseModel(models, current, rl) {
  * (Vercel env); only this phone runs the tools. Returns the gateway's reply
  * in the same shape local complete() returns: { text, toolCalls, assistantMessage }.
  */
-export async function completeViaGateway(gateway, model, messages, gatewayToken, { timeoutMs = 30_000, signal } = {}) {
-  // A ref'd timer, not AbortSignal.timeout: that timer is unref'd, so on a
-  // quiet event loop (a stub or a hung socket with nothing else pending) the
-  // process can drain before the deadline fires. This object also used to
-  // carry two `signal:` keys, so the caller's short deadline was silently
-  // replaced by a fixed 50s one.
-  const ctl = new AbortController();
-  const deadline = setTimeout(() => ctl.abort(), timeoutMs);
-  // An external signal already aborted when this call starts fires no
-  // event for the listener below, so check it up front as well.
-  if (signal?.aborted) {
-    clearTimeout(deadline);
-    const aborted = new Error('Gateway call aborted: the caller stopped the request (budget spent or cancelled).');
-    aborted.aborted = true;
-    aborted.terminal = true;
-    throw aborted;
-  }
-  // An external signal (autopilot budget) aborts this call too: the turn
-  // must stop when its deadline passes, not wait out the gateway timeout
-  // and then walk the chain. The abort is terminal — the failover chain
-  // must not retry a turn that was told to stop.
-  const onExternalAbort = () => ctl.abort();
-  signal?.addEventListener('abort', onExternalAbort, { once: true });
-  let res, data;
+export async function completeViaGateway(gateway, model, messages, gatewayToken, { timeoutMs = null, signal, policy = null, onRetry = null, maxAttempts = 1 } = {}) {
+  // The gateway aggregates a provider chain of its own, so this is one local
+  // request with a generous body deadline, not a 30s total cap. An explicit
+  // timeoutMs (legacy callers/tests) is the wait for the gateway to start
+  // answering, never a mid-answer cut.
+  const base = policy || resolveTimeouts(process.env);
+  const effective = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? { ...base, connectMs: timeoutMs, firstTokenMs: Math.max(base.firstTokenMs, timeoutMs) }
+    : base;
+  if (signal?.aborted) throw abortError('the gateway');
+  let res;
   try {
-    res = await fetch(gateway.replace(/\/$/, '') + '/api/chat', {
+    res = await requestWithRetry(gateway.replace(/\/$/, '') + '/api/chat', {
       method: 'POST',
-      signal: ctl.signal,
       headers: {
         'Content-Type': 'application/json',
         ...(gatewayToken ? { Authorization: `Bearer ${gatewayToken}` } : {}),
       },
       body: JSON.stringify({ model, messages: trimForGateway(messages) }),
-    });
-    // Fetch resolves once headers arrive, not when the response body finishes.
-    // Keep the same deadline active until the body has been consumed.
-    data = await res.json().catch((err) => {
-      if (ctl.signal.aborted) throw err;
-      return {};
+    }, {
+      policy: effective,
+      signal,
+      onRetry,
+      label: 'the gateway',
+      headerTimeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : effective.connectMs,
+      maxAttempts,
+      timeoutAttempts: 1,
+      // The gateway reports its own structured errors (NO_KEY, RATE_LIMIT);
+      // this layer must not swallow the 429 body retrying it.
+      retryStatuses: false,
+      // An explicit legacy timeoutMs still covers the body read; otherwise a
+      // real body has its own long inactivity deadline below.
+      bodyMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0,
     });
   } catch (err) {
-    if (signal?.aborted) {
-      const aborted = new Error('Gateway call aborted: the caller stopped the request (budget spent or cancelled).');
-      aborted.aborted = true;
-      aborted.terminal = true;
-      throw aborted;
-    }
+    if (signal?.aborted) throw abortError('the gateway');
     throw err;
-  } finally {
-    clearTimeout(deadline);
-    signal?.removeEventListener('abort', onExternalAbort);
+  }
+  let data = {};
+  try {
+    const raw = typeof res.body?.getReader === 'function'
+      ? await readBodyText(res, { idleMs: effective.responseIdleMs, signal, label: 'the gateway' })
+      : typeof res.text === 'function'
+        ? await res.text()
+        : JSON.stringify(await res.json());
+    data = raw ? JSON.parse(raw) : {};
+  } catch (err) {
+    if (signal?.aborted) throw abortError('the gateway');
+    // A body that stalls is a timeout, not an empty successful reply.
+    if (err?.kind === 'timeout' || err?.kind === 'aborted' || err?.name === 'AbortError') throw err;
+    data = {};
   }
   if (!res.ok || data.error) {
     // A rejected gateway token is terminal: every model in the chain
@@ -516,7 +520,7 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
     if (res.status === 429 && code === 'RATE_LIMIT') {
       const err = new Error(data.error ? renderError(data.error) : 'Upstream 429 rate limit');
       err.status = 429;
-      const retry = Number(res.headers.get('Retry-After'));
+      const retry = Number(res.headers?.get?.('Retry-After'));
       err.retryAfterSeconds = Number.isFinite(retry) && retry > 0 ? retry : 60;
       throw err;
     }
@@ -824,10 +828,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // "Thinking" for 40s says nothing, "Thinking · horde/any 40s" says why.
     const who = `${model.provider}/${model.id}`.slice(0, 22);
     const spin = spinner(`${step === 0 ? 'Thinking' : 'Working'} · ${who}`);
+    // The spinner already redraws on a TTY; elsewhere a long wait would look
+    // frozen, so report elapsed time every heartbeatMs instead.
+    const waitNote = process.stderr.isTTY ? { stop() {} } : startHeartbeat(({ elapsedMs }) => {
+      console.log(C.dim(`  [wait] ${Math.round(elapsedMs / 1000)}s waiting for ${who} · ctrl-c to stop`));
+    }, { everyMs: agent.timeouts?.heartbeatMs ?? 10_000 });
     let reply;
     try {
       metrics.completionCalls++;
       reply = await completeFn();
+      waitNote.stop();
       // Report the last route that returned a reply separately from the
       // model the user chose. A gateway may not identify its underlying worker.
       if (reply?.responseRoute) metrics.lastResponseRoute = reply.responseRoute;
@@ -845,6 +855,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (raw) console.log(C.grey(`  [trace] ${raw.replace(/\s+/g, ' ').slice(0, 400)}`));
       }
     } catch (err) {
+      waitNote.stop();
       spin.stop();
       // A deadline abort is a budget stop, not a provider failure: no red
       // "no provider answered" box, no 10-minute cooldown, no hijack of
@@ -1116,7 +1127,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       verifyAttempts++;
       console.log('\n' + toolHeader('verify', v.command));
       const spinV = spinner('Checking');
-      const output = await (agent.verifyRunner ?? runCommand)(v.command, root, VERIFY_TIMEOUT_MS);
+      const output = await (agent.verifyRunner ?? runCommand)(v.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS);
       spinV.stop();
       if (exitCodeOf(output) === 0) {
         metrics.verification = 'passed';
@@ -1353,6 +1364,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // The CLI's own commands: the model runs them instead of asking
             // the owner to type /context, /compact, /export and friends.
             session: agent.session,
+            // Ctrl-C reaches the child process group through this signal, and
+            // the deadline policy decides the shell timeout.
+            timeouts: agent.timeouts,
+            signal: agent.abortSignal,
+            onSlow: agent.onSlow,
           });
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
           const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result });
@@ -1498,7 +1514,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               if (vf.approved) {
                 console.log('\n' + toolHeader('verify-step', vf.command));
                 const spinStep = spinner('Checking this step');
-                const stepOutput = await (agent.verifyRunner ?? runCommand)(vf.command, root, VERIFY_TIMEOUT_MS);
+                const stepOutput = await (agent.verifyRunner ?? runCommand)(vf.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS);
                 spinStep.stop();
                 const stepPassed = exitCodeOf(stepOutput) === 0;
                 console.log(toolResult(stepPassed ? `step check passed (${vf.command})` : stepOutput.split('\n').slice(-12).join('\n'), { ok: stepPassed }));
@@ -1887,6 +1903,9 @@ async function main(workspaceOverride = null) {
 
   const root = process.cwd();
   const cfg = await loadConfig();
+  // One policy for the whole session: CLI --timeout, then env vars, then the
+  // config file, then the phone-friendly defaults (lib/timeouts.mjs).
+  const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null);
 
   // Per-tool permissions: saved rules from config, then --allow-tools /
   // --deny-tools for this run only (a flag beats a saved rule, and neither
@@ -2253,11 +2272,12 @@ async function main(workspaceOverride = null) {
    */
   const completeFor = async (msgs) => {
     const effort = state.think ? 'deep' : state.turnEffort;
-    const chainOpts = { verbose: state.verbose, ...effortConfig(effort) };
+    const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
+    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), onRetry: printRetry };
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
       ? { ...msg, content: String(msg.content || '') + '\n\n' + effortInstruction(effort) }
       : msg);
-    const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { timeoutMs: effort === 'fast' ? 12_000 : effort === 'balanced' ? 25_000 : 45_000, signal: activeTurnSignal ?? undefined }), sessionBadModels, chainOpts);
+    const gatewayTurn = () => runFailoverTurn(model, models, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { policy: timeouts, signal: activeTurnSignal ?? undefined, onRetry: printRetry, maxAttempts: 2 }), sessionBadModels, chainOpts);
     // MCP tools are passed in the shape the model's wire format expects; the
     // gateway path gets none because the gateway has its own tool list.
     // Deep turns get 120s, not 45s: the Bro gateway runs its own
@@ -2275,7 +2295,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeoutMs: effort === 'deep' ? 120_000 : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
         sessionBadModels,
         chainOpts
       );
@@ -2563,6 +2583,9 @@ async function main(workspaceOverride = null) {
     messages.push({ role: 'user', content: prompt + oneShotSkillNote });
     await persist();
     if (args.json) console.log = (...a) => console.error(...a); // keep stdout clean
+    // One-shot Ctrl-C must stop a pending request and its child processes too.
+    const oneShotCtl = new AbortController();
+    activeTurnAbort = oneShotCtl;
     try {
       if (brandQuestions) {
         // The interview is the answer for this turn: a one-shot run has
@@ -2592,10 +2615,11 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, debugTools: args.debugTools === true, destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
+      activeTurnAbort = null;
       console.log = realLog;
     }
     await persist();
@@ -3144,6 +3168,8 @@ async function main(workspaceOverride = null) {
       spinD.stop();
       const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
       const rows = report.rows.map((r) => `${mark[r.level] || '·'} ${r.label}${r.hint ? '\n    ' + C.dim(r.hint) : ''}`);
+      rows.push('', `${C.green('✓')} deadlines: ${timeoutSummary(timeouts)} · tools ${Math.round(timeouts.toolMs / 1000)}s (max ${Math.round(timeouts.toolMaxMs / 1000)}s) · summary ${Math.round(timeouts.summaryMs / 1000)}s`);
+      rows.push(C.dim(`    --timeout <seconds> sets the provider waits; TERMUX_CODE_*_TIMEOUT_MS overrides each value, TERMUX_CODE_TOOL_TIMEOUT_MS / _TOOL_MAX_MS the tool ones. Heartbeat every ${Math.round(timeouts.heartbeatMs / 1000)}s.`));
       rows.push('', C.dim(`${doctorSummary(report.rows)} · ${TOOL_SCHEMA.length} tools · model ${model.provider}/${model.id}`));
       console.log('\n' + box(rows, { title: 'doctor' }) + '\n');
       continue;
@@ -3583,6 +3609,15 @@ async function main(workspaceOverride = null) {
       projectConfig,
       snapshotSteps: true,
       debugTools: args.debugTools === true,
+      timeouts,
+      abortSignal: turnCtl.signal,
+      onSlow: ({ elapsedMs, backgroundAfterMs }) => {
+        const secs = Math.max(1, Math.round(elapsedMs / 1000));
+        const long = backgroundAfterMs > 0 && elapsedMs >= backgroundAfterMs
+          ? ' · long job: use the process tool to keep it running in the background'
+          : '';
+        console.log(C.dim(`  [wait] tool running ${secs}s · ctrl-c to stop${long}`));
+      },
       reasoning,
       metrics,
       sessionId: session.meta.id ?? null,
