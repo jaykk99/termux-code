@@ -51,6 +51,10 @@ export function parseRun(raw, catalog) {
   if (header?.stage !== 'suite' || header.suite !== catalog.suite || !modes.has(header.mode)) {
     throw new Error('Run must start with a suite record matching the catalog and an explicit mode (live, controlled, or offline).');
   }
+  if (header.profile !== undefined &&
+      (typeof header.profile !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(header.profile))) {
+    throw new Error('Run profile must be a lowercase identifier of 1 to 64 characters.');
+  }
   const known = new Set(catalog.cases.map(x => x.id));
   const started = new Set(), results = new Map();
   let finished = false;
@@ -97,15 +101,22 @@ export function buildScorecard(catalog, inputs) {
     return {mode:header.mode,source:safeText(header.source)||'Unnamed run',revision:safeText(header.revision)||null,
       revisionScope:safeText(header.revisionScope)||null,finished,attempted:started.size,totals,rows};
   });
-  const byMode = new Map();
+  const byProfile = new Map();
   const noOutcome = new Set(['not_run', 'unfinished']);
-  for (const run of runs) {
-    const prior = byMode.get(run.mode);
-    run.changes = prior ? run.rows.flatMap((row,index)=>{
-      const from = prior.rows[index].status;
-      return from === row.status || noOutcome.has(from) || noOutcome.has(row.status) ? [] : [{id:row.id,from,to:row.status}];
-    }) : null;
-    byMode.set(run.mode,run);
+  for (const [index, run] of runs.entries()) {
+    // Keep the most recent result for each case. An interrupted or focused
+    // rerun must not erase the last known outcome for an untouched case.
+    const key = JSON.stringify([run.mode, inputs[index].header.profile ?? null]);
+    const prior = byProfile.get(key) ?? new Map();
+    if (inputs[index].header.profile !== undefined) run.profile = inputs[index].header.profile;
+    run.changes = prior.size === 0 ? null : [];
+    for (const row of run.rows) {
+      if (noOutcome.has(row.status)) continue;
+      const from = prior.get(row.id);
+      if (from && from !== row.status) run.changes.push({id:row.id,from,to:row.status});
+      prior.set(row.id, row.status);
+    }
+    byProfile.set(key, prior);
   }
   return {suite:safeText(catalog.suite),runs};
 }
@@ -118,10 +129,11 @@ export function markdownReport(catalog, report) {
       'Attempted **' + r.attempted + '/' + r.rows.length + '** · verified **' + r.totals.verified + '** · fixture passes **' + r.totals.fixture_pass +
       '** · deadlines **' + r.totals.deadline + '** · started without result **' + r.totals.unfinished + '** · not run **' + r.totals.not_run + '**', '');
     if (r.revision) out.push('Revision: ' + textCell(r.revision) + (r.revisionScope ? ' (' + textCell(r.revisionScope) + ')' : ''), '');
+    if (r.profile) out.push('Comparison profile: ' + textCell(r.profile), '');
     if (!r.finished) out.push('This run has no completion marker.', '');
-    if (r.changes) out.push(r.changes.length ? 'Changes from the previous ' + r.mode + ' run: ' + r.changes
+    if (r.changes) out.push(r.changes.length ? 'Changes from prior comparable results: ' + r.changes
       .map(c => '#' + c.id + ' ' + labels[c.from] + ' → ' + labels[c.to]).join('; ') + '.' :
-      'No outcome changes among cases finished in both ' + r.mode + ' runs.', '');
+      'No outcome changes among cases with a prior comparable result.', '');
     out.push('| # | Prompt | Outcome | Observed blockers | Tool requests | Tool results | Time |',
       '| -: | --- | --- | --- | ---: | ---: | ---: |');
     for (const row of r.rows) {

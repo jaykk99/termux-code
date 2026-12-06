@@ -103,3 +103,29 @@ test('independently verified standalone CLI commands qualify only as offline fix
     assert.equal(buildScorecard(catalog,[run(mode,[start(1),result,end])]).runs[0].rows[0].status,status);
   }
 });
+
+test('focused and interrupted runs retain earlier completed outcomes for each case', () => {
+  const t = { stage:'result', id:1, deadline:true };
+  const inputs = [
+    run('live', [start(1), t, start(2), {...t,id:2}, end]),
+    run('live', [start(1), evidence, start(2)]),
+    run('live', [start(2), {...evidence,id:2}, end]),
+  ];
+  const [first, second, third] = buildScorecard(catalog, inputs).runs;
+  assert.equal(first.changes, null);
+  assert.deepEqual(second.changes, [{id:1,from:'deadline',to:'verified'}]);
+  assert.deepEqual(third.changes, [{id:2,from:'deadline',to:'verified'}]);
+});
+
+test('a longer timeout profile does not look like a regression or improvement', () => {
+  const inputs = [
+    run('live', [start(1), {stage:'result',id:1,deadline:true}, end], {profile:'linux-65s'}),
+    run('live', [start(1), evidence, end], {profile:'linux-95s'}),
+    run('live', [start(1), evidence, end], {profile:'linux-65s'}),
+  ];
+  const report = buildScorecard(catalog, inputs);
+  assert.equal(report.runs[1].changes, null);
+  assert.deepEqual(report.runs[2].changes, [{id:1,from:'deadline',to:'verified'}]);
+  assert.match(markdownReport(catalog,report),/Comparison profile: linux-95s/);
+  assert.throws(() => run('live', [end], {profile:'bad\nprofile'}), /Run profile/);
+});
