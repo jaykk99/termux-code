@@ -474,12 +474,12 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   if (opts.verbose || moved) {
     const bits = [];
     if (failures.length) {
-      bits.push(`${failures.length} provider${failures.length > 1 ? 's' : ''} failed`);
+      bits.push(`${failures.length} failed attempt${failures.length === 1 ? '' : 's'}`);
     }
     if (moved) bits.push(`answered by ${winner.provider}/${winner.id}`);
     if (bits.length) console.log(C.dim(`  [chain] ${bits.join(', ')}`));
   }
-  return reply;
+  return { ...reply, responseRoute: { id: winner.id, provider: winner.provider, source: winner.source ?? null } };
 }
 
 /**
@@ -682,6 +682,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     try {
       metrics.completionCalls++;
       reply = await completeFn();
+      // Report the last route that returned a reply separately from the
+      // model the user chose. A gateway may not identify its underlying worker.
+      if (reply?.responseRoute) metrics.lastResponseRoute = reply.responseRoute;
       // /trace: the model's own words for this step, before any tool parsing —
       // the closest thing a text worker has to a visible train of thought.
       if (agent.trace) {

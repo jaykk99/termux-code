@@ -206,6 +206,7 @@ describe('termux-code CLI without a REPL', () => {
     assert.equal(payload.execution.completionCalls, 1);
     assert.equal(payload.execution.toolResults, 0);
     assert.equal(payload.execution.stopReason, 'model_answer');
+    assert.deepEqual(payload.execution.lastResponseRoute, {id: MODEL.id, provider: MODEL.provider, source: MODEL.source});
     assert.deepEqual(payload.outcome, { status: 'answered', label: 'Model answered', reason: 'model_answer', toolResults: 0 });
   });
 
