@@ -1447,14 +1447,22 @@ async function main(workspaceOverride = null) {
   // ---- command line --------------------------------------------------
   // Before this, the CLI ignored argv entirely: `--help` and `--version`
   // started a full session and printed the banner instead.
-  if (process.argv[2] === '--receipt-workbook') {
-    if (process.argv.length !== 4) {
+  const localPrograms = new Map([
+    ['--receipt-workbook', './receipt-workbook.py'],
+    ['--obd2', './obd2-dashboard.py'],
+    ['--process-report', './process-report.py'],
+  ]);
+  const localProgram = localPrograms.get(process.argv[2]);
+  if (localProgram) {
+    const receipts = process.argv[2] === '--receipt-workbook';
+    if (receipts && process.argv.length !== 4) {
       console.error('Usage: termux-code --receipt-workbook <directory>');
       process.exitCode = 2;
       return;
     }
-    const script = fileURLToPath(new URL('./receipt-workbook.py', import.meta.url));
-    const child = spawnSync('python3', [script, '--', process.argv[3]], { stdio: 'inherit' });
+    const script = fileURLToPath(new URL(localProgram, import.meta.url));
+    const args = receipts ? ['--', process.argv[3]] : process.argv.slice(3);
+    const child = spawnSync('python3', [script, ...args], { stdio: 'inherit' });
     if (child.error) console.error(child.error.message);
     process.exitCode = child.status ?? 1;
     return;
