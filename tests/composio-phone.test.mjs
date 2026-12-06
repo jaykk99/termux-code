@@ -72,6 +72,7 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
     'sysinfo',
     'task',
     'todo',
+    'todo_write',
     'web_search',
     'write_file',
   ]);

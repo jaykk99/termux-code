@@ -144,6 +144,78 @@ and `/plan status` shows where you are. This is enforced in the tool gate, not
 just requested of the model, and a tool that is not on the short read-only list
 (including every MCP and Composio tool) is refused by default.
 
+## Permission modes and rules
+
+Every session has one permission mode. The same modes are available as
+`--permission-mode default|acceptEdits|plan|bypass`, as `permissionMode` in
+`~/.termux-code/settings.json` or `.termux-code/settings.json` (and in
+`config.json`), and from `/permissions` inside the REPL.
+
+| Mode | Reads | File edits | Commands / other effects |
+| --- | --- | --- | --- |
+| `default` | run | ask | ask |
+| `acceptEdits` | run | run | ask |
+| `plan` | run | refused | refused |
+| `bypass` | run | run | run |
+
+`bypass` prints a warning when it starts, applies to the current process only,
+and is never written to a config file: a saved `permissionMode: "bypass"` is
+rejected and falls back to `default`. `--yes` is kept as an alias for
+`bypass`. `--ask` selects `default`. When stdin is not a TTY and no mode was
+requested, the CLI assumes `bypass` so an unattended run cannot block, and
+prints that assumption; an explicit `--permission-mode default` still refuses
+an approval-requiring call with a clear error instead of waiting.
+
+Rules live under `permissions` in either settings file (project rules add to
+user rules; deny is always checked first):
+
+```json
+{
+  "permissionMode": "acceptEdits",
+  "permissions": {
+    "allow": ["Bash(git status:*)", "Bash(npm test)", "Edit(src/**)"],
+    "deny": ["Bash(rm:*)", "Write(secrets/**)"]
+  }
+}
+```
+
+`Bash(...)` matches the command, with `:*` meaning a prefix and `*`/`?` a
+command glob. `Edit(...)` matches `edit_file`/`multi_edit`, `Write(...)`
+matches `write_file`, and `Read(...)` matches the read tools; path patterns
+use `**` across directories. A bare local tool name (`bash`) matches every
+call. Deny beats allow, beats a per-tool rule, and beats even `bypass`.
+`plan` refuses mutations even when an allow rule would match. A denied call
+returns a `Permission denied` tool error to the model saying this was a
+permission decision and what to do instead; it is never a crash or a silent
+skip.
+
+## Rewind checkpoints and todos
+
+Before every mutating tool call the CLI writes a per-session pre-image
+snapshot under `~/.termux-code/checkpoints/<session>/`. Snapshots store only
+the affected files, with SHA-256 content addressing so two checkpoints that
+see the same bytes share one blob. A file that did not exist is recorded as
+absent and is deleted on restore; an existing file is restored byte for byte
+with a sibling temp file and an atomic rename. The store is capped by count
+and total bytes (default 40 checkpoints / 32 MB); the oldest snapshots are
+dropped with a note, and `/checkpoints prune [n]` prunes by hand. Turn the
+whole feature off on a storage-tight phone with `"checkpoints": {"enabled": false}`
+(or `"checkpointEnabled": false`) in `~/.termux-code/config.json`.
+
+`/rewind` lists the last ten turns that touched files and lets you pick one;
+it restores every file changed at or after that point and the conversation
+as it stood at that turn. `/checkpoints` lists the session's snapshots and
+`/checkpoints prune [n]` trims them. `/undo` keeps working for the older
+single-step checkpoint tool.
+
+`todo_write` maintains the session list: items are `{content, status}` with
+`pending`, `in_progress`, `completed` or the explicit `blocked` extension.
+Exactly one item may be `in_progress`. The list is shown in the status bar
+and by `/todos`, saved in the session file, and restored by `--resume` or
+`/session`. A multi-step request that starts changing files without a list is
+nudged to record one, and a final answer with pending or in-progress items is
+refused until every item is completed or marked blocked with a reason.
+
 ## Skills and hooks
 
 **Skills** are reusable instructions for a kind of job. Put a `SKILL.md` in
@@ -424,10 +496,11 @@ file contents are passed through unchanged.
 - `read_file`/`read_files` are remembered; `edit_file`, `multi_edit`,
   `apply_patch` and existing-file `write_file` ask you to read first and
   refuse a stale write. Exact-string edits are all-or-nothing.
-- Each edit returns a bounded diff, and the diff is shown in `--ask` mode
-  before it is applied.
-- Before a step that writes files, the CLI snapshots just those files under
-  `.termux-code/checkpoints`; `/undo` restores the newest one.
+- Each edit returns a bounded diff, and the diff is shown when the permission
+  mode asks before it is applied.
+- Before every mutating tool call the CLI snapshots just the affected files
+  under `~/.termux-code/checkpoints/<session>/`; `/rewind` restores a turn,
+  and `/undo` restores the older single-step checkpoint.
 - `process` starts a detached command with its output in
   `.termux-code/proc/<id>.log`, then `list`, `logs` and `stop` control it —
   for dev servers that outlive one tool call.
@@ -656,8 +729,9 @@ termux-code --version                    # version from package.json
 | Flag | |
 | --- | --- |
 | `-p`, `--print <text>` | One-shot: run this prompt, print the answer, exit. A bare first argument is treated the same way |
-| `-y`, `--yes` | Kept for compatibility; every tool call is already approved |
-| `--ask` | Ask before writes and shell commands (the old confirmation prompt) |
+| `-y`, `--yes` | Alias for `--permission-mode bypass` (session only; prints a warning) |
+| `--ask` | Alias for `--permission-mode default` |
+| `--permission-mode <mode>` | `default`, `acceptEdits`, `plan` or `bypass` (bypass is never saved) |
 | `--allow-tools <a,b>` | This run only: always allow these tools, even under `--ask` (e.g. `run_tests`) |
 | `--deny-tools <a,b>` | This run only: never run these tools, even under `--yes` (e.g. `bash`) |
 | `--verbose` | Show every provider the failover chain tried and why it failed |
@@ -699,18 +773,22 @@ detector requires an imperative work verb and an explicit `for <duration>`.
 Each cycle is still bounded to 40 tool steps, so the clock is checked between
 turns, not in the middle of one.
 
-**Nothing asks permission.** Tool calls run: writes, shell commands, all
-of it. There is no `allow? [y/N]` after every command, in the REPL or in a
-one-shot run, because a confirmation dialog between you and your own phone
-is not a safety feature. If you ever want the older guard back for one
-run, pass `--ask`; without a terminal that mode reads only.
+**Permission modes decide what asks.** `default` asks before file edits and
+shell commands; `acceptEdits` runs file edits but still asks for commands and
+other outside effects; `plan` refuses every mutation; `bypass` runs without
+asking, prints a warning, and is session-only. In an unattended run with no
+terminal and no mode, the CLI assumes `bypass` and says so rather than
+blocking. `/permissions` shows the mode and rules and switches the mode
+mid-session.
 
-Per-tool rules sit on top of that global mode: `/allow <tool>` always runs
-that tool, `/deny <tool>` never runs it, `/unpermit <tool>` clears the
-rule, and `/permits` lists them. Rules are saved in config.json, so they
-stick across sessions; `--allow-tools` / `--deny-tools` do the same for
-one run only. A rule for an unknown tool name is refused, so a typo can
-never silently become a rule that never matches.
+Argument-aware rules live under `permissions.allow` / `permissions.deny` in
+settings: `Bash(git status:*)`, `Edit(src/**)`, `Write(secrets/**)`. Deny wins
+over allow, over a per-tool rule, and over the mode. Per-tool rules still sit
+on top: `/allow <tool>` always runs that tool, `/deny <tool>` never runs it,
+`/unpermit <tool>` clears the rule, and `/permits` lists them. Rules are
+saved in config.json; `--allow-tools` / `--deny-tools` do the same for one
+run only. A rule for an unknown tool name is refused, so a typo can never
+silently become a rule that never matches.
 
 **It answers like an engineer, not a help desk.** The system prompt asks for
 first-person, direct answers — no preamble, no disclaimers, no moralising —
@@ -766,7 +844,11 @@ does not bury the conversation you were actually in.
 | `/map` | Print the project map: languages, manifests, entry points, scripts, directories |
 | `/init [--force]` | Write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force) |
 | `/memory` | Show loaded memory files and open the nearest TERMUX.md in $EDITOR |
-| `/undo [id]` | Restore the newest checkpoint, or the one named |
+| `/undo [id]` | Restore the newest single-step checkpoint, or the one named |
+| `/rewind [turn]` | Restore files and conversation to a recent turn |
+| `/checkpoints [prune [n]]` | List this session's rewind checkpoints, or prune them |
+| `/permissions [mode]` | Show the permission mode and rules, or switch the mode |
+| `/todos` | Show the session todo list |
 | `/cwd` | Show the workspace root |
 | `/exit` | Quit |
 
@@ -881,15 +963,18 @@ timeout); `download_file` saves a URL into the workspace with a size cap and
 sha256; `json_query` pulls one value out of a `.json` file by path
 (`scripts.test`, `items[0].name`) without loading it all.
 
-**Keep the thread.** `todo` stores a structured task list under
-`.termux-code/todo.json` (read/write/add/done/clear), so a multi-step job has
-a plan the model can see; `remember` appends a durable fact or preference to
+**Keep the thread.** `todo_write` keeps the session list (content + status,
+one in progress, persisted with the session); `todo` keeps the older flat
+checklist under `.termux-code/todo.json` (read/write/add/done/clear).
+`remember` appends a durable fact or preference to
 `.termux-code/memory.md`, which is injected into the system prompt at the
 start of every later session in that project.
 
-**Undo a mistake.** `checkpoint` snapshots up to 300 files (8 MB) under
+**Undo a mistake.** `/rewind` restores the files and conversation of a turn
+from the per-session content-addressed store; `/checkpoints` lists or prunes
+it. The older `checkpoint` tool still snapshots up to 300 files (8 MB) under
 `.termux-code/checkpoints`; `list` shows them and `restore` puts them back
-(approval-gated). `/undo` does the restore from the REPL and `/map` prints
+(approval-gated), and `/undo` does that restore from the REPL. `/map` prints
 the repo map without spending a model turn.
 
 **See the machine.** `ports` reads listening TCP sockets from `/proc` (with
@@ -961,7 +1046,7 @@ independent reads.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (1545 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1575 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an
@@ -972,7 +1057,12 @@ conversion, reconnect, hooks/allowlist and redaction), the TERMUX.md memory
 hierarchy and subdirectory injection, unified-diff patching, the
 TUI primitives, gateway-tool dispatch, the audit log, the token store, and
 the frontier tools (globbing, outlining, repo map, diffs, git, HTTP,
-downloads, JSON paths, todo, memory, checkpoints, ports and sysinfo).
+downloads, JSON paths, todo, memory, checkpoints, ports and sysinfo). The
+permission-mode suite covers the four-mode matrix, argument-aware allow/deny
+rules and non-TTY refusals; the rewind suite covers content-addressed
+snapshots, atomic restore, deletion of files created after the checkpoint and
+cap/prune; the todo suite covers validation, the finish gate and session
+persistence across resume.
 
 Those suites stub `fetch`, so they cannot catch a route that answers with a
 refusal or a tool call its wire format drops. `npm run test:live` does: it

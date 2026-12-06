@@ -38,6 +38,12 @@ import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
+import {
+  evaluatePermission, loadPermissionSettings, resolvePermissionMode, permissionModeNotice,
+  permissionModeLine, isReadOnlyTool, normalizePermissionMode,
+} from '../lib/permission-modes.mjs';
+import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, requestNeedsTodos } from '../lib/todo.mjs';
+import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList } from '../lib/rewind.mjs';
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
@@ -217,7 +223,7 @@ export function gitBranchState(root) {
 }
 
 /** One stable line: model, session tokens, cwd and git state. */
-export function statusBarText({ model, metrics, root }) {
+export function statusBarText({ model, metrics, root, todos = [] }) {
   const used = (metrics?.usage?.prompt || 0) + (metrics?.usage?.completion || 0);
   const git = gitBranchState(root);
   return [
@@ -225,6 +231,7 @@ export function statusBarText({ model, metrics, root }) {
     used ? `${used} tok` : '0 tok',
     path.basename(root || process.cwd()),
     git ? `${git.branch}${git.dirty ? '*' : ''}` : 'no git',
+    ...(todoStatus(todos) ? [todoStatus(todos)] : []),
   ].join(' · ');
 }
 
@@ -348,6 +355,12 @@ let approvalMode = 'ask';
 
 /** Per-tool rules for this run: cfg.toolPermissions plus --allow-tools / --deny-tools overrides. */
 let toolRules = {};
+/** Permission mode and argument-aware rules for this session. */
+let permissionMode = 'default';
+let permissionBeforePlan = 'default';
+let permissionAllow = [];
+let permissionDeny = [];
+let permissionSources = [];
 
 /**
  * The approval gate. Shows the change in a box before anything touches disk
@@ -378,6 +391,27 @@ async function approve(rl, desc, detail, toolName) {
   );
   const raw = await ask(rl, `  ${C.amber('❯')} allow? ${C.dim('[y/N]')} `);
   const answer = (raw ?? '').trim().toLowerCase(); // closed stdin denies
+  return answer === 'y' || answer === 'yes';
+}
+
+/**
+ * Ask once for a mutating call under default/acceptEdits. The permission
+ * evaluation already decided that an ask is needed; this only renders it and
+ * never blocks without a terminal.
+ */
+async function askPermission(rl, call, decision, mode, terminal = process.stdin.isTTY === true) {
+  if (!terminal) {
+    console.log(C.amber(`  [permission] ${call.name} needs approval, but stdin is not a TTY; assuming ${mode} and refusing it rather than blocking.`));
+    return false;
+  }
+  const preview = JSON.stringify(call.args ?? {}, null, 1).slice(0, 900);
+  console.log('\n' + box([
+    C.bold(`${call.name} needs permission`),
+    '',
+    ...wrap(String(decision.reason || ''), width() - 6).map(C.dim),
+    ...wrap(preview, width() - 6).slice(0, 10).map(C.dim),
+  ], { title: C.amber('permission'), colour: C.amber }));
+  const answer = (await ask(rl, `  ${C.amber('❯')} allow? ${C.dim('[y/N]')} `) ?? '').trim().toLowerCase();
   return answer === 'y' || answer === 'yes';
 }
 
@@ -680,6 +714,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // checkpoint so a killed run resumes with the remaining steps named, and
   // rendered after every change so the plan is visible while it happens.
   let planSteps = [];
+  // Structured todos for this session. Direct turn() callers keep the old
+  // permissive behavior unless they pass a mode; the CLI always passes one.
+  let todoItems = restoreTodos(agent.todos);
+  if (todoItems.length) planSteps = todosToPlan(todoItems);
+  const activePermissionMode = normalizePermissionMode(agent.permissionMode) || 'bypass';
+  const activeAllow = Array.isArray(agent.permissionAllow) ? agent.permissionAllow : [];
+  const activeDeny = Array.isArray(agent.permissionDeny) ? agent.permissionDeny : [];
+  const isTTY = agent.isTTY !== false;
+  const turnStart = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i]?.role === 'user') return i;
+    return 0;
+  })();
+  const turnText = String(messages[turnStart]?.content ?? '');
+  const turnLabel = oneLine(turnText, 160);
+  // Strip mode/skill notes the CLI appends to the user message so their
+  // generic "implement … and verify" wording cannot fabricate a plan need.
+  const requestText = turnText.split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
+  const multiStepRequest = requestNeedsTodos(requestText);
+  let todoNudges = 0;
   // A turn that stops early leaves a bounded, workspace-scoped record behind
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -1070,6 +1123,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      // Todo finish gate: a list with pending/in_progress items cannot be
+      // presented as finished. One nudge is normal; after two, stop as
+      // incomplete instead of looping. An absent list is handled by the
+      // start-of-turn plan gate, so legacy work can still finish.
+      const todoGate = todoFinishGate(todoItems);
+      if (todoGate) {
+        if (todoNudges < 2) {
+          todoNudges += 1;
+          console.log(C.amber(`  [todos] ${todoGate.open.length} item(s) still open.`));
+          messages.push({ role: 'user', content: todoFinishNudge(todoGate.open) });
+          stillWorking = true;
+          continue;
+        }
+        const note = `Turn incomplete: ${todoGate.open.length} todo item(s) are still open.`;
+        if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+        console.log(C.amber('  [todos] ' + note));
+        metrics.stopReason = 'todos_open';
+        await saveTaskCheckpoint('todos_open');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
       if (requestContinuation(progress, messages)) {
         console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
         await saveTaskCheckpoint('unverified_steps');
@@ -1353,6 +1427,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       let policyRefusal = false;
       let hookPre = { blocked: false, reason: '', notes: [] };
       let defaultTestCommand = null;
+      const permission = evaluatePermission({
+        mode: activePermissionMode,
+        allow: activeAllow,
+        deny: activeDeny,
+        toolRules,
+        name: call.name,
+        args: call.args,
+        isTTY,
+      });
+      // Snapshot the pre-image before the call can touch disk. A denied
+      // permission decision never reaches this point.
+      if (permission.decision !== 'deny' && !isReadOnlyTool(call.name, call.args) && agent.rewind?.snapshot) {
+        await agent.rewind.snapshot(call, messages.slice(0, turnStart + 1), turnStart, turnLabel);
+      }
       try {
         if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this sub-agent', tools: agent.allowedTools }, call.name)) {
           // The allowlist is enforced here, before hooks, approvals or the
@@ -1408,17 +1496,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = `Blocked by a project hook: ${hookPre.reason}`;
           ok = false;
           policyRefusal = true;
+        } else if (permission.decision === 'deny') {
+          // A denied call returns a tool error, not a crash and not a silent
+          // skip: the model is told this was a permission decision.
+          result = permission.reason;
+          ok = false;
+          policyRefusal = true;
+        } else if (permission.decision === 'ask' && !(await askPermission(rl, call, permission, activePermissionMode, isTTY))) {
+          result = `Permission denied: ${call.name} was not approved. Nothing ran. ` +
+            'Ask the user to allow it explicitly (/permissions acceptEdits or a matching allow rule) or choose a different action.';
+          ok = false;
+          policyRefusal = true;
         } else if (isGatewayTool(call.name)) {
           // Composio tools run server-side through the gateway, where the
           // Composio key lives — never on the phone, which holds no key.
           // A remote app action gets the same yes/no approval as a local
           // write or shell command, because its side effects live outside
           // the phone.
-          const preview = JSON.stringify(call.args ?? {}, null, 1).slice(0, 800);
-          const allowed = await approve(rl, `Composio → ${call.name}`, preview);
-          if (!allowed) {
-            result = 'Declined by the user. Ask what they would prefer instead.';
-          } else {
+          // Permission mode already approved this call (or bypassed the
+          // prompt); do not ask a second time here.
+          {
             result = await executeGatewayTool({
               gateway: gateway.gateway,
               gatewayToken: gateway.gatewayToken,
@@ -1432,7 +1529,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // The servers come through the agent context: turn() is module-level,
           // so it cannot see main()'s local list (it used to throw
           // "mcpServers is not defined" on every MCP call).
-          result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, (d, detail) => approve(rl, d, detail));
+          result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, async () => true);
         } else {
           // Snapshot the same default the runner is about to select. Match
           // evidence by command, not whether the model named it explicitly.
@@ -1447,7 +1544,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // Real CLI sessions load a config (defaults require reads); direct
             // turn() callers with no config keep the old tool behavior.
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
-            approve: (d, detail, tool) => approve(rl, d, detail, tool),
+            // The permission gate above has already approved this call.
+            approve: async () => true,
+            todoWrite: (todoArgs) => {
+              const parsed = validateTodos(todoArgs?.items);
+              if (!parsed.ok) return `todo_write needs a valid list: ${parsed.error}`;
+              todoItems = parsed.items;
+              planSteps = todosToPlan(todoItems);
+              if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
+              return renderTodos(todoItems);
+            },
             // The task tool: a sub-agent with a fresh context (set up in
             // main() and handed in through the agent context — turn() cannot
             // see that local binding itself).
@@ -1670,6 +1776,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (planSteps.length && !agent.isSubagent && !agent.statelessOneShot) {
         await saveTaskCheckpoint('interrupted');
       }
+      if (call.name === 'todo_write' && todoItems.length) {
+        metrics.plan = planRecord(planSteps);
+        await saveTaskCheckpoint('interrupted');
+        if (agent.checkpoint) await agent.checkpoint();
+      }
     }
 
     // Error-streak guard: steps that never did any work are not progress.
@@ -1877,6 +1988,10 @@ export const HELP = [
   ['/init [--force]', 'write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
   ['/memory', 'show loaded memory files and open the nearest TERMUX.md for editing'],
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
+  ['/rewind [turn]', 'restore files and conversation to a recent turn'],
+  ['/checkpoints [prune [n]]', 'list rewind checkpoints, or prune old ones'],
+  ['/permissions [mode]', 'show or switch permission mode (default, acceptEdits, plan, bypass)'],
+  ['/todos', 'show the session todo list'],
   ['/cwd', 'show the workspace root'],
   ['/repo <owner/repo|path>', 'connect to a GitHub or local repository workspace'],
   ['/mcp', 'list configured MCP servers and their live status'],
@@ -2042,9 +2157,46 @@ async function main(workspaceOverride = null) {
 
   const root = process.cwd();
   const cfg = await loadConfig();
+  // Permission mode: --permission-mode > --yes (bypass) > settings/config >
+  // default. A bypass value in a saved file is rejected by the loader and
+  // never turns a later session into an unasked one.
+  const permissionSettings = await loadPermissionSettings(root, { config: cfg }).catch(() => ({
+    mode: null, allow: [], deny: [], errors: [], sources: [],
+  }));
+  const modeResolution = resolvePermissionMode({
+    explicit: args.permissionMode,
+    configMode: permissionSettings.mode,
+    yes: args.yes,
+    ask: args.ask,
+  });
+  if (modeResolution.error) return startupFailure('invalid_permission_mode', modeResolution.error);
+  permissionMode = modeResolution.mode;
+  const permLog = (line) => (args.json ? console.error(line) : console.log(line));
+  // With no explicit mode and no terminal, an unattended run keeps its old
+  // useful behavior instead of blocking: assume bypass, and say so plainly.
+  // An explicit --permission-mode default still refuses rather than guessing.
+  let assumedMode = false;
+  if (!process.stdin.isTTY && modeResolution.source === 'default') {
+    permissionMode = 'bypass';
+    assumedMode = true;
+  }
+  permissionAllow = permissionSettings.allow || [];
+  permissionDeny = permissionSettings.deny || [];
+  permissionSources = permissionSettings.errors || [];
+  approvalMode = permissionMode === 'bypass' ? 'allow' : (oneShot && !process.stdin.isTTY ? 'deny' : 'ask');
+  if (permissionMode === 'bypass') {
+    permLog(C.amber('  ' + permissionModeNotice('bypass') + '\n'));
+    if (assumedMode) permLog(C.dim('  [permission] stdin is not a TTY and no mode was given; assuming bypass so the run does not block. Use --permission-mode default to require approval.'));
+  } else if (!process.stdin.isTTY) {
+    permLog(C.dim(`  [permission] stdin is not a TTY; assuming ${permissionMode} mode, so a call that would need approval is denied instead of blocking.`));
+  } else {
+    permLog(C.dim('  ' + permissionModeNotice(permissionMode)));
+  }
+  for (const e of permissionSettings.errors || []) permLog(C.amber('  [permission] ' + e));
   // One policy for the whole session: CLI --timeout, then env vars, then the
   // config file, then the phone-friendly defaults (lib/timeouts.mjs).
   const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null);
+  const rewindSettings = checkpointSettings(cfg);
 
   // Per-tool permissions: saved rules from config, then --allow-tools /
   // --deny-tools for this run only (a flag beats a saved rule, and neither
@@ -2247,6 +2399,9 @@ async function main(workspaceOverride = null) {
   const messages = cleanedSession.length
     ? cleanedSession
     : [{ role: 'system', content: SYSTEM_PROMPT }];
+  // The structured todo list travels with the session, so --resume and
+  // /session show the same open steps the previous run saw.
+  let todos = restoreTodos(session.meta?.todos);
   // Always use the active workspace's memory, not stale system instructions
   // embedded in an older session from another working directory.
   // Skills ride with the project instructions (not memory, which strips to the
@@ -2275,10 +2430,38 @@ async function main(workspaceOverride = null) {
         const title = deriveTitle(messages, 'untitled');
         if (title !== 'untitled') session.meta = await store.rename(session.meta.id, title);
       }
-      session.meta = await store.save(session.meta.id, messages);
+      session.meta = await store.save(session.meta.id, messages, { todos });
     } catch (err) {
       console.log(C.dim(`  [sessions] could not save this turn (${err?.message || err}); chatting continues, but a restart may lose it.\n`));
     }
+  };
+
+  const setTodos = (next) => {
+    todos = restoreTodos(next);
+    if (session?.meta) session.meta.todos = todos;
+  };
+  /** Pre-image snapshot for one mutating call. Never breaks the turn. */
+  const rewindStore = {
+    enabled: rewindSettings.enabled,
+    async snapshot(call, conversation, turn, turnLabel) {
+      if (!rewindSettings.enabled) return { ok: false, reason: 'disabled' };
+      const result = await createCheckpoint({
+        root,
+        sessionId: session.meta?.id || 'no-session',
+        tool: call.name,
+        args: call.args,
+        conversation,
+        turn,
+        turnLabel,
+        todos,
+        ...rewindSettings,
+      }).catch((err) => ({ ok: false, reason: err?.message || String(err) }));
+      if (result.ok && result.note) console.log(C.amber('  [checkpoint] ' + result.note));
+      if (!result.ok && result.reason && result.reason !== 'disabled' && result.reason !== 'no affected files') {
+        console.log(C.dim(`  [checkpoint] not saved: ${result.reason}`));
+      }
+      return result;
+    },
   };
 
   // The session's own commands, callable from a tool. A phone keyboard is the
@@ -2322,7 +2505,7 @@ async function main(workspaceOverride = null) {
    * the default: a failed provider is a detail, not news.
    */
   // Plan mode (/plan): read-only until the user approves with /plan go.
-  const planState = { on: false };
+  const planState = { on: permissionMode === 'plan' };
   // Interactive effort is always adaptive. Explicit legacy launch flags
   // still work for one-shot scripts; a saved interactive setting cannot pin it.
   const state = {
@@ -2572,6 +2755,11 @@ async function main(workspaceOverride = null) {
         // Enforced in the turn loop before hooks/approvals/dispatch.
         allowedTools: run.allowedTools,
         agentName: run.agentName,
+        permissionMode, permissionAllow, permissionDeny,
+        // A sub-agent never prompts: a call outside its mode/allow rules is
+        // denied and reported, so it can finish its report without a TTY.
+        isTTY: false,
+        destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : 'deny',
         timeouts,
         sessionId: session.meta.id ?? null,
       }
@@ -2658,6 +2846,7 @@ async function main(workspaceOverride = null) {
             spawn: spawnAgent,
             qualityGates: !args.scripted,
             memoryState,
+            permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
             checkpoint: persist,
             reasoning,
             autoContinue: false,
@@ -2793,7 +2982,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'), checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -2848,7 +3037,7 @@ async function main(workspaceOverride = null) {
   }
 
   for (;;) {
-    if (!args.json && process.stdin.isTTY) console.log(C.dim('  ' + statusBarText({ model, metrics: state.lastMetrics || {}, root })));
+    if (!args.json && process.stdin.isTTY) console.log(C.dim('  ' + statusBarText({ model, metrics: state.lastMetrics || {}, root, todos })));
     const raw = await ask(rl, `${C.amber('❯')} `);
     if (raw === null) break; // stdin closed (Ctrl-D / piped EOF)
     let input = raw.trim();
@@ -2863,17 +3052,22 @@ async function main(workspaceOverride = null) {
         continue;
       }
       if (action === 'on') {
+        if (permissionMode !== 'plan') permissionBeforePlan = permissionMode;
+        permissionMode = 'plan';
+        approvalMode = 'ask';
         planState.on = true;
         console.log(C.dim('  plan mode on: the agent can read and plan but not change anything. Describe the job, then /plan go to build it.') + '\n');
         continue;
       }
       const wasOn = planState.on;
       planState.on = false;
+      if (permissionMode === 'plan') permissionMode = action === 'go' ? 'acceptEdits' : (permissionBeforePlan === 'plan' ? 'default' : permissionBeforePlan);
+      approvalMode = permissionMode === 'bypass' ? 'allow' : 'ask';
       if (action === 'off' || !wasOn) {
-        console.log(C.dim(wasOn ? '  plan mode off' : '  plan mode was not on') + '\n');
+        console.log(C.dim(wasOn ? '  plan mode off' : '  plan mode was not on') + (permissionMode === 'plan' ? ' · permission mode still plan' : ` · permission mode ${permissionMode}`) + '\n');
         continue;
       }
-      console.log(C.dim('  plan approved: building it now') + '\n');
+      console.log(C.dim(`  plan approved: building it now (permission mode ${permissionMode})`) + '\n');
       input = PLAN_APPROVED; // falls through as an ordinary request
     }
     if (!input) continue;
@@ -3291,6 +3485,7 @@ async function main(workspaceOverride = null) {
       await persist();
       const loaded = await store.load(hit.id);
       session = loaded;
+      todos = restoreTodos(loaded.meta.todos);
       messages.length = 0;
       state.planningObjective = null;
       state.planningPanel = null;
@@ -3303,6 +3498,7 @@ async function main(workspaceOverride = null) {
     if (input === '/new') {
       await persist();
       session = { meta: await store.create('untitled', null, root), messages: [] };
+      todos = [];
       messages.length = 0;
       state.planningObjective = null;
       state.planningPanel = null;
@@ -3319,6 +3515,7 @@ async function main(workspaceOverride = null) {
         const meta = await store.fork(session.meta.id, title || null);
         const loaded = await store.load(meta.id);
         session = loaded;
+        todos = restoreTodos(loaded.meta.todos);
         messages.length = 0;
         state.planningObjective = null;
         state.planningPanel = null;
@@ -3431,6 +3628,10 @@ async function main(workspaceOverride = null) {
       spinD.stop();
       const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
       const rows = report.rows.map((r) => `${mark[r.level] || '·'} ${r.label}${r.hint ? '\n    ' + C.dim(r.hint) : ''}`);
+      rows.push(`${C.green('✓')} permissions: ${permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny })}`);
+      for (const e of permissionSources) rows.push(C.amber('    permission: ' + e));
+      rows.push(`${rewindSettings.enabled ? C.green('✓') : C.dim('○')} checkpoints: ${rewindSettings.enabled ? `${rewindSettings.maxCount} max · ${Math.round(rewindSettings.maxBytes / (1024 * 1024))} MB cap` : 'disabled in config'}`);
+      rows.push(`${todos.length ? C.green('✓') : C.dim('○')} todos: ${todos.length ? todoStatus(todos) : 'none'}`);
       rows.push('', `${C.green('✓')} deadlines: ${timeoutSummary(timeouts)} · tools ${Math.round(timeouts.toolMs / 1000)}s (max ${Math.round(timeouts.toolMaxMs / 1000)}s) · summary ${Math.round(timeouts.summaryMs / 1000)}s`);
       rows.push(C.dim(`    --timeout <seconds> sets the provider waits; TERMUX_CODE_*_TIMEOUT_MS overrides each value, TERMUX_CODE_TOOL_TIMEOUT_MS / _TOOL_MAX_MS the tool ones. Heartbeat every ${Math.round(timeouts.heartbeatMs / 1000)}s.`));
       const hookCounts = hooksReport.meta?.counts || {};
@@ -3546,6 +3747,117 @@ async function main(workspaceOverride = null) {
       if (res.ok) console.log(C.green(`  wrote ${res.path} — edit it by hand, the CLI reads it as background context every session.`) + '\n');
       else if (res.reason === 'exists') console.log(C.amber('  TERMUX.md already exists. /init --force to overwrite it.') + '\n');
       else console.log(C.red(`  /init failed: ${res.reason}`) + '\n');
+      continue;
+    }
+
+    if (input === '/permissions' || input.startsWith('/permissions ')) {
+      const arg = input.slice('/permissions'.length).trim();
+      if (!arg) {
+        const lines = [
+          C.bold('mode: ' + permissionMode),
+          permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny }),
+          '',
+          'allow:',
+          ...(permissionAllow.length ? permissionAllow.map((r) => '  ' + r.raw) : ['  (none)']),
+          'deny:',
+          ...(permissionDeny.length ? permissionDeny.map((r) => '  ' + r.raw) : ['  (none)']),
+          '',
+          C.dim('Rules come from ~/.termux-code/settings.json and .termux-code/settings.json under permissions.allow / permissions.deny.'),
+          C.dim('Switch: /permissions default|acceptEdits|plan|bypass'),
+        ];
+        for (const e of permissionSources) lines.push(C.amber(e));
+        console.log('\n' + box(lines, { title: 'permissions' }) + '\n');
+        continue;
+      }
+      const nextMode = normalizePermissionMode(arg);
+      if (!nextMode) {
+        console.log(C.amber('  Unknown permission mode. Use default, acceptEdits, plan or bypass.\n'));
+        continue;
+      }
+      if (permissionMode !== 'plan' && nextMode === 'plan') permissionBeforePlan = permissionMode;
+      permissionMode = nextMode;
+      approvalMode = nextMode === 'bypass' ? 'allow' : 'ask';
+      // plan mode and the plan board move together.
+      planState.on = nextMode === 'plan';
+      console.log(C.amber('  ' + permissionModeNotice(nextMode) + '\n'));
+      continue;
+    }
+
+    if (input === '/todos') {
+      console.log('\n' + box(renderTodos(todos).split('\n'), { title: 'todos' }) + '\n');
+      continue;
+    }
+
+    if (input === '/checkpoints' || input.startsWith('/checkpoints ')) {
+      const arg = input.slice('/checkpoints'.length).trim();
+      const sessionId = session.meta?.id || 'no-session';
+      if (!rewindSettings.enabled) {
+        console.log(C.dim('  Checkpoints are disabled in config (checkpoints.enabled = false).\n'));
+        continue;
+      }
+      if (arg.startsWith('prune')) {
+        const wanted = Number(arg.split(/\s+/)[1]);
+        const maxCount = Number.isInteger(wanted) && wanted > 0 ? wanted : rewindSettings.maxCount;
+        const result = await pruneCheckpoints(sessionId, { maxCount, maxBytes: rewindSettings.maxBytes });
+        console.log(C.dim(`  Pruned ${result.dropped.length} checkpoint(s); ${result.kept} kept, ${Math.round(result.bytes / 1024)} KB.\n`));
+        continue;
+      }
+      const all = await listCheckpoints(sessionId, { root });
+      if (!all.length) console.log(C.dim('  No rewind checkpoints for this session yet.\n'));
+      else console.log('\n' + box(formatCheckpointList(all), { title: `checkpoints (${all.length})` }) + '\n');
+      continue;
+    }
+
+    if (input === '/rewind' || input.startsWith('/rewind ')) {
+      if (!rewindSettings.enabled) {
+        console.log(C.dim('  Checkpoints are disabled in config; /rewind has nothing to restore.\n'));
+        continue;
+      }
+      const sessionId = session.meta?.id || 'no-session';
+      const turns = checkpointTurns(await listCheckpoints(sessionId, { root })).slice(-10);
+      if (!turns.length) {
+        console.log(C.dim('  No rewinds available: no mutating tool call has been checkpointed in this session.\n'));
+        continue;
+      }
+      const lines = turns.map((t, i) => `${i + 1}. turn ${t.turn} · ${t.at?.slice(11, 19) || '?'} · ${t.label || '(no prompt)'} · ${t.files.slice(0, 4).join(', ')}${t.files.length > 4 ? ` (+${t.files.length - 4})` : ''}`);
+      console.log('\n' + box(lines, { title: 'rewind' }) + '\n');
+      let picked = input.slice('/rewind'.length).trim();
+      if (!picked) {
+        if (!process.stdin.isTTY) {
+          console.log(C.dim('  Pick one with /rewind <turn>; stdin is not a TTY.\n'));
+          continue;
+        }
+        const answer = (await ask(rl, '  rewind to turn (number, or Enter to cancel): ') ?? '').trim();
+        if (!answer) continue;
+        picked = answer;
+      }
+      const choice = /^\d+$/.test(picked) ? turns[Number(picked) - 1] : turns.find((t) => String(t.turn) === picked);
+      if (!choice) {
+        console.log(C.amber('  No such rewind turn.\n'));
+        continue;
+      }
+      const restored = await rewindTo(sessionId, choice.turn, { root });
+      if (!restored.ok) {
+        console.log(C.red(`  Rewind failed: ${restored.error || restored.summary}\n`));
+        continue;
+      }
+      if (restored.conversation) {
+        messages.length = 0;
+        messages.push(...restored.conversation);
+        refreshProjectContext();
+      }
+      if (Array.isArray(restored.todos)) {
+        todos = restoreTodos(restored.todos);
+        if (session.meta) session.meta.todos = todos;
+      }
+      if (session.meta?.id) await store.save(session.meta.id, messages, { todos }).catch(() => null);
+      console.log('\n' + box([
+        C.bold(`rewound to turn ${choice.turn}`),
+        restored.summary,
+        ...restored.restored.slice(0, 12).map((p) => 'restored ' + p),
+        ...restored.deleted.slice(0, 12).map((p) => 'deleted ' + p),
+        ...restored.failed.slice(0, 8).map((f) => `failed ${f.path}: ${f.reason}`),
+      ], { title: 'rewind', colour: C.green }) + '\n');
       continue;
     }
 
@@ -3957,11 +4269,12 @@ async function main(workspaceOverride = null) {
       session: sessionCommands,
       // Destructive shell steps always ask in the REPL, even though ordinary
       // tool calls are approved automatically.
-      destructiveMode: 'ask',
+      destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),
       checkpoint: persist,
       projectConfig,
       qualityGates: !args.scripted,
       memoryState,
+      permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
       snapshotSteps: true,
       debugTools: args.debugTools === true,
       timeouts,

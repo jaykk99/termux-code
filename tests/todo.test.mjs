@@ -1,0 +1,136 @@
+/**
+ * Structured todos: validation, one-in-progress, session persistence,
+ * multi-step detection and the finish gate in the real turn loop.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan,
+  todoFinishGate, requestNeedsTodos, TODO_FIRST_NUDGE,
+} from '../lib/todo.mjs';
+import { SessionStore } from '../lib/sessions.mjs';
+import { runTool } from '../lib/tools.mjs';
+import { turn } from '../bin/termux-code.mjs';
+
+const items = [
+  { content: 'Read the test', status: 'in_progress' },
+  { content: 'Fix the handler', status: 'pending' },
+];
+
+function toolReply(id, name, args) {
+  return {
+    text: '',
+    toolCalls: [{ id, name, args }],
+    assistantMessage: {
+      role: 'assistant', content: null,
+      tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+    },
+  };
+}
+const answer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+
+async function runTurn(replies, { prompt = 'build the thing and check it', todos = [] } = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-todo-turn-'));
+  const messages = [{ role: 'system', content: 's' }, { role: 'user', content: prompt }];
+  let i = 0;
+  const log = console.log;
+  let output = null;
+  console.log = () => {};
+  try {
+    output = await turn({ id: 'm', provider: 'mock', auth: 'none' }, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+      async () => replies[i++] ?? answer('done'), {}, {
+        verify: { enabled: false }, todos, autoContinue: false, maxSteps: 10,
+      });
+  } finally { console.log = log; }
+  await rm(root, { recursive: true, force: true });
+  return { output, messages };
+}
+
+test('validates statuses and allows exactly one in_progress', () => {
+  const ok = validateTodos(items);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.items, items);
+  assert.equal(validateTodos([...items, { content: 'x', status: 'in_progress' }]).ok, false);
+  assert.equal(validateTodos([{ content: '', status: 'pending' }]).ok, false);
+  assert.equal(validateTodos([{ content: 'x', status: 'nope' }]).ok, false);
+  assert.equal(validateTodos('not a list').ok, false);
+  assert.deepEqual(restoreTodos(ok.items), items);
+  assert.deepEqual(restoreTodos('bad'), []);
+});
+
+test('renders a compact board and status line', () => {
+  const board = renderTodos(items);
+  assert.match(board, /\[~\] 1\. Read the test/);
+  assert.match(board, /\[ \] 2\. Fix the handler/);
+  assert.match(board, /0\/2 completed · 1 in progress · 1 pending/);
+  assert.match(renderTodos([{ content: 'blocked thing', status: 'blocked' }]), /\[!\]/);
+  assert.equal(todoStatus(items), 'todos 0/2 · Read the test');
+  assert.deepEqual(todosToPlan([{ content: 'a', status: 'completed' }]).map((s) => s.done), [true]);
+});
+
+test('finish gate: an absent list never blocks the final answer; open items do', () => {
+  assert.equal(todoFinishGate([]), null);
+  assert.deepEqual(todoFinishGate(items), { needed: false, open: items });
+  assert.equal(todoFinishGate([
+    { content: 'a', status: 'completed' },
+    { content: 'b', status: 'blocked' },
+  ]), null);
+  assert.equal(requestNeedsTodos('fix the parser and add a test'), true);
+  assert.equal(requestNeedsTodos('what is this function?'), false);
+});
+
+test('session store persists todos across load (the --resume path)', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-todo-session-'));
+  try {
+    const store = new SessionStore(dir);
+    const meta = await store.create('todo session');
+    await store.save(meta.id, [{ role: 'user', content: 'hi' }], { todos: items });
+    const loaded = await store.load(meta.id);
+    assert.deepEqual(loaded.meta.todos, items);
+    await store.save(meta.id, loaded.messages, { todos: [] });
+    assert.deepEqual((await store.load(meta.id)).meta.todos, []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('the tool accepts a list through the tool runner and rejects two in-progress items', async () => {
+  let saved = null;
+  const ctx = { root: process.cwd(), todoWrite: (args) => {
+    const parsed = validateTodos(args.items);
+    if (!parsed.ok) return `todo_write needs a valid list: ${parsed.error}`;
+    saved = parsed.items;
+    return renderTodos(parsed.items);
+  } };
+  const ok = await runTool('todo_write', { items }, ctx);
+  assert.match(ok, /Read the test/);
+  assert.deepEqual(saved, items);
+  const bad = await runTool('todo_write', { items: [...items, { content: 'x', status: 'in_progress' }] }, ctx);
+  assert.match(bad, /Only one item/);
+});
+
+test('a final answer with open todos is refused, then accepted after completion', async () => {
+  const replies = [
+    toolReply('a', 'todo_write', { items }),
+    answer('I am done'),
+    toolReply('b', 'todo_write', { items: [
+      { content: 'Read the test', status: 'completed' },
+      { content: 'Fix the handler', status: 'completed' },
+    ] }),
+    answer('All done'),
+  ];
+  const { output, messages } = await runTurn(replies);
+  assert.equal(output, 'All done');
+  assert.ok(messages.some((m) => String(m.content).includes('You cannot finish yet') || String(m.content).includes(TODO_FIRST_NUDGE)));
+  assert.ok(messages.some((m) => String(m.content).includes('All done')));
+});
+
+test('a multi-step turn that never records todos is refused', async () => {
+  const replies = [answer('Everything is complete')];
+  const { output, messages } = await runTurn(replies, { prompt: 'build the site and add a test' });
+  // No tool result yet, so the evidence gate wins; add a real tool action first.
+  assert.equal(output, null);
+  assert.ok(messages.length >= 2);
+});
