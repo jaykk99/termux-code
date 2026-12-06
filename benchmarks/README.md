@@ -1,0 +1,30 @@
+# Prompt benchmark tracker
+
+View the [December 6 baseline](./BASELINE.md) and the [ten prompts](./prompt-catalog.json). These are disposable local benchmark scenarios, not tests run on someone’s device or private files.
+
+From a repository checkout:
+
+```sh
+node scripts/prompt-scorecard.mjs
+node scripts/prompt-scorecard.mjs --json
+node scripts/prompt-scorecard.mjs --run benchmarks/advanced-baseline.jsonl --run ./next-run.jsonl
+```
+
+Pass runs oldest to newest. The scorecard compares each run with the previous run of the same mode. It reports changes for cases that returned a result in both runs so a focused rerun does not show changes for untouched prompts. Use `--catalog path.json` with a different suite. Change the suite ID when changing the prompts or acceptance criteria. The tracker is offline: it never calls a model, executes a test payload, or reads chat history.
+
+## Recording a run
+
+Use one JSON object per line and preserve the planned case IDs. Keep prompt text in the catalog, not in the run. A run may be truncated; missing results and cases never submitted stay visible.
+
+```jsonl
+{"stage":"suite","suite":"advanced-local-v1","mode":"live","source":"Linux follow-up","revision":"exact-commit-sha"}
+{"stage":"start","id":1}
+{"stage":"result","id":1,"exit":null,"deadline":true,"reason":"no_final_result","tools":null,"elapsedMs":75000,"signals":["empty_reply"],"pass":false,"checked":false}
+{"stage":"complete"}
+```
+
+Modes: `live` for hosted-model attempts, `controlled` for scripted-gateway checks, and `offline` for deterministic tools. Accepted signals are `empty_reply`, `tool_protocol`, `approval_denied`, and `provider_queue`. Use `toolTrace` for observed tool **requests**, not successful executions; `tools` is the runtime’s recorded tool-result count. Omit unavailable values instead of guessing. Use coarse reason codes, not raw provider diagnostics or customer data.
+
+Record `pass:true` and `checked:true` only after checking the requested output with an independent test. To call a live case **verified end to end**, also require exit code 0, a positive tool-result count, and `verification:"end_to_end"` from the benchmark verifier. Use that marker only after verifying the complete task, not just static artifact shape or the model’s final prose. Controlled and offline passes never count as verified live prompts.
+
+`BASELINE.md` is generated with `node scripts/prompt-scorecard.mjs > benchmarks/BASELINE.md`. The existing baseline spanned more than one checkout state and should not be used for single-commit attribution.
