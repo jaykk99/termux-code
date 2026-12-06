@@ -28,7 +28,10 @@ def extract(path):
 
 
 def amount(text, label):
-    pattern = rf"^\s*{label}[:\s]+[$€£]?\s*(\d+(?:,\d{{3}})*\.\d{{2}})\s*$"
+    # Keep a value on the labeled row. Canadian receipts often use a code
+    # or country-qualified symbol instead of a plain dollar sign.
+    currency = r"(?:(?:CAD|USD|EUR|GBP)[ \t]+)?(?:(?:CA|C|US)?\$|[€£])?"
+    pattern = rf"^[ \t]*{label}[: \t]+{currency}[ \t]*(\d+(?:,\d{{3}})*\.\d{{2}})[ \t]*$"
     values = re.findall(pattern, text, re.I | re.M)
     return float(values[0].replace(",", "")) if len(values) == 1 else None
 
