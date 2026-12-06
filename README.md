@@ -219,11 +219,61 @@ error-inbox's own `.env` exactly, so you can copy values straight across:
 | `HF_MODEL` | Hugging Face (EI catalog) | No — default-model override; only an uncensored-lineage id is accepted |
 | `COMPOSIO_API_KEY` | Composio (agent app tools) | Yes |
 | `GRATISFY_API_KEY` + `GRATISFY_BASE_URL` | Gratisfy | Yes (models discovered live) |
+| `ONEAI_API_KEY` | One AI API Key — **free** DeepSeek V4.1 Flash Uncensored | Yes — free while the promo runs (~100 requests / 3M tokens a day) |
+| `CHUTES_API_KEY` | Chutes — DeepSeek V4.1 Flash Uncensored TEE + stock 1017 | Yes (cheap, always on) |
+| `OPENUNCENSORED_API_KEY` | OpenUncensored — DeepSeek V4.1 Flash 1017 | Yes |
 | `ERROR_INBOX_URL` | — | No, defaults to `error-inbox.onrender.com` |
 | `ERROR_INBOX_KEY` | — | Only for `/ask` (an `eibx_...` token, minted on error-inbox's Settings page) |
 | `NEXT_PUBLIC_SITE_URL` | — | Shown in the install command on the landing page |
 
 Copy `.env.example` to `.env.local` for local development.
+
+### DeepSeek V4.1 Flash — free first, cheap alternates
+
+Three OpenAI-compatible providers are registered as first-class models, so
+`/model` can switch between them without editing code:
+
+| Model | Provider / base URL | Env var | Price / tag |
+| --- | --- | --- | --- |
+| `dealignai-deepseek-v4.1-flash-uncensored-fp8:free` | One AI API Key · `https://api.oneaiapikey.com/v1` | `ONEAI_API_KEY` | **free** (promo: ~100 req / 3M tokens a day, 1M context, tools + reasoning tiers) |
+| `dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE` | Chutes · `https://llm.chutes.ai/v1` | `CHUTES_API_KEY` | paid, $0.25 in / $1.07 out per 1M, image input |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1017` | Chutes · same base URL | `CHUTES_API_KEY` | paid, stock MIT weights |
+| `deepseek-v4.1-flash-1017-uncensored` | OpenUncensored · `https://api.openuncensored.com/v1` | `OPENUNCENSORED_API_KEY` | paid |
+| `deepseek-v4.1-flash-1017` | OpenUncensored · same base URL | `OPENUNCENSORED_API_KEY` | paid, stock |
+
+Copy-paste on the phone (the free one needs only its key):
+
+```sh
+export ONEAI_API_KEY='…'          # from the provider dashboard
+export TERMUX_CODE_REASONING_EFFORT=high   # optional: low | medium | high
+termux-code --model deepseek-v4.1-flash-uncensored-fp8
+```
+
+Or keep the key in the CLI config (mode 0600) instead of the shell:
+
+```sh
+termux-code          # then, inside the REPL:
+/key ONEAI_API_KEY …
+/model deepseek      # lists and switches; /models --free shows free ones only
+```
+
+```json
+{
+  "keys": { "ONEAI_API_KEY": "…" },
+  "modelId": "dealignai-deepseek-v4.1-flash-uncensored-fp8:free",
+  "modelSource": "direct",
+  "modelProvider": "oneai",
+  "reasoningEffort": "high"
+}
+```
+
+A provider is just a base URL, auth style and env var in `lib/models.mjs`;
+any OpenAI-compatible endpoint can be added the same way (`baseUrl` +
+`models: [{ id, label, ctx, tools, reasoning, images, envKey }]`).
+`reasoning_effort` is sent only to models that advertise tiers. If a free
+model answers 429/402 or its daily allowance is spent, the CLI prints one
+`[quota]` line and moves to the next configured model; it never retries a
+spent allowance in a loop. `/doctor` shows which keys are missing.
 
 ## The hosted app (owner-only)
 
@@ -477,7 +527,11 @@ does not bury the conversation you were actually in.
 | Command | |
 | --- | --- |
 | `/model` | Pick a model for local read/edit/bash work |
-| `/models` | Show what's available, grouped by source |
+| `/models` | Catalogue with free/paid, tools, reasoning, context and the key each entry needs |
+| `/models --free` | Only the free entries |
+| `/resume` | Reopen the newest saved session |
+| `/cost` | Tokens and rough cost for this session |
+| `/doctor` | Check node, git, provider keys and the registered tool set |
 | `/loop <time> <goal>` | Autopilot: work toward the goal for up to `<time>` (`30m`, `2h`, `1h30m`), then commit |
 | `/keys` | Show which provider keys are set |
 | `/key NAME value` | Save a provider key (`VENICE_API_KEY`, `OPENROUTER_API_KEY`, …) and switch its provider on |

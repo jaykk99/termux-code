@@ -15,15 +15,16 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { runTool, run as runCommand } from '../lib/tools.mjs';
+import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
-import { listModels, directModels, capabilities } from '../lib/models.mjs';
-import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
+import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
@@ -339,8 +340,11 @@ async function approveDestructiveStep(rl, reason, command, agent = {}) {
 /** Format one model as a picker row. */
 function row(m, source) {
   const badges = [];
-  if (m.free) badges.push('free');
-  if (NO_TOOLS.has(m.provider)) badges.push('text tools');
+  badges.push(m.free ? 'free' : 'paid');
+  if (m.tools === false || NO_TOOLS.has(m.provider)) badges.push('text tools');
+  else badges.push('tools');
+  if (m.reasoning?.length) badges.push('reasoning');
+  if (m.ctx) badges.push(`${Math.round(m.ctx / 1000)}k ctx`);
   if (m.disabled) badges.push('disabled');
   return {
     label: m.label,
@@ -506,7 +510,9 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     onAttempt: (a) => {
       if (a.ok) return;
       failures.push(a);
-      if (opts.verbose) {
+      if (isQuotaError(a.error)) {
+        console.log(C.amber(`  [quota] ${a.provider} is out of quota or rate-limited; trying the next configured model.`));
+      } else if (opts.verbose) {
         console.log(C.dim(`  [chain] ${a.provider} failed (${a.latencyMs}ms): ${oneLine(a.error)}`));
       }
     },
@@ -750,6 +756,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Report the last route that returned a reply separately from the
       // model the user chose. A gateway may not identify its underlying worker.
       if (reply?.responseRoute) metrics.lastResponseRoute = reply.responseRoute;
+      // Provider-reported usage, for /cost. Rough on purpose: a gateway or a
+      // text-only route may report none, and only real answers are counted.
+      if (reply?.usage) {
+        const u = (metrics.usage ||= { prompt: 0, completion: 0 });
+        u.prompt += Number(reply.usage.prompt_tokens) || 0;
+        u.completion += Number(reply.usage.completion_tokens) || 0;
+      }
       // /trace: the model's own words for this step, before any tool parsing —
       // the closest thing a text worker has to a visible train of thought.
       if (agent.trace) {
@@ -1091,6 +1104,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Track whether this step did any work at all: every call a no-work
     // result (unknown tool, unavailable sub-agent, malformed call) and no
     // file changed means the model is stuck, not debugging.
+    // Read-only calls have no side effects and need no approval, so a batch
+    // of them runs together; hooks can block a read, so a hooked project
+    // keeps the sequential path. Results stay in the model's order.
+    let prefetched = null;
+    if (parallelReadCalls(reply.toolCalls) && !hooks.length) {
+      const started = Date.now();
+      prefetched = await runReadsTogether(reply.toolCalls, (call) =>
+        (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false }));
+      console.log(C.dim(`  [parallel] ${reply.toolCalls.length} read-only calls finished in ${Date.now() - started}ms`));
+    }
+
     const changedBefore = changed.size;
     let stepAllNoWork = reply.toolCalls.length > 0;
     for (const call of reply.toolCalls) {
@@ -1120,7 +1144,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       let hookPre = { blocked: false, reason: '', notes: [] };
       let defaultTestCommand = null;
       try {
-        if (call.args && typeof call.args._error === 'string') {
+        if (prefetched?.has(call)) {
+          result = prefetched.get(call);
+        } else if (call.args && typeof call.args._error === 'string') {
           // The gateway refused oversized arguments; say why, don't run.
           result = call.args._error;
           ok = false;
@@ -1495,7 +1521,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
 
 export const HELP = [
   ['/model [search]', 'pick a model; filter by name, ID, or provider'],
-  ['/models', 'list everything reachable, grouped by source'],
+  ['/models [--free]', 'list the catalogue with free/paid, tools, context and the key to set'],
+  ['/resume', 'reopen the newest saved session'],
+  ['/cost', 'tokens and rough cost so far this session'],
+  ['/doctor', 'check node, git, provider keys and the tool set'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
   ['/plan [go|off]', 'plan first, read-only; /plan go approves it and builds'],
@@ -2047,7 +2076,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, timeoutMs: effort === 'deep' ? 120_000 : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeoutMs: effort === 'deep' ? 120_000 : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
         sessionBadModels,
         chainOpts
       );
@@ -2466,6 +2495,13 @@ async function main(workspaceOverride = null) {
       const query = input.slice('/model'.length).trim();
       const matches = filterModelPicker(models, query);
       if (!matches.length) {
+        // A catalogue entry the user can unlock is more useful than a bare
+        // "no match": name the exact env var that key-gates it.
+        const gated = catalogueModels().filter((m) => m.missingKey && filterModelPicker([m], query).length);
+        if (gated.length) {
+          console.log('\n' + box(gated.map((m) => `${m.label} needs ${C.amber(m.missingKey)} — set it with /key ${m.missingKey} <value> or export ${m.missingKey}=…`), { title: 'key needed' }) + '\n');
+          continue;
+        }
         console.log(C.dim('  No configured model matched. Use /model to see all choices.\n'));
         continue;
       }
@@ -2486,18 +2522,26 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/models') {
-      const bySource = models.reduce((a, m) => ((a[m.source] ||= []).push(m), a), {});
-      const lines = [];
-      for (const [source, list] of Object.entries(bySource)) {
-        lines.push(C.bold(source) + C.dim(` (${list.length})`));
-        for (const m of list.slice(0, 24)) {
-          lines.push(`  ${m.free ? C.green('·') : C.grey('·')} ${m.label}`);
-        }
-        if (list.length > 24) lines.push(C.dim(`  … +${list.length - 24} more`));
-        lines.push('');
-      }
-      console.log('\n' + box(lines.slice(0, -1), { title: 'models' }) + '\n');
+    if (input === '/models' || /^\/models\s/.test(input)) {
+      const freeOnlyList = /\s--free\b/.test(input);
+      let rows = catalogueModels();
+      // Live-discovered models (Kilo, Horde, error-inbox) cannot be in the
+      // static registry; add the ones this session actually loaded.
+      const known = new Set(rows.map((m) => `${m.provider}/${m.id}`));
+      for (const m of models) if (!known.has(`${m.provider}/${m.id}`)) rows.push({ ...m, available: true });
+      if (freeOnlyList) rows = rows.filter((m) => m.free === true);
+      rows.sort((a, b) => Number(b.available) - Number(a.available) || Number(b.free) - Number(a.free));
+      const lines = rows.map((m) => {
+        const caps = [m.tools === false ? 'no tools' : 'tools'];
+        if (m.reasoning?.length) caps.push('reasoning');
+        if (m.images) caps.push('images');
+        if (m.ctx) caps.push(`${Math.round(m.ctx / 1000)}k ctx`);
+        const state = m.available
+          ? C.green('ready')
+          : C.amber(m.missingKey ? `set ${m.missingKey}` : 'no base URL');
+        return `${m.free ? C.green('free') : C.grey('paid')}  ${m.label} ${C.dim(`· ${m.provider} · ${caps.join(' · ')} · ${state}`)}`;
+      });
+      console.log('\n' + box(lines.length ? lines : ['No models in this filter.'], { title: freeOnlyList ? 'free models' : 'models' }) + '\n');
       continue;
     }
 
@@ -2741,6 +2785,15 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/resume' || input === '/resume latest') {
+      const sessions = await store.list();
+      if (!sessions.length) {
+        console.log(C.dim('  No saved sessions to resume.\n'));
+        continue;
+      }
+      input = `/session ${sessions[0].id}`;
+    }
+
     if (input.startsWith('/session')) {
       const arg = input.slice(8).trim();
       const sessions = await store.list();
@@ -2840,6 +2893,39 @@ async function main(workspaceOverride = null) {
         ? `  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars)`
         : '  [context] nothing old enough to compact yet') + '\n');
       if (res) await persist();
+      continue;
+    }
+
+    if (input === '/cost') {
+      const u = metrics.usage || { prompt: 0, completion: 0 };
+      const price = model.price;
+      const cost = price ? (u.prompt / 1e6) * price.in + (u.completion / 1e6) * price.out : null;
+      const lines = [
+        `model ${model.label} (${model.provider}/${model.id})`,
+        `tokens this session: ${u.prompt} in · ${u.completion} out · ${u.prompt + u.completion} total`,
+        cost === null
+          ? (model.free ? 'cost: free' : 'cost: price unknown for this model')
+          : `rough cost: $${cost.toFixed(4)} (list prices; cache and tool charges vary)`,
+        'usage is provider-reported and may be missing on gateway/text routes',
+      ];
+      console.log('\n' + box(lines, { title: 'cost' }) + '\n');
+      continue;
+    }
+
+    if (input === '/doctor') {
+      const rows = [];
+      const major = Number(process.versions.node.split('.')[0]);
+      rows.push(`${major >= 18 ? C.green('✓') : C.red('✗')} node ${process.versions.node}${major >= 18 ? '' : ' (18+ required)'}`);
+      const git = await runCommand('git --version', root, 5_000).catch(() => 'git not found');
+      rows.push(`${/^exit 0/.test(git) ? C.green('✓') : C.red('✗')} ${(git.split('\n')[1] || 'git not found').trim()}`);
+      const cat = catalogueModels();
+      const keys = [...new Set(cat.filter((m) => m.envKey).map((m) => m.envKey))];
+      for (const key of keys) {
+        rows.push(process.env[key] ? `${C.green('✓')} ${key} set` : `${C.amber('○')} ${key} not set`);
+      }
+      rows.push(`${C.green('✓')} ${TOOL_SCHEMA.length} tools registered`);
+      rows.push(`${C.green('✓')} model ${model.provider}/${model.id}${model.envKey && !process.env[model.envKey] ? ` (needs ${model.envKey})` : ''}`);
+      console.log('\n' + box(rows, { title: 'doctor' }) + '\n');
       continue;
     }
 

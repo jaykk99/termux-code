@@ -158,7 +158,7 @@ describe('withCapabilities()', () => {
   it('annotates every model without mutating it', () => {
     const models = [{ id: 'a', auth: 'none' }];
     const out = withCapabilities(models);
-    assert.deepEqual(out[0].capabilities, { chat: true, tools: true });
+    assert.deepEqual(out[0].capabilities, { chat: true, tools: true, reasoning: [], images: false, contextWindow: null });
     assert.ok(!('capabilities' in models[0]));
   });
 });
