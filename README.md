@@ -760,3 +760,9 @@ and Termux:API in Android settings if no location access is wanted. Check the
 public egress IP and DNS with your VPN provider's test and confirm connectivity
 is blocked when the VPN is disconnected. This project does not provision or
 verify any VPN or proxy endpoint and cannot guarantee anonymity.
+
+### Offline receipt and brand workflows
+
+Run `termux-code --brand-studio` from the directory where you want your designs. Answer the five prompts to create three monogram SVGs and an HTML preview with light, dark and favicon views. This command uses Node alone.
+
+Run `termux-code --receipt-workbook ./receipts` to extract supported image and PDF files into a new sibling directory containing monthly copies and a filterable Excel workbook. The local prerequisites are Python 3, openpyxl, Tesseract, and Poppler for PDF input. The parser recognizes ISO dates and separate lines for tax and total. Check the Review column for incomplete extractions. Originals are preserved.

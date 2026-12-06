@@ -12,7 +12,8 @@ import { promises as fs, existsSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMARY_SYSTEM } from '../lib/context.mjs';
@@ -23,7 +24,8 @@ import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, strip
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
-import { providerFailureSummary } from '../lib/provider-diagnostics.mjs';
+import { brandStudio } from '../lib/brand-studio.mjs';
+import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
@@ -699,6 +701,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // text alone ("Upstream timed out") cannot tell them apart.
       if (budgetSpent()) return stopForBudget();
       if (err instanceof FailoverError) {
+        metrics.providerFailures = safeProviderFailureLines(err.attempts);
         const lines = chainFailureLines(err, { verbose: agent.verbose });
         console.log(
           '\n' +
@@ -710,6 +713,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } else {
         console.log('\n' + box(wrap(oneLine(err.message, 400), width() - 6), { title: C.red('error'), colour: C.red }));
         console.log(C.dim('  /model to switch, or check the key for this provider.\n'));
+      }
+      if (/\b(?:logos?|brand)\b/i.test(originalRequest) && /\bSVG\b/i.test(originalRequest)) {
+        metrics.localAlternative = 'termux-code --brand-studio';
+        console.log('  Offline SVG interview and previews: ' + metrics.localAlternative);
+      }
+      if (/\breceipts?\b/i.test(originalRequest) && /\b(?:excel|workbook|spreadsheet)\b/i.test(originalRequest)) {
+        metrics.localAlternative = 'termux-code --receipt-workbook <directory>';
+        console.log('  Offline receipt OCR and Excel export: ' + metrics.localAlternative);
       }
       metrics.stopReason = 'provider_error';
       console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
@@ -1436,6 +1447,27 @@ async function main(workspaceOverride = null) {
   // ---- command line --------------------------------------------------
   // Before this, the CLI ignored argv entirely: `--help` and `--version`
   // started a full session and printed the banner instead.
+  if (process.argv[2] === '--receipt-workbook') {
+    if (process.argv.length !== 4) {
+      console.error('Usage: termux-code --receipt-workbook <directory>');
+      process.exitCode = 2;
+      return;
+    }
+    const script = fileURLToPath(new URL('./receipt-workbook.py', import.meta.url));
+    const child = spawnSync('python3', [script, '--', process.argv[3]], { stdio: 'inherit' });
+    if (child.error) console.error(child.error.message);
+    process.exitCode = child.status ?? 1;
+    return;
+  }
+  if (process.argv.length === 3 && process.argv[2] === '--brand-studio') {
+    try {
+      await brandStudio(process.cwd());
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
   const args = parseArgs(process.argv.slice(2));
   const startupFailure = (code, message, { exitCode = 2, hint, close } = {}) => {
     process.exitCode = exitCode;
