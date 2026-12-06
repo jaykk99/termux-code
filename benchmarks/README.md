@@ -28,3 +28,12 @@ Modes: `live` for hosted-model attempts, `controlled` for scripted-gateway check
 Record `pass:true` and `checked:true` only after checking the requested output with an independent test. To call a live case **verified end to end**, also require exit code 0, a positive tool-result count, and `verification:"end_to_end"` from the benchmark verifier. Use that marker only after verifying the complete task, not just static artifact shape or the model’s final prose. Controlled and offline passes never count as verified live prompts.
 
 `BASELINE.md` is generated with `node scripts/prompt-scorecard.mjs > benchmarks/BASELINE.md`. The existing baseline spanned more than one checkout state and should not be used for single-commit attribution.
+
+To replay the recorded OBD-II case using the CLI and two synthetic captures:
+
+```sh
+node benchmarks/check-obd-frames.mjs > /tmp/obd-run.jsonl
+node scripts/prompt-scorecard.mjs --run benchmarks/advanced-baseline.jsonl --run /tmp/obd-run.jsonl
+```
+
+The verifier checks sensor values, units and trouble codes in the CLI output. An independently checked offline command may record `verification:"local_cli"` with zero model tool results. This counts as an offline fixture pass.

@@ -5,6 +5,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 PIDS = {
     "0106": ("Fuel trim bank 1", "%", lambda a: (a[0] - 128) * 100 / 128),
@@ -60,19 +61,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--port", help="serial device for the ELM327 adapter")
+    target.add_argument("--frames", type=Path, help="decode a text capture, one OBD response per line")
     target.add_argument("--simulate", action="store_true", help="use built-in sample telemetry")
     parser.add_argument("--baud", type=int, default=38400)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--log", help="append anomaly records to this JSONL file")
     args = parser.parse_args()
     adapter = None
-    if args.simulate:
+    if args.frames is not None:
+        try:
+            capture = args.frames.read_text(encoding="ascii")
+        except (OSError, UnicodeError) as exc:
+            parser.error(str(exc))
+        # snapshot selects responses by service and PID, including multiple DTC lines.
+        def query(command):
+            return capture
+
+        source = "recorded"
+    elif args.simulate:
         query = DEMO.__getitem__
+        source = "simulation"
     else:
         try:
             import serial
         except ImportError:
             parser.error("The hardware reader requires pyserial.")
+        source = "serial"
         adapter = serial.Serial(args.port, args.baud, timeout=3, write_timeout=3)
 
         def query(command):
@@ -89,7 +103,7 @@ def main():
                     raise RuntimeError("Adapter rejected " + cmd)
         while True:
             record = snapshot(query)
-            record["source"] = "simulation" if args.simulate else "serial"
+            record["source"] = source
             print(record["time"], record["source"], flush=True)
             for name, value in record["sensors"].items():
                 print(" ", name, value)
@@ -100,7 +114,7 @@ def main():
             if args.log and record["anomalies"]:
                 with open(args.log, "a", encoding="utf-8") as log:
                     log.write(json.dumps(record) + "\n")
-            if args.once:
+            if args.once or args.frames is not None:
                 break
             time.sleep(1)
     finally:

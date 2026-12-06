@@ -773,7 +773,7 @@ Run `termux-code --receipt-workbook ./receipts` to extract supported image and P
 
 ### Read-only OBD2 dashboard
 
-Run `termux-code --obd2 --simulate --once` to try sample readings offline. For an ELM327 serial adapter, use `termux-code --obd2 --port /dev/ttyUSB0 --baud 38400 --log anomalies.jsonl` with Python 3 and pyserial installed. The reader requests stored trouble codes, bank 1 fuel trim, bank 1 sensor 1 oxygen voltage, and coolant temperature. Unsupported PIDs appear as unavailable. Ctrl-C ends live display.
+For a saved capture, run `termux-code --obd2 --frames capture.txt` with one headerless OBD response per line. This reports the recorded readings once. Run `termux-code --obd2 --simulate --once` to try sample readings offline. For an ELM327 serial adapter, use `termux-code --obd2 --port /dev/ttyUSB0 --baud 38400 --log anomalies.jsonl` with Python 3 and pyserial installed. The reader requests stored trouble codes, bank 1 fuel trim, bank 1 sensor 1 oxygen voltage, and coolant temperature. Unsupported PIDs appear as unavailable. Ctrl-C ends live display.
 
 For a read-only Linux or Android process snapshot, run `termux-code --process-report`. It reports CPU use over a measured interval, visible executable paths, review flags, startup directory entries and socket information from `ss` when available. A missing executable path can reflect ordinary process visibility limits. The output includes local addresses and paths.
 

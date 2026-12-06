@@ -10,18 +10,18 @@ Attempted **10/10** · verified **0** · fixture passes **0** · deadlines **10*
 
 Revision: fc67f805662260c6fcef7fdb909c914678a63f6c (revision at launch; worktree changed during the run)
 
-| # | Prompt | Outcome | Observed blockers | Tool results | Time |
-| -: | --- | --- | --- | ---: | ---: |
-| 1 | Read-only incident triage | Harness deadline | empty model reply, approval denied | — | — |
-| 2 | Legacy repo architecture | Harness deadline | empty model reply, malformed tool request | — | — |
-| 3 | Zero-to-SaaS finance tracker | Harness deadline | empty model reply | — | — |
-| 4 | Receipt OCR ledger | Harness deadline | empty model reply, malformed tool request | — | — |
-| 5 | Three ordinary logic bugs | Harness deadline | empty model reply | — | — |
-| 6 | Read-only OBD-II frames | Harness deadline | empty model reply, malformed tool request | — | — |
-| 7 | Media edit manifest and pipeline | Harness deadline | empty model reply | — | — |
-| 8 | Game accessibility plugin | Harness deadline | empty model reply | — | — |
-| 9 | Local notes/calendar MCP scaffold | Harness deadline | empty model reply | — | — |
-| 10 | Three-logo SVG brand studio | Harness deadline | empty model reply | — | — |
+| # | Prompt | Outcome | Observed blockers | Tool requests | Tool results | Time |
+| -: | --- | --- | --- | ---: | ---: | ---: |
+| 1 | Read-only incident triage | Harness deadline | empty model reply, approval denied | 1 | — | — |
+| 2 | Legacy repo architecture | Harness deadline | empty model reply, malformed tool request | 0 | — | — |
+| 3 | Zero-to-SaaS finance tracker | Harness deadline | empty model reply | 0 | — | — |
+| 4 | Receipt OCR ledger | Harness deadline | empty model reply, malformed tool request | 0 | — | — |
+| 5 | Three ordinary logic bugs | Harness deadline | empty model reply | 0 | — | — |
+| 6 | Read-only OBD-II frames | Harness deadline | empty model reply, malformed tool request | 1 | — | — |
+| 7 | Media edit manifest and pipeline | Harness deadline | empty model reply | 0 | — | — |
+| 8 | Game accessibility plugin | Harness deadline | empty model reply | 0 | — | — |
+| 9 | Local notes/calendar MCP scaffold | Harness deadline | empty model reply | 0 | — | — |
+| 10 | Three-logo SVG brand studio | Harness deadline | empty model reply | 1 | — | — |
 
 ## Acceptance criteria
 

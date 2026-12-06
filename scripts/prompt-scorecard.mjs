@@ -74,6 +74,9 @@ function assess(r, started, mode) {
   if (['task_blocked', 'verification_declined', 'verification_runner_error', 'resume_unverified'].includes(r.reason)) return 'blocked';
   // A passing rubric is not an end-to-end test. End-to-end is opt-in from a
   // trusted benchmark verifier, never a claim inferred from answer text.
+  if (r.checked === true && r.pass === false) return 'failed';
+  if (mode === 'offline' && r.verification === 'local_cli' &&
+      r.pass === true && r.checked === true && r.exit === 0) return 'fixture_pass';
   const evidence = r.pass === true && r.checked === true && r.exit === 0 && (count(r.tools) ?? 0) > 0;
   if (evidence) return mode === 'live' && r.verification === 'end_to_end' ? 'verified' : 'fixture_pass';
   return (count(r.tools) ?? 0) > 0 || r.checked === true ? 'partial' : 'failed';
@@ -119,12 +122,12 @@ export function markdownReport(catalog, report) {
     if (r.changes) out.push(r.changes.length ? 'Changes from the previous ' + r.mode + ' run: ' + r.changes
       .map(c => '#' + c.id + ' ' + labels[c.from] + ' → ' + labels[c.to]).join('; ') + '.' :
       'No outcome changes among cases finished in both ' + r.mode + ' runs.', '');
-    out.push('| # | Prompt | Outcome | Observed blockers | Tool results | Time |',
-      '| -: | --- | --- | --- | ---: | ---: |');
+    out.push('| # | Prompt | Outcome | Observed blockers | Tool requests | Tool results | Time |',
+      '| -: | --- | --- | --- | ---: | ---: | ---: |');
     for (const row of r.rows) {
       out.push('| ' + [row.id, textCell(row.name), labels[row.status],
         row.signals.map(s=>signalLabels[s]).join(', ') || '—',
-        row.toolResults ?? '—', row.elapsedMs === null ? '—' : (row.elapsedMs / 1000).toFixed(1) + ' s'].join(' | ') + ' |');
+        row.toolRequests ?? '—', row.toolResults ?? '—', row.elapsedMs === null ? '—' : (row.elapsedMs / 1000).toFixed(1) + ' s'].join(' | ') + ' |');
     }
     out.push('');
   }

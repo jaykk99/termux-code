@@ -89,3 +89,17 @@ test('CLI rejects malformed input without inventing a score',()=>{
     assert.match(result.stderr,/line 1/);
   } finally { rmSync(temp,{recursive:true,force:true}); }
 });
+
+test('shows requested calls separately from results and respects failed independent checks', () => {
+  const input = run('controlled', [start(1), {...evidence, pass:false, toolTrace:['read_file','write_file','read_file']}, end]);
+  const report = buildScorecard(catalog,[input]);
+  assert.equal(report.runs[0].rows[0].status,'failed');
+  assert.match(markdownReport(catalog,report),/Failed checks \| — \| 3 \| 2 \|/);
+});
+
+test('independently verified standalone CLI commands qualify only as offline fixture passes', () => {
+  const result = {...evidence, tools:0, verification:'local_cli'};
+  for (const [mode,status] of [['offline','fixture_pass'],['controlled','partial'],['live','partial']]) {
+    assert.equal(buildScorecard(catalog,[run(mode,[start(1),result,end])]).runs[0].rows[0].status,status);
+  }
+});

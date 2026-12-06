@@ -486,3 +486,38 @@ describe('callHorde() via complete()', () => {
     assert.ok(polls[0].includes('/status/job-keep'), 'the same job id is polled');
   });
 });
+
+it('both compact provider requests preserve the appropriate check for each benchmark case', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { withReasoningNote } = await import('../lib/reasoning.mjs');
+  const catalog = JSON.parse(await readFile(new URL('../benchmarks/prompt-catalog.json', import.meta.url), 'utf8'));
+  const markers = ['PID', 'actual names', 'two users', 'monthly filenames', 'regression assertion',
+    'recorded frames', 'edited timeline', 'sustained low health', 'stdio configuration', 'answers already in the brief'];
+  const hf = { provider:'hf', id:'fixture', auth:'hf', url:'https://fixture.invalid' };
+  let wire;
+  responder = async (url, options) => {
+    if (url.includes('/status/models')) return jsonRes([{name:'koboldcpp/L3-8B-Stheno-v3.2-GGUF',count:1}]);
+    if (url.endsWith('/async')) {
+      wire = JSON.parse(options.body).prompt;
+      return jsonRes({id:'fixture'});
+    }
+    if (options?.method === 'POST') {
+      wire = JSON.parse(options.body).inputs;
+      return jsonRes([{generated_text:'ok'}]);
+    }
+    return jsonRes({done:true,generations:[{text:'ok'}]});
+  };
+  for (const { id, prompt } of catalog.cases) {
+    const messages = [
+      {role:'system',content:withReasoningNote('PRIVATE_SYSTEM_FIXTURE', 'deep', {prompt})},
+      {role:'user',content:prompt},
+    ];
+    for (const model of [hf, hordeModel]) {
+      wire = '';
+      await complete(model, messages, {});
+      assert.ok(wire.includes(markers[id - 1]), model.provider + ' case ' + id);
+      assert.ok(wire.includes(prompt));
+      assert.doesNotMatch(wire,/PRIVATE_SYSTEM_FIXTURE/);
+    }
+  }
+});
