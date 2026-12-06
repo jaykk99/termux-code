@@ -130,3 +130,11 @@ test('read-only review does not become implementation merely because it says cod
   assert.equal(createTaskProgress('Could you explain how to fix the parser code?').coding, false);
   assert.equal(createTaskProgress('Review the parser code and then fix the bug').coding, true);
 });
+
+test('negative edit constraints do not turn local read-only work into an edit request', () => {
+  assert.equal(createTaskProgress('Try reading missing.txt. Read present.txt instead. Do not create files.').coding, false);
+  assert.equal(createTaskProgress('Use project_map to identify the test script. Do not write files or run tests.').coding, false);
+  assert.equal(createTaskProgress("Don't modify local files. Report the contents.").coding, false);
+  assert.equal(createTaskProgress('Fix the parser module. Do not create files.').coding, true);
+  assert.equal(createTaskProgress('Do not write new files; update the existing project code.').coding, true);
+});
