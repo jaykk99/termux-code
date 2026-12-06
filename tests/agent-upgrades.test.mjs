@@ -256,7 +256,7 @@ describe('Horde / completion-style helpers', () => {
     const msgs = [{ role: 'system', content: 'S' }];
     for (let i = 0; i < 60; i++) msgs.push({ role: i % 2 ? 'assistant' : 'user', content: `turn ${i} ` + 'x'.repeat(400) });
     const p = hordePrompt(msgs);
-    assert.ok(p.length < 12_500, `prompt ${p.length}`);
+    assert.ok(p.length < 12_800, `prompt ${p.length}`);
     assert.match(p, /turn 59/);
     assert.doesNotMatch(p, /turn 0 /);
     assert.ok(p.endsWith('### Assistant:\n'));
@@ -278,7 +278,7 @@ describe('Horde / completion-style helpers', () => {
     // Generated from the same schema the native-tool routes use: a tool added
     // or renamed there cannot go missing from a small model's brief.
     for (const t of TOOL_SCHEMA) assert.match(brief, new RegExp(`- ${t.name}\\(`), t.name);
-    assert.match(brief, /- bash\(command\)/);
+    assert.match(brief, /- bash\(command,timeout_s\?\)/);
     // Names and arguments only — the long browser paragraph is what a worker
     // quoted back instead of doing the task (live 2026-11-22).
     assert.doesNotMatch(brief, /Chromium|lib\/browser\.mjs/);

@@ -366,7 +366,7 @@ describe('callHorde() via complete()', () => {
     );
     assert.match(submitted, /console\.log\(6\*7\)/);
     assert.match(submitted, /<tool_call>/);
-    assert.match(submitted, /- bash\(command\)/);
+    assert.match(submitted, /- bash\(command,timeout_s\?\)/);
     // The format rule rides with the protocol, before the ask, so the last
     // thing the model reads is the request itself — with the rule last, a
     // worker answered the rule ("Understood. I will adhere to the new
