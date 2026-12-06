@@ -24,6 +24,24 @@ fixture. It needs no key, but a pass is **controlled**, not live: it proves the
 application's planning, tools, approval, verification and resume behaviour, not
 a hosted model's choices.
 
+## 25 complex prompts (round 2)
+
+[`run-25-tasks.mjs`](./run-25-tasks.mjs) runs 25 longer, artifact-heavy prompts
+through the same real CLI + scripted-gateway setup, one at a time. Every task
+has its own fixture and an independent check that runs the deliverable (sums the
+ledger, greps the history, hashes the restore, fuzzes the protocol, measures the
+speedup) — the model's final prose is never evidence. Cases live in
+[`tasks-25/`](./tasks-25/).
+
+```sh
+node benchmarks/run-25-tasks.mjs --report benchmarks/tasks-25-report.md
+node benchmarks/run-25-tasks.mjs --case 7,12 --keep
+```
+
+The current [report](./tasks-25-report.md) has per-task time, tool calls, the
+deciding check and any failure reason. Case 7 streams a real 1 GiB log and case
+12 hashes a real 200 MB tree, so those two are the slow ones.
+
 Cases 6–8 now run against real machinery instead of being environment-limited:
 an emulated ELM327 on a PTY (pyserial talks to it over a real serial path), real
 ffmpeg renders on real encoded clips (probed for duration, resolution, codecs

@@ -47,8 +47,26 @@ EOF
 if [ ! -x "$DIR/venv/bin/python3" ]; then
   python3 -m venv "$DIR/venv"
 fi
-"$DIR/venv/bin/pip" -q install pyserial
+# pyserial for the OBD2 PTY case, Pillow for the image pipeline (EXIF, ICC).
+"$DIR/venv/bin/pip" -q install pyserial pillow
+
+# A real zsh, statically built, so generated zsh completions can be parsed
+# with `zsh -n` instead of being taken on trust. The completion-generator
+# case uses it; the tarball is self-contained.
+if [ ! -x "$DIR/bin/zsh" ]; then
+  ztmp="$(mktemp -d)"
+  if curl -fsSL https://github.com/romkatv/zsh-bin/releases/download/v6.1.1/zsh-5.8-linux-x86_64.tar.gz -o "$ztmp/zsh.tar.gz"; then
+    tar -xzf "$ztmp/zsh.tar.gz" -C "$ztmp"
+    mkdir -p "$DIR/bin"
+    cp "$ztmp/bin/zsh" "$DIR/bin/zsh"
+    [ -d "$ztmp/share/zsh" ] && cp -r "$ztmp/share/zsh" "$DIR/share-zsh"
+  else
+    echo "setup-task-tools: could not fetch zsh; the completion case will report zsh as unavailable" >&2
+  fi
+  rm -rf "$ztmp"
+fi
 
 "$DIR/ffmpeg" -version | head -1
-"$DIR/venv/bin/python3" -c "import serial; print('pyserial', serial.__version__)"
+"$DIR/venv/bin/python3" -c "import serial, PIL; print('pyserial', serial.__version__, 'pillow', PIL.__version__)"
+[ -x "$DIR/bin/zsh" ] && "$DIR/bin/zsh" -fc 'echo "zsh $ZSH_VERSION"'
 echo "bench toolchain ready in $DIR"
