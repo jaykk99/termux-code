@@ -1,10 +1,12 @@
 """Batch-edit speech videos using FFmpeg and a local whisper.cpp model."""
 import argparse
+import errno
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,6 +83,25 @@ def edit(source, work, model):
             "-ar", "48000", "-movflags", "+faststart", "final.mp4"], work)
 
 
+def publish_video(staged, output):
+    try:
+        os.link(staged, output)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS, errno.EXDEV):
+            raise
+    # Some phone storage providers support exclusive file creation but not links.
+    # Own the destination before copying, and remove our incomplete copy on error.
+    with staged.open("rb") as source:
+        dest = output.open("xb")
+        try:
+            with dest:
+                shutil.copyfileobj(source, dest)
+        except BaseException:
+            output.unlink(missing_ok=True)
+            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -108,8 +129,7 @@ def main():
             with tempfile.TemporaryDirectory(dir=dest) as temporary:
                 work = Path(temporary)
                 edit(clip, work, model)
-                # Publish a complete file without racing another editor or replacing its output.
-                os.link(work / "final.mp4", output)
+                publish_video(work / "final.mp4", output)
             print(output)
         except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as exc:
             print(f"{clip.name}: {exc}", file=sys.stderr)

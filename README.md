@@ -775,4 +775,4 @@ For a read-only Linux or Android process snapshot, run `termux-code --process-re
 
 ### Batch-edit videos offline
 
-Run `termux-code --edit-media ./videos --model /path/to/ggml-tiny.en.bin` with FFmpeg (including libass), ffprobe, Python 3, pywhispercpp and a local whisper.cpp GGML model. It cuts silent pauses of at least 1.5 seconds from both tracks, transcribes the edited timeline, burns in captions, and targets −14 LUFS. Complete MP4s appear under `edited/`. Existing exports are preserved. Use a working directory on a filesystem that supports hard links.
+Run `termux-code --edit-media ./videos --model /path/to/ggml-tiny.en.bin` with FFmpeg (including libass), ffprobe, Python 3, pywhispercpp and a local whisper.cpp GGML model. It cuts silent pauses of at least 1.5 seconds from both tracks, transcribes the edited timeline, burns in captions, and targets −14 LUFS. Complete MP4s appear under `edited/`. Existing exports are preserved. On storage without hard links, the editor uses an exclusive copy to preserve existing exports.
