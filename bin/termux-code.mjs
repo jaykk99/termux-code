@@ -20,11 +20,11 @@ import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMAR
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
-import { brandStudio, brandInterview } from '../lib/brand-studio.mjs';
+import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
@@ -39,6 +39,8 @@ import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
+import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
@@ -301,6 +303,39 @@ async function approve(rl, desc, detail, toolName) {
   return answer === 'y' || answer === 'yes';
 }
 
+/**
+ * One decision for a command that deletes, moves, renames or overwrites
+ * files. The normal auto-approval is deliberately not consulted: the whole
+ * point is that a destructive step needs an explicit yes, or an unattended
+ * run refuses it. `agent.destructiveMode` is chosen by the entry point:
+ *   ask   interactive REPL: show the command and wait for y/N
+ *   deny  one-shot without --yes: refuse and tell the model how to proceed
+ *   allow --yes was passed: the user already approved destructive steps
+ */
+async function approveDestructiveStep(rl, reason, command, agent = {}) {
+  const mode = agent.destructiveMode || 'ask';
+  if (mode === 'allow') return true;
+  if (mode === 'deny') {
+    console.log(C.red(`  [safety] refused a destructive step unattended: ${reason}`));
+    return false;
+  }
+  console.log(
+    '\n' +
+      box(
+        [
+          C.bold('This command changes or removes files'),
+          '',
+          ...wrap(reason, width() - 6).map(C.dim),
+          ...wrap(String(command ?? ''), width() - 6).slice(0, 8).map(C.sky),
+        ],
+        { title: C.amber('destructive step'), colour: C.amber }
+      )
+  );
+  const raw = await ask(rl, `  ${C.amber('❯')} run it? ${C.dim('[y/N]')} `);
+  const answer = (raw ?? '').trim().toLowerCase();
+  return answer === 'y' || answer === 'yes';
+}
+
 /** Format one model as a picker row. */
 function row(m, source) {
   const badges = [];
@@ -441,7 +476,13 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   // crashes on call.args.path. Normalise at the boundary, same as the local
   // completion path does.
   data.toolCalls = data.toolCalls.map(normalizeToolCall);
-  return data;
+  // A text-protocol model served through the gateway returns its call as
+  // `<tool_call>{…}</tool_call>` text with no native calls. The direct path
+  // parses that in complete(); the gateway path never did, so a Horde/HF
+  // reply through the recommended deployment read as prose and the turn
+  // ended with "no implementation". Apply the same parser here, after the
+  // shape guards. It is a no-op for a reply with native calls.
+  return applyTextProtocol(data, {});
 }
 
 /**
@@ -552,6 +593,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // checked a scanner is not enough — the scan itself still has to happen.
   const preflightRan = messages.some((m) => m?.role === 'system' && preflightRanScan(m.content));
   const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
+  // The model's own checklist, parsed from the todo tool. Kept in the
+  // checkpoint so a killed run resumes with the remaining steps named, and
+  // rendered after every change so the plan is visible while it happens.
+  let planSteps = [];
   // A turn that stops early leaves a bounded, workspace-scoped record behind
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -574,8 +619,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         prompt: recoveredCoding?.prompt ?? originalRequest,
         stopReason,
         sessionId: agent.sessionId ?? recoveredCoding?.sessionId ?? null,
+        plan: planSteps,
       }));
     } catch { /* recovery is optional */ }
+  };
+  // The closing report: what changed, whether a real check passed, and the
+  // command the user can run themselves. Only printed on a successful finish.
+  const printTaskReport = () => {
+    if (!changed.size && !planSteps.length) return;
+    try {
+      console.log('\n' + box(
+        taskReport({
+          changed: [...changed],
+          plan: planSteps,
+          verification: metrics.verification,
+          command: agent.verify?.command ?? null,
+        }),
+        { title: 'report', colour: C.green }
+      ));
+    } catch { /* a report is optional */ }
   };
   // Wall-clock deadline (autopilot): a turn that outlives its budget stops
   // instead of running until something kills the process (live 2026-12-02:
@@ -872,6 +934,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = 'verified_answer';
         console.log(C.dim('  [verify] The local project check passed after repair.'));
         if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        printTaskReport();
         return reply.text ?? '';
       }
       const v = agent.verify;
@@ -884,6 +947,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             metrics.stopReason = 'verified_answer';
             console.log(C.dim('  [recovery] A project check passed in this turn.'));
             console.log('\n' + renderMarkdown(reply.text, width() - 2));
+            printTaskReport();
             return reply.text;
           }
           const note = progress.blocked
@@ -926,6 +990,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (observedCheck) console.log(C.dim(`  [verify] Last recognized shell check since edits: ${observedCheck}. Not a substitute for project verification.`));
         }
         console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        printTaskReport();
         return reply.text;
       }
       const verifyLimit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
@@ -956,6 +1021,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
           console.log(C.amber('  [verify] ' + explanation + ': changes are unverified. Model summary follows.'));
           if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+          printTaskReport();
           return reply.text ?? '';
         }
       }
@@ -969,6 +1035,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = 'verified_answer';
         console.log(toolResult(`passed (${v.command})`, { ok: true }));
         if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        printTaskReport();
         return reply.text ?? '';
       }
       // The project check runner's status line is distinct from the log
@@ -1061,6 +1128,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Plan mode refuses anything that is not read-only, whatever the
           // model was told. The reason goes back so it can finish the plan.
           result = planModeBlock(call.name);
+          ok = false;
+        } else if (call.name === 'bash' && destructiveShellReason(call.args.command) &&
+          !(await approveDestructiveStep(rl, destructiveShellReason(call.args.command), call.args.command, agent))) {
+          // A delete, move, rename or overwrite needs an explicit yes. This
+          // runs before the tool runner, so a refused command never starts.
+          result = destructiveRefusal(destructiveShellReason(call.args.command), call.args.command);
           ok = false;
         } else if (
           (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args })).blocked
@@ -1211,9 +1284,62 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
       if (!isNoWorkToolResult(result)) stepAllNoWork = false;
       appendToolResult(messages, model, call, result);
+      // The todo tool is the model's own plan. Render it every time it
+      // changes, so a long job can be watched step by step instead of only
+      // reading the final answer. Record it in the checkpoint immediately:
+      // a phone can kill this process before the turn reaches its stop path.
+      if (call.name === 'todo') {
+        const before = planSteps;
+        const steps = parseTodoBoard(result);
+        if (steps.length && planKey(steps) !== planKey(before)) {
+          planSteps = steps;
+          metrics.plan = planRecord(steps);
+          // Persist before printing: a phone that dies the instant the board
+          // appears must still leave the plan behind for the next run.
+          await saveTaskCheckpoint('interrupted');
+          console.log('\n' + box(planLines(steps), { title: planTitle(steps), colour: C.sky }));
+          // A step marked done is a claim that a piece of work is finished.
+          // Check it now, not only at the end of the turn, and give the
+          // failure back for one repair attempt.
+          const newlyDone = steps.filter((s, i) => s.done && !before[i]?.done).length;
+          const vf = agent.verify;
+          if (newlyDone > 0 && vf?.enabled && vf.command && hasImplementationChange(changed) && root) {
+            const attemptKey = planKey(steps);
+            const attempts = (metrics.stepVerifyAttempts ||= {});
+            const used = attempts[attemptKey] || 0;
+            if (used < 2) {
+              attempts[attemptKey] = used + 1;
+              if (!vf.approved) {
+                vf.approved = await approve(rl, `Verify the completed step: run \`${vf.command}\` (asked once per session)`, vf.command);
+              }
+              if (vf.approved) {
+                console.log('\n' + toolHeader('verify-step', vf.command));
+                const spinStep = spinner('Checking this step');
+                const stepOutput = await (agent.verifyRunner ?? runCommand)(vf.command, root, VERIFY_TIMEOUT_MS);
+                spinStep.stop();
+                const stepPassed = exitCodeOf(stepOutput) === 0;
+                console.log(toolResult(stepPassed ? `step check passed (${vf.command})` : stepOutput.split('\n').slice(-12).join('\n'), { ok: stepPassed }));
+                metrics.verification = stepPassed ? 'passed' : 'failed';
+                if (!stepPassed) {
+                  messages.push({ role: 'user', content: failureMessage(vf.command, stepOutput, used + 1, 2, changed) });
+                  stillWorking = true;
+                }
+              }
+            }
+          }
+        }
+      }
       // A phone can be killed between any two tool calls: persist each completed
       // call + result, not just the beginning/end of the entire user turn.
       if (agent.checkpoint) await agent.checkpoint();
+      // Also leave the task checkpoint behind during the run (not only at a
+      // stop path): a SIGKILL then still leaves the prompt and plan for the
+      // next process to resume. Only a plan is saved this way: a turn with
+      // no plan keeps the existing stop-path checkpoints, so ordinary one-
+      // shot runs do not litter a workspace they only read.
+      if (planSteps.length && !agent.isSubagent && !agent.statelessOneShot) {
+        await saveTaskCheckpoint('interrupted');
+      }
     }
 
     // Error-streak guard: steps that never did any work are not progress.
@@ -1331,6 +1457,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       if (sessionMatches && checkpointRelates(recovered, lastUserText)) {
         resumedCheckpoint = recovered;
         console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
+        // Show the recorded plan, not just a note: the user should see which
+        // steps are still open before the model starts working again.
+        if (recovered.plan?.length) {
+          console.log(box(planLines(recovered.plan), { title: 'resuming plan', colour: C.sky }));
+        }
         const note = { role: 'user', content: recoveryInstruction(recovered) };
         let lastUser = -1;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -2184,18 +2315,34 @@ async function main(workspaceOverride = null) {
     // The matched skills ride in the prompt message itself, not just the
     // system prompt — small models skim the system prompt and ignore the
     // inlined bodies there (live 2026-12-02).
+    // A brand prompt asks for an interview. A one-shot run has nobody to
+    // answer it, so use the brief already in the workspace when there is one;
+    // otherwise the questions are the answer and the hint names the brief
+    // file (live benchmark, case 10).
+    let brandQuestions = brandInterview(prompt);
+    if (brandQuestions) {
+      const brief = await findBrandBrief(root);
+      if (brief) {
+        prompt += `\n\nThe five interview answers are already in ${brief.rel}. Use them; do not interview again.`;
+        brandQuestions = null;
+        console.log(C.dim(`  [brand] using the brief in ${brief.rel}; no interview needed`));
+      }
+    }
     const oneShotSkillNote = await skillsUserNote(root, prompt);
     messages.push({ role: 'user', content: prompt + oneShotSkillNote });
     await persist();
     if (args.json) console.log = (...a) => console.error(...a); // keep stdout clean
     try {
-      const interview = brandInterview(prompt);
-      if (interview) {
-        answer = interview;
+      if (brandQuestions) {
+        // The interview is the answer for this turn: a one-shot run has
+        // nobody to answer it. It is reported as awaiting input, and the
+        // hint names the way to skip it (a brief file in the workspace).
+        answer = brandQuestions;
         reasoning = { effort: 'local', maxSteps: 0 };
         Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'awaiting_brand_brief' });
         messages.push({ role: 'assistant', content: answer });
-        if (!args.json) console.log(answer);
+        console.log(answer);
+        console.log(C.dim('  Put the five answers in brief.md to have them used automatically in a one-shot run.'));
       } else if (args.autopilot) {
         autopilot = await runAutopilot(prompt, args.forMs ?? AUTOPILOT_DEFAULT_MS);
         reasoning = autopilot.reasoning;
@@ -2214,7 +2361,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: runSubagent, planMode: () => planState.on, destructiveMode: args.yes ? 'allow' : 'deny', checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -3110,6 +3257,9 @@ async function main(workspaceOverride = null) {
       startBackend: ensureLocalRecon,
       session: sessionCommands,
       spawn: runSubagent,
+      // Destructive shell steps always ask in the REPL, even though ordinary
+      // tool calls are approved automatically.
+      destructiveMode: 'ask',
       checkpoint: persist,
       reasoning,
       metrics,
