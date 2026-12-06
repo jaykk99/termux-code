@@ -33,7 +33,7 @@ node scripts/prompt-scorecard.mjs --json
 node scripts/prompt-scorecard.mjs --run benchmarks/advanced-baseline.jsonl --run ./next-run.jsonl
 ```
 
-Pass runs oldest to newest. The scorecard compares each run with the previous run of the same mode. It reports changes for cases that returned a result in both runs so a focused rerun does not show changes for untouched prompts. Use `--catalog path.json` with a different suite. Change the suite ID when changing the prompts or acceptance criteria. The tracker is offline: it never calls a model, executes a test payload, or reads chat history.
+Pass runs oldest to newest. The scorecard compares each case with its latest recorded outcome in the same mode and comparison profile. A focused or interrupted run does not overwrite results for cases it did not finish. Set an optional `profile` (a lowercase identifier such as `linux-horde-95s`) in the suite header. Change it when the time budget, available tools, or another benchmark condition changes so the tracker does not mistake the new setup for an improvement. Older unprofiled runs still compare with other unprofiled runs. Use `--catalog path.json` with a different suite. Change the suite ID when changing the prompts or acceptance criteria. The tracker is offline: it never calls a model, executes a test payload, or reads chat history.
 
 ## Recording a run
 
