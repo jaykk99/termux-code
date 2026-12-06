@@ -24,7 +24,7 @@ import { complete, appendToolResult, isStalledPreamble, normalizeToolCall, strip
 import { isGreeting, greetingReply } from '../lib/chatty.mjs';
 import { listModels, directModels, capabilities } from '../lib/models.mjs';
 import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
-import { brandStudio } from '../lib/brand-studio.mjs';
+import { brandStudio, brandInterview } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
@@ -2179,7 +2179,14 @@ async function main(workspaceOverride = null) {
     await persist();
     if (args.json) console.log = (...a) => console.error(...a); // keep stdout clean
     try {
-      if (args.autopilot) {
+      const interview = brandInterview(prompt);
+      if (interview) {
+        answer = interview;
+        reasoning = { effort: 'local', maxSteps: 0 };
+        Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'awaiting_brand_brief' });
+        messages.push({ role: 'assistant', content: answer });
+        if (!args.json) console.log(answer);
+      } else if (args.autopilot) {
         autopilot = await runAutopilot(prompt, args.forMs ?? AUTOPILOT_DEFAULT_MS);
         reasoning = autopilot.reasoning;
         answer = autopilot.lastAnswer;
@@ -2990,8 +2997,9 @@ async function main(workspaceOverride = null) {
     // jobs for themselves when handed tools and silence ("let me grab
     // your IP"), so answer conversationally and ask what comes next.
     // Zero tool calls, by construction — no completion happens at all.
-    if (isGreeting(input)) {
-      const reply = greetingReply();
+    const interview = brandInterview(input);
+    if (interview || isGreeting(input)) {
+      const reply = interview || greetingReply();
       messages.push({ role: 'user', content: input });
       messages.push({ role: 'assistant', content: reply });
       console.log('\n' + wrap(reply, width() - 2).join('\n'));

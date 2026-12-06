@@ -153,6 +153,18 @@ describe('termux-code CLI without a REPL', () => {
     await new Promise((r) => stub.server.close(r));
   });
 
+  it('waits for a requested brand interview before tools, design work or a commit', async () => {
+    const prompt = 'Interview me with five quick questions first. After I answer create three SVG logo concepts.';
+    const out = await runCli(['--json', '--commit', '-p', prompt], ctx);
+    assert.equal(out.code, 0);
+    const result = JSON.parse(out.stdout);
+    assert.equal(result.outcome.status, 'awaiting_input');
+    assert.equal(result.execution.completionCalls, 0);
+    assert.equal(result.execution.toolResults, 0);
+    assert.equal(result.commit, null);
+    assert.equal(result.answer.split('\n').filter(line => /^\d\. .*\?$/.test(line)).length, 5);
+  });
+
   it('--version prints the version from package.json and exits 0', async () => {
     const pkg = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
     const out = await runCli(['--version'], ctx);
