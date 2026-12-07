@@ -111,11 +111,13 @@ test('shell exit status is not presented as task verification', async (t) => {
 test('provider failure checkpoints an interrupted turn without claiming completion', async (t) => {
   const logs = [];
   t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-provider-checkpoint-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
   const messages = [{role:'system',content:'sys'},{role:'user',content:'List workspace'}];
   const metrics = {};
   const saves = [];
   let attempts = 0;
-  const result = await turn(model,messages,{closed:false,question:(_q,cb)=>cb('y')},'/tmp',
+  const result = await turn(model,messages,{closed:false,question:(_q,cb)=>cb('y')},root,
     async () => {
       if (++attempts === 1) return reply('',[call('list_dir',{})]);
       throw new Error('Provider timed out');
@@ -132,15 +134,21 @@ test('provider failure checkpoints an interrupted turn without claiming completi
   assert.equal(saves.length,2);
   assert.ok(messages.some(m=>m.role==='tool'&&m.content.includes('README.md')));
   assert.ok(logs.some(line=>line.includes('Task interrupted by provider failure')));
+  assert.ok(logs.some(line=>line.includes('Task checkpoint saved')));
+  const onDisk = JSON.parse(await fs.readFile(checkpointPath(root), 'utf8'));
+  assert.equal(onDisk.stopReason, 'provider_error');
 });
 
 test('first provider failure attempts checkpoint even if saving fails', async (t) => {
   const logs = [];
   t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-provider-checkpoint-blocked-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, '.termux-code'), 'not a directory');
   const metrics = {};
   let saves = 0;
   const result = await turn(model,[{role:'system',content:'sys'},{role:'user',content:'List workspace'}],
-    {closed:false},'/tmp',async()=>{throw new Error('Provider timed out');},{},{
+    {closed:false},root,async()=>{throw new Error('Provider timed out');},{},{
       metrics,checkpoint:async()=>{saves++;throw new Error('Disk full');}
     });
   assert.equal(result,null);
@@ -148,6 +156,8 @@ test('first provider failure attempts checkpoint even if saving fails', async (t
   assert.equal(metrics.stopReason,'provider_error');
   assert.equal(metrics.toolResults,0);
   assert.ok(logs.some(line=>line.includes('Checkpoint failed')));
+  assert.ok(logs.some(line=>line.includes('Task checkpoint could not be saved')));
+  assert.ok(!logs.some(line=>line.includes('Task checkpoint saved')));
 });
 
 test('inspection alone does not report completed local implementation', async () => {
