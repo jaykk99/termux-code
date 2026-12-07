@@ -23,14 +23,14 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
-import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine } from '../lib/timeouts.mjs';
-import { requestWithRetry, readBodyText, abortError, retryAfterMs } from '../lib/http-client.mjs';
+import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable } from '../lib/http-client.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
@@ -668,6 +668,7 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
     });
   } catch (err) {
     if (signal?.aborted) throw abortError('the gateway');
+    if (isNetworkError(err)) err.gatewayTransport = true;
     throw err;
   }
   let data = {};
@@ -680,8 +681,11 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
     data = raw ? JSON.parse(raw) : {};
   } catch (err) {
     if (signal?.aborted) throw abortError('the gateway');
-    // A body that stalls is a timeout, not an empty successful reply.
-    if (err?.kind === 'timeout' || err?.kind === 'aborted' || err?.name === 'AbortError') throw err;
+    if (isNetworkError(err)) {
+      err.gatewayTransport = true;
+      throw err;
+    }
+    if (err?.kind === 'aborted' || err?.name === 'AbortError') throw err;
     data = {};
   }
   if (!res.ok || data.error) {
@@ -760,6 +764,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     emptyRetry: opts.emptyRetry,
     signal: opts.signal,
     onRetry: opts.onRetry,
+    stopOnFailure: opts.stopOnFailure,
     onAttempt: (a) => {
       if (a.ok) return;
       failures.push(a);
@@ -894,7 +899,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const requestText = turnText.split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
   const multiStepRequest = requestNeedsTodos(requestText);
   let todoNudges = 0;
-  // A turn that stops early leaves a bounded, workspace-scoped record behind
+  // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
   // never writes one: its state lives in the parent's transcript, and a
@@ -915,7 +920,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return await writeTaskCheckpoint(root, checkpointSnapshot(state, {
         prompt: recoveredCoding?.prompt ?? originalRequest,
         stopReason,
-        sessionId: agent.sessionId ?? recoveredCoding?.sessionId ?? null,
+        sessionId: agent.sessionId ?? null,
         plan: planSteps,
       }));
     } catch { return null; }
@@ -2116,8 +2121,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
 
 /**
  * One user turn, with durable recovery around it. A turn that stops early
- * leaves a checkpoint in the workspace; the next process in the same
- * workspace reads it back instead of restarting from nothing. A resumed
+ * leaves a checkpoint in the workspace; the next turn in the same
+ * session reads it back instead of restarting from nothing. A resumed
  * coding task clears its checkpoint only after verification in this turn;
  * ordinary read-only answers keep the existing completion behavior.
  *
@@ -2128,15 +2133,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
 const CONCLUDED = new Set(['model_answer', 'verified_answer', 'unverified_changes', 'verification_declined']);
 
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
-  // A sub-agent turn never touches checkpoints: it neither resumes the
-  // parent's record nor clears it, and runTurn() does not write one for it.
-  // The concluding clear below only removes a checkpoint THIS turn resumed:
-  // a turn that never owned the record (another session's, or one it
-  // ignored as stale) must not delete it as a side effect of finishing.
+  const sessionId = agent.sessionId ?? null;
   let resumedCheckpoint = null;
-  // An unnamed print invocation must not read, write, or clear the workspace's recovery record.
+  // Sub-agents and unnamed print turns leave checkpoints alone.
   if (root && !agent.isSubagent && !agent.statelessOneShot) {
-    const recovered = await readTaskCheckpoint(root);
+    const recovered = await readTaskCheckpoint(root, sessionId);
     if (recovered) {
       // Only resume when this turn is about the checkpoint's task: a fresh
       // one-shot in the same workspace must not inherit the last run's job.
@@ -2144,11 +2145,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText = messages[i].content; break; }
       }
-      const sessionId = agent.sessionId ?? null;
-      // A checkpoint from another session belongs to that session's run:
-      // ignore it here — do not inject it, and do not clear it either.
-      const sessionMatches = recovered.sessionId === null || sessionId === null || recovered.sessionId === sessionId;
-      if (sessionMatches && checkpointRelates(recovered, lastUserText)) {
+      if (checkpointRelates(recovered, lastUserText)) {
         resumedCheckpoint = recovered;
         console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
         // Show the recorded plan, not just a note: the user should see which
@@ -2163,13 +2160,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         if (lastUser === -1) messages.push(note);
         else if (messages[lastUser - 1]?.content !== note.content) messages.splice(lastUser, 0, note);
-      } else if (sessionMatches) {
+      } else {
         // Stale: this turn is about something else, so the record is
         // superseded. Clear it now, or a later run whose prompt happens
         // to share two words will resurrect a dead task. (A later
         // "continue" for that task starts fresh instead — the tradeoff
         // for scoping checkpoints per run.)
-        await clearTaskCheckpoint(root);
+        await clearTaskCheckpoint(root, sessionId);
         console.log(C.dim('  [recovery] Cleared a stale task checkpoint from an earlier run.'));
       }
     }
@@ -2192,7 +2189,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   const reason = agent.metrics?.stopReason;
   if (root && !agent.isSubagent && resumedCheckpoint &&
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
-    await clearTaskCheckpoint(root);
+    await clearTaskCheckpoint(root, sessionId);
   }
   return answer;
 }
@@ -2891,6 +2888,7 @@ async function main(workspaceOverride = null) {
     turnEffort: 'fast',
     planningObjective: null,
     planningPanel: null,
+    reconnectLocalTask: false,
   };
   let chatContinuity = [];
   const prepareReasoning = async (text, transcript = messages) => {
@@ -2903,6 +2901,7 @@ async function main(workspaceOverride = null) {
     const { objective, continued } = resolvePlanningObjective(text, state.planningObjective);
     const policy = reasoningPolicy(objective, 'adaptive', MAX_STEPS);
     state.turnEffort = policy.effort;
+    state.reconnectLocalTask = supportsLocalPlanning(objective);
     if (transcript[0]?.role === 'system') {
       // Saved decisions are project-local and re-read each turn, including
       // after /new. Never add raw messages from another conversation.
@@ -2990,11 +2989,8 @@ async function main(workspaceOverride = null) {
    * One assistant step over an arbitrary message list, through the
    * gateway when one is configured, else direct. Both modes walk the
    * failover chain: the chosen model first, then the rest of the
-   * catalogue when it fails or returns nothing. If the
-   * gateway path fails — a terminal token rejection, or every provider
-   * failing THROUGH the gateway — fall back to the keyless direct chain
-   * for the rest of the session. Sign-in is never required to keep
-   * chatting; a fresh session retries the gateway.
+   * catalogue when it fails or returns nothing. A down gateway falls back
+   * to direct providers and can be tried again after its cooldown.
    */
   const completeFor = async (msgs, preferredModel = null) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
@@ -3008,15 +3004,13 @@ async function main(workspaceOverride = null) {
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
       ? { ...msg, content: withChatContinuity(msg.content, excerpts) + '\n\n' + effortInstruction(effort) }
       : msg);
-    const gatewayTurn = () => runFailoverTurn(primary, chain, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { policy: timeouts, signal }), sessionBadModels, chainOpts);
-    // MCP tools are passed in the shape the model's wire format expects; the
-    // gateway path gets none because the gateway has its own tool list.
-    // Deep turns get 120s, not 45s: the Bro gateway runs its own
-    // multi-backend chain (per-backend cap 120s; a queued Horde worker
-    // answers in ~60-120s tonight, and the local fallback took 67s in a
-    // live probe). At 45s the CLI aborted the gateway mid-chain and then
-    // re-queued the same Horde work direct — slower, not faster. The
-    // server route keeps its 45s cap (60s maxDuration); this is CLI-only.
+    const gatewayCompletion = (candidate, context, policy = timeouts) =>
+      completeViaGateway(cfg.gateway, candidate, prepareMessages(context), cfg.gatewayToken, { policy, signal });
+    const gatewayTurn = () => runFailoverTurn(
+      primary, chain, msgs, tracker, (candidate, context) => gatewayCompletion(candidate, context), sessionBadModels,
+      { ...chainOpts, stopOnFailure: err => err?.gatewayTransport === true },
+    );
+    // Direct calls get MCP schemas in the provider's wire format.
     const directTurn = () => {
       const eligible = freeInferenceModels(chain, freeOnly);
       const selected = freeInferenceModels([primary], freeOnly)[0] || defaultModel(eligible);
@@ -3031,22 +3025,36 @@ async function main(workspaceOverride = null) {
         chainOpts
       );
     };
-    if (freeOnly || !cfg.gateway || gatewayDead) return directTurn();
+    if (freeOnly || !cfg.gateway || Date.now() < gatewayRetryAt) return directTurn();
     try {
       return await gatewayTurn();
     } catch (err) {
       if (signal?.aborted) throw abortError('the gateway');
-      const reason = gatewayFallbackReason(err);
-      if (reason) {
-        gatewayDead = true;
-        console.log(C.dim(reason === 'terminal'
-          ? '  [gateway] token rejected, falling back to keyless direct models. /gateway-token <t> to re-enable the gateway.\n'
-          : '  [gateway] all providers failed through the gateway, falling back to keyless direct models.\n'));
-        const summary = providerFailureSummary(err.attempts);
-        if (summary) console.log(C.dim(`  [gateway] Failure categories: ${oneLine(summary, 140)}`));
-        return directTurn();
+      let reason = gatewayFallbackReason(err);
+      if (!reason) throw err;
+      if (reason === 'transport' && msgs === messages && state.reconnectLocalTask && !reconActive &&
+          primary.auth !== 'horde' && primary.provider !== 'horde') {
+        console.log(C.dim('  [gateway] connection lost · retrying the pending request after a short wait'));
+        await sleepAbortable(Math.min(5_000, timeouts.retryBaseMs * 2), signal, 'gateway reconnect');
+        try {
+          const reply = await gatewayCompletion(primary, msgs, { ...timeouts, connectMs: Math.min(timeouts.connectMs, 10_000) });
+          if (!isBlankReply(reply)) {
+            tracker.recordSuccess(primary.provider);
+            return { ...reply, responseRoute: { id: primary.id, provider: primary.provider, source: primary.source ?? null } };
+          }
+        } catch (probeError) {
+          if (signal?.aborted || probeError?.name === 'AbortError') throw probeError;
+          if (probeError?.terminal) reason = 'terminal';
+        }
       }
-      throw err;
+      gatewayRetryAt = reason === 'terminal' ? Infinity : Date.now() + 30_000;
+      const message = reason === 'terminal'
+        ? 'token rejected. Use /gateway-token to update it'
+        : reason === 'transport' ? 'connection unavailable' : 'provider routes unavailable';
+      console.log(C.dim(`  [gateway] ${message} · falling back to keyless direct models\n`));
+      const summary = providerFailureSummary(err.attempts);
+      if (summary) console.log(C.dim(`  [gateway] Failure categories: ${oneLine(summary, 140)}`));
+      return directTurn();
     }
   };
 
@@ -3089,10 +3097,8 @@ async function main(workspaceOverride = null) {
     }
   }
 
-  // Once the gateway path fails (token rejected, or every provider failed
-  // through it), stay on keyless direct models for the rest of the
-  // session; a fresh /gateway-token re-enables the gateway.
-  let gatewayDead = false;
+  // An outage cools down briefly. Only a rejected token needs user action.
+  let gatewayRetryAt = 0;
 
   /**
    * A sub-agent: the `task` tool, run in a fresh context with its own step
@@ -3243,6 +3249,7 @@ async function main(workspaceOverride = null) {
             usageLedger,
             autoContinue: false,
             sessionId: session.meta.id ?? null,
+            statelessOneShot: oneShot && !session.meta.id,
             onChanged: noteChanged,
             allowedTools: allowedToolsRun,
             maxTurns: args.maxTurns ?? null,
@@ -3270,7 +3277,9 @@ async function main(workspaceOverride = null) {
           await persist();
           return {
             answer: typeof cycleAnswer === 'string' ? cycleAnswer : null,
-            progressed: messages.length > before,
+            progressed: cycleAgent.metrics?.stopReason === 'provider_error'
+              ? cycleAgent.metrics.toolResults > 0
+              : messages.length > before,
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
           };
         },
@@ -3750,7 +3759,7 @@ async function main(workspaceOverride = null) {
         continue;
       }
       cfg.gatewayToken = token;
-      gatewayDead = false;
+      gatewayRetryAt = 0;
       await saveConfig(cfg);
       console.log(C.dim('  Saved. The gateway will now accept this phone as you.\n'));
       continue;
@@ -3765,13 +3774,13 @@ async function main(workspaceOverride = null) {
       if (url === 'off') {
         delete cfg.gateway;
         delete cfg.gatewayToken;
-        gatewayDead = false;
+        gatewayRetryAt = 0;
         await saveConfig(cfg);
         console.log(C.dim('  Gateway cleared. Keyless direct models only. Restart to reload the model list.\n'));
         continue;
       }
       cfg.gateway = url;
-      gatewayDead = false;
+      gatewayRetryAt = 0;
       await saveConfig(cfg);
       console.log(C.dim('  Saved. Restart to reload the model list.\n'));
       continue;

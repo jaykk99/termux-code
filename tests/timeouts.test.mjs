@@ -204,6 +204,31 @@ describe('streaming deadlines', () => {
 });
 
 describe('retryable transport errors', () => {
+  it('does not report or wait for a retry after the last transport attempt', async () => {
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    const retries = [];
+    const waits = [];
+    globalThis.fetch = async (_url, { signal }) => {
+      if (++calls === 1) throw new TypeError('fetch failed');
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    };
+    try {
+      await assert.rejects(requestWithRetry('https://stub.invalid', {}, {
+        policy: POLICY, maxAttempts: 2, timeoutAttempts: 2, headerTimeoutMs: 30,
+        onRetry: info => retries.push(info),
+        sleep: async ms => { waits.push(ms); },
+      }), err => err.kind === 'timeout');
+      assert.equal(calls, 2);
+      assert.equal(waits.length, 1);
+      assert.deepEqual(retries.map(retry => retry.attempt), [2]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('retries a 429, honours Retry-After and reports the attempt', async () => {
     const seen = [];
     let hits = 0;

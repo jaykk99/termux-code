@@ -49,6 +49,7 @@ test('a stopped turn round-trips its bounded evidence', async () => {
   const snapshot = checkpointSnapshot(progress(), { prompt: 'Fix the parser', stopReason: 'step_budget' });
   const written = await writeTaskCheckpoint(root, snapshot);
   assert.equal(written, checkpointPath(root));
+  assert.equal((await fs.stat(written)).mode & 0o077, 0);
 
   const record = await readTaskCheckpoint(root);
   assert.equal(record.status, 'open');
@@ -99,6 +100,45 @@ test('a finished turn clears the checkpoint and a missing file is not an error',
   assert.equal(await clearTaskCheckpoint(root), true);
   assert.equal(await readTaskCheckpoint(root), null);
   assert.equal(await clearTaskCheckpoint(root), true);
+});
+
+test('named sessions write and clear independently', async () => {
+  const root = await workspace();
+  const sessions = [
+    { sessionId: 'session-a', prompt: 'Fix the parser' },
+    { sessionId: 'session-b', prompt: 'Update the public API' },
+  ];
+  const written = await Promise.all(sessions.map((session) =>
+    writeTaskCheckpoint(root, checkpointSnapshot(progress(), session))));
+  assert.notEqual(written[0], written[1]);
+  assert.equal((await readTaskCheckpoint(root, sessions[0].sessionId))?.prompt, sessions[0].prompt);
+  assert.equal((await readTaskCheckpoint(root, sessions[1].sessionId))?.prompt, sessions[1].prompt);
+  assert.equal(await readTaskCheckpoint(root), null);
+  assert.equal(await clearTaskCheckpoint(root, sessions[0].sessionId), true);
+  assert.equal(await readTaskCheckpoint(root, sessions[0].sessionId), null);
+  assert.equal((await readTaskCheckpoint(root, sessions[1].sessionId))?.prompt, sessions[1].prompt);
+});
+
+test('only the original session can read or clear a legacy workspace checkpoint', async () => {
+  const root = await workspace();
+  const sessionId = 'legacy-session';
+  const dir = path.join(root, CHECKPOINT_DIR);
+  await fs.mkdir(dir);
+  await fs.writeFile(path.join(dir, CHECKPOINT_NAME), JSON.stringify({
+    ...checkpointSnapshot(progress(), { sessionId, prompt: 'Fix the parser' }),
+    workspace: root,
+  }));
+
+  assert.equal(await readTaskCheckpoint(root), null);
+  assert.equal(await readTaskCheckpoint(root, 'other-session'), null);
+  assert.equal(await clearTaskCheckpoint(root), true);
+  assert.equal(await clearTaskCheckpoint(root, 'other-session'), true);
+  assert.equal((await readTaskCheckpoint(root, sessionId))?.prompt, 'Fix the parser');
+
+  await writeTaskCheckpoint(root, checkpointSnapshot(progress(), { sessionId, prompt: 'Add parser tests' }));
+  assert.equal((await readTaskCheckpoint(root, sessionId))?.prompt, 'Add parser tests');
+  assert.equal(await clearTaskCheckpoint(root, sessionId), true);
+  assert.equal(await readTaskCheckpoint(root, sessionId), null);
 });
 
 test('another workspace record is never reused', async () => {
@@ -156,7 +196,7 @@ test('a symlinked .termux-code directory is never written through', async () => 
   await fs.symlink(elsewhere, path.join(root, CHECKPOINT_DIR));
   const written = await writeTaskCheckpoint(root, checkpointSnapshot(progress(), { prompt: 'nope' }));
   assert.equal(written, null);
-  await assert.rejects(fs.access(path.join(elsewhere, CHECKPOINT_NAME)));
+  await assert.rejects(fs.access(path.join(elsewhere, path.basename(checkpointPath(root)))));
 });
 
 test('oversized records are refused before they reach the disk', async () => {
@@ -264,12 +304,12 @@ test('coding resume keeps the real task during repeated drops and rejects an uns
     },
   });
   assert.equal(partial, null);
-  assert.equal((await readTaskCheckpoint(root)).changed, true);
+  assert.equal((await readTaskCheckpoint(root, sessionId)).changed, true);
 
   messages.push({ role: 'user', content: 'continue' });
   await turn(model, messages, null, root, async () => { throw new Error('connection still down'); }, {}, { sessionId });
-  assert.equal((await readTaskCheckpoint(root)).prompt, request);
-  assert.equal((await readTaskCheckpoint(root)).sessionId, sessionId);
+  assert.equal((await readTaskCheckpoint(root, sessionId)).prompt, request);
+  assert.equal((await readTaskCheckpoint(root, sessionId)).sessionId, sessionId);
 
   messages.push({ role: 'user', content: 'continue' });
   const metrics = {};
@@ -279,7 +319,7 @@ test('coding resume keeps the real task during repeated drops and rejects an uns
   assert.equal(falseDone, null);
   assert.equal(metrics.stopReason, 'resume_unverified');
   assert.match(messages.at(-1).content, /still open/);
-  assert.equal((await readTaskCheckpoint(root)).prompt, request);
+  assert.equal((await readTaskCheckpoint(root, sessionId)).prompt, request);
 
   // Reuse the actual REPL conversation array again. The mock provider must see
   // the recovered task, then finishes the same file and a real local check runs.
@@ -311,7 +351,7 @@ test('coding resume keeps the real task during repeated drops and rejects an uns
   });
   assert.equal(done, 'Fixed.');
   assert.equal(metrics.verification, 'passed');
-  assert.equal(await readTaskCheckpoint(root), null);
+  assert.equal(await readTaskCheckpoint(root, sessionId), null);
 });
 
 test('checkpointRelates: a continuation sharing two content words resumes', () => {
@@ -360,7 +400,7 @@ test('checkpointSnapshot carries the session id; validate keeps it', async () =>
   assert.equal(record.sessionId, 'sess-A');
   assert.equal(checkpointSnapshot({ coding: true }, { prompt: 'x' }).sessionId, null, 'no session means a null scope, not a missing field');
   await writeTaskCheckpoint(root, record);
-  const back = await readTaskCheckpoint(root);
+  const back = await readTaskCheckpoint(root, 'sess-A');
   assert.equal(back.sessionId, 'sess-A');
   assert.equal(back.prompt, 'fix the login test');
 });

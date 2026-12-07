@@ -190,7 +190,7 @@ test('stateless one-shot neither consumes nor overwrites another task checkpoint
     prompt: 'Fix the local markdown parser', stopReason: 'provider_error', sessionId: 'named-task'
   });
   await writeTaskCheckpoint(root, saved);
-  const original = await fs.readFile(checkpointPath(root), 'utf8');
+  const original = await fs.readFile(checkpointPath(root, 'named-task'), 'utf8');
   const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: prompt }];
   const logs = [];
   t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
@@ -200,10 +200,12 @@ test('stateless one-shot neither consumes nor overwrites another task checkpoint
     throw new Error('Provider unavailable');
   }, {}, agent);
   assert.equal(agent.metrics.stopReason, 'provider_error');
-  assert.equal(await fs.readFile(checkpointPath(root), 'utf8'), original);
+  assert.equal(await fs.readFile(checkpointPath(root, 'named-task'), 'utf8'), original);
+  await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' });
   assert.ok(!logs.some(line => line.includes('[recovery]')));
   const cli = await fs.readFile(new URL('../bin/termux-code.mjs', import.meta.url), 'utf8');
   assert.match(cli, /statelessOneShot: !session\.meta\.id/);
+  assert.match(cli, /statelessOneShot: oneShot && !session\.meta\.id/);
 });
 
 test('result labels describe observed verification rather than reply or shell success', () => {

@@ -1,9 +1,7 @@
 /**
  * Tests for the gateway API routes — the handlers themselves, not just
- * the lib helpers they call. Until now only /api/chat's pure helpers
- * (clampReply, sanitizeMessages) were covered; every other route shipped
- * with zero handler tests, so a 401/400/413 regression, a broken gate,
- * or a wrong error code would only show up live on the phone.
+ * the lib helpers they call. Stubs keep handler tests independent from
+ * the upstream services and cover the error codes the phone sees.
  *
  * The handlers call gatewayAccess(req) against process.env, so this file
  * owns process.env secrets for its run (restored in after()) and stubs
@@ -27,6 +25,7 @@ import { GET as healthGET } from '../app/api/health/route.js';
 import { GET as authCheckGET } from '../app/api/auth/check/route.js';
 import { GET as modelsGET } from '../app/api/models/route.js';
 import { POST as askPOST } from '../app/api/ask/route.js';
+import { POST as chatPOST, maxDuration as chatMaxDuration } from '../app/api/chat/route.js';
 import { POST as browserReadPOST, validatePageUrl } from '../app/api/browser/read/route.js';
 import { POST as toolsExecutePOST } from '../app/api/tools/execute/route.js';
 import { POST as prefsPOST } from '../app/api/models/prefs/route.js';
@@ -248,6 +247,80 @@ describe('POST /api/ask', () => {
     const data = await bodyOf(res);
     assert.equal(data.error.code, 'NO_KEY');
     assert.match(data.error.message, /api key/i);
+  });
+});
+
+describe('POST /api/chat completion deadline', () => {
+  before(() => {
+    saveEnv(['ONEAI_API_KEY', 'VERCEL']);
+    process.env.ONEAI_API_KEY = 'test-only-key';
+    delete process.env.VERCEL;
+  });
+  after(() => restoreEnv(['ONEAI_API_KEY', 'VERCEL']));
+
+  function chatRequest(signal) {
+    const { id, provider, source } = directModels().find((model) => model.provider === 'oneai');
+    return new Request(`${BASE}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: { id, provider, source }, messages: [{ role: 'user', content: 'Hello' }] }),
+      signal,
+    });
+  }
+
+  it('cancels a stalled upstream body and sends a structured timeout', async (t) => {
+    process.env.VERCEL = '1';
+    t.after(() => { delete process.env.VERCEL; });
+    const req = chatRequest();
+    // Simulate a request that spent nearly all its processing budget before inference.
+    const started = Date.now();
+    let clockReads = 0;
+    t.mock.method(Date, 'now', () => clockReads++ === 0 ? started : started + (chatMaxDuration - 10) * 1000 - 20);
+    let upstreamCalls = 0;
+    let bodyCancelled = false;
+    fetchImpl = async () => {
+      upstreamCalls += 1;
+      return new Response(new ReadableStream({ cancel() { bodyCancelled = true; } }), {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    };
+
+    const res = await chatPOST(req);
+    assert.equal(res.status, 504);
+    assert.equal((await bodyOf(res)).error.code, 'TIMEOUT');
+    assert.equal(upstreamCalls, 1);
+    assert.equal(bodyCancelled, true);
+  });
+
+  it('uses the provider deadline on a host without the Vercel function cap', async (t) => {
+    const req = chatRequest();
+    const started = Date.now();
+    let clockReads = 0;
+    t.mock.method(Date, 'now', () => clockReads++ === 0 ? started : started + chatMaxDuration * 1_000);
+    fetchImpl = async () => Response.json({ choices: [{ message: { content: 'Finished.' } }] });
+    const res = await chatPOST(req);
+    assert.equal(res.status, 200);
+    assert.equal((await bodyOf(res)).text, 'Finished.');
+  });
+
+  it('propagates client cancellation to inference without retrying', async () => {
+    const client = new AbortController();
+    let upstreamCalls = 0;
+    let upstreamSignal;
+    fetchImpl = async (_url, { signal }) => {
+      upstreamCalls += 1;
+      upstreamSignal = signal;
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        client.abort();
+      });
+    };
+
+    const res = await chatPOST(chatRequest(client.signal));
+    assert.equal(res.status, 499);
+    assert.equal((await bodyOf(res)).error.code, 'CANCELLED');
+    assert.equal(upstreamCalls, 1);
+    assert.equal(upstreamSignal.aborted, true);
   });
 });
 

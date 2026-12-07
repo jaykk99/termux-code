@@ -106,6 +106,24 @@ describe('upstreamError()', () => {
     assert.equal(json.error.code, 'TIMEOUT');
   });
 
+  it('recognizes structured provider timeouts without relying on their wording', async () => {
+    for (const err of [
+      { kind: 'timeout', message: 'The provider stopped streaming.' },
+      { status: 408, message: 'Request expired.' },
+      { status: 504, message: 'The upstream gateway did not respond.' },
+    ]) {
+      const res = upstreamError(err);
+      assert.equal(res.status, 504);
+      assert.deepEqual((await res.json()).error, { code: 'TIMEOUT', message: err.message });
+    }
+  });
+
+  it('keeps permanent upstream failures in the existing error category', async () => {
+    const res = upstreamError({ status: 403, message: 'The provider rejected its key.' });
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).error.code, 'UPSTREAM');
+  });
+
   it('maps other failures to 502 UPSTREAM without leaking long bodies', async () => {
     const res = upstreamError(new Error('x'.repeat(2000)));
     assert.equal(res.status, 502);

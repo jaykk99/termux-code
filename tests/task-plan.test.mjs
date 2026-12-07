@@ -16,7 +16,7 @@ import {
   parseTodoBoard, planKey, planLines, planRecord, pendingPlanText, taskReport,
 } from '../lib/task-plan.mjs';
 import {
-  checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, writeTaskCheckpoint,
+  checkpointPath, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, writeTaskCheckpoint,
 } from '../lib/task-checkpoint.mjs';
 import { turn } from '../bin/termux-code.mjs';
 
@@ -130,7 +130,7 @@ test('the plan is rendered as it changes, before the final answer, and checkpoin
     assert.ok(secondPlan > firstPlan, 'a completed step updates the board as it happens');
     assert.ok(answer > secondPlan, 'the plan streams before the final answer');
     assert.equal(metrics.plan.length, 2);
-    const saved = JSON.parse(await readFile(path.join(root, '.termux-code', 'task-checkpoint.json'), 'utf8'));
+    const saved = JSON.parse(await readFile(checkpointPath(root), 'utf8'));
     assert.equal(saved.plan.length, 2, 'a killed run can resume the plan from disk');
     assert.equal(saved.plan[0].done, true);
   } finally {
@@ -253,7 +253,7 @@ test('a killed run leaves its plan on disk, and the next run shows the open step
       child.on('close', resolve);
     });
     assert.ok(killed, 'the plan was shown before the kill');
-    const saved = JSON.parse(await readFile(path.join(project, '.termux-code', 'task-checkpoint.json'), 'utf8'));
+    const saved = JSON.parse(await readFile(checkpointPath(project, 'kill-plan'), 'utf8'));
     assert.equal(saved.plan.length, 3, 'the plan survived the process being killed');
     assert.equal(saved.plan[0].done, false);
     assert.equal(saved.status, 'open');

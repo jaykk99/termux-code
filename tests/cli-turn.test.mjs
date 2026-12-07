@@ -661,7 +661,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.ok(lines.some(line => line.includes('starting-local-test')));
       assert.ok(!lines.some(line => line.includes('Done.')));
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
-      const saved = await readTaskCheckpoint(root);
+      const saved = await readTaskCheckpoint(root, 'local-timeout');
       assert.equal(saved.stopReason, 'verification_timeout');
       assert.equal(saved.prompt, 'Add a remove command to the todo CLI');
       assert.equal(saved.sessionId, 'local-timeout');
@@ -692,7 +692,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(calls, 2);
       assert.ok(lines.some(line => line.includes('Command not started')));
       assert.ok(!lines.some(line => line.includes('Done.')));
-      assert.equal((await readTaskCheckpoint(root)).stopReason, 'verification_runner_error');
+      assert.equal((await readTaskCheckpoint(root, 'local-launch')).stopReason, 'verification_runner_error');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -897,20 +897,33 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('leaves another session’s checkpoint alone', async () => {
+  it('keeps each named session’s checkpoint when all providers time out', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-session-'));
     try {
-      await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget', sessionId: 'sess-A' }));
-      const { lines } = await captureLog(() => turn(
+      const firstRequest = 'Add a remove command to the todo CLI';
+      const secondRequest = 'Fix the markdown parser';
+      await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: firstRequest, stopReason: 'step_budget', sessionId: 'sess-A' }));
+      const firstCheckpoint = await readTaskCheckpoint(root, 'sess-A');
+      assert.ok(firstCheckpoint);
+      const { out, lines } = await captureLog(() => turn(
         fakeModel,
-        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'what is the weather in winnipeg' }],
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: secondRequest }],
         null, root,
-        async () => plainAnswer('Cold and clear.'),
+        async () => {
+          throw new FailoverError('All providers timed out.', [
+            { ok: false, provider: 'mock-a', modelId: 'model-a', latencyMs: 100, error: 'Provider timed out.' },
+            { ok: false, provider: 'mock-b', modelId: 'model-b', latencyMs: 100, error: 'Provider timed out.' },
+          ]);
+        },
         {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, sessionId: 'sess-B' },
       ));
-      assert.ok(!lines.some((l) => l.includes('Cleared a stale task checkpoint')));
-      assert.ok(!lines.some((l) => l.includes('[recovery]')));
-      assert.ok(await readTaskCheckpoint(root), 'session A’s record is untouched by session B');
+      assert.equal(out, null);
+      assert.ok(!lines.some(line => line.includes('Found an unfinished task checkpoint')));
+      assert.ok(lines.some(line => line.includes('Task checkpoint saved')));
+      assert.deepEqual(await readTaskCheckpoint(root, 'sess-A'), firstCheckpoint);
+      const secondCheckpoint = await readTaskCheckpoint(root, 'sess-B');
+      assert.equal(secondCheckpoint?.prompt, secondRequest);
+      assert.equal(secondCheckpoint?.stopReason, 'provider_error');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

@@ -8,6 +8,7 @@ import { composioToolsForOpenAI, composioToolsForAnthropic } from '../../../lib/
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+const COMPLETION_BUDGET_MS = maxDuration * 1000 - 10_000;
 
 /**
  * Single completion, no tool execution. The Termux CLI runs tools locally and
@@ -189,14 +190,35 @@ export async function POST(req) {
     throw res;
   }
 
+  // Vercel enforces maxDuration. Keep time to return a structured timeout
+  // there while allowing other hosts to use their normal provider deadlines.
+  const completion = new AbortController();
+  const deadline = new Error('Gateway completion timed out.');
+  const cancelFromRequest = () => completion.abort(req.signal.reason);
+  req.signal.addEventListener('abort', cancelFromRequest, { once: true });
+  if (req.signal.aborted) cancelFromRequest();
+  let timer;
   try {
-    const reply = await complete(model, messages, process.env, gatewayExtraTools(model));
+    if (process.env.VERCEL === '1') {
+      const remainingMs = COMPLETION_BUDGET_MS - (Date.now() - started);
+      if (remainingMs > 0) timer = setTimeout(() => completion.abort(deadline), remainingMs);
+      else completion.abort(deadline);
+    }
+    completion.signal.throwIfAborted();
+    const reply = await complete(model, messages, process.env, gatewayExtraTools(model), { signal: completion.signal });
+    completion.signal.throwIfAborted();
     const res = Response.json(clampReply(reply));
     logRequest(req, 200, Date.now() - started, `model=${model.provider}/${model.id}`);
     return res;
   } catch (err) {
-    const res = upstreamError(err);
+    let res;
+    if (completion.signal.reason === deadline) res = bad('TIMEOUT', deadline.message);
+    else if (req.signal.aborted) res = bad('CANCELLED', 'Client cancelled the request.', 499);
+    else res = upstreamError(err);
     logRequest(req, res.status, Date.now() - started, `model=${model.provider}/${model.id}`);
     return res;
+  } finally {
+    clearTimeout(timer);
+    req.signal.removeEventListener('abort', cancelFromRequest);
   }
 }

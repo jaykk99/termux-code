@@ -14,7 +14,7 @@ test('classifies queue timeouts, connection errors and quota failures separately
   assert.equal(providerFailureKind('empty reply'), 'empty reply');
 });
 test('does not confuse a recorded refusal with an outage', () => {
-  assert.equal(providerFailureKind('refused the request; trying the next route'), 'policy refusal');
+  assert.equal(providerFailureKind('refused the request; trying the next route'), 'provider declined');
 });
 test('summarizes every failed attempt without exposing raw errors or keys', () => {
   const attempts = [

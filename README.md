@@ -974,6 +974,12 @@ such retries. The CLI shows why it is waiting, then moves on if the route
 keeps failing. Connection and inactivity limits apply to each attempt, and
 Ctrl-C also stops a retry wait.
 
+When the gateway itself loses its connection during local coding work,
+the CLI pauses and rechecks the pending model request once before trying
+direct providers. Earlier tool results stay in context. After a short
+cooldown, later requests can try the gateway again. If every route stays
+unavailable, saved sessions keep separate checkpoints for resuming work.
+
 The chain is uncensored-only end to end. There is no last-resort rung: a
 saved `/model` choice is honoured only while it is still uncensored, and the
 fresh-session pick goes Horde, then an uncensored tool-capable route, then any

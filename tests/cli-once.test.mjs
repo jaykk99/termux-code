@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SessionStore } from '../lib/sessions.mjs';
+import { checkpointSnapshot, readTaskCheckpoint, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -31,7 +32,7 @@ const MODEL = {
 };
 
 /** A stub deployment: /api/models plus a scripted /api/chat. */
-function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0 } = {}) {
+function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0, models = [MODEL] } = {}) {
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -42,7 +43,7 @@ function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0 } = {}) {
         // takes seconds): piped stdin must survive it, not be lost.
         const send = () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ models: [MODEL] }));
+          res.end(JSON.stringify({ models }));
         };
         if (modelsDelayMs > 0) setTimeout(send, modelsDelayMs);
         else send();
@@ -161,6 +162,72 @@ it('retries a fast question after a gateway attempt misses its header deadline',
     assert.equal(stub.seen.length, 2);
     assert.deepEqual(stub.seen[0], stub.seen[1]);
     assert.match(out.stderr, /retrying .*timed out/);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
+it('reconnects a pending local coding task after the gateway times out twice', async () => {
+  const backup = { ...MODEL, id: 'lab/dolphin-3-backup', provider: 'backup' };
+  const edit = { toolCalls: [{ id: 'write-1', name: 'write_file', args: { path: 'parser.txt', content: 'updated\n' } }] };
+  const stub = await stubGateway([edit, { text: 'Updated the parser fixture.' }], {
+    models: [MODEL, backup],
+    chatDelayMs: index => index === 1 || index === 2 ? 1_000 : 0,
+  });
+  const ctx = await sandbox(stub.url);
+  try {
+    const out = await runCli(['--json', '--yes', '--model', MODEL.id, '-p', 'Update the parser fixture in this project.'], ctx, {
+      TERMUX_CODE_CONNECT_TIMEOUT_MS: '200',
+      TERMUX_CODE_RETRY_BASE_MS: '10',
+    });
+    assert.equal(out.code, 0, out.stderr);
+    const result = JSON.parse(out.stdout);
+    assert.equal(result.answer, 'Updated the parser fixture.');
+    assert.equal(result.execution.toolResults, 1);
+    assert.equal(await fs.readFile(path.join(ctx.project, 'parser.txt'), 'utf8'), 'updated\n');
+    assert.deepEqual(stub.seen.map(request => request.model.id), Array(4).fill(MODEL.id));
+    assert.deepEqual(stub.seen[1].messages, stub.seen[3].messages);
+    assert.match(out.stderr, /retrying the pending request after a short wait/);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
+it('displays a completed provider decline as ordinary text without another request', async () => {
+  const text = 'I can’t answer that request.';
+  const stub = await stubGateway([{ text }]);
+  const ctx = await sandbox(stub.url);
+  try {
+    const out = await runCli(['--json', '-p', 'What is a manifest?'], ctx);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(JSON.parse(out.stdout).answer, text);
+    assert.equal(stub.seen.length, 1);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
+it('honors an unattended run budget during a gateway outage and preserves other sessions', async () => {
+  const stub = await stubGateway([FINAL], { chatDelayMs: 900 });
+  const ctx = await sandbox(stub.url);
+  try {
+    const checkpoint = checkpointSnapshot({ changed: true }, {
+      prompt: 'Earlier formatting task.',
+      sessionId: 'existing-task',
+      stopReason: 'provider_error',
+    });
+    const checkpointFile = await writeTaskCheckpoint(ctx.project, checkpoint);
+    assert.ok(checkpointFile);
+    const before = await fs.readFile(checkpointFile, 'utf8');
+    const out = await runCli(['--json', '--for', '200ms', '--no-commit', '-p', 'Fix the parser in this project.'], ctx);
+    assert.equal(out.code, 1, out.stderr);
+    assert.equal(JSON.parse(out.stdout).autopilot.reason, 'budget');
+    assert.equal(stub.seen.length, 1);
+    assert.equal(await fs.readFile(checkpointFile, 'utf8'), before);
+    assert.equal(await readTaskCheckpoint(ctx.project), null);
   } finally {
     await new Promise(resolve => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });
