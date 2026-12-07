@@ -13,6 +13,7 @@ import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
@@ -34,6 +35,11 @@ import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
+import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
+import {
+  commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
+  createPullRequest, createWorktree, cleanupWorktree, worktreeSettings, listWorktrees, gitBase, gitHead,
+} from '../lib/git-workflow.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
@@ -312,7 +318,15 @@ async function saveHistory(rl) {
 }
 
 /** Resume the most recent session with a real conversation, or start fresh. */
-async function resumeSession(store) {
+async function resumeSession(store, id = null) {
+  // An explicit id is exact. It may be new (--session-id), in which case the
+  // caller gets a named empty session rather than a silent fallback.
+  if (id) {
+    return (await store.load(id)) || {
+      meta: await store.create('untitled', id, process.cwd()),
+      messages: [],
+    };
+  }
   // A just-created empty session (from a /new followed by an immediate
   // quit) used to hijack the next startup and bury the conversation Jay
   // was actually in. Skip empties; fall back to the newest session only
@@ -352,6 +366,7 @@ function ask(rl, question) {
  * without --yes: reads still work, writes and shell commands do not).
  */
 let approvalMode = 'ask';
+let oneShotActive = false;
 
 /** Per-tool rules for this run: cfg.toolPermissions plus --allow-tools / --deny-tools overrides. */
 let toolRules = {};
@@ -361,6 +376,8 @@ let permissionBeforePlan = 'default';
 let permissionAllow = [];
 let permissionDeny = [];
 let permissionSources = [];
+/** `--allowed-tools` restriction for this run, or null for no restriction. */
+let allowedToolsRun = null;
 
 /**
  * The approval gate. Shows the change in a box before anything touches disk
@@ -806,7 +823,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // The loop detector below, not the window count, is what stops a model that
   // is going round in circles.
   const maxContinuations = agent.autoContinue === false ? 0 : (Number.isInteger(agent.maxContinuations) && agent.maxContinuations >= 0 ? agent.maxContinuations : 4);
-  const budget = windowSize * (maxContinuations + 1);
+  const maxTurns = Number.isInteger(agent.maxTurns) && agent.maxTurns > 0 ? agent.maxTurns : null;
+  const budget = maxTurns ? Math.min(maxTurns, windowSize * (maxContinuations + 1)) : windowSize * (maxContinuations + 1);
   let spent = 0;
   // Per-turn recovery counters. Each is capped so a stubborn model still stops.
   let stallNudges = 0;
@@ -979,6 +997,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log('\n' + C.dim('(empty reply — the model returned nothing; ask again, or /model for a different brain)'));
     }
     messages.push(reply.assistantMessage);
+    if (reply.text && agent.stream?.assistant) agent.stream.assistant(reply.text);
 
     // A tool call the text protocol could not read — invalid JSON, or a bare
     // object buried in prose: tell the model and let it resend, instead of
@@ -1441,11 +1460,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (permission.decision !== 'deny' && !isReadOnlyTool(call.name, call.args) && agent.rewind?.snapshot) {
         await agent.rewind.snapshot(call, messages.slice(0, turnStart + 1), turnStart, turnLabel);
       }
+      if (agent.stream?.toolUse) agent.stream.toolUse(call);
       try {
-        if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this sub-agent', tools: agent.allowedTools }, call.name)) {
+        if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name)) {
           // The allowlist is enforced here, before hooks, approvals or the
-          // dispatcher: a named sub-agent cannot reach a tool it was not given.
-          result = deniedToolMessage({ name: agent.agentName || 'this sub-agent', tools: agent.allowedTools }, call.name);
+          // dispatcher: a named sub-agent or an --allowed-tools run cannot
+          // reach a tool it was not given.
+          result = deniedToolMessage({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name);
           ok = false;
           policyRefusal = true;
         } else if (agent.qualityGates && call.name === 'write_file' && String(call.args?.content ?? '').length > 24_000) {
@@ -1650,6 +1671,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (wroteFiles(call.name, result)) {
         const paths = pathsFromCall(call);
         for (const p of paths.length ? paths : ['(project files)']) changed.add(p);
+        if (typeof agent.onChanged === 'function') agent.onChanged(paths);
       }
       // A successful shell write is already recorded by the task progress
       // observer. Do not silently skip the existing approval-gated verifier
@@ -1707,6 +1729,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         qualityNotes += PARALLEL_READS_NOTE;
       }
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
+      if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result });
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
       // A rejected-arguments repair is not progress by itself: if the model
       // keeps sending unsupported arguments, the no-work streak must still
@@ -1992,6 +2015,10 @@ export const HELP = [
   ['/checkpoints [prune [n]]', 'list rewind checkpoints, or prune old ones'],
   ['/permissions [mode]', 'show or switch permission mode (default, acceptEdits, plan, bypass)'],
   ['/todos', 'show the session todo list'],
+  ['/diff [--stat]', 'show pending changes for this session and the working tree'],
+  ['/commit [--include-dirty] [--yes]', 'stage and commit only files this session changed'],
+  ['/pr [base]', 'open a GitHub PR for the session commits with gh'],
+  ['/worktree [clean]', 'show the session worktree, or remove it'],
   ['/cwd', 'show the workspace root'],
   ['/repo <owner/repo|path>', 'connect to a GitHub or local repository workspace'],
   ['/mcp', 'list configured MCP servers and their live status'],
@@ -2098,15 +2125,21 @@ async function main(workspaceOverride = null) {
     return;
   }
   const args = parseArgs(process.argv.slice(2));
+  const outputFormat = normalizeOutputFormat(args.outputFormat) || (args.json ? 'json' : 'text');
+  if (outputFormat !== 'text') args.json = true; // quiet-mode guards use this
   const startupFailure = (code, message, { exitCode = 2, hint, close } = {}) => {
     process.exitCode = exitCode;
     if (args.json) {
-      console.log(JSON.stringify({
+      const failure = {
         ok: false,
         answer: null,
         error: { code, message },
         outcome: { status: 'blocked', reason: code, toolResults: 0 },
-      }));
+      };
+      const payload = outputFormat === 'stream-json'
+        ? { type: 'result', subtype: 'error', is_error: true, ...failure }
+        : failure;
+      process.stdout.write(JSON.stringify(payload) + '\n');
     } else {
       console.error(C.red('termux-code: ' + message));
       if (hint) console.error(C.dim('  ' + hint));
@@ -2137,26 +2170,73 @@ async function main(workspaceOverride = null) {
   }
   approvalMode = approvalModeFor(args);
 
-  // A piped prompt counts as one-shot too, and one-shot without --yes
-  // only reads: an unattended run must not edit the phone.
+  // A piped prompt counts as one-shot too, and -p with no value (or "-p -")
+  // reads the prompt from stdin so shell pipelines compose.
   let prompt = args.prompt;
-  if (!prompt) {
+  if (!prompt || prompt === '-') {
     const piped = await readStdin();
     if (piped) {
       prompt = piped;
       approvalMode = approvalModeFor({ ...args, prompt });
+    } else if (prompt === '-') {
+      return startupFailure('missing_prompt', 'no prompt was provided on stdin.');
     }
   }
   const oneShot = Boolean(prompt);
-  MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps, deep: oneShot && args.deep });
+  oneShotActive = oneShot;
   if (args.autopilot && !oneShot) {
     return startupFailure('missing_objective', '--autopilot and --for need an objective.', {
       hint: 'termux-code --for 45m "fix the failing tests"',
     });
   }
+  if (outputFormat !== 'text' && !oneShot) {
+    return startupFailure('missing_prompt', '--output-format requires -p or a prompt on stdin.', {
+      hint: 'echo "summarize this repo" | termux-code -p --output-format stream-json',
+    });
+  }
+  // Keep stdout for the final answer/events only. Progress (including the
+  // model spinner, permission notices and tool output) goes to stderr. This
+  // runs before the catalogue and MCP load so no startup line leaks.
+  const stdoutWrite = (text) => process.stdout.write(String(text).endsWith('\n') ? String(text) : String(text) + '\n');
+  let headlessStream = null;
+  if (oneShot) {
+    console.log = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
+    if (outputFormat === 'stream-json') headlessStream = createStreamJson({ write: (line) => process.stdout.write(line + '\n') });
+  }
+  MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps ?? args.maxTurns, deep: oneShot && args.deep });
 
-  const root = process.cwd();
+  let root = process.cwd();
+  const mainRoot = root;
   const cfg = await loadConfig();
+  // Worktree mode is opt-in and runs before project config or MCP startup:
+  // every path below (memory, hooks, checkpoints, sessions) must describe the
+  // experiment checkout, not the main tree. The branch is named after the
+  // session and the path is shown so it can be cleaned up later.
+  const wt = worktreeSettings(cfg);
+  const wantWorktree = (wt.enabled || args.worktree) && !args.noWorktree;
+  let worktreeSessionId = args.session || args.resumeId || null;
+  let worktreeInfo = null;
+  if (wantWorktree) {
+    if (!worktreeSessionId) worktreeSessionId = randomUUID().slice(0, 8);
+    worktreeInfo = await createWorktree({ root, sessionId: worktreeSessionId, dir: wt.dir }).catch((err) => ({
+      ok: false, reason: 'worktree_failed', message: String(err?.message || err),
+    }));
+    if (worktreeInfo.ok) {
+      process.chdir(worktreeInfo.path);
+      root = worktreeInfo.path;
+      worktreeInfo.repo = worktreeInfo.repo || mainRoot;
+      console.log(C.dim(`  [worktree] ${worktreeInfo.reused ? 'using' : 'created'} ${worktreeInfo.path}` + (worktreeInfo.branch ? ` on ${worktreeInfo.branch}` : '')));
+    } else {
+      // Never fall back to the main checkout when the user asked for
+      // isolation: a failed worktree must stop the run, not silently edit
+      // the tree the experiment was meant to avoid.
+      return startupFailure('worktree_failed', 'worktree mode could not start: ' + worktreeInfo.message, {
+        hint: 'Use --no-worktree to run in the current checkout.',
+      });
+    }
+  }
+  const initialDirty = await dirtyFiles(root).catch(() => new Set());
+  const initialHead = await gitHead(root).catch(() => null);
   // Permission mode: --permission-mode > --yes (bypass) > settings/config >
   // default. A bypass value in a saved file is rejected by the loader and
   // never turns a later session into an unasked one.
@@ -2213,6 +2293,13 @@ async function main(workspaceOverride = null) {
       return startupFailure('invalid_tool_rule', `${flag}: ${e.message}`);
     }
     for (const name of names) toolRules[name] = rule;
+  }
+  if (args.allowedTools) {
+    try {
+      allowedToolsRun = parseToolList(args.allowedTools);
+    } catch (e) {
+      return startupFailure('invalid_tool_rule', `--allowed-tools: ${e.message}`);
+    }
   }
   let reconActive = false; // session-only: active scanning must be explicitly enabled
   const currentRecon = () => discoverReconSettings(cfg);
@@ -2382,9 +2469,12 @@ async function main(workspaceOverride = null) {
   // script that runs fifty prompts must not fill the session list.
   let session;
   if (oneShot) {
+    if (args.resume || args.continue) session = await resumeSession(store, args.resumeId || args.session || null);
+    else session = await resolveOneShotSession(store, args.session || worktreeSessionId, root);
+  } else if (args.resume || args.continue) {
+    session = await resumeSession(store, args.resumeId || args.session || null);
+  } else if (args.session) {
     session = await resolveOneShotSession(store, args.session, root);
-  } else if (args.resume) {
-    session = await resumeSession(store);
   } else {
     // Fresh conversation by default. Resuming the newest session on every
     // start appended a new prompt to the previous task, so the agent kept
@@ -2400,8 +2490,19 @@ async function main(workspaceOverride = null) {
     ? cleanedSession
     : [{ role: 'system', content: SYSTEM_PROMPT }];
   // The structured todo list travels with the session, so --resume and
-  // /session show the same open steps the previous run saw.
+  // /session show the same open steps the previous run saw. The file set and
+  // the dirty baseline travel too, so /diff and /commit mean the same thing
+  // in a resumed session.
   let todos = restoreTodos(session.meta?.todos);
+  let sessionFiles = new Set(Array.isArray(session.meta?.files) ? session.meta.files : []);
+  let baselineDirty = new Set(Array.isArray(session.meta?.baseline) ? session.meta.baseline : initialDirty);
+  let baseHead = typeof session.meta?.baseHead === 'string' ? session.meta.baseHead : initialHead;
+  const noteChanged = (paths = []) => {
+    for (const p of paths) {
+      const rel = String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+      if (rel && !rel.startsWith('/') && !rel.includes('\0') && rel !== '(project files)' && !rel.split('/').includes('..')) sessionFiles.add(rel);
+    }
+  };
   // Always use the active workspace's memory, not stale system instructions
   // embedded in an older session from another working directory.
   // Skills ride with the project instructions (not memory, which strips to the
@@ -2419,7 +2520,7 @@ async function main(workspaceOverride = null) {
     // behind and /sessions only lists conversations that happened.
     if (!session.meta.id && !oneShot) {
       try {
-        session = { ...session, meta: await store.create('untitled', null, root) };
+        session = { ...session, meta: await store.create('untitled', worktreeSessionId || null, root) };
       } catch {
         /* keep chatting; the save below reports the failure */
       }
@@ -2430,7 +2531,12 @@ async function main(workspaceOverride = null) {
         const title = deriveTitle(messages, 'untitled');
         if (title !== 'untitled') session.meta = await store.rename(session.meta.id, title);
       }
-      session.meta = await store.save(session.meta.id, messages, { todos });
+      session.meta = await store.save(session.meta.id, messages, {
+        todos,
+        files: [...sessionFiles].slice(0, 500),
+        baseline: [...baselineDirty].slice(0, 500),
+        baseHead,
+      });
     } catch (err) {
       console.log(C.dim(`  [sessions] could not save this turn (${err?.message || err}); chatting continues, but a restart may lose it.\n`));
     }
@@ -2600,7 +2706,15 @@ async function main(workspaceOverride = null) {
   process.on('SIGINT', () => {
     if (activeTurnAbort) {
       try { activeTurnAbort.abort(); } catch { /* already aborted */ }
-      console.log(C.amber('\n  [interrupt] stopping this turn; session kept.'));
+      if (oneShotActive) {
+        // A print run has no session prompt to return to. The abort signal
+        // kills the running child process group; exit 130 is the stable
+        // contract a shell script can test.
+        if (!process.exitCode) process.exitCode = 130;
+        console.error(C.amber('  [interrupt] stopped; exit 130.'));
+      } else {
+        console.log(C.amber('\n  [interrupt] stopping this turn; session kept.'));
+      }
       return;
     }
     if (rl?.close) rl.close();
@@ -2752,8 +2866,12 @@ async function main(workspaceOverride = null) {
         // it neither resumes it nor clears it, and it writes none of
         // its own into the parent's workspace.
         isSubagent: true,
-        // Enforced in the turn loop before hooks/approvals/dispatch.
-        allowedTools: run.allowedTools,
+        // Enforced in the turn loop before hooks/approvals/dispatch. A run
+        // restriction is inherited: a sub-agent can narrow it further but
+        // never escape it.
+        allowedTools: allowedToolsRun
+          ? (run.allowedTools ? run.allowedTools.filter((t) => allowedToolsRun.includes(t)) : allowedToolsRun)
+          : run.allowedTools,
         agentName: run.agentName,
         permissionMode, permissionAllow, permissionDeny,
         // A sub-agent never prompts: a call outside its mode/allow rules is
@@ -2762,6 +2880,8 @@ async function main(workspaceOverride = null) {
         destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : 'deny',
         timeouts,
         sessionId: session.meta.id ?? null,
+        onChanged: noteChanged,
+        maxTurns: args.maxTurns ?? null,
       }
     );
     const report = typeof out === 'string' ? out : String(out?.text ?? '');
@@ -2851,6 +2971,9 @@ async function main(workspaceOverride = null) {
             reasoning,
             autoContinue: false,
             sessionId: session.meta.id ?? null,
+            onChanged: noteChanged,
+            allowedTools: allowedToolsRun,
+            maxTurns: args.maxTurns ?? null,
             deadlineMs: deadline,
           };
           const ctl = new AbortController();
@@ -2924,7 +3047,7 @@ async function main(workspaceOverride = null) {
   // One prompt, no REPL. Exit 0 only when the turn actually produced an
   // answer, so `termux-code -p ...` is usable from a script.
   if (oneShot) {
-    const realLog = console.log;
+    const startedAt = Date.now();
     let answer = null;
     let autopilot = null;
     let commit = null;
@@ -2949,7 +3072,20 @@ async function main(workspaceOverride = null) {
     const oneShotSkillNote = await skillsUserNote(root, prompt);
     messages.push({ role: 'user', content: prompt + oneShotSkillNote });
     await persist();
-    if (args.json) console.log = (...a) => console.error(...a); // keep stdout clean
+    if (headlessStream) {
+      const toolNames = [
+        ...TOOL_SCHEMA.map((t) => t.name),
+        ...mcpToolsOAI.map((t) => t.function?.name || t.name).filter(Boolean),
+      ];
+      const visible = allowedToolsRun ? toolNames.filter((n) => allowedToolsRun.includes(n)) : toolNames;
+      headlessStream.init({
+        model,
+        tools: [...new Set(visible)],
+        sessionId: session.meta.id || null,
+        cwd: root,
+        permissionMode,
+      });
+    }
     // One-shot Ctrl-C must stop a pending request and its child processes too.
     const oneShotCtl = new AbortController();
     activeTurnAbort = oneShotCtl;
@@ -2962,7 +3098,7 @@ async function main(workspaceOverride = null) {
         reasoning = { effort: 'local', maxSteps: 0 };
         Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'awaiting_brand_brief' });
         messages.push({ role: 'assistant', content: answer });
-        console.log(answer);
+        if (headlessStream) headlessStream.assistant(answer);
         console.log(C.dim('  Put the five answers in brief.md to have them used automatically in a one-shot run.'));
       } else if (args.autopilot) {
         autopilot = await runAutopilot(prompt, args.forMs ?? AUTOPILOT_DEFAULT_MS);
@@ -2982,18 +3118,21 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'), checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'), checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
       activeTurnAbort = null;
-      console.log = realLog;
+      oneShotActive = false;
     }
     await persist();
     const outcome = autopilot ? null : turnOutcome(metrics);
-    if (args.json) {
-      const ok = typeof answer === 'string';
-      realLog(
+    const ok = typeof answer === 'string' && process.exitCode !== 130;
+    const costUsd = estimateCostUsd(model, metrics.usage);
+    const durationMs = Date.now() - startedAt;
+    const numTurns = Number(metrics.completionCalls) || (autopilot?.cycles?.length ?? 0) || 1;
+    if (outputFormat === 'json') {
+      stdoutWrite(
         JSON.stringify({
           ok,
           answer: ok ? answer : null,
@@ -3002,6 +3141,9 @@ async function main(workspaceOverride = null) {
           source: model.source,
           steps: reasoning.maxSteps, // backward-compatible configured budget
           stepBudget: reasoning.maxSteps,
+          durationMs,
+          turns: numTurns,
+          costUsd,
           execution: autopilot ? null : metrics,
           outcome,
           reasoning: reasoning.effort,
@@ -3027,11 +3169,27 @@ async function main(workspaceOverride = null) {
         })
       );
     }
-    if (!args.json && outcome) {
-      const line = outcomeLine(outcome);
-      if (line) console.log(C.dim(line));
+    if (outputFormat === 'stream-json') {
+      headlessStream.result({
+        ok,
+        answer,
+        costUsd,
+        durationMs,
+        numTurns,
+        sessionId: session.meta.id || null,
+        model,
+        stopReason: metrics.stopReason || autopilot?.reason || null,
+        usage: metrics.usage || null,
+        error: ok ? null : (metrics.stopReason || 'no answer'),
+      });
+    } else if (outputFormat === 'text') {
+      if (ok) stdoutWrite(answer);
+      if (outcome) {
+        const line = outcomeLine(outcome);
+        if (line) console.log(C.dim(line));
+      }
     }
-    if (typeof answer !== 'string') process.exitCode = 1;
+    if (!ok && process.exitCode !== 130) process.exitCode = 1;
     if (rl.close) rl.close();
     return;
   }
@@ -3453,7 +3611,7 @@ async function main(workspaceOverride = null) {
             sessions.slice(0, 20).map(
               (s, i) =>
                 `${s.id === session.meta.id ? C.amber('●') : C.grey('○')} ${C.amber(String(i + 1).padEnd(3))} ${s.title} ${C.dim(
-                  `(${s.messages} msgs · ${s.updated ? s.updated.slice(0, 10) : '?'})`
+                  `(${s.turns ?? 0} turn${(s.turns ?? 0) === 1 ? '' : 's'} · ${s.messages} msgs · ${s.updated ? s.updated.slice(0, 10) : '?'})`
                 )}`
             ),
             { title: 'sessions' }
@@ -3486,6 +3644,9 @@ async function main(workspaceOverride = null) {
       const loaded = await store.load(hit.id);
       session = loaded;
       todos = restoreTodos(loaded.meta.todos);
+      sessionFiles = new Set(Array.isArray(loaded.meta.files) ? loaded.meta.files : []);
+      baselineDirty = new Set(Array.isArray(loaded.meta.baseline) ? loaded.meta.baseline : await dirtyFiles(root).catch(() => new Set()));
+      baseHead = typeof loaded.meta.baseHead === 'string' ? loaded.meta.baseHead : await gitHead(root).catch(() => null);
       messages.length = 0;
       state.planningObjective = null;
       state.planningPanel = null;
@@ -3499,6 +3660,9 @@ async function main(workspaceOverride = null) {
       await persist();
       session = { meta: await store.create('untitled', null, root), messages: [] };
       todos = [];
+      sessionFiles = new Set();
+      baselineDirty = await dirtyFiles(root).catch(() => new Set());
+      baseHead = await gitHead(root).catch(() => null);
       messages.length = 0;
       state.planningObjective = null;
       state.planningPanel = null;
@@ -3516,6 +3680,9 @@ async function main(workspaceOverride = null) {
         const loaded = await store.load(meta.id);
         session = loaded;
         todos = restoreTodos(loaded.meta.todos);
+        sessionFiles = new Set(Array.isArray(loaded.meta.files) ? loaded.meta.files : []);
+        baselineDirty = new Set(Array.isArray(loaded.meta.baseline) ? loaded.meta.baseline : await dirtyFiles(root).catch(() => new Set()));
+        baseHead = typeof loaded.meta.baseHead === 'string' ? loaded.meta.baseHead : await gitHead(root).catch(() => null);
         messages.length = 0;
         state.planningObjective = null;
         state.planningPanel = null;
@@ -3858,6 +4025,124 @@ async function main(workspaceOverride = null) {
         ...restored.deleted.slice(0, 12).map((p) => 'deleted ' + p),
         ...restored.failed.slice(0, 8).map((f) => `failed ${f.path}: ${f.reason}`),
       ], { title: 'rewind', colour: C.green }) + '\n');
+      continue;
+    }
+
+    if (input === '/diff' || input.startsWith('/diff ')) {
+      const stat = /(?:^|\s)--stat(?:\s|$)/.test(input);
+      const full = !/(?:^|\s)--session-only(?:\s|$)/.test(input);
+      const text = await renderDiff({
+        root,
+        files: [...sessionFiles],
+        stat,
+        full,
+        color: Boolean(process.stdout.isTTY),
+      });
+      console.log('\n' + text + '\n');
+      continue;
+    }
+
+    if (input === '/commit' || input.startsWith('/commit ')) {
+      const includeDirty = /(?:^|\s)--include-dirty(?:\s|$)/.test(input);
+      const assumeYes = /(?:^|\s)(?:--yes|-y)(?:\s|$)/.test(input);
+      const preview = await previewCommit({
+        root,
+        files: [...sessionFiles],
+        baseline: baselineDirty,
+        includeDirty,
+      });
+      if (!preview.ok) {
+        console.log(C.amber('  ' + preview.message + '\n'));
+        continue;
+      }
+      console.log('\n' + box([
+        C.bold(preview.subject || preview.message.split('\n')[0]),
+        '',
+        ...preview.message.split('\n').slice(2),
+        '',
+        C.dim(`${preview.files.length} file(s)${preview.excluded.length ? ` · ${preview.excluded.length} pre-existing dirty file(s) excluded` : ''}`),
+      ], { title: 'commit message', colour: C.sky }) + '\n');
+      if (!assumeYes) {
+        if (!process.stdin.isTTY) {
+          console.log(C.dim('  Not committing without a terminal; rerun /commit --yes to accept this message.\n'));
+          continue;
+        }
+        const yes = (await ask(rl, `  ${C.amber('❯')} commit these files? ${C.dim('[y/N]')} `) ?? '').trim().toLowerCase();
+        if (yes !== 'y' && yes !== 'yes') {
+          console.log(C.dim('  Commit cancelled.\n'));
+          continue;
+        }
+      }
+      const result = await commitSessionFiles({
+        root,
+        files: [...sessionFiles],
+        baseline: baselineDirty,
+        includeDirty,
+        message: preview.message,
+      });
+      if (!result.ok) {
+        console.log(C.red(`  Commit failed: ${result.error || result.reason || 'unknown error'}\n`));
+        continue;
+      }
+      console.log(C.green(`  committed ${result.sha?.slice(0, 10) || 'HEAD'} · ${result.files.length} file(s)\n`));
+      continue;
+    }
+
+    if (input === '/pr' || input.startsWith('/pr ')) {
+      const baseArg = input.slice('/pr'.length).trim().split(/\s+/).filter(Boolean)[0];
+      const base = baseArg || await gitBase(root);
+      const commits = await commitsSince(root, baseHead);
+      if (!commits.length) {
+        console.log(C.amber('  No session commits yet. Run /commit first, then /pr.\n'));
+        continue;
+      }
+      const result = await createPullRequest({
+        root,
+        base,
+        commits,
+        files: [...sessionFiles],
+        sessionTitle: session.meta.title || null,
+      });
+      if (!result.ok) {
+        console.log(C.amber('  ' + result.message + '\n'));
+        continue;
+      }
+      console.log(C.green(`  opened PR${result.url ? ': ' + result.url : ''}\n`));
+      continue;
+    }
+
+    if (input === '/worktree' || input.startsWith('/worktree ')) {
+      if (!worktreeInfo) {
+        console.log(C.dim(`  No session worktree active. Enable it with "worktree": {"enabled": true} in config, or start with --worktree.\n`));
+        continue;
+      }
+      const action = input.slice('/worktree'.length).trim();
+      if (action === 'clean' || action === 'remove') {
+        const result = await cleanupWorktree({
+          root: worktreeInfo.repo || mainRoot,
+          sessionId: session.meta.id || worktreeSessionId,
+          dir: wt.dir,
+        });
+        if (!result.ok) {
+          console.log(C.amber('  Could not remove the worktree: ' + result.message + '\n'));
+          continue;
+        }
+        process.chdir(mainRoot);
+        root = mainRoot;
+        worktreeInfo = null;
+        console.log(C.green('  removed worktree ' + result.path + '\n'));
+        continue;
+      }
+      const all = await listWorktrees({ root: mainRoot });
+      console.log('\n' + box([
+        C.bold('session worktree'),
+        worktreeInfo.path,
+        worktreeInfo.branch ? `branch ${worktreeInfo.branch}` : 'existing worktree',
+        '',
+        ...all.filter((w) => w.path.startsWith(wt.dir)).map((w) => `${w.path}${w.branch ? ` · ${w.branch}` : ''}`),
+        '',
+        C.dim('/worktree clean removes this session worktree; the branch is kept.'),
+      ], { title: 'worktree', colour: C.sky }) + '\n');
       continue;
     }
 
@@ -4275,6 +4560,9 @@ async function main(workspaceOverride = null) {
       qualityGates: !args.scripted,
       memoryState,
       permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
+      onChanged: noteChanged,
+      allowedTools: allowedToolsRun,
+      maxTurns: args.maxTurns ?? null,
       snapshotSteps: true,
       debugTools: args.debugTools === true,
       timeouts,

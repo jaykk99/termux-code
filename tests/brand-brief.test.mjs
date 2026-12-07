@@ -96,7 +96,7 @@ test('a one-shot brand run uses the existing brief instead of stopping', async (
   try {
     const out = await runCli(['-C', project, '-p', PROMPT], { home, project });
     assert.equal(out.code, 0, out.stderr);
-    assert.match(out.stdout, /using the brief in brief\.md/);
+    assert.match(out.stdout + out.stderr, /using the brief in brief\.md/);
     const svg = await fs.readFile(path.join(project, 'logos/thistle.svg'), 'utf8').catch(() => '');
     assert.match(svg, /^<svg/);
   } finally {

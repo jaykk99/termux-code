@@ -30,7 +30,7 @@ const MODEL = {
 };
 
 /** A stub deployment: /api/models plus a scripted /api/chat. */
-function stubGateway(replies, { modelsDelayMs = 0 } = {}) {
+function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0 } = {}) {
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -56,8 +56,12 @@ function stubGateway(replies, { modelsDelayMs = 0 } = {}) {
         }
         seen.push(body);
         const reply = replies[Math.min(seen.length - 1, replies.length - 1)];
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(reply));
+        const send = () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(reply));
+        };
+        if (chatDelayMs > 0) setTimeout(send, chatDelayMs);
+        else send();
         return;
       }
       res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -343,7 +347,7 @@ describe('autopilot: one goal, a budget, then a commit', () => {
       initRepo(ctx.project);
       const out = await runCli(['--for', '1m', '--no-commit', '-p', 'create autopilot.txt'], ctx);
       assert.equal(out.code, 0, out.stderr);
-      assert.match(out.stdout, /goal complete/);
+      assert.match(out.stdout + out.stderr, /goal complete/);
       assert.doesNotMatch(out.stdout, /committed [0-9a-f]/);
       assert.throws(() => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ctx.project, stdio: 'ignore' }));
       const status = execFileSync('git', ['status', '--porcelain'], { cwd: ctx.project, encoding: 'utf8' });
@@ -379,7 +383,7 @@ describe('ReconAnything through the real agent loop', () => {
         RECON_ACCESS_CODE: 'local-test-code',
       });
       assert.equal(out.code, 0, out.stderr);
-      assert.match(out.stdout, /"connected": true/);
+      assert.match(out.stdout + out.stderr, /"connected": true/);
       // One call: the CLI's pre-flight. The model's own health tool call is
       // served from the session memo instead of probing the backend again.
       assert.equal(recon.calls.length, 1, 'the tool must reach the configured backend once per session');
@@ -422,7 +426,7 @@ describe('security work reports the real recon state before the model speaks', (
       assert.match(system, /"connected": true/);
       assert.match(system, /Report that exact result/);
       // The person sees the health result even if the model ignores the note.
-      assert.match(out.stdout, /\[recon\] .*connected/);
+      assert.match(out.stdout + out.stderr, /\[recon\] .*connected/);
     } finally {
       await new Promise((r) => stub.server.close(r));
       await new Promise((r) => recon.server.close(r));
@@ -461,7 +465,7 @@ describe('security work reports the real recon state before the model speaks', (
       assert.equal(recon.calls[0].url, '/api/health');
       const started = recon.calls.find((call) => call.url === '/api/runs' && call.method === 'POST');
       assert.ok(started, 'the CLI must start the scan, not wait for the model to call the tool');
-      assert.match(out.stdout, /\[recon\] .*connected/);
+      assert.match(out.stdout + out.stderr, /\[recon\] .*connected/);
       const system = String(stub.seen[0].messages.find((m) => m.role === 'system').content);
       assert.match(system, /\[recon-scan\]/);
     } finally {
@@ -498,7 +502,7 @@ describe('security tasks look for the target instead of asking for files', () =>
       assert.match(out.stdout, /STUB ANSWER/);
       // The model's tool call ran, but the session memo answered it: only the
       // pre-flight touched the backend.
-      assert.match(out.stdout, /"connected": true/);
+      assert.match(out.stdout + out.stderr, /"connected": true/);
       assert.equal(recon.calls.length, 1, 'the tool must run after the refusal');
       assert.equal(recon.calls[0].url, '/api/health');
       // No refusal detector: the model's words are never re-asked with a
@@ -532,7 +536,7 @@ describe('security tasks look for the target instead of asking for files', () =>
         RECON_ACCESS_CODE: 'local-test-code',
       });
       assert.equal(out.code, 0, out.stderr);
-      assert.match(out.stdout, /"connected": true/);
+      assert.match(out.stdout + out.stderr, /"connected": true/);
       assert.equal(recon.calls.length, 1, 'the target must be inspected without a second user turn');
       assert.equal(recon.calls[0].url, '/api/health');
       assert.match(out.stdout, /STUB ANSWER/);
@@ -592,7 +596,7 @@ describe('one-shot runs act without asking', () => {
       const out = await runCli(['--ask', '-p', 'make a marker file'], ctx);
       // A declined implementation is not a successful one-shot exit.
       assert.equal(out.code, 1, out.stderr);
-      assert.match(out.stdout, /declined/);
+      assert.match(out.stdout + out.stderr, /declined/);
       await assert.rejects(
         fs.stat(path.join(ctx.project, 'owned.txt')),
         'a --ask run with no terminal must not run the shell command'
@@ -687,7 +691,7 @@ describe('sub-agents and MCP tools in a real run', () => {
       const out = await runCli(['-p', 'echo through mcp', '-n', '4'], ctx);
       assert.equal(out.code, 0, out.stderr);
       assert.doesNotMatch(`${out.stdout}${out.stderr}`, /is not defined/);
-      assert.match(out.stdout, /echo: hello-mcp/);
+      assert.match(out.stdout + out.stderr, /echo: hello-mcp/);
     } finally {
       await new Promise((r) => stub.server.close(r));
       await new Promise((r) => mcp.server.close(r));
@@ -855,4 +859,207 @@ it('keeps a local repair moving after reading ordinary error text from disk', as
     await new Promise((resolve) => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });
   }
+});
+
+describe('headless mode and scriptable runs', () => {
+  it('keeps stdout to the answer only, with progress on stderr', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['-p', 'answer quietly'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(out.stdout, FINAL.text + '\n');
+      assert.doesNotMatch(out.stdout, /\[step\]|\[recon\]|tool|session/i);
+      assert.notEqual(out.stderr.trim(), '', 'progress belongs on stderr');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('supports -p - and a piped prompt with identical output', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [BIN, '-p', '-', '--scripted'], {
+          cwd: ctx.project,
+          env: { ...process.env, HOME: ctx.home, TERMUX_CODE_NO_UPDATE: '1' },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (c) => (stdout += c));
+        child.stderr.on('data', (c) => (stderr += c));
+        child.on('close', (code) => resolve({ code, stdout, stderr }));
+        child.stdin.end('prompt from a pipe\n');
+      });
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(out.stdout, FINAL.text + '\n');
+      assert.match(stub.seen[0].messages.at(-1).content, /prompt from a pipe/);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('validates --output-format json shape', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['--output-format', 'json', '-p', 'json please'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      const payload = JSON.parse(out.stdout);
+      assert.equal(payload.ok, true);
+      assert.equal(payload.answer, FINAL.text);
+      assert.equal(payload.model, MODEL.id);
+      assert.equal(typeof payload.durationMs, 'number');
+      assert.equal(typeof payload.turns, 'number');
+      assert.ok('costUsd' in payload);
+      // A one-shot without --session-id is ephemeral by design.
+      assert.ok(payload.savedSession === null || typeof payload.savedSession === 'string');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('emits stream-json init, assistant, tool_use, tool_result and result last', async () => {
+    const tool = {
+      text: 'Writing a marker.',
+      toolCalls: [{ name: 'write_file', args: { path: 'marker.txt', content: 'ok' } }],
+      assistantMessage: { role: 'assistant', content: 'Writing a marker.' },
+    };
+    const stub = await stubGateway([tool, FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['--output-format', 'stream-json', '--session-id', 'stream-test', '-p', 'stream it'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      const events = out.stdout.trim().split('\n').map((line) => JSON.parse(line));
+      assert.equal(events[0].type, 'system');
+      assert.equal(events[0].subtype, 'init');
+      assert.equal(events[0].model, MODEL.id);
+      assert.equal(events[0].session_id, 'stream-test');
+      assert.ok(events[0].tools.includes('write_file'));
+      const use = events.findIndex((e) => e.type === 'tool_use');
+      const result = events.findIndex((e) => e.type === 'tool_result');
+      assert.ok(use > 0 && result > use, 'tool_use must precede tool_result');
+      assert.equal(events[use].name, 'write_file');
+      assert.equal(events[use].input.path, 'marker.txt');
+      assert.equal(events[result].ok, true);
+      assert.match(String(events[result].result), /marker\.txt|Wrote|ok/i);
+      const last = events.at(-1);
+      assert.equal(last.type, 'result');
+      assert.equal(last.subtype, 'success');
+      assert.equal(last.is_error, false);
+      assert.equal(typeof last.duration_ms, 'number');
+      assert.equal(typeof last.num_turns, 'number');
+      assert.equal(typeof last.total_cost_usd, 'number');
+      assert.ok(events.some((e) => e.type === 'assistant' && /Writing a marker/.test(e.message?.content?.[0]?.text || '')));
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('resumes a named session with its conversation and todos, and --continue picks it', async () => {
+    const todo = {
+      text: 'Recording the checklist.',
+      toolCalls: [{ name: 'todo_write', args: { items: [{ content: 'Keep the context', status: 'completed' }] } }],
+      assistantMessage: { role: 'assistant', content: 'Recording the checklist.' },
+    };
+    const stub = await stubGateway([todo, FINAL, FINAL, FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const first = await runCli(['--output-format', 'json', '--session-id', 'resume-test', '-p', 'remember the first turn'], ctx);
+      const firstPayload = JSON.parse(first.stdout);
+      assert.equal(firstPayload.savedSession, 'resume-test');
+      const resumed = await runCli(['--output-format', 'json', '--resume', 'resume-test', '-p', 'what did we do?'], ctx);
+      const resumedPayload = JSON.parse(resumed.stdout);
+      assert.equal(resumedPayload.savedSession, 'resume-test');
+      assert.match(JSON.stringify(stub.seen.at(-1).messages), /remember the first turn/);
+      assert.match(JSON.stringify(stub.seen.at(-1).messages), /Keep the context|checklist/i);
+      const continued = await runCli(['--output-format', 'json', '--continue', '-p', 'continue it'], ctx);
+      assert.equal(JSON.parse(continued.stdout).savedSession, 'resume-test');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('--max-turns bounds a runaway loop', async () => {
+    const tool = {
+      text: '',
+      toolCalls: [{ name: 'read_file', args: { path: 'missing.txt' } }],
+      assistantMessage: { role: 'assistant', content: '' },
+    };
+    const stub = await stubGateway([tool]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['--output-format', 'json', '--max-turns', '1', '-p', 'loop forever'], ctx);
+      const payload = JSON.parse(out.stdout);
+      assert.ok(stub.seen.length <= 1, `made ${stub.seen.length} model calls`);
+      assert.equal(payload.ok, false);
+      assert.equal(out.code, 1);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('--allowed-tools blocks every other tool for the run', async () => {
+    const tool = {
+      text: 'Trying a write.',
+      toolCalls: [{ name: 'write_file', args: { path: 'blocked.txt', content: 'no' } }],
+      assistantMessage: { role: 'assistant', content: 'Trying a write.' },
+    };
+    const stub = await stubGateway([tool, FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['--allowed-tools', 'read_file', '-p', 'try to write'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      await assert.rejects(fs.access(path.join(ctx.project, 'blocked.txt')));
+      assert.match(out.stdout + out.stderr, /allowed|denied|not permitted|not available/i);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('headless interrupt handling', () => {
+  it('Ctrl-C during -p exits 130 without printing a fake answer', async () => {
+    const stub = await stubGateway([FINAL], { chatDelayMs: 1000 });
+    const ctx = await sandbox(stub.url);
+    try {
+      const child = spawn(process.execPath, [BIN, '-p', 'slow request', '--scripted'], {
+        cwd: ctx.project,
+        env: { ...process.env, HOME: ctx.home, TERMUX_CODE_NO_UPDATE: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (c) => (stdout += c));
+      child.stderr.on('data', (c) => (stderr += c));
+      const started = Date.now();
+      while (!stub.seen.length && Date.now() - started < 5000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(stub.seen.length, 1, 'the request should be in flight');
+      child.kill('SIGINT');
+      const code = await new Promise((resolve) => {
+        const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+        child.on('close', (c) => {
+          clearTimeout(timer);
+          resolve(c);
+        });
+      });
+      assert.equal(code, 130, stderr);
+      assert.equal(stdout, '');
+      assert.doesNotMatch(stdout, /STUB ANSWER/);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
 });

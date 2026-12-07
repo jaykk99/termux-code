@@ -35,6 +35,14 @@ describe('parseArgs()', () => {
         verbose: false,
         session: null,
         resume: false,
+        resumeId: null,
+        continue: false,
+        maxTurns: null,
+        allowedTools: null,
+        outputFormat: null,
+        print: false,
+        noWorktree: false,
+        worktree: false,
         think: false,
         reasoning: null,
         deep: false,
@@ -185,8 +193,9 @@ describe('parseArgs()', () => {
     assert.match(opts.error, /unknown option --nope/);
   });
 
-  it('rejects a missing value and a non-numeric step count', () => {
-    assert.match(parseArgs(['-p']).error, /needs a value/);
+  it('accepts bare -p for stdin and rejects a missing flag value or bad step count', () => {
+    assert.equal(parseArgs(['-p']).prompt, '-');
+    assert.equal(parseArgs(['--print']).prompt, '-');
     assert.match(parseArgs(['--model']).error, /needs a value/);
     assert.match(parseArgs(['--print=']).error, /needs a value/);
     assert.match(parseArgs(['-n', '0']).error, /positive whole number/);

@@ -722,9 +722,16 @@ script or an agent:
 termux-code                              # the REPL, as before
 termux-code -p "add a test for parse()"  # one prompt, print the answer, exit
 cat spec.md | termux-code                # the prompt can come from stdin
+echo "explain this error" | termux-code -p  # same, explicitly
+termux-code -p -                         # read the prompt from stdin
 termux-code --help                       # usage
 termux-code --version                    # version from package.json
 ```
+
+`-p` keeps stdout for the answer (or the requested JSON) only. Startup,
+spinner, tool and permission lines go to stderr, so a pipe receives exactly
+one answer. Exit `0` means an answer came back, `1` means the turn failed,
+`130` means Ctrl-C stopped it, and `2` is bad usage.
 
 | Flag | |
 | --- | --- |
@@ -744,10 +751,57 @@ termux-code --version                    # version from package.json
 | `--commit` | One-shot: commit the workspace when the run finishes (never pushes) |
 | `--no-commit` | Autopilot: leave the result uncommitted for review |
 | `--session <id>` | One-shot into an existing session and save it |
-| `--json` | One-shot: a single JSON object on stdout (`{ok, answer, model, provider, source, steps, savedSession}`), traces diverted to stderr |
+| `--session-id <id>` | Name the session this run creates or continues |
+| `--resume [id]` | Continue a saved session (newest when the id is omitted) |
+| `--continue` | Continue the newest saved session |
+| `--max-turns <n>` | Hard cap on model/tool turns for this run |
+| `--allowed-tools <a,b>` | Restrict this run to exactly these tools; every other call is refused |
+| `--output-format <text\|json\|stream-json>` | Headless output format (default `text`) |
+| `--worktree` / `--no-worktree` | Force or disable a fresh session worktree for this run |
+| `--json` | Alias for `--output-format json`: one object on stdout, progress on stderr |
 
 Exit codes: `0` an answer came back, `1` the turn failed (every provider
-failed, or the failover chain was exhausted), `2` bad usage.
+failed, the failover chain was exhausted, or `--max-turns` ran out before a
+final answer), `130` Ctrl-C in a `-p` run, `2` bad usage.
+
+### Headless and scriptable runs
+
+```sh
+termux-code -p "summarize the last commit" > answer.txt
+termux-code -p "list the failing tests" --output-format json | jq -r .answer
+echo "fix the typo in README" | termux-code -p --output-format stream-json | jq -c .
+termux-code --resume 4f3c2a1b -p "what changed in the parser?"
+termux-code --continue -p "now add the regression test"
+termux-code --max-turns 8 --allowed-tools read_file,bash -p "inspect the logs"
+```
+
+`text` prints the final answer and nothing else. `json` prints one object:
+
+```json
+{"ok":true,"answer":"…","model":"provider/model","provider":"…","source":"…","steps":40,"stepBudget":40,"durationMs":1234,"turns":3,"costUsd":0,"execution":{},"outcome":{},"reasoning":"balanced","savedSession":null}
+```
+
+`stream-json` prints one JSON object per line. Events arrive in order: `init`
+first, then assistant text, tool use/result pairs, and `result` last.
+
+```json
+{"type":"system","subtype":"init","model":"provider/model","tools":["read_file","bash"],"session_id":"stream-test"}
+{"type":"assistant","delta":true,"text":"Checking the files."}
+{"type":"tool_use","id":"tool-1","name":"read_file","input":{"path":"README.md"}}
+{"type":"tool_result","tool_use_id":"tool-1","ok":true,"result":"# …"}
+{"type":"result","subtype":"success","is_error":false,"result":"…","session_id":"stream-test","cost_usd":0,"duration_ms":1234,"num_turns":2}
+```
+
+Assistant events currently carry one complete model reply (providers are
+request/response, not token streams), but the event is still a delta: a
+script must not assume there is exactly one. Tool results are truncated at
+4000 characters and carry `ok: false` plus `is_error` when refused. A
+failed run still ends with a `result` event and a nonzero exit.
+
+A one-shot run without `--session-id`/`--session` is ephemeral; pass one to
+keep it. `--resume`/`--continue` restore conversation, todos, the touched
+file set and the checkpoint chain. `/sessions` shows each session's title,
+last update and turn count.
 
 ### Autopilot: long tasks, then a commit
 
@@ -772,6 +826,52 @@ telling it `work on the login bug for 30 minutes` — the conversational
 detector requires an imperative work verb and an explicit `for <duration>`.
 Each cycle is still bounded to 40 tool steps, so the clock is checked between
 turns, not in the middle of one.
+
+### Git workflow in the REPL
+
+```text
+/diff                  # session files and the whole working tree, unified and coloured
+/diff --stat           # the same change summary, no patch body
+/commit                # preview a conventional message, then commit only session files
+/commit --include-dirty  # explicitly include files that were dirty before this session
+/pr                    # open a PR for the session commits when gh is ready
+/pr develop            # use a different base branch
+/worktree              # show this session's worktree and its branch
+/worktree clean        # remove the worktree; the branch stays
+```
+
+`/diff` uses `git diff HEAD` and does not touch the index. With a pipe or a
+non-TTY stdout it drops colour, so `termux-code ... | less` is safe. Its
+`--stat` flag is the short change summary.
+
+`/commit` derives a conventional subject and body from the selected diff
+(`test(...)`, `docs(...)`, `chore(...)` or `feat(...)`/`fix(...)`), shows it,
+and asks before committing. It stages only files this session touched. Files
+that were already dirty when the session started stay out unless you pass
+`--include-dirty`. `/commit --yes` skips the confirmation prompt for a
+scripted terminal; a non-TTY terminal refuses without `--yes`.
+
+`/pr` needs `gh` installed and authenticated, a remote named `origin`, and
+the current branch pushed. When one of those is missing it says which and
+gives the exact next command instead of failing vaguely. The PR title and
+body are generated from the session's commits and touched files.
+
+Worktree mode is opt-in per session, so an experiment never edits the main
+checkout:
+
+```json
+{"worktree": {"enabled": true}}
+```
+
+```sh
+termux-code --worktree                  # force it for this run
+termux-code --no-worktree               # disable a config default
+```
+
+It creates (or reuses) `~/.termux-code/worktrees/<session>` on the branch
+`termux-code/<session>`, prints that path when the session starts, and
+`/worktree clean` removes the directory. The branch is kept. Worktree mode
+needs a git repository and runs `git worktree add` from the repository root.
 
 **Permission modes decide what asks.** `default` asks before file edits and
 shell commands; `acceptEdits` runs file edits but still asks for commands and
@@ -804,8 +904,8 @@ wall of failures, and the full per-provider detail is behind `--verbose`
 or `/verbose`.
 
 One-shot runs are ephemeral: nothing lands in `~/.termux-code/sessions`
-unless `--session` names a saved one, so a script that runs fifty prompts
-does not bury the conversation you were actually in.
+unless `--session` or `--session-id` names one, so a script that runs fifty
+prompts does not bury the conversation you were actually in.
 
 ## Commands
 
@@ -831,7 +931,7 @@ does not bury the conversation you were actually in.
 | `/gateway <url>` | Point at a different deployment |
 | `/bro <url>` | Point Bro at your gateway (tunnel URL or Render URL); `/bro off` stops using it |
 | `/bro-code <code>` | Save the Bro access code (never printed back) |
-| `/sessions` | List saved conversation sessions |
+| `/sessions` | List saved conversation sessions with title, date and turn count |
 | `/session <n>` | Resume a session by number or id |
 | `/new` | Start a new session |
 | `/rename <title>` | Rename the current session |
@@ -847,6 +947,10 @@ does not bury the conversation you were actually in.
 | `/undo [id]` | Restore the newest single-step checkpoint, or the one named |
 | `/rewind [turn]` | Restore files and conversation to a recent turn |
 | `/checkpoints [prune [n]]` | List this session's rewind checkpoints, or prune them |
+| `/diff [--stat]` | Pending session and working-tree changes as a unified diff |
+| `/commit [--include-dirty] [--yes]` | Preview and commit only this session's files |
+| `/pr [base]` | Open a GitHub PR for the session commits with `gh` |
+| `/worktree [clean]` | Show the session worktree, or remove it |
 | `/permissions [mode]` | Show the permission mode and rules, or switch the mode |
 | `/todos` | Show the session todo list |
 | `/cwd` | Show the workspace root |
@@ -1046,7 +1150,7 @@ independent reads.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (1575 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1595 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an
@@ -1062,7 +1166,9 @@ permission-mode suite covers the four-mode matrix, argument-aware allow/deny
 rules and non-TTY refusals; the rewind suite covers content-addressed
 snapshots, atomic restore, deletion of files created after the checkpoint and
 cap/prune; the todo suite covers validation, the finish gate and session
-persistence across resume.
+persistence across resume; the headless suite validates every output format and
+the stream-json event order; and the git-workflow suite runs a scratch repo
+for diff/commit/PR and a real worktree create/cleanup.
 
 Those suites stub `fetch`, so they cannot catch a route that answers with a
 refusal or a tool call its wire format drops. `npm run test:live` does: it
