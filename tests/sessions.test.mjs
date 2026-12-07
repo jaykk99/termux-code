@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { projectInstructions } from '../lib/project-context.mjs';
 import { SessionStore, compact, deriveTitle } from '../lib/sessions.mjs';
 
 let dir;
@@ -151,6 +152,103 @@ describe('SessionStore', () => {
     assert.match(md, /hello/);
     assert.match(md, /## Assistant/);
     assert.ok(!md.includes('skip me'));
+  });
+});
+
+describe('workspace chat history', () => {
+  let workspace;
+  let otherWorkspace;
+  let scopedStore;
+  let otherStore;
+
+  beforeEach(async () => {
+    workspace = path.join(dir, 'project');
+    otherWorkspace = path.join(dir, 'project-other');
+    await Promise.all([fs.mkdir(workspace), fs.mkdir(otherWorkspace)]);
+    scopedStore = new SessionStore(dir, { workspace });
+    otherStore = new SessionStore(dir, { workspace: otherWorkspace });
+  });
+
+  it('loads prior sessions from the same workspace except the active chat', async () => {
+    const previous = await scopedStore.create('previous');
+    const active = await scopedStore.create('active');
+    const foreign = await otherStore.create('foreign');
+    const previousMessages = [MSG('user', 'Fix the date parser'), MSG('assistant', 'Made the parser timezone aware')];
+    await Promise.all([
+      scopedStore.save(previous.id, previousMessages),
+      scopedStore.save(active.id, [MSG('user', 'Continue')]),
+      otherStore.save(foreign.id, [MSG('user', 'Change this project')]),
+    ]);
+
+    const result = await scopedStore.recentWorkspaceSessions({ excludeId: active.id });
+    assert.deepEqual(result.map(({ meta }) => meta.id), [previous.id]);
+    assert.equal(result[0].meta.workspace, workspace);
+    assert.deepEqual(result[0].messages, previousMessages);
+  });
+
+  it('finds an older matching chat after newer chats from another workspace', async () => {
+    const previous = await scopedStore.create('previous');
+    await scopedStore.save(previous.id, [MSG('user', 'Resume this project')]);
+    await fs.utimes(scopedStore.sessionPath(previous.id), 1, 1);
+    await Promise.all(Array.from({ length: 34 }, (_, index) => otherStore.create(`other ${index}`)));
+
+    const result = await scopedStore.recentWorkspaceSessions();
+    assert.deepEqual(result.map(({ meta }) => meta.id), [previous.id]);
+  });
+
+  it('uses the generated system project note to scope older chats', async () => {
+    const previous = await store.create('legacy matching');
+    const foreign = await store.create('legacy foreign');
+    const multiline = await store.create('legacy multiline workspace');
+    const unscoped = await store.create('legacy unscoped');
+    const ownNotes = await projectInstructions(workspace, { home: dir });
+    await fs.writeFile(path.join(otherWorkspace, 'MEMORY.md'), ownNotes);
+    const otherNotes = await projectInstructions(otherWorkspace, { home: dir });
+    const multilineNotes = await projectInstructions(`${workspace}\nother`, { home: dir });
+    await Promise.all([
+      store.save(previous.id, [MSG('system', `Standard system prompt${ownNotes}`), MSG('user', 'Earlier request')]),
+      store.save(foreign.id, [MSG('system', `Standard system prompt${otherNotes}`), MSG('user', 'Foreign request')]),
+      store.save(multiline.id, [MSG('system', multilineNotes), MSG('user', 'Foreign multiline request')]),
+      store.save(unscoped.id, [MSG('system', `Workspace: ${workspace}`), MSG('user', ownNotes)]),
+    ]);
+
+    const result = await scopedStore.recentWorkspaceSessions();
+    assert.deepEqual(result.map(({ meta }) => meta.id), [previous.id]);
+  });
+
+  it('skips symlinks and oversized session records', async () => {
+    const previous = await scopedStore.create('previous');
+    const oversized = await scopedStore.create('large');
+    await Promise.all([
+      scopedStore.save(previous.id, [MSG('user', 'Keep this chat')]),
+      scopedStore.save(oversized.id, [MSG('user', 'x'.repeat(256 * 1024 + 1))]),
+      fs.symlink(scopedStore.sessionPath(previous.id), scopedStore.sessionPath('linked')),
+    ]);
+
+    const result = await scopedStore.recentWorkspaceSessions();
+    assert.deepEqual(result.map(({ meta }) => meta.id), [previous.id]);
+  });
+
+  it('excludes mixed-workspace chats and their forks from either workspace history', async () => {
+    const { id } = await scopedStore.create('Move markdown parser');
+    const origin = await projectInstructions(workspace, { home: dir });
+    const destination = await projectInstructions(otherWorkspace, { home: dir });
+    const originalRequest = MSG('user', 'Original workspace request');
+    const messages = [MSG('system', destination), originalRequest, MSG('user', 'Resumed in the other workspace')];
+    await scopedStore.save(id, [MSG('system', origin), originalRequest]);
+    await otherStore.save(id, messages);
+    const forked = await otherStore.fork(id, 'Fork markdown parser');
+
+    assert.deepEqual(await scopedStore.recentWorkspaceSessions(), []);
+    assert.deepEqual(await otherStore.recentWorkspaceSessions(), []);
+    assert.deepEqual(await store.related('markdown parser', workspace), []);
+    assert.deepEqual(await store.related('markdown parser', otherWorkspace), []);
+    for (const sessionId of [id, forked.id]) {
+      const loaded = await otherStore.load(sessionId);
+      assert.equal(loaded.meta.workspace, null);
+      assert.deepEqual(loaded.messages, messages);
+    }
+    assert.equal(forked.parentId, id);
   });
 });
 

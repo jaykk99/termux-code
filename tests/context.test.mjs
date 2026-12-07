@@ -17,13 +17,15 @@ import {
   compactionBudget,
   digest,
   chooseCut,
+  microCompact,
   compactInPlace,
 } from '../lib/context.mjs';
+import { failureMessage } from '../lib/verify.mjs';
 
 const u = (content) => ({ role: 'user', content });
 const a = (content, tool_calls) => ({ role: 'assistant', content, ...(tool_calls ? { tool_calls } : {}) });
-const tool = (content, name = 'read_file') => ({ role: 'tool', name, content });
-const call = (name, args) => ({ function: { name, arguments: JSON.stringify(args) } });
+const tool = (content, name = 'read_file', tool_call_id) => ({ role: 'tool', name, content, tool_call_id });
+const call = (name, args, id) => ({ id, function: { name, arguments: JSON.stringify(args) } });
 
 describe('messageChars / contextChars', () => {
   it('counts string content plus tool-call JSON', () => {
@@ -89,16 +91,69 @@ describe('digest', () => {
     assert.doesNotMatch(d, /\/dev\/null/);
   });
 
-  it('records commands with exit codes from tool results', () => {
+  it('matches each command with its own result and only trusts the exit header', () => {
     const d = digest([
-      a('', [call('bash', { command: 'npm test' })]),
-      tool('output\nexit 0'),
-      a('', [call('bash', { command: 'make build' })]),
-      tool('boom\nexit 2'),
+      a('', [
+        call('bash', { command: 'npm test' }, 'tests'),
+        call('read_file', { path: 'status.txt' }, 'read'),
+        call('bash', { command: 'make build' }, 'build'),
+        call('run_tests', {}, 'auto'),
+      ]),
+      tool('exit 0\noutput', 'bash', 'tests'),
+      tool('exit 123\nfile content', 'read_file', 'read'),
+      tool('boom\nexit 2', 'bash', 'build'),
+      tool('exit 7\noutput', 'run_tests', 'auto'),
     ]);
     assert.match(d, /Commands run \(exit code\):/);
     assert.match(d, /npm test → 0/);
-    assert.match(d, /make build → 2/);
+    assert.match(d, /make build → \?/);
+    assert.match(d, /project check \(run_tests\) → 7/);
+    assert.doesNotMatch(d, /→ 123/);
+  });
+
+  it('pairs Anthropic result blocks and ordered text-tool results with their calls', () => {
+    const d = digest([
+      a([{ type: 'tool_use', id: 'test', name: 'run_tests', input: { command: 'make test' } }]),
+      u([{ type: 'tool_result', tool_use_id: 'test', content: 'exit 3\ncheck failed' }]),
+      a('<tool_call>{"name":"bash","args":{"command":"echo first"}}</tool_call>\n<tool_call>{"name":"bash","args":{"command":"echo second"}}</tool_call>'),
+      u('<tool_result name="bash">\nexit 0\nfirst\n</tool_result>\n\n<tool_result name="bash">\nexit 6\nsecond\n</tool_result>'),
+    ]);
+    assert.match(d, /make test → 3/);
+    assert.match(d, /echo first → 0/);
+    assert.match(d, /echo second → 6/);
+  });
+
+  it('keeps a clipped native exit status and leaves clipped text-tool results out of user requests', () => {
+    const messages = [
+      a('', [call('bash', { command: 'make test' }, 'test')]),
+      tool('exit 4\n' + 'x'.repeat(200), 'bash', 'test'),
+      a('<tool_call>{"name":"bash","args":{"command":"npm test"}}</tool_call>'),
+      u('<tool_result name="bash">\nexit 6\n' + 'x'.repeat(200) + '\n</tool_result>'),
+    ];
+    assert.equal(microCompact(messages, { maxChars: 100, excerptChars: 48, tailChars: 30 }).changed, 2);
+    const d = digest(messages);
+    assert.match(d, /make test → 4/);
+    assert.match(d, /npm test → \?/);
+    assert.doesNotMatch(d, /User requests|micro-compacted tool result/);
+  });
+
+  it('retains a bounded diagnostic tail from the automatic verifier', async () => {
+    const output = 'exit 1\n' + 'very long test output\n'.repeat(400) + '\nTestParser failed: expected one item';
+    const messages = [
+      u('Fix the parser'),
+      a('Implementing the parser change.'),
+      u(failureMessage('npm test', output, 1, 3, new Set(['parser.js']))),
+      u('Keep going'),
+    ];
+    const compacted = await compactInPlace(messages, { force: true, keepChars: 10 });
+    assert.ok(compacted);
+    const summary = messages[0].content;
+    assert.match(summary, /Fix the parser/);
+    assert.match(summary, /Automatic verification failures:/);
+    assert.match(summary, /npm test` failed \(exit 1\)/);
+    assert.match(summary, /TestParser failed: expected one item/);
+    assert.match(summary, /\[Current\]\nKeep going$/);
+    assert.ok(summary.length < 1000);
   });
 
   it('leaves unknown exit codes as ?', () => {

@@ -23,8 +23,9 @@ test('fast has smaller failover and backoff budget, deep is more deliberate', ()
   const deep = effortConfig('deep');
   assert.ok(fast.maxAttempts < deep.maxAttempts);
   assert.ok(fast.maxRetryDelayMs < deep.maxRetryDelayMs);
-  assert.equal(fast.transientRetries, 0);
-  assert.equal(deep.transientRetries, 1);
+  assert.equal(fast.transientRetries, 1);
+  assert.equal(effortConfig('balanced').transientRetries, 1);
+  assert.equal(deep.transientRetries, 2);
   assert.equal(fast.emptyRetry, true);
   assert.equal(effortConfig('balanced').emptyRetry, true);
   assert.equal(deep.emptyRetry, true);
@@ -33,11 +34,13 @@ test('fast has smaller failover and backoff budget, deep is more deliberate', ()
   assert.match(effortInstruction('fast'), /promptly/);
 });
 
-test('fast mode skips transient retry on a failed provider', async () => {
-  let calls=0;
-  await assert.rejects(() => callWithTransientRetry({provider:'mock',id:'m'},[],async()=>{
+test('fast mode retries a transient failure on the same provider', async () => {
+  let calls = 0;
+  const answer = await callWithTransientRetry({ provider: 'mock', id: 'm' }, [], async () => {
     calls++;
-    throw new Error('fetch failed: timeout');
-  }, effortConfig('fast')), /timeout/);
-  assert.equal(calls, 1);
+    if (calls === 1) throw new Error('fetch failed: timeout');
+    return 'answer';
+  }, effortConfig('fast'));
+  assert.equal(answer, 'answer');
+  assert.equal(calls, 2);
 });

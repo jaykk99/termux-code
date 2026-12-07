@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm, mkdir, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { readProjectMemory, projectInstructions, applyProjectInstructions, workspaceMarkers } from '../lib/project-context.mjs';
+import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 
 describe('project-scoped instructions', () => {
   it('keeps memory separate for two repositories', async () => {
@@ -100,5 +101,61 @@ describe('workspace memory isolation', () => {
       await writeFile(memory, 'ordinary project notes');
       assert.equal(await readProjectMemory(d), 'ordinary project notes');
     } finally { await rm(d, { recursive: true, force: true }); }
+  });
+});
+
+describe('chat continuity', () => {
+  const message = (role, content) => ({ role, content });
+  const tokenizer = {
+    messages: [
+      message('system', 'Do not quote the old system instructions.'),
+      message('user', 'Adjust the tokenizer parser for quoted names.'),
+      message('tool', 'RAW_TOOL_OUTPUT'),
+      message('assistant', 'The tokenizer parser now supports quoted names.'),
+      message('user', 'Store this password for the tokenizer parser.'),
+      message('assistant', 'SPECIAL_VALUE_UNRELATED_TO_THE_EARLIER_REQUEST'),
+    ],
+  };
+  const layout = {
+    messages: [
+      message('user', 'Align the mobile layout.'),
+      message('assistant', 'Use a two-column grid for the mobile layout.'),
+    ],
+  };
+  it('selects the relevant exchange without mixing tool data or skipped replies into it', () => {
+    const excerpts = selectChatContinuity([layout, tokenizer], 'Continue the tokenizer parser from our earlier chats.');
+    assert.deepEqual(excerpts, [{
+      request: 'Adjust the tokenizer parser for quoted names.',
+      answer: 'The tokenizer parser now supports quoted names.',
+    }]);
+    assert.deepEqual(selectChatContinuity([layout, tokenizer], 'Outline a blueberry muffin recipe.'), []);
+  });
+  it('finds the user request across long tool work and skips synthetic context', () => {
+    const messages = [
+      message('user', '[Earlier conversation, compacted]\nOLD_TOOL_DATA\n[Current]\nImprove the tokenizer parser.\n\n[Skills to follow]\nRAW_SKILL_BODY'),
+      ...Array.from({ length: 40 }, () => message('tool', 'RAW_TOOL_OUTPUT')),
+      message('user', 'Budget checkpoint: continue the current task.'),
+      message('assistant', 'The tokenizer parser accepts quoted words.'),
+    ];
+    assert.deepEqual(selectChatContinuity([{ messages }], 'Can you continue?'), [{
+      request: 'Improve the tokenizer parser.',
+      answer: 'The tokenizer parser accepts quoted words.',
+    }]);
+  });
+  it('uses recent safe exchanges for a fresh chat that asks to pick up where it left off', () => {
+    assert.equal(shouldUseChatContinuity('Keep going.'), true);
+    assert.equal(shouldUseChatContinuity('Keep going.', { hasConversation: true }), false);
+    assert.equal(shouldUseChatContinuity('Where did we leave off?', { hasConversation: true }), true);
+    const excerpts = selectChatContinuity([tokenizer, layout, layout], 'Keep going.');
+    assert.equal(excerpts.length, 2);
+    assert.match(excerpts[0].answer, /quoted names/);
+    assert.deepEqual(selectChatContinuity([tokenizer], 'What password did we discuss in earlier chats?'), []);
+  });
+  it('replaces transient context and can remove it entirely', () => {
+    const prior = withChatContinuity('Current instructions', selectChatContinuity([tokenizer], 'tokenizer parser'));
+    const next = withChatContinuity(prior, selectChatContinuity([layout], 'mobile layout'));
+    assert.doesNotMatch(next, /tokenizer parser/);
+    assert.match(next, /two-column grid/);
+    assert.equal(withChatContinuity(next), 'Current instructions');
   });
 });

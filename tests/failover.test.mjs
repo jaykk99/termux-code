@@ -822,6 +822,68 @@ describe('callWithTransientRetry()', () => {
     assert.equal(calls, 2);
   });
 
+  it('honours explicit retry counts and caps them at two', async () => {
+    for (const [transientRetries, expectedCalls] of [[0, 1], [1, 2], [2, 3], [10, 3]]) {
+      let calls = 0;
+      await assert.rejects(() => callWithTransientRetry(model, messages, async () => {
+        calls++;
+        throw new Error(`HTTP 503 on call ${calls}`);
+      }, { transientRetries, maxRetryDelayMs: 0 }), new RegExp(`call ${expectedCalls}$`));
+      assert.equal(calls, expectedCalls);
+    }
+  });
+
+  it('uses a structured retry-after hint within the delay cap', async () => {
+    let calls = 0;
+    const retries = [];
+    const answer = await callWithTransientRetry(model, messages, async () => {
+      calls++;
+      if (calls === 1) throw Object.assign(new Error('Too many requests'), { status: 429, retryAfterMs: 100 });
+      return 'ok';
+    }, { transientRetries: 1, retryBaseMs: 0, maxRetryDelayMs: 10, onRetry: info => retries.push(info) });
+    assert.equal(answer, 'ok');
+    assert.deepEqual(retries, [{ attempt: 2, maxAttempts: 2, delayMs: 10, reason: 'rate limited', status: 429 }]);
+  });
+
+  it('stops during backoff without trying another route', async () => {
+    const controller = new AbortController();
+    const calls = [];
+    await assert.rejects(() => completeWithFailover([model, M('b', 'groq', 'none')], messages, async (route) => {
+      calls.push(route.id);
+      throw new Error('503 Service Unavailable');
+    }, null, {
+      transientRetries: 2,
+      signal: controller.signal,
+      onRetry: () => queueMicrotask(() => controller.abort()),
+    }), { name: 'AbortError' });
+    assert.deepEqual(calls, ['a']);
+  });
+
+  it('leaves a permanent rejection or a partially streamed reply alone', async () => {
+    for (const error of [
+      Object.assign(new Error('Timed out validating the API key'), { status: 401 }),
+      new Error('Kilo 403: upstream timeout details'),
+      Object.assign(new Error('socket hang up'), { partialText: 'The reply already started.' }),
+    ]) {
+      let calls = 0;
+      await assert.rejects(() => callWithTransientRetry(model, messages, async () => {
+        calls++;
+        throw error;
+      }, { transientRetries: 2, maxRetryDelayMs: 0 }), error);
+      assert.equal(calls, 1);
+    }
+  });
+
+  it('does not submit a fresh Horde job using an explicit retry budget', async () => {
+    const horde = M('any', 'horde', 'horde');
+    let calls = 0;
+    await assert.rejects(() => completeWithFailover([horde], messages, async () => {
+      calls++;
+      throw new Error('fetch failed');
+    }, null, { transientRetries: 2, maxRetryDelayMs: 0 }), FailoverError);
+    assert.equal(calls, 1);
+  });
+
   it('does not retry a non-transient error', async () => {
     let calls = 0;
     await assert.rejects(

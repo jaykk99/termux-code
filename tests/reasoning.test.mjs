@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { adaptiveTurnMode, chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, resolvePlanningObjective, parsePlanningVote } from '../lib/reasoning.mjs';
+import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, resolvePlanningObjective, parsePlanningVote } from '../lib/reasoning.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
 
 describe('adaptive reasoning classification', () => {
@@ -50,15 +50,58 @@ describe('adaptive execution policy', () => {
     assert.ok(!next.includes('## Execution effort: deep'));
     assert.equal(withReasoningNote(next, 'fast'), next);
   });
+
+  it('checks evidence and coverage for short analysis chains at their existing effort', () => {
+    const prompt = 'Could you compare costs, rank options, and summarize tradeoffs?';
+    const { effort, maxSteps } = reasoningPolicy(prompt);
+    assert.equal(effort, 'fast');
+    assert.equal(maxSteps, 8);
+    const note = withReasoningNote('base', effort, { prompt });
+    assert.match(note, /Carry findings forward/);
+    assert.match(note, /consistent criteria and units/);
+    assert.match(note, /Label material assumptions and tie conclusions to evidence/);
+    assert.match(note, /Resolve conflicting evidence/);
+    assert.match(note, /check that each requested output is covered/);
+    assert.ok(!note.includes(prompt));
+    assert.equal(withReasoningNote(note, effort, { prompt: 'Rank options' }), withReasoningNote('base', effort));
+  });
+
+  it('recognizes two explicit analysis outputs across clauses and sentences', () => {
+    for (const prompt of [
+      'Assess the proposals and justify a recommendation.',
+      'Compare the lease terms. Recommend one for a six-month stay.',
+      '1. First estimate costs.\n2. Next identify the key uncertainty.',
+    ]) {
+      const { effort } = reasoningPolicy(prompt);
+      assert.match(withReasoningNote('base', effort, { prompt }), /each requested output/, prompt);
+    }
+  });
+
+  it('keeps specialized and routine guidance in their existing scopes', () => {
+    for (const prompt of [
+      'Compare prices, fees, and penalties.',
+      'Compare the hosts. Outline the monitoring options.',
+      'Compare the security plans. Evaluate their assumptions.',
+    ]) {
+      const { effort } = reasoningPolicy(prompt);
+      assert.equal(withReasoningNote('base', effort, { prompt }), withReasoningNote('base', effort), prompt);
+    }
+    for (const [prompt, expected] of [
+      ['Compare the parser implementations and evaluate their inputs.', /Local task checklist/],
+      ['Compare the receipt totals and estimate the tax in the workbook.', /Workflow check:/],
+    ]) {
+      const note = withReasoningNote('base', 'balanced', { prompt });
+      assert.match(note, expected);
+      assert.doesNotMatch(note, /Carry findings forward/);
+    }
+  });
 });
 
-describe('reasoning CLI flags', () => {
-  it('defaults to adaptive when unspecified by config', () => {
-    assert.equal(parseArgs([]).reasoning, null);
-  });
-  it('parses both flag forms', () => {
-    assert.equal(parseArgs(['--reasoning=deep', '-p', 'fix this']).reasoning, 'deep');
-    assert.equal(parseArgs(['--reasoning', 'balanced']).reasoning, 'balanced');
+describe('legacy reasoning CLI flag', () => {
+  it('accepts both flag forms without changing the options', () => {
+    const expected = parseArgs(['-p', 'fix this']);
+    assert.deepEqual(parseArgs(['--reasoning=deep', '-p', 'fix this']), expected);
+    assert.deepEqual(parseArgs(['--reasoning', 'balanced', '-p', 'fix this']), expected);
   });
   it('rejects unsupported or missing modes', () => {
     assert.match(parseArgs(['--reasoning', 'instant']).error, /must be/);
@@ -207,15 +250,6 @@ describe('planning reviewer deadline', () => {
     assert.equal(result.reviewers,6);
     assert.equal(started.length,6);
   });
-});
-
-it('keeps interactive effort adaptive even with a stale fixed setting', () => {
-  const mode = adaptiveTurnMode({ legacyMode: 'fast' });
-  assert.equal(mode, 'adaptive');
-  assert.equal(reasoningPolicy('What is a closure?', mode).effort, 'fast');
-  assert.equal(reasoningPolicy('Fix the label in the settings dialog', mode).effort, 'balanced');
-  assert.equal(reasoningPolicy('Refactor the parser across multiple files', mode).effort, 'deep');
-  assert.equal(adaptiveTurnMode({ oneShot: true, legacyMode: 'fast' }), 'fast');
 });
 
 it('gives an ordinary local task a fresh, bounded checklist without copying the prompt', () => {
