@@ -139,7 +139,14 @@ describe('completeViaGateway()', () => {
     responder = (_url, options) => ({
       ok: true, status: 200,
       json: () => new Promise((_resolve, reject) => {
-        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        if (options.signal.aborted) return reject(options.signal.reason);
+        // A real stalled socket keeps Node alive. A bare Promise does not,
+        // so use a referenced watchdog that fails if the deadline never fires.
+        const watchdog = setTimeout(() => reject(new Error('Body mock never received an abort')), 1000);
+        options.signal.addEventListener('abort', () => {
+          clearTimeout(watchdog);
+          reject(options.signal.reason);
+        }, { once: true });
       }),
     });
     await assert.rejects(
