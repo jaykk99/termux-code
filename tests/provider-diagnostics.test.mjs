@@ -58,3 +58,10 @@ test('distinguishes an unreadable Horde feed from no eligible workers', () => {
     { provider: 'horde', error: 'AI Horde: no uncensored workers online (refusing an any-worker job).' },
   ]), ['horde: worker status unavailable', 'horde: no eligible workers']);
 });
+
+test('names recognizable Horde failures without echoing the provider payload', () => {
+  assert.deepEqual(safeProviderFailureLines([
+    {provider:'horde', error:'Horde: job faulted in the queue (sample private field).'},
+    {provider:'horde', error:'Horde: job finished by replaying the prompt instead of answering.'},
+  ]), ['horde: worker job failed', 'horde: prompt replay']);
+});
