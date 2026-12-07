@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
-import { compactInPlace, needsCompaction, contextChars, compactionBudget, SUMMARY_SYSTEM } from '../lib/context.mjs';
+import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
@@ -36,12 +36,14 @@ import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
+import { createLineEditor } from '../lib/line-editor.mjs';
+import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
   createPullRequest, createWorktree, cleanupWorktree, worktreeSettings, listWorktrees, gitBase, gitHead,
 } from '../lib/git-workflow.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
-import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown } from '../lib/tui.mjs';
+import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown, contextBar, streamRendered } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import {
@@ -228,17 +230,31 @@ export function gitBranchState(root) {
   return { branch, dirty: dirty.status === 0 && String(dirty.stdout ?? '').trim().length > 0 };
 }
 
-/** One stable line: model, session tokens, cwd and git state. */
-export function statusBarText({ model, metrics, root, todos = [] }) {
+/** One stable line: model, permission mode, token gauge, todos and git state. */
+export function statusBarText({
+  model, metrics, root, todos = [], permissionMode = null, context = null,
+  columns = process.stdout.columns || 80,
+}) {
   const used = (metrics?.usage?.prompt || 0) + (metrics?.usage?.completion || 0);
   const git = gitBranchState(root);
-  return [
-    `${model?.provider || '?'}/${model?.id || '?'}`,
-    used ? `${used} tok` : '0 tok',
-    path.basename(root || process.cwd()),
-    git ? `${git.branch}${git.dirty ? '*' : ''}` : 'no git',
-    ...(todoStatus(todos) ? [todoStatus(todos)] : []),
-  ].join(' · ');
+  const gauge = context
+    ? `${context.tokens || 0} tok ${contextBar(context.ratio, columns < 40 ? 6 : 10)}${context.warn ? ' !' : ''}`
+    : `${used ? `${used} tok` : '0 tok'}`;
+  const modelName = `${model?.provider || '?'}/${model?.id || '?'}`;
+  const segments = columns < 40
+    ? [gauge, model?.id || '?', ...(todoStatus(todos) ? [todoStatus(todos)] : [])]
+    : [
+        columns < 44 ? (model?.id || '?') : modelName,
+        ...(permissionMode ? [`perm ${permissionMode}`] : []),
+        gauge,
+        ...(columns >= 50 ? [path.basename(root || process.cwd())] : []),
+        ...(git ? [`${git.branch}${git.dirty ? '*' : ''}`] : ['no git']),
+        ...(todoStatus(todos) ? [todoStatus(todos)] : []),
+      ];
+  const joined = segments.join(' · ');
+  // A status line must degrade, never wrap into the prompt. The visible
+  // budget keeps one column free for the cursor.
+  return columns > 0 ? joined.slice(0, Math.max(10, columns - 1)) : joined;
 }
 
 // Free-only mode fails closed on missing price metadata and opaque brokers.
@@ -367,6 +383,8 @@ function ask(rl, question) {
  */
 let approvalMode = 'ask';
 let oneShotActive = false;
+let liveStreaming = false;
+let activeStreamDelta = null;
 
 /** Per-tool rules for this run: cfg.toolPermissions plus --allow-tools / --deny-tools overrides. */
 let toolRules = {};
@@ -707,6 +725,22 @@ export function isNoWorkToolResult(result) {
 
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null) {
   const changed = new Set();
+  let streamedThisReply = '';
+  const printAnswer = (text) => {
+    const value = String(text ?? '');
+    if (streamedThisReply && value.trim() === streamedThisReply.trim()) {
+      // The provider already wrote these bytes as they arrived; re-rendering
+      // them would duplicate the answer.
+      process.stdout.write('\n');
+      return;
+    }
+    if (liveStreaming) {
+      process.stdout.write('\n');
+      streamRendered(value, { cols: width() - 2 });
+      return;
+    }
+    console.log('\n' + renderMarkdown(value, width() - 2));
+  };
   let verifyAttempts = 0;
   let observedCheck = null;
   // Explicit local test requests are independent: an exit 0 on one command
@@ -901,15 +935,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
 
     // Compact BEFORE the call, so a long session shrinks instead of
-    // overflowing a small model's context window. The budget is tunable
-    // with TERMUX_CODE_COMPACT_AT_CHARS / _MESSAGES / _KEEP_RECENT_CHARS.
-    const contextBudget = compactionBudget();
+    // overflowing a small model's context window. The budget follows the
+    // selected model's window: 80% by default, with char/message overrides
+    // still available for deliberate experiments.
+    const contextBudget = contextBudgetFor(model);
+    let archived = false;
+    const archiveOnce = async () => {
+      if (archived || typeof agent.archiveContext !== 'function') return;
+      archived = true;
+      await agent.archiveContext().catch(() => null);
+    };
+    const micro = microCompact(messages, { maxChars: contextBudget.microChars });
+    if (micro) {
+      await archiveOnce();
+      console.log(C.dim(`  [context] micro-compacted ${micro.changed} large tool result(s), ${Math.round(micro.saved / 1000)}k chars replaced with excerpts`));
+    }
     if (needsCompaction(messages, contextBudget)) {
+      await archiveOnce();
       const spinC = spinner('Compacting context');
-      const res = await compactInPlace(messages, { summarize: agent.summarize, ...contextBudget }).catch(() => null);
+      const res = await compactInPlace(messages, {
+        summarize: agent.summarize,
+        ...contextBudget,
+        keepChars: contextBudget.keepChars,
+        keepTurns: contextBudget.keepTurns,
+        todos: agent.todos || [],
+      }).catch(() => null);
       spinC.stop();
       if (res) {
         console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'})`));
+        await agent.onContextCompacted?.(res);
       }
     }
 
@@ -923,6 +977,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.dim(`  [wait] ${Math.round(elapsedMs / 1000)}s waiting for ${who} · ctrl-c to stop`));
     }, { everyMs: agent.timeouts?.heartbeatMs ?? 10_000 });
     let reply;
+    streamedThisReply = '';
+    const previousDelta = activeStreamDelta;
+    if (liveStreaming) {
+      activeStreamDelta = (chunk) => {
+        if (!streamedThisReply) spin.stop();
+        streamedThisReply += String(chunk);
+        process.stdout.write(String(chunk));
+      };
+    }
     try {
       metrics.completionCalls++;
       reply = await completeFn();
@@ -944,6 +1007,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (raw) console.log(C.grey(`  [trace] ${raw.replace(/\s+/g, ' ').slice(0, 400)}`));
       }
     } catch (err) {
+      activeStreamDelta = previousDelta;
       waitNote.stop();
       spin.stop();
       // A deadline abort is a budget stop, not a provider failure: no red
@@ -987,11 +1051,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       return null;
     }
+    activeStreamDelta = previousDelta;
     spin.stop();
 
-    if (reply.text && reply.toolCalls.length) {
+    if (reply.toolCalls.length) {
+      if (streamedThisReply) process.stdout.write('\n');
       console.log(C.dim('  [model] Proposed next action (not a verified result)'));
-      console.log('\n' + renderMarkdown(reply.text, width() - 2));
+      if (reply.text && !streamedThisReply) printAnswer(reply.text);
     } else if (!reply.text && !reply.toolCalls.length) {
       // A blank turn used to end the message with nothing on screen at all.
       console.log('\n' + C.dim('(empty reply — the model returned nothing; ask again, or /model for a different brain)'));
@@ -1187,7 +1253,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
         console.log(C.dim('  [verify] The local project check passed after repair.'));
-        if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        if (reply.text) printAnswer(reply.text);
         printTaskReport();
         return reply.text ?? '';
       }
@@ -1200,7 +1266,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (!progress.blocked && checkedEdits && reply.text?.trim()) {
             metrics.stopReason = 'verified_answer';
             console.log(C.dim('  [recovery] A project check passed in this turn.'));
-            console.log('\n' + renderMarkdown(reply.text, width() - 2));
+            printAnswer(reply.text);
             printTaskReport();
             return reply.text;
           }
@@ -1230,7 +1296,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(C.amber(progress.blocked
           ? '  [workflow] Task blocked; no successful implementation was observed.'
           : '  [workflow] No successful implementation was observed; inspection alone does not establish completion.'));
-        if (reply.text?.trim()) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        if (reply.text?.trim()) printAnswer(reply.text);
         return null;
       }
       // Every exit below returns the final answer so a one-shot run can
@@ -1243,7 +1309,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.amber('  [verify] Automatic verification not run: changes are unverified. Model summary follows.'));
           if (observedCheck) console.log(C.dim(`  [verify] Last recognized shell check since edits: ${observedCheck}. Not a substitute for project verification.`));
         }
-        console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        printAnswer(reply.text);
         printTaskReport();
         return reply.text;
       }
@@ -1274,7 +1340,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             return null;
           }
           console.log(C.amber('  [verify] ' + explanation + ': changes are unverified. Model summary follows.'));
-          if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+          if (reply.text) printAnswer(reply.text);
           printTaskReport();
           return reply.text ?? '';
         }
@@ -1288,7 +1354,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
         console.log(toolResult(`passed (${v.command})`, { ok: true }));
-        if (reply.text) console.log('\n' + renderMarkdown(reply.text, width() - 2));
+        if (reply.text) printAnswer(reply.text);
         printTaskReport();
         return reply.text ?? '';
       }
@@ -1537,12 +1603,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Permission mode already approved this call (or bypassed the
           // prompt); do not ask a second time here.
           {
-            result = await executeGatewayTool({
-              gateway: gateway.gateway,
-              gatewayToken: gateway.gatewayToken,
-              name: call.name,
-              args: call.args,
-            });
+            const spinTool = spinner(`Running ${call.name}`);
+            try {
+              result = await executeGatewayTool({
+                gateway: gateway.gateway,
+                gatewayToken: gateway.gatewayToken,
+                name: call.name,
+                args: call.args,
+              });
+            } finally {
+              spinTool.stop();
+            }
           }
         } else if (parseQualified(call.name)) {
           // A remote MCP tool: approved like any other outbound action, then
@@ -1550,14 +1621,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // The servers come through the agent context: turn() is module-level,
           // so it cannot see main()'s local list (it used to throw
           // "mcpServers is not defined" on every MCP call).
-          result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, async () => true);
+          {
+            const spinTool = spinner(`Running ${call.name}`);
+            try {
+              result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, async () => true);
+            } finally {
+              spinTool.stop();
+            }
+          }
         } else {
           // Snapshot the same default the runner is about to select. Match
           // evidence by command, not whether the model named it explicitly.
           if (root && !progress.recon && call.name === 'run_tests' && call.args.command === undefined) {
             defaultTestCommand = await detectVerifyCommand(root);
           }
-          result = await (agent.toolRunner || runTool)(call.name, call.args, {
+          {
+            const spinTool = spinner(`Running ${call.name}`);
+            try {
+              result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
             // The read_resource tool resolves server + URI against the same live
             // list the namespaced MCP tools use.
@@ -1599,7 +1680,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             timeouts: agent.timeouts,
             signal: agent.abortSignal,
             onSlow: agent.onSlow,
-          });
+              });
+            } finally {
+              spinTool.stop();
+            }
+          }
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
           const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
           if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
@@ -2004,8 +2089,11 @@ export const HELP = [
   ['/export [file]', 'export the session as Markdown'],
   ['/failover', 'show provider failover status'],
   ['/verify [on|off|<cmd>]', 'auto-check changes with the project\u2019s tests'],
-  ['/compact', 'summarize older context now'],
-  ['/context', 'show how much context the session uses'],
+  ['/compact [instructions]', 'summarize older context now, optionally saying what matters'],
+  ['!<cmd>', 'run a shell command and add its output to the conversation'],
+  ['@<file>', 'pull a repository file into the conversation (Tab completes paths)'],
+  ['/context [show]', 'show context usage; show the compacted summary'],
+  ['/status', 'show model, permission, context, todos and git state'],
   ['/clear', 'forget this conversation'],
   ['/map', 'summarize this project: stack, files, entry points, scripts'],
   ['/init [--force]', 'write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
@@ -2184,6 +2272,7 @@ async function main(workspaceOverride = null) {
   }
   const oneShot = Boolean(prompt);
   oneShotActive = oneShot;
+  liveStreaming = !oneShot && !args.json && process.stdout.isTTY === true;
   if (args.autopilot && !oneShot) {
     return startupFailure('missing_objective', '--autopilot and --for need an objective.', {
       hint: 'termux-code --for 45m "fix the failing tests"',
@@ -2386,9 +2475,12 @@ async function main(workspaceOverride = null) {
   // sees the buffered lines (live 2026-12-02: piped "/init" + "/exit" were
   // lost during the ~4s "Loading models" spinner). Attaching here queues
   // them in readline until the first question() asks.
+  const terminalEditor = !oneShot && process.stdin.isTTY === true && process.stdout.isTTY === true;
   const rl = oneShot
     ? quietIo()
-    : readline.createInterface({ input: process.stdin, output: process.stdout });
+    : terminalEditor
+      ? createLineEditor({ root, history: [] })
+      : readline.createInterface({ input: process.stdin, output: process.stdout });
   if (!oneShot) await loadHistory(rl);
 
   const projectConfig = await loadProjectConfig(root);
@@ -2542,6 +2634,13 @@ async function main(workspaceOverride = null) {
     }
   };
 
+  /** Preserve the full transcript before compaction rewrites live history. */
+  const archiveContext = async () => {
+    if (!session.meta.id) return null;
+    return store.archive(session.meta.id, messages, { label: 'precompact', meta: session.meta });
+  };
+  const onContextCompacted = async () => { await persist(); };
+
   const setTodos = (next) => {
     todos = restoreTodos(next);
     if (session?.meta) session.meta.todos = todos;
@@ -2576,15 +2675,25 @@ async function main(workspaceOverride = null) {
   // one; these read and mutate exactly the state the REPL does.
   const sessionCommands = {
     context: () => {
-      const budget = compactionBudget();
+      const budget = contextBudgetFor(model);
+      const usage = contextUsage({ messages, model, budget });
       return {
         messages: messages.length,
         chars: contextChars(messages),
-        autoCompactsPast: `${Math.round(budget.maxChars / 1000)}k chars or ${budget.maxMessages} messages`,
+        tokens: usage.tokens,
+        contextWindow: usage.window,
+        percent: usage.percent,
+        compactAt: usage.compactAt,
+        warn: usage.warn,
       };
     },
-    compact: async () => {
-      const res = await compactInPlace(messages, { summarize, force: true, ...compactionBudget() }).catch(() => null);
+    compact: async (args = {}) => {
+      await archiveContext();
+      const budget = contextBudgetFor(model);
+      const res = await compactInPlace(messages, {
+        summarize, force: true, ...budget, keepChars: budget.keepChars,
+        keepTurns: budget.keepTurns, instructions: String(args.instructions || ''), todos,
+      }).catch(() => null);
       if (!res) return { compacted: false, note: 'nothing old enough to compact yet' };
       await persist();
       return { compacted: true, dropped: res.dropped, beforeChars: res.before, afterChars: res.after };
@@ -2758,7 +2867,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta || undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
         sessionBadModels,
         chainOpts
       );
@@ -3118,7 +3227,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'), checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),           checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -3195,10 +3304,44 @@ async function main(workspaceOverride = null) {
   }
 
   for (;;) {
-    if (!args.json && process.stdin.isTTY) console.log(C.dim('  ' + statusBarText({ model, metrics: state.lastMetrics || {}, root, todos })));
+    if (!args.json && process.stdin.isTTY) {
+      const usage = contextUsage({ messages, model });
+      console.log(C.dim('  ' + statusBarText({
+        model, metrics: state.lastMetrics || {}, root, todos, permissionMode, context: usage,
+        columns: process.stdout.columns || 80,
+      })));
+    }
     const raw = await ask(rl, `${C.amber('❯')} `);
     if (raw === null) break; // stdin closed (Ctrl-D / piped EOF)
     let input = raw.trim();
+    // `!command` is the user's explicit shell escape. Its output becomes
+    // conversation context, not a hidden side effect.
+    const shellText = parseShellPrompt(input);
+    if (shellText) {
+      console.log('\n' + toolHeader('bash', oneLine(shellText, 80)));
+      const output = await runCommand(shellText, root, resolveTimeouts(process.env).toolMs);
+      console.log(toolResult(output, { ok: exitCodeOf(output) === 0 }));
+      messages.push({
+        role: 'user',
+        content: `Shell command: ${shellText}\nOutput:\n${String(output).slice(0, 30_000)}`,
+      });
+      await persist();
+      continue;
+    }
+    // `@path` pulls a file's text into the next request. The line editor also
+    // completes the path on Tab; this handles the submitted form.
+    if (input.startsWith('@')) {
+      try {
+        const mentioned = await expandFileMention(input, root);
+        if (mentioned) {
+          console.log(C.dim(`  [file] ${mentioned.path} · ${mentioned.bytes} chars${mentioned.truncated ? ' · truncated' : ''}`));
+          input = mentioned.prompt;
+        }
+      } catch (err) {
+        console.log(C.amber(`  Could not read that file: ${err?.message || err}\n`));
+        continue;
+      }
+    }
     if (input === '/plan' || input.startsWith('/plan ')) {
       const action = parsePlanArg(input.slice('/plan'.length));
       if (action === null) {
@@ -3745,12 +3888,37 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/context') {
-      const chars = contextChars(messages);
-      const budget = compactionBudget();
-      console.log(C.dim(`  ${messages.length} messages · ~${Math.round(chars / 1000)}k chars · compacts automatically past ${Math.round(budget.maxChars / 1000)}k chars or ${budget.maxMessages} messages`));
-      const pct = budget.maxChars ? Math.round((memory.totalChars / budget.maxChars) * 1000) / 10 : 0;
-      console.log(C.dim(`  memory: ${memory.totalChars}/${memory.limit} chars allowed (${pct}% of the compaction budget across ${memory.files.length} file(s))`));
+    if (input === '/status') {
+      const usage = contextUsage({ messages, model });
+      const g = gitBranchState(root);
+      console.log('\n' + box([
+        `${C.dim('model')}      ${model.label} (${model.provider}/${model.id})`,
+        `${C.dim('permission')} ${permissionMode}`,
+        `${C.dim('context')}    ${contextBar(usage.ratio, width() < 40 ? 8 : 14)} ${usage.tokens}/${usage.window} tok`,
+        `${C.dim('todos')}      ${todoStatus(todos) || 'none'}`,
+        `${C.dim('git')}        ${g ? `${g.branch}${g.dirty ? ' · dirty' : ' · clean'}` : 'no git repository'}`,
+      ], { title: 'status', colour: C.sky }) + '\n');
+      continue;
+    }
+
+    if (input === '/context' || input.startsWith('/context ')) {
+      const budget = contextBudgetFor(model);
+      const usage = contextUsage({ messages, model, budget });
+      const show = /^\/context\s+show\b/i.test(input);
+      console.log('\n' + C.dim(`  ${contextBar(usage.ratio, width() < 40 ? 6 : 14)} ${usage.percent}% of ${usage.window.toLocaleString()} tok · ${usage.tokens.toLocaleString()} used · compact at ${usage.compactAt.toLocaleString()} (${Math.round(budget.maxTokens / usage.window * 100)}%)`));
+      console.log(C.dim(`  ${messages.length} messages · ~${Math.round(contextChars(messages) / 1000)}k chars · keeps last ${budget.keepTurns} turns / ${Math.round(budget.keepChars / 1000)}k chars verbatim`));
+      if (usage.warn) {
+        console.log(C.amber(`  context is ${usage.percent}% full — /compact now, or older turns will be summarised automatically`));
+      }
+      const summary = summaryFromMessages(messages);
+      if (summary) console.log(C.green('  compacted summary present · /context show to inspect it'));
+      if (show) {
+        console.log(summary
+          ? '\n' + box(summary.split('\n').flatMap((l) => wrap(l || ' ', width() - 6)), { title: 'compacted context', colour: C.sky })
+          : C.dim('  No compacted summary in this session yet.'));
+      }
+      const pct = budget.contextWindow ? Math.round((memory.totalChars / (budget.contextWindow * 4)) * 1000) / 10 : 0;
+      console.log(C.dim(`  memory: ${memory.totalChars}/${memory.limit} chars allowed (${pct}% of the context budget across ${memory.files.length} file(s))`));
       for (const f of memory.files) {
         console.log(C.dim(`    ${f.chars} chars · ${path.basename(f.path)} [${f.scope}]${f.truncated ? ' · truncated' : ''}`));
       }
@@ -3759,12 +3927,18 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/compact') {
+    if (input === '/compact' || input.startsWith('/compact ')) {
+      const instructions = input.slice('/compact'.length).trim();
+      const budget = contextBudgetFor(model);
+      await archiveContext();
       const spinC = spinner('Compacting context');
-      const res = await compactInPlace(messages, { summarize, force: true, ...compactionBudget() }).catch(() => null);
+      const res = await compactInPlace(messages, {
+        summarize, force: true, ...budget, keepChars: budget.keepChars,
+        keepTurns: budget.keepTurns, instructions, todos,
+      }).catch(() => null);
       spinC.stop();
       console.log(C.dim(res
-        ? `  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars)`
+        ? `  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars)${instructions ? ` · focused on: ${instructions}` : ''}`
         : '  [context] nothing old enough to compact yet') + '\n');
       if (res) await persist();
       continue;
@@ -4563,6 +4737,9 @@ async function main(workspaceOverride = null) {
       onChanged: noteChanged,
       allowedTools: allowedToolsRun,
       maxTurns: args.maxTurns ?? null,
+      todos,
+      archiveContext,
+      onContextCompacted,
       snapshotSteps: true,
       debugTools: args.debugTools === true,
       timeouts,

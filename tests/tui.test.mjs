@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 
 import {
   width,
+  contextBar,
+  streamRendered,
   C,
   visible,
   pad,
@@ -26,8 +28,37 @@ import {
 } from '../lib/tui.mjs';
 
 describe('width', () => {
-  it('is clamped to the phone-friendly range', () => {
-    assert.ok(width() >= 44 && width() <= 72);
+  it('is clamped to a usable phone range, including narrow terminals', () => {
+    const saved = process.stdout.columns;
+    try {
+      process.stdout.columns = 30;
+      assert.equal(width(), 30);
+      process.stdout.columns = 10;
+      assert.equal(width(), 24);
+      process.stdout.columns = 200;
+      assert.equal(width(), 72);
+      const out = box(['x'.repeat(80)], { w: 30 });
+      for (const line of out.split('\n')) assert.equal(visible(line), 30);
+    } finally {
+      process.stdout.columns = saved;
+    }
+  });
+});
+
+describe('context gauge and streaming render', () => {
+  it('renders a compact bar at any percentage', () => {
+    assert.match(contextBar(0, 10), /^\[░{10}\] 0%$/);
+    assert.match(contextBar(1, 10), /^\[█{10}\] 100%$/);
+    assert.match(contextBar(0.5, 10), /^\[█{5}░{5}\] 50%$/);
+  });
+
+  it('writes each rendered line once', () => {
+    const writes = [];
+    const count = streamRendered('one\n\ntwo **bold**', { write: (s) => writes.push(s), cols: 40 });
+    assert.equal(count, writes.length);
+    assert.equal(writes.join('').split('one').length - 1, 1);
+    assert.equal(writes.join('').split('two').length - 1, 1);
+    assert.equal(writes.join('').split('bold').length - 1, 1);
   });
 });
 

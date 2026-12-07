@@ -504,8 +504,10 @@ file contents are passed through unchanged.
 - `process` starts a detached command with its output in
   `.termux-code/proc/<id>.log`, then `list`, `logs` and `stop` control it —
   for dev servers that outlive one tool call.
-- The prompt line carries a status bar: model, session tokens, cwd, git
-  branch and `*` for a dirty tree.
+- The prompt line carries a status bar: model, permission mode, a token
+  gauge with percent, active todos, cwd, git branch and `*` for a dirty
+  tree. Below 40 columns it keeps the gauge and model instead of wrapping;
+  `/status` prints the same state as a box.
 - `TERMUX.md`, `AGENTS.md` (or `CLAUDE.md`) and legacy `MEMORY.md` are read
   as background context on every session; subdirectory `TERMUX.md` files are
   injected on first touch. `.termux-code/config` can set `allowed_commands`,
@@ -938,8 +940,9 @@ prompts does not bury the conversation you were actually in.
 | `/export [file]` | Export the session as Markdown |
 | `/failover` | Show provider failover status |
 | `/verify [on\|off\|<cmd>]` | Auto-check changes with the project's tests (default: on, detected) |
-| `/compact` | Summarize older context now |
-| `/context` | Show how much context the session uses, including the memory breakdown |
+| `/compact [instructions]` | Summarize older context now, optionally telling the summarizer what matters |
+| `/context [show]` | Show context usage including the memory breakdown; `show` opens the compacted summary |
+| `/status` | Box with model, permission mode, token gauge, todos and git state |
 | `/clear` | Forget the conversation, keep the session |
 | `/map` | Print the project map: languages, manifests, entry points, scripts, directories |
 | `/init [--force]` | Write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force) |
@@ -1028,15 +1031,46 @@ Resuming automatically on every start meant a new prompt was appended to the
 previous task, so the agent kept working on that one instead of the one just
 asked — the "stuck on previous tasks" report. A fresh launch saves nothing
 until its first turn, so `/sessions` lists only conversations that happened.
-`/rename` titles, `/export` writes a Markdown transcript. The live context compacts automatically past ~60k characters or
-80 messages: older turns are replaced by one summary — a deterministic digest
-(every request, files read and changed, commands and their exit codes) plus a
-model-written summary when the model answers in time — and the recent turns
-stay verbatim. Tune the budget without code changes with
-`TERMUX_CODE_COMPACT_AT_CHARS`, `TERMUX_CODE_COMPACT_AT_MESSAGES`, and
-`TERMUX_CODE_KEEP_RECENT_CHARS` (invalid values fall back to the defaults).
-`/compact` does it on demand, `/context` shows the size. Command history also persists
-across restarts (`~/.termux-code/history`, last 200 commands).
+`/rename` titles, `/export` writes a Markdown transcript.
+
+The live context is measured against the selected model's window and compacts
+**before** it is exhausted — at 80% by default, with a warning at 65%. Older
+turns become one inspectable message with `## What was asked`,
+`## Decisions`, `## Files touched` and `## What is left`, plus the
+deterministic digest (requests, files read/changed, commands and exit codes).
+The system prompt, memory files, current todos and the last 4 turns stay
+verbatim. The full transcript is archived beside the session as
+`<id>.jsonl.precompact-<timestamp>.bak` before the live history is rewritten,
+so the raw transcript remains on disk while `--resume` continues from the
+summary. A single oversized tool result is micro-compacted
+separately: it becomes a reference and an excerpt (12k chars by default, 1800
+head + 500 tail), so one big read cannot eat the session.
+
+Defaults: fallback window 128k tokens, compact at `0.8`, warn at `0.65`, keep
+4 recent turns / 18k recent chars, micro-compact tool results over 12k chars.
+Tune them without code changes: `TERMUX_CODE_CONTEXT_WINDOW`,
+`TERMUX_CODE_COMPACT_AT_RATIO`, `TERMUX_CODE_WARN_AT_RATIO`,
+`TERMUX_CODE_COMPACT_AT_TOKENS`, `TERMUX_CODE_KEEP_RECENT_TURNS`,
+`TERMUX_CODE_KEEP_RECENT_CHARS`, `TERMUX_CODE_MICRO_TOOL_CHARS`. The older
+`TERMUX_CODE_COMPACT_AT_CHARS` / `TERMUX_CODE_COMPACT_AT_MESSAGES` limits are
+off unless you set them. `/compact [instructions]` runs it on demand;
+`/context show` opens the summary.
+
+### Terminal UI
+
+On a TTY the prompt uses a small raw-mode line editor: the box grows with the
+content up to 8 lines, `Shift+Enter`, `Option+Enter` or a trailing `\` inserts
+a newline, and `Up`/`Down` walk history only from the first/last visual line.
+`Ctrl-A`/`Ctrl-E` go to the start/end, `Ctrl-K`/`Ctrl-U` kill to the end/start,
+`Ctrl-D` closes an empty line and `Ctrl-C` interrupts the running turn without
+leaving the session. A bracketed or large pasted block is inserted whole, not
+submitted per line. `Tab` completes an `@path`; the `@file` mention pulls the
+file into the conversation, and `!command` runs a shell command and adds its
+output as context. Resizing (SIGWINCH) clears and redraws the editor without
+duplicating lines, including 40x15 and 200x60 terminals. Assistant text streams
+as it arrives; the spinner stops on the first chunk and tool calls keep a
+compact label with the running tool name. Command history also persists across
+restarts (`~/.termux-code/history`, last 200 commands).
 
 ## Frontier tools
 
@@ -1150,7 +1184,7 @@ independent reads.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (1595 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1616 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an
