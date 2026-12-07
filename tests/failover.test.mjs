@@ -1066,3 +1066,40 @@ describe('explicit provider quota', () => {
     assert.equal(buildFailoverPlan(models,tracker).length,3);
   });
 });
+
+describe('transport failures versus explicit rejections', () => {
+  const model = { id: 'fixture', provider: 'fixture' };
+  const messages = [{ role: 'user', content: 'Summarize the local changelog.' }];
+  const options = { retryBaseMs: 0, maxRetryDelayMs: 0 };
+  it('retries a wrapped socket drop once with the same model and messages', async () => {
+    const seen = [];
+    const error = new Error('Connection interrupted', {
+      cause: Object.assign(new Error('closed'), { code: 'UND_ERR_SOCKET' }),
+    });
+    const reply = await callWithTransientRetry(model, messages, async (m, input) => {
+      seen.push([m, input]);
+      if (seen.length === 1) throw error;
+      return 'recovered';
+    }, options);
+    assert.equal(reply, 'recovered');
+    assert.deepEqual(seen, [[model, messages], [model, messages]]);
+  });
+
+  it('never treats access, policy, cancellation or unknown errors as transient', async () => {
+    for (const err of [
+      Object.assign(new Error('retry after timeout'), {status:403}),
+      new Error('HTTP 401: fetch failed'),
+      new Error('Policy refusal: upstream timed out'),
+      Object.assign(new Error('Network timeout'), {name:'AbortError'}),
+      Object.assign(new Error('Network timeout'), {retryable:false}),
+      new Error('Horde: job faulted in the queue.'),
+    ]) {
+      let calls = 0;
+      await assert.rejects(callWithTransientRetry(model, messages, async () => {
+        calls++;
+        throw err;
+      }, options), error => error === err);
+      assert.equal(calls, 1, err.message);
+    }
+  });
+});
