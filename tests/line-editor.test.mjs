@@ -166,3 +166,51 @@ test('multiline redraw starts from the previous cursor row and clears only edito
     editor.close();
   }
 });
+
+test('a paste delivered in several pieces inserts each character exactly once', async () => {
+  const { input, output } = harness();
+  const editor = new LineEditor({ input, output });
+  try {
+    const answer = question(editor);
+    type(input, '\x1b[200~alpha\n');
+    type(input, 'beta\n');
+    type(input, 'gamma\x1b[20');
+    type(input, '1~!\r');
+    assert.equal(await answer, 'alpha\nbeta\ngamma!');
+  } finally {
+    editor.close();
+  }
+});
+
+test('a narrow prompt follows the end of a long line and returns to its start', async () => {
+  const { input, output } = harness();
+  output.columns = 24;
+  const editor = new LineEditor({ input, output });
+  try {
+    const answer = question(editor);
+    const text = 'start of a long draft with editable tail';
+    type(input, text);
+    assert.match(output.chunks.at(-1), /editable tail/);
+    type(input, '\x01');
+    assert.match(output.chunks.at(-1), /start of a long/);
+    type(input, '\x05\x7f\r');
+    assert.equal(await answer, text.slice(0, -1));
+  } finally {
+    editor.close();
+  }
+});
+
+test('UTF-8 from a phone keyboard is preserved across byte chunks', async () => {
+  const { input, output } = harness();
+  const editor = new LineEditor({ input, output });
+  try {
+    const answer = question(editor);
+    const bytes = Buffer.from('café');
+    input.emit('data', bytes.subarray(0, 4));
+    input.emit('data', bytes.subarray(4));
+    type(input, '\r');
+    assert.equal(await answer, 'café');
+  } finally {
+    editor.close();
+  }
+});
