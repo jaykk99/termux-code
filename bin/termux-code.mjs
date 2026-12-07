@@ -900,7 +900,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // never writes one: its state lives in the parent's transcript, and a
   // checkpoint in the parent's workspace would hijack the parent's next turn.
   const saveTaskCheckpoint = async (stopReason) => {
-    if (!root || agent.isSubagent || agent.statelessOneShot) return;
+    if (!root || agent.isSubagent || agent.statelessOneShot) return null;
     try {
       // Keep the real task across repeated drops; "continue" is not a task description.
       // Earlier evidence is saved for context only, not used as proof of completion.
@@ -912,13 +912,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         tested: progress.tested || recoveredCoding.tested,
         urls: [...new Set([...progress.urls, ...recoveredCoding.remainingUrls])],
       } : progress;
-      await writeTaskCheckpoint(root, checkpointSnapshot(state, {
+      return await writeTaskCheckpoint(root, checkpointSnapshot(state, {
         prompt: recoveredCoding?.prompt ?? originalRequest,
         stopReason,
         sessionId: agent.sessionId ?? recoveredCoding?.sessionId ?? null,
         plan: planSteps,
       }));
-    } catch { /* recovery is optional */ }
+    } catch { return null; }
   };
   // The closing report: what changed, whether a real check passed, and the
   // command the user can run themselves. Only printed on a successful finish.
@@ -1173,7 +1173,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       metrics.stopReason = 'provider_error';
       console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
-      await saveTaskCheckpoint('provider_error');
+      const savedTask = await saveTaskCheckpoint('provider_error');
+      if (savedTask) {
+        console.log(C.dim('  [recovery] Task checkpoint saved. In the same session, say "continue" to pick up from it.'));
+      } else if (root && !agent.isSubagent && !agent.statelessOneShot) {
+        console.log(C.amber('  [recovery] Task checkpoint could not be saved in this workspace.'));
+      }
       // Also checkpoint on the first completion failure, before any tool
       // result exists. Keep the provider error as the original stop reason.
       if (agent.checkpoint) {
