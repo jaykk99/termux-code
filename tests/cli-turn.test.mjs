@@ -318,6 +318,33 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('carries a pending local completion check across a one-step window', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-pending-check-'));
+    const messages = [{ role: 'user', content: 'Fix this project and update its tests.' }];
+    const seen = [];
+    const answers = ['Done.', '', 'Updated the test fixture.'];
+    try {
+      const { out } = await captureLog(() => turn(fakeModel, messages, null, root, async () => {
+        const step = seen.length;
+        seen.push(messages.at(-1)?.content);
+        const text = answers[step];
+        return {
+          text,
+          assistantMessage: { role: 'assistant', content: text },
+          toolCalls: step === 1 ? [{ name: 'write_file', args: { path: 'fixture.txt', content: 'updated' } }] : [],
+        };
+      }, {}, {
+        reasoning: { mode: 'adaptive', effort: 'balanced', maxSteps: 1 },
+        maxContinuations: 2,
+        verify: { enabled: false },
+        toolRunner: async () => 'Wrote fixture.txt',
+      }));
+      assert.equal(out, answers[2]);
+      assert.equal(seen.length, 3);
+      assert.match(seen[1], /^\[Task completion check\]/);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('stops at one window when autoContinue is off', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;

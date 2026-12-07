@@ -689,18 +689,17 @@ on every model.
 
 ## Adaptive reasoning (Termux CLI)
 
-Interactive thinking is **always adaptive**. A simple question uses fast
-effort, a typical edit uses balanced effort, and a complex change uses deep
-effort. No thinking command is needed. An old saved setting will not pin
-interactive chats to fast or deep. Each effort uses the existing per-window
-step and verification budgets; the CLI can still stop at a blocker. This
-changes how the CLI manages work, not what the model knows. Legacy thinking
-flags remain available for existing one-shot scripts.
+Reasoning is **always adaptive** in the coding CLI. A quick question uses
+fast effort, a typical edit uses balanced effort, and complex work uses deep
+effort. Multi-part analysis carries evidence between steps, checks conflicting
+findings, and addresses each requested output. Execution windows allow up to
+8, 24, or 40 model steps. Older scripts can still pass legacy flags for compatibility.
 
-**Continuity:** Saved project notes are loaded from the current workspace
-before each turn, including after starting a new chat. Ask Termux Code to
-remember a project decision you want available next time. Matching older chats
-are suggested locally; a new chat does not silently attach their transcripts.
+Saved project notes are loaded before each turn. New chats can draw on
+recent saved exchanges from the same workspace. Ask “Where did we leave
+off?” or name a previous task. The selected provider receives up to two
+short exchanges as reference. Use `/related` to see matching chat titles
+or `/sessions` to reopen a full chat.
 
 ## Command line
 
@@ -746,8 +745,7 @@ one answer. Exit `0` means an answer came back, `1` means the turn failed,
 | `--verbose` | Show every provider the failover chain tried and why it failed |
 | `-m`, `--model <id>` | Start on this model, by id or label substring; a typo fails with exit 2 |
 | `-C`, `--cwd <dir>` | Workspace root (default: the current directory) |
-| `-n`, `--max-steps <n>` | Tool steps per turn (default 40, or 120 with `--deep`) |
-| `--deep` | Deep work: explicit acceptance criteria, a todo ledger, 120 tool steps, and it carries on past the budget instead of stopping half done (legacy one-shot flag) |
+| `-n`, `--max-steps <n>` | Set a ceiling on model steps per adaptive window |
 | `--autopilot` | Long-task mode: keep advancing one goal, turn after turn, until it reports `TASK COMPLETE`/`BLOCKED` or the 2h default budget runs out; commits when it ends |
 | `--for <time>` | Autopilot with a time budget — `90s`, `30m`, `2h`, `1h30m`; a bare number means minutes; implies `--autopilot` |
 | `--commit` | One-shot: commit the workspace when the run finishes (never pushes) |
@@ -969,6 +967,12 @@ failover order — keyless tool-capable providers first, then keyed ones, then
 chat-only models last. Every failed attempt prints one line with the provider,
 latency and error, and if the whole chain fails you get the full attempt log
 instead of a generic error.
+
+An eligible provider gets another attempt after a transient failure,
+including an unanswered request that times out. Deep turns can make two
+such retries. The CLI shows why it is waiting, then moves on if the route
+keeps failing. Connection and inactivity limits apply to each attempt, and
+Ctrl-C also stops a retry wait.
 
 The chain is uncensored-only end to end. There is no last-resort rung: a
 saved `/model` choice is honoured only while it is still uncensored, and the
@@ -1363,7 +1367,7 @@ hands it to you. `/verify off` turns it off, `/verify <cmd>` sets the command.
 ## Known limits
 
 - Shell commands time out at 60 seconds (the verify step gets 180).
-- The loop stops after 40 tool steps (120 with `--deep`). A turn that is still using tools at the budget gets two automatic continuations before it stops; say "continue" to resume after that.
+- A normal turn can use up to five adaptive execution windows while work is progressing. Say “continue” to resume after it reaches the limit.
 - Autopilot checks its time budget between turns, so one long turn can run past the deadline. Its commit stages the whole worktree and never pushes.
 - Files over 120 KB won't be read whole — ask the agent to grep instead.
 - Text-protocol tool calling is less reliable than native calling, especially

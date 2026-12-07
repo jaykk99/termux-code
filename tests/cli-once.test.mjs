@@ -15,6 +15,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SessionStore } from '../lib/sessions.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -55,12 +56,14 @@ function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0 } = {}) {
           /* the CLI always sends JSON; a broken body is still a data point */
         }
         seen.push(body);
-        const reply = replies[Math.min(seen.length - 1, replies.length - 1)];
+        const index = seen.length - 1;
+        const reply = replies[Math.min(index, replies.length - 1)];
         const send = () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(reply));
         };
-        if (chatDelayMs > 0) setTimeout(send, chatDelayMs);
+        const delay = typeof chatDelayMs === 'function' ? chatDelayMs(index) : chatDelayMs;
+        if (delay > 0) setTimeout(send, delay);
         else send();
         return;
       }
@@ -145,6 +148,55 @@ async function sessionFiles(home) {
 }
 
 const FINAL = { text: 'STUB ANSWER: nothing to change.' };
+
+it('retries a fast question after a gateway attempt misses its header deadline', async () => {
+  const stub = await stubGateway([FINAL], { chatDelayMs: index => index === 0 ? 900 : 0 });
+  const ctx = await sandbox(stub.url);
+  try {
+    const out = await runCli(['--json', '-p', 'What is a manifest?'], ctx, {
+      TERMUX_CODE_CONNECT_TIMEOUT_MS: '200',
+    });
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(JSON.parse(out.stdout).answer, FINAL.text);
+    assert.equal(stub.seen.length, 2);
+    assert.deepEqual(stub.seen[0], stub.seen[1]);
+    assert.match(out.stderr, /retrying .*timed out/);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
+it('sends relevant workspace excerpts to a new chat and keeps them out of its saved prompt', async () => {
+  const stub = await stubGateway([FINAL]);
+  const ctx = await sandbox(stub.url);
+  try {
+    const dir = path.join(ctx.home, '.termux-code', 'sessions');
+    const local = new SessionStore(dir, { workspace: ctx.project });
+    const foreign = new SessionStore(dir, { workspace: path.join(ctx.home, 'another-project') });
+    for (const [store, id, answer] of [
+      [local, 'parser-history', 'The tokenizer parser accepts quoted words.'],
+      [foreign, 'foreign-history', 'The tokenizer parser rejects quoted words.'],
+    ]) {
+      const session = await store.create(id, id);
+      await store.save(session.id, [
+        { role: 'user', content: 'Adjust the tokenizer parser for quoted words.' },
+        { role: 'assistant', content: answer },
+      ]);
+    }
+    const out = await runCli(['--session-id', 'parser-follow-up', '-p', 'Continue the tokenizer parser from our earlier chats.'], ctx);
+    assert.equal(out.code, 0, out.stderr);
+    const system = stub.seen[0].messages[0].content;
+    assert.match(system, /Earlier chats in this workspace[\s\S]*accepts quoted words/);
+    assert.doesNotMatch(system, /rejects quoted words/);
+    const saved = await local.load('parser-follow-up');
+    assert.equal(saved.meta.workspace, ctx.project);
+    assert.doesNotMatch(saved.messages[0].content, /Earlier chats in this workspace|accepts quoted words/);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
 
 describe('termux-code CLI without a REPL', () => {
   let ctx;
@@ -756,19 +808,27 @@ describe('sub-agents and MCP tools in a real run', () => {
     }
   });
 
-  it('--think puts the plan step into the ask, not only the system note', async () => {
+  it('keeps reasoning adaptive when legacy settings request a fixed effort', async () => {
     const stub = await stubGateway([FINAL]);
     const ctx = await sandbox(stub.url);
     try {
-      const out = await runCli(['--think', '-p', 'add a flag'], ctx);
-      assert.equal(out.code, 0, out.stderr);
-      const sent = stub.seen[0];
-      assert.ok(
-        sent.messages.some((m) => m.role === 'user' && /TODO\.md/.test(String(m.content))),
-        'the plan instruction must reach the model as part of the ask'
-      );
+      await fs.writeFile(path.join(ctx.home, '.termux-code', 'config.json'), JSON.stringify({
+        gateway: stub.url, reasoning: 'deep',
+      }));
+
+      const quick = await runCli(['--json', '-p', 'What is the capital of Italy?'], ctx);
+      assert.equal(quick.code, 0, quick.stderr);
+      assert.equal(JSON.parse(quick.stdout).reasoning, 'fast');
+      assert.match(stub.seen[0].messages[0].content, /Execution effort: fast/);
+
+      const coding = await runCli(['--think', '--deep', '--reasoning=fast', '--json', '-p', 'Add a flag.'], ctx);
+      assert.equal(coding.code, 0, coding.stderr);
+      assert.equal(JSON.parse(coding.stdout).reasoning, 'balanced');
+      assert.match(stub.seen[1].messages[0].content, /Execution effort: balanced/);
+      assert.ok(stub.seen[1].messages.every(message => !/TODO\.md|## Plan first|## Deep work/.test(String(message.content))));
     } finally {
       await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
     }
   });
 });

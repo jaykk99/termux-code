@@ -30,11 +30,12 @@ import { explainError, explainCommand } from '../lib/errors.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine } from '../lib/timeouts.mjs';
-import { requestWithRetry, readBodyText, abortError } from '../lib/http-client.mjs';
+import { requestWithRetry, readBodyText, abortError, retryAfterMs } from '../lib/http-client.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
+import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
 import { createLineEditor } from '../lib/line-editor.mjs';
 import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
@@ -48,7 +49,7 @@ import {
 } from '../lib/git-workflow.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown, contextBar, streamRendered } from '../lib/tui.mjs';
-import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, withPlanNote, withDeepNote, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
+import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import {
   evaluatePermission, loadPermissionSettings, resolvePermissionMode, permissionModeNotice,
@@ -71,8 +72,8 @@ import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport }
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
-import { adaptiveTurnMode, reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
-import { runtimePlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
+import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
+import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, findAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
@@ -695,14 +696,13 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
       err.terminal = true;
       throw err;
     }
-    if (res.status === 429 && code === 'RATE_LIMIT') {
-      const err = new Error(data.error ? renderError(data.error) : 'Upstream 429 rate limit');
-      err.status = 429;
-      const retry = Number(res.headers?.get?.('Retry-After'));
-      err.retryAfterSeconds = Number.isFinite(retry) && retry > 0 ? retry : 60;
-      throw err;
-    }
-    throw new Error(data.error ? renderError(data.error) : `Gateway returned HTTP ${res.status}.`);
+    const err = new Error(data.error ? renderError(data.error) : `Gateway returned HTTP ${res.status}.`);
+    err.status = res.status;
+    if (code) err.code = code;
+    const retryAfter = retryAfterMs(res.headers);
+    if (retryAfter) err.retryAfterMs = retryAfter;
+    else if (res.status === 429 && code === 'RATE_LIMIT') err.retryAfterSeconds = 60;
+    throw err;
   }
   // Small free models leak channel/thinking framing into prose
   // ("<|channel|>thought", "<|eom|>"): the direct path strips it in
@@ -753,9 +753,13 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     pinFirst: model,
     sessionBadModels,
     maxAttempts: opts.maxAttempts,
+    retryBaseMs: opts.retryBaseMs,
     maxRetryDelayMs: opts.maxRetryDelayMs,
     transientRetries: opts.transientRetries,
+    transientAttempts: opts.transientAttempts,
     emptyRetry: opts.emptyRetry,
+    signal: opts.signal,
+    onRetry: opts.onRetry,
     onAttempt: (a) => {
       if (a.ok) return;
       failures.push(a);
@@ -865,6 +869,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // checked a scanner is not enough — the scan itself still has to happen.
   const preflightRan = messages.some((m) => m?.role === 'system' && preflightRanScan(m.content));
   const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
+  const localAdaptiveWork = agent.reasoning?.mode === 'adaptive' && !progress.recon &&
+    !progress.urls.length && supportsLocalPlanning(originalRequest);
   // The model's own checklist, parsed from the todo tool. Kept in the
   // checkpoint so a killed run resumes with the remaining steps named, and
   // rendered after every change so the plan is visible while it happens.
@@ -1006,19 +1012,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
     } else if (agent.showStepCounter !== false) {
       console.log(C.dim(`  [step ${spent + 1}/${stepBudget}]`));
-    }
-    // Plan-first is opt-in, and the note in the system block alone was not
-    // enough: a live worker read it, then went straight at the file without
-    // writing TODO.md. Put the first step in the ask itself (the last thing
-    // the model sees), once per session, so the plan is a tool call rather
-    // than a suggestion it can skim past.
-    if (step === 0 && agent.think && !agent.planAsked && !existsSync(path.join(root, 'TODO.md'))) {
-      agent.planAsked = true;
-      messages.push({
-        role: 'user',
-        content:
-          'Before anything else, call write_file to save your plan as TODO.md: a numbered list of at most 5 steps for this task. Then start step 1.',
-      });
     }
     // Adapt local planning to evidence from the current turn. This does not
     // change provider effort, tool permissions, refusals, or stop conditions.
@@ -1374,6 +1367,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
         await saveTaskCheckpoint('unverified_steps');
         if (agent.checkpoint) await agent.checkpoint();
+        if (localAdaptiveWork) stillWorking = true;
         continue;
       }
       // The model thinks it is done but changed nothing: one firmer retry
@@ -2091,7 +2085,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // extensions is the ceiling, so a looping model still stops.
     if (stillWorking && window < maxContinuations) {
       console.log(C.dim(`  [deep] ${spent} execution steps used and the task is still open — continuing.`));
-      messages.push({ role: 'user', content: DEEP_CONTINUE });
+      const pending = messages.at(-1);
+      if (!(localAdaptiveWork && pending?.role === 'user' && pending.content?.startsWith?.('[Task completion check] '))) {
+        messages.push({ role: 'user', content: DEEP_CONTINUE });
+      }
       continue;
     }
     break;
@@ -2448,7 +2445,7 @@ async function main(workspaceOverride = null) {
     console.log = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
     if (outputFormat === 'stream-json') headlessStream = createStreamJson({ write: (line) => process.stdout.write(line + '\n') });
   }
-  MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps ?? args.maxTurns, deep: oneShot && args.deep });
+  MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps ?? args.maxTurns });
 
   let root = process.cwd();
   const mainRoot = root;
@@ -2695,7 +2692,7 @@ async function main(workspaceOverride = null) {
     });
   }
 
-  const store = new SessionStore(SESSIONS_DIR);
+  const store = new SessionStore(SESSIONS_DIR, { workspace: root });
   const printRelated = async (topic, currentId, showEmpty = false) => {
     try {
       const matches = await store.related(topic, root, currentId);
@@ -2760,9 +2757,9 @@ async function main(workspaceOverride = null) {
   // embedded in an older session from another working directory.
   // Skills ride with the project instructions (not memory, which strips to the
   // end of the prompt), so every refresh of the system prompt keeps them.
-  const projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
+  let projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
   const refreshProjectContext = () =>
-    applyProjectInstructions(messages, withPlanNote(SYSTEM_PROMPT, state?.think || false), projectNote);
+    applyProjectInstructions(messages, SYSTEM_PROMPT, projectNote);
 
   /** Persist the conversation without ever breaking the loop. A failed
    *  save is no longer silent: if the phone can't write, Jay should know
@@ -2886,16 +2883,20 @@ async function main(workspaceOverride = null) {
   // still work for one-shot scripts; a saved interactive setting cannot pin it.
   const state = {
     verbose: Boolean(args.verbose),
-    think: oneShot && Boolean(args.think),
-    deep: oneShot && Boolean(args.deep),
     turnEffort: 'fast',
     planningObjective: null,
     planningPanel: null,
   };
+  let chatContinuity = [];
   const prepareReasoning = async (text, transcript = messages) => {
+    chatContinuity = [];
+    const hasConversation = transcript.some(message => message.role === 'assistant');
+    if (shouldUseChatContinuity(text, { hasConversation })) {
+      const earlierChats = await store.recentWorkspaceSessions({ excludeId: session.meta.id }).catch(() => []);
+      chatContinuity = selectChatContinuity(earlierChats, text);
+    }
     const { objective, continued } = resolvePlanningObjective(text, state.planningObjective);
-    const policy = reasoningPolicy(objective, adaptiveTurnMode({ deep: state.deep, oneShot, legacyMode: args.reasoning }), MAX_STEPS);
-    if (state.deep) policy.maxSteps = MAX_STEPS;
+    const policy = reasoningPolicy(objective, 'adaptive', MAX_STEPS);
     state.turnEffort = policy.effort;
     if (transcript[0]?.role === 'system') {
       // Saved decisions are project-local and re-read each turn, including
@@ -2950,16 +2951,6 @@ async function main(workspaceOverride = null) {
     return policy;
   };
   refreshProjectContext();
-  // Plan-first: the note rides on the system prompt, so every turn of the
-  // session sees it — including the tool results the model reads back.
-  if (state.think && messages[0]?.role === 'system') {
-    messages[0] = { ...messages[0], content: withPlanNote(messages[0].content, true) };
-  }
-  // Deep work rides on the system prompt for the same reason the plan note
-  // does: every step of every turn sees it, including tool results.
-  if (state.deep && messages[0]?.role === 'system') {
-    messages[0] = { ...messages[0], content: withDeepNote(messages[0].content, true) };
-  }
 
   /**
    * The abort signal for the turn currently running, if any. Autopilot
@@ -3004,13 +2995,15 @@ async function main(workspaceOverride = null) {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
     const primary = preferredModel || model;
     const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
-    const effort = state.think ? 'deep' : state.turnEffort;
+    const effort = state.turnEffort;
     const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
-    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), onRetry: printRetry };
+    const signal = activeTurnSignal ?? activeTurnAbort?.signal;
+    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry };
+    const excerpts = msgs === messages ? chatContinuity : [];
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
-      ? { ...msg, content: String(msg.content || '') + '\n\n' + effortInstruction(effort) }
+      ? { ...msg, content: withChatContinuity(msg.content, excerpts) + '\n\n' + effortInstruction(effort) }
       : msg);
-    const gatewayTurn = () => runFailoverTurn(primary, chain, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { policy: timeouts, signal: activeTurnSignal ?? undefined, onRetry: printRetry, maxAttempts: 2 }), sessionBadModels, chainOpts);
+    const gatewayTurn = () => runFailoverTurn(primary, chain, msgs, tracker, (m, context) => completeViaGateway(cfg.gateway, m, prepareMessages(context), cfg.gatewayToken, { policy: timeouts, signal }), sessionBadModels, chainOpts);
     // MCP tools are passed in the shape the model's wire format expects; the
     // gateway path gets none because the gateway has its own tool list.
     // Deep turns get 120s, not 45s: the Bro gateway runs its own
@@ -3028,7 +3021,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta || undefined, onToolDelta: activeToolDelta || undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta || undefined, onToolDelta: activeToolDelta || undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal }),
         sessionBadModels,
         chainOpts
       );
@@ -3037,6 +3030,7 @@ async function main(workspaceOverride = null) {
     try {
       return await gatewayTurn();
     } catch (err) {
+      if (signal?.aborted) throw abortError('the gateway');
       const reason = gatewayFallbackReason(err);
       if (reason) {
         gatewayDead = true;
@@ -3136,8 +3130,7 @@ async function main(workspaceOverride = null) {
         reconSettings: currentRecon,
         isReconActive: () => reconActive,
         reconState: reconSession,
-        deep: state.deep,
-        maxSteps: subagentStepBudget({ deep: state.deep, parent: MAX_STEPS }),
+        maxSteps: subagentStepBudget({ parent: MAX_STEPS }),
         startBackend: ensureLocalRecon,
         autoContinue: false,
         // A sub-agent turn never touches the parent's task checkpoint:
@@ -3206,14 +3199,10 @@ async function main(workspaceOverride = null) {
     if (messages[0]?.role === 'system') {
       messages[0] = { ...messages[0], content: withAutopilotNote(messages[0].content, true) };
     }
-    // Autopilot is deep work by definition. Pin it for the run, then restore
-    // the session setting so a REPL /loop does not turn every later chat deep.
-    const previousDeep = state.deep;
-    state.deep = true;
-    const reasoning = await prepareReasoning(objective);
-    console.log(C.dim(`  [autopilot] goal: ${oneLine(objective, 160)}`));
-    console.log(C.dim(`  [autopilot] budget ${formatDuration(budgetMs)} · TASK COMPLETE or BLOCKED ends it early`));
     try {
+      const reasoning = await prepareReasoning(objective);
+      console.log(C.dim(`  [autopilot] goal: ${oneLine(objective, 160)}`));
+      console.log(C.dim(`  [autopilot] budget ${formatDuration(budgetMs)} · TASK COMPLETE or BLOCKED ends it early`));
       const result = await runAutopilotLoop({
         budgetMs,
         runCycle: async ({ cycle, remainingMs, deadline }) => {
@@ -3235,8 +3224,6 @@ async function main(workspaceOverride = null) {
             summarize,
             verbose: state.verbose,
             trace: state.trace,
-            think: state.think,
-            deep: true,
             mcpServers,
             reconSettings: currentRecon,
             isReconActive: () => reconActive,
@@ -3300,7 +3287,6 @@ async function main(workspaceOverride = null) {
       );
       return { ...result, reasoning };
     } finally {
-      state.deep = previousDeep;
       // The goal note belongs to this run, not to the next user message in
       // the same REPL session.
       if (messages[0]?.role === 'system') {
@@ -3413,7 +3399,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -3842,7 +3828,7 @@ async function main(workspaceOverride = null) {
       sessionAttachments.length = 0;
       state.planningObjective = null;
       state.planningPanel = null;
-      messages.push({ role: 'system', content: withPlanNote(SYSTEM_PROMPT, state.think) });
+      messages.push({ role: 'system', content: SYSTEM_PROMPT });
       refreshProjectContext();
       await persist();
       console.log(C.dim('  Conversation cleared.\n'));
@@ -4543,6 +4529,9 @@ async function main(workspaceOverride = null) {
         }
         process.chdir(mainRoot);
         root = mainRoot;
+        store.workspace = root;
+        projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
+        refreshProjectContext();
         worktreeInfo = null;
         console.log(C.green('  removed worktree ' + result.path + '\n'));
         continue;
@@ -4957,8 +4946,6 @@ async function main(workspaceOverride = null) {
       summarize,
       verbose: state.verbose,
       trace: state.trace,
-      think: state.think,
-      deep: state.deep,
       spawn: spawnAgent,
       mcpServers,
       reconSettings: currentRecon,

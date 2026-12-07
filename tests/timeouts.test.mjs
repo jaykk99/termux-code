@@ -19,6 +19,7 @@ import { readSse, requestWithRetry, retryAfterMs, backoffMs } from '../lib/http-
 import { resolveTimeouts, retryLine, timeoutSummary, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { complete } from '../lib/agent.mjs';
+import { callWithTransientRetry } from '../lib/failover.mjs';
 import { run } from '../lib/tools.mjs';
 
 const POLICY = { ...TIMEOUT_DEFAULTS, retryBaseMs: 10, retryMaxMs: 40, maxAttempts: 4 };
@@ -250,6 +251,39 @@ describe('retryable transport errors', () => {
 });
 
 describe('agent streaming', () => {
+  for (const { firstChunk, retries } of [
+    { firstChunk: '', retries: true },
+    { firstChunk: 'data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n', retries: false },
+  ]) {
+    it(retries ? 'retries a stream that times out before any output' : 'does not replay a partially delivered stream', async () => {
+      const originalFetch = globalThis.fetch;
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        if (calls > 1) return Response.json({ choices: [{ message: { content: 'Recovered' } }] });
+        const body = new ReadableStream({
+          start(controller) {
+            if (firstChunk) controller.enqueue(new TextEncoder().encode(firstChunk));
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      };
+      const model = { auth: 'none', id: 'm', provider: 'x', url: 'https://stub.invalid/v1/chat' };
+      const messages = [{ role: 'user', content: 'Summarize the document.' }];
+      const timeouts = { ...POLICY, firstTokenMs: 35, streamIdleMs: 35 };
+      try {
+        const request = callWithTransientRetry(model, messages,
+          (candidate, context) => complete(candidate, context, {}, [], { timeouts }),
+          { transientRetries: 1, maxRetryDelayMs: 0 });
+        if (retries) assert.equal((await request).text, 'Recovered');
+        else await assert.rejects(request, err => err.kind === 'timeout' && err.partialText === 'Partial');
+        assert.equal(calls, retries ? 2 : 1);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+  }
+
   it('accumulates text and split tool-call deltas from SSE', async () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = async () => {
