@@ -863,6 +863,8 @@ describe('callWithTransientRetry()', () => {
     for (const error of [
       Object.assign(new Error('Timed out validating the API key'), { status: 401 }),
       new Error('Kilo 403: upstream timeout details'),
+      new Error('Authentication failed. Upstream timed out during key validation.'),
+      new Error('HTTP 402 Payment Required'),
       Object.assign(new Error('socket hang up'), { partialText: 'The reply already started.' }),
     ]) {
       let calls = 0;
