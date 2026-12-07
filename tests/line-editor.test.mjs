@@ -124,3 +124,45 @@ test('Ctrl-A / Ctrl-E / Ctrl-K / Ctrl-U edit the current line', async () => {
     editor.close();
   }
 });
+
+test('backspace repaints the prompt without touching earlier terminal output', async () => {
+  const { input, output } = harness();
+  const editor = new LineEditor({ input, output });
+  try {
+    const answer = question(editor);
+    type(input, 'hello');
+    output.chunks.length = 0;
+    type(input, '\x7f');
+    const redraw = output.chunks.join('');
+    assert.equal(editor.text, 'hell');
+    assert.match(redraw, /> hell/);
+    assert.doesNotMatch(redraw, /\x1b\[\d*A|\x1b\[\d*J/);
+    type(input, '\b\r');
+    assert.equal(await answer, 'hel');
+  } finally {
+    editor.close();
+  }
+});
+
+test('multiline redraw starts from the previous cursor row and clears only editor rows', async () => {
+  const { input, output } = harness();
+  const editor = new LineEditor({ input, output });
+  try {
+    const answer = question(editor);
+    type(input, 'one\x1b[13;2utwo');
+    type(input, '\x1b[A'); // move cursor to row one of the prompt
+    output.chunks.length = 0;
+    type(input, '\x7f');
+    const redraw = output.chunks.join('');
+    assert.match(redraw, /^\r\x1b\[2K/);
+    assert.equal((redraw.match(/\x1b\[2K/g) || []).length, 2);
+    assert.doesNotMatch(redraw, /\x1b\[0A|\x1b\[\d*J/);
+    assert.equal(editor.text, 'on\ntwo');
+    output.chunks.length = 0;
+    type(input, '\r');
+    assert.match(output.chunks.join(''), /\x1b\[1B/);
+    assert.equal(await answer, 'on\ntwo');
+  } finally {
+    editor.close();
+  }
+});
