@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
-import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
+import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
@@ -38,6 +38,10 @@ import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
 import { createLineEditor } from '../lib/line-editor.mjs';
 import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
+import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
+import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
+import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
+import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
   createPullRequest, createWorktree, cleanupWorktree, worktreeSettings, listWorktrees, gitBase, gitHead,
@@ -230,7 +234,105 @@ export function gitBranchState(root) {
   return { branch, dirty: dirty.status === 0 && String(dirty.stdout ?? '').trim().length > 0 };
 }
 
-/** One stable line: model, permission mode, token gauge, todos and git state. */
+/**
+ * Turn an attachment into the wire block the selected provider understands.
+ * Images are an OpenAI-shaped feature here; Anthropic gets its native block,
+ * and a route that advertises no image support gets a plain-text note rather
+ * than a malformed request.
+ */
+export function appendTextToContent(content, note) {
+  if (!note) return content;
+  if (typeof content === 'string' || content === null || content === undefined) return String(content || '') + note;
+  if (!Array.isArray(content)) return String(content) + note;
+  const copy = content.map((block) => ({ ...block }));
+  const text = copy.find((block) => block?.type === 'text');
+  if (text) text.text = String(text.text || '') + note;
+  else copy.push({ type: 'text', text: note });
+  return copy;
+}
+
+export function attachmentBlockFor(model, attachment) {
+  if (!attachment?.data || attachment.kind !== 'image') return null;
+  const mime = attachment.mime || 'image/png';
+  if (model?.auth === 'anthropic') {
+    return { type: 'image', source: { type: 'base64', media_type: mime, data: Buffer.from(attachment.data).toString('base64') } };
+  }
+  if (model?.auth === 'gemini') return null;
+  return attachment.block || imageContentBlock(attachment);
+}
+
+/** Build the user message content for text plus one or more attachments. */
+export function userContentWithAttachments(model, text, attachments = []) {
+  const blocks = [];
+  if (String(text || '').trim()) blocks.push({ type: 'text', text: String(text) });
+  const notes = [];
+  for (const attachment of attachments) {
+    const block = attachmentBlockFor(model, attachment);
+    if (block) blocks.push(block);
+    else notes.push(`${attachment.kind === 'image' ? 'Image' : 'PDF'} ${attachment.path || attachment.name}: this model does not accept image content blocks.`);
+  }
+  if (notes.length) {
+    const note = `[attachment note: ${notes.join(' ')}]`;
+    const textBlock = blocks.find((block) => block.type === 'text');
+    if (textBlock) textBlock.text += `\n${note}`;
+    else blocks.unshift({ type: 'text', text: note });
+  }
+  if (!blocks.length) return String(text || '');
+  if (blocks.length === 1 && blocks[0].type === 'text') return blocks[0].text;
+  return blocks;
+}
+
+/**
+ * Resolve `@image`, bare image paths and PDFs before a turn. PDF text is
+ * inlined with page markers; a scanned PDF is rasterised only when the model
+ * advertises image support and pdftoppm exists, and the chosen route is named.
+ */
+export async function preparePromptAttachments(input, root, model, sessionAttachments = []) {
+  const loaded = await attachPromptFiles(input, root);
+  if (!loaded.attachments.length) return { prompt: input, content: input, notes: [], attachments: [] };
+  let prompt = loaded.prompt;
+  const notes = [...(loaded.note ? [loaded.note] : [])];
+  const images = [];
+  for (const attachment of loaded.attachments) {
+    if (!sessionAttachments.some((a) => a.absolutePath === attachment.absolutePath)) {
+      sessionAttachments.push(attachment);
+    }
+    if (attachment.kind === 'image') {
+      images.push(attachment);
+      continue;
+    }
+    if (attachment.kind === 'pdf') {
+      let raster = null;
+      const supportsImages = model?.images === true || capabilities(model).images === true;
+      if (attachment.scanned && supportsImages && model?.auth !== 'gemini') {
+        try {
+          raster = await renderPdfPages(attachment.absolutePath);
+          notes.push(`Scanned PDF ${attachment.name}: rasterised ${raster.pages.length} page(s) with pdftoppm`);
+        } catch (err) {
+          notes.push(`${attachment.name}: ${err.message}`);
+        }
+      }
+      if (raster) images.push(...raster.pages);
+      else {
+        prompt += `\n\nPDF: ${attachment.path} (${attachment.pageCount || 0} page(s))\n${attachment.text || '(no text layer)'}`;
+        notes.push(`PDF ${attachment.name}: text layer route (${attachment.pageCount || 0} page(s))`);
+        if (attachment.scanned) {
+          notes.push(`${attachment.name}: text layer empty; ${supportsImages ? 'rasterising unavailable' : 'model does not advertise image support'} - sent page markers only`);
+        }
+      }
+    }
+  }
+  if (!prompt.trim()) {
+    prompt = images.length ? 'What is in this image?' : 'Summarize this document.';
+  }
+  return {
+    prompt,
+    content: userContentWithAttachments(model, prompt, images),
+    notes,
+    attachments: loaded.attachments,
+  };
+}
+
 export function statusBarText({
   model, metrics, root, todos = [], permissionMode = null, context = null,
   columns = process.stdout.columns || 80,
@@ -385,6 +487,7 @@ let approvalMode = 'ask';
 let oneShotActive = false;
 let liveStreaming = false;
 let activeStreamDelta = null;
+let activeToolDelta = null;
 
 /** Per-tool rules for this run: cfg.toolPermissions plus --allow-tools / --deny-tools overrides. */
 let toolRules = {};
@@ -725,6 +828,7 @@ export function isNoWorkToolResult(result) {
 
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null) {
   const changed = new Set();
+  const turnTools = [];
   let streamedThisReply = '';
   const printAnswer = (text) => {
     const value = String(text ?? '');
@@ -979,26 +1083,58 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let reply;
     streamedThisReply = '';
     const previousDelta = activeStreamDelta;
+    const previousToolDelta = activeToolDelta;
+    let toolDeltaVisible = false;
+    let lastToolPaint = 0;
     if (liveStreaming) {
       activeStreamDelta = (chunk) => {
         if (!streamedThisReply) spin.stop();
         streamedThisReply += String(chunk);
         process.stdout.write(String(chunk));
       };
+      activeToolDelta = (delta) => {
+        const now = Date.now();
+        if (!delta.complete && now - lastToolPaint < 70) return;
+        lastToolPaint = now;
+        if (!streamedThisReply) spin.stop();
+        const args = String(delta.arguments || '').replace(/\s+/g, ' ').slice(-160);
+        process.stderr.write(`\r\x1b[2K${C.dim(`  [tool] ${delta.name || '…'} ${args}${delta.waiting ? ' … waiting for arguments' : ''}`)}`);
+        toolDeltaVisible = true;
+      };
     }
     try {
       metrics.completionCalls++;
+      const completionStarted = Date.now();
+      const promptEstimate = contextTokens(messages);
       reply = await completeFn();
       waitNote.stop();
+      activeToolDelta = previousToolDelta;
+      if (toolDeltaVisible) {
+        process.stderr.write('\r\x1b[2K');
+        toolDeltaVisible = false;
+      }
       // Report the last route that returned a reply separately from the
       // model the user chose. A gateway may not identify its underlying worker.
       if (reply?.responseRoute) metrics.lastResponseRoute = reply.responseRoute;
       // Provider-reported usage, for /cost. Rough on purpose: a gateway or a
       // text-only route may report none, and only real answers are counted.
       if (reply?.usage) {
+        const normalized = normalizeUsage(reply.usage);
         const u = (metrics.usage ||= { prompt: 0, completion: 0 });
-        u.prompt += Number(reply.usage.prompt_tokens) || 0;
-        u.completion += Number(reply.usage.completion_tokens) || 0;
+        u.prompt += normalized.prompt;
+        u.completion += normalized.completion;
+        u.cacheRead = (u.cacheRead || 0) + normalized.cacheRead;
+        u.cacheWrite = (u.cacheWrite || 0) + normalized.cacheWrite;
+      }
+      if (agent.usageLedger) {
+        const completionEstimate = estimateTokens(reply?.text || '') + estimateTokens(JSON.stringify(reply?.toolCalls || []));
+        await agent.usageLedger.record({
+          model,
+          usage: reply?.usage || null,
+          estimate: { prompt: promptEstimate, completion: completionEstimate },
+          tools: turnTools.splice(0),
+          wallMs: Date.now() - completionStarted,
+        });
       }
       // /trace: the model's own words for this step, before any tool parsing —
       // the closest thing a text worker has to a visible train of thought.
@@ -1008,6 +1144,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch (err) {
       activeStreamDelta = previousDelta;
+      activeToolDelta = previousToolDelta;
+      if (toolDeltaVisible) {
+        process.stderr.write('\r\x1b[2K');
+        toolDeltaVisible = false;
+      }
       waitNote.stop();
       spin.stop();
       // A deadline abort is a budget stop, not a provider failure: no red
@@ -1504,6 +1645,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       call.args.text ||
       '';
       console.log('\n' + toolHeader(call.name, arg));
+      const toolStarted = Date.now();
       if (agent.debugTools) {
         console.log(C.grey(`  [tools] model=${model.provider}/${model.id} tool=${call.name} args=${oneLine(JSON.stringify(call.args ?? {}), 240)}`));
       }
@@ -1713,6 +1855,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(C.grey(`  [tools] ${call.name} → ${ok ? 'ok' : 'failed'} · ${String(result ?? '').length} chars · ${first}`));
       }
       metrics.toolResults++;
+      turnTools.push({ name: call.name, calls: 1, durationMs: Date.now() - toolStarted });
       let projectCheck = null;
       if (ok && !hookPre.blocked && root && (progress.coding || recoveredCoding) && !progress.recon &&
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
@@ -2059,7 +2202,7 @@ export const HELP = [
   ['/models [--free]', 'list the catalogue with free/paid, tools, context and the key to set'],
   ['/resume', 'reopen the newest saved session'],
   ['/fork [title]', 'fork this session into a new one and continue there'],
-  ['/cost', 'tokens and rough cost so far this session'],
+  ['/cost [--total]', 'accurate session cost, or today/week/month totals from the ledger'],
   ['/tools [filter]', 'list the tools this session can call'],
   ['/doctor', 'check node, git, permissions, disk, keys and provider reachability'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
@@ -2094,6 +2237,8 @@ export const HELP = [
   ['@<file>', 'pull a repository file into the conversation (Tab completes paths)'],
   ['/context [show]', 'show context usage; show the compacted summary'],
   ['/status', 'show model, permission, context, todos and git state'],
+  ['/images', 'list images and PDFs attached to this session'],
+  ['/keymap', 'show every editor and picker shortcut'],
   ['/clear', 'forget this conversation'],
   ['/map', 'summarize this project: stack, files, entry points, scripts'],
   ['/init [--force]', 'write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
@@ -2257,6 +2402,17 @@ async function main(workspaceOverride = null) {
     }
   }
   approvalMode = approvalModeFor(args);
+
+  if (args.doctor) {
+    const report = await doctorChecks({ root: process.cwd(), env: process.env })
+      .catch((err) => ({ rows: [{ level: 'fail', label: `doctor could not run: ${explainError(err)}` }], ok: false }));
+    const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
+    for (const row of report.rows) {
+      console.log(`${mark[row.level] || '·'} ${row.label}${row.hint ? `\n    ${C.dim(row.hint)}` : ''}`);
+    }
+    process.exitCode = report.ok ? 0 : 1;
+    return;
+  }
 
   // A piped prompt counts as one-shot too, and -p with no value (or "-p -")
   // reads the prompt from stdin so shell pipelines compose.
@@ -2581,6 +2737,11 @@ async function main(workspaceOverride = null) {
   const messages = cleanedSession.length
     ? cleanedSession
     : [{ role: 'system', content: SYSTEM_PROMPT }];
+  const sessionAttachments = [];
+  const usageLedger = new UsageLedger({
+    file: process.env.TERMUX_CODE_USAGE_FILE || defaultUsageFile(),
+    sessionId: session.meta.id || null,
+  });
   // The structured todo list travels with the session, so --resume and
   // /session show the same open steps the previous run saw. The file set and
   // the dirty baseline travel too, so /diff and /commit mean the same thing
@@ -2867,7 +3028,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta || undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta || undefined, onToolDelta: activeToolDelta || undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: activeTurnSignal ?? undefined }),
         sessionBadModels,
         chainOpts
       );
@@ -2919,6 +3080,14 @@ async function main(workspaceOverride = null) {
     console.log('  ' + sessionHeadline(session));
     console.log(C.dim('  say what you want — "fix the failing test", "what does this repo do?"'));
     console.log(C.dim('  /help for commands · /sessions resumes an old chat · ctrl-c to quit\n'));
+    if (!args.noUpdateCheck) {
+      const update = await checkForUpdate({
+        disabled: false,
+        fetchImpl: (url, opts = {}) => fetch(url, { ...opts, signal: AbortSignal.timeout(2_000) }),
+      }).catch(() => null);
+      const line = update ? formatUpdateLine(update) : '';
+      if (line) console.log(C.amber(`  ${line}\n`));
+    }
   }
 
   // Once the gateway path fails (token rejected, or every provider failed
@@ -2988,6 +3157,7 @@ async function main(workspaceOverride = null) {
         isTTY: false,
         destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : 'deny',
         timeouts,
+        usageLedger,
         sessionId: session.meta.id ?? null,
         onChanged: noteChanged,
         maxTurns: args.maxTurns ?? null,
@@ -3078,6 +3248,7 @@ async function main(workspaceOverride = null) {
             permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
             checkpoint: persist,
             reasoning,
+            usageLedger,
             autoContinue: false,
             sessionId: session.meta.id ?? null,
             onChanged: noteChanged,
@@ -3179,7 +3350,22 @@ async function main(workspaceOverride = null) {
       }
     }
     const oneShotSkillNote = await skillsUserNote(root, prompt);
-    messages.push({ role: 'user', content: prompt + oneShotSkillNote });
+    let oneShotContent = prompt + oneShotSkillNote;
+    if (!/^\/[a-z][\w-]*(?:\s|$)/i.test(prompt)) {
+      try {
+        const prepared = await preparePromptAttachments(prompt, root, model, sessionAttachments);
+        if (prepared.attachments.length) {
+          prompt = prepared.prompt;
+          oneShotContent = appendTextToContent(prepared.content, oneShotSkillNote);
+          for (const note of prepared.notes) (args.json ? console.error : console.log)(C.dim(`  [attach] ${note}`));
+        }
+      } catch (err) {
+        return startupFailure('attachment_failed', String(err?.message || err), {
+          hint: 'Use a PNG/JPEG/GIF/WebP/PDF path from this workspace. The attachment was not sent.',
+        });
+      }
+    }
+    messages.push({ role: 'user', content: oneShotContent });
     await persist();
     if (headlessStream) {
       const toolNames = [
@@ -3227,7 +3413,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),           checkpoint: persist, reasoning, metrics, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, think: state.think, deep: state.deep, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -3237,9 +3423,10 @@ async function main(workspaceOverride = null) {
     await persist();
     const outcome = autopilot ? null : turnOutcome(metrics);
     const ok = typeof answer === 'string' && process.exitCode !== 130;
-    const costUsd = estimateCostUsd(model, metrics.usage);
+    const ledger = usageLedger.snapshot();
+    const costUsd = ledger.turns ? ledger.cost_usd : estimateCostUsd(model, metrics.usage);
     const durationMs = Date.now() - startedAt;
-    const numTurns = Number(metrics.completionCalls) || (autopilot?.cycles?.length ?? 0) || 1;
+    const numTurns = Number(ledger.turns) || Number(metrics.completionCalls) || (autopilot?.cycles?.length ?? 0) || 1;
     if (outputFormat === 'json') {
       stdoutWrite(
         JSON.stringify({
@@ -3288,8 +3475,10 @@ async function main(workspaceOverride = null) {
         sessionId: session.meta.id || null,
         model,
         stopReason: metrics.stopReason || autopilot?.reason || null,
-        usage: metrics.usage || null,
-        error: ok ? null : (metrics.stopReason || 'no answer'),
+                  usage: ledger.total_tokens || ledger.prompt_tokens ? ledger : (metrics.usage || null),
+          cost_usd: costUsd,
+          total_cost_usd: costUsd,
+          error: ok ? null : (metrics.stopReason || 'no answer'),
       });
     } else if (outputFormat === 'text') {
       if (ok) stdoutWrite(answer);
@@ -3328,6 +3517,21 @@ async function main(workspaceOverride = null) {
       await persist();
       continue;
     }
+    // Images, PDFs and bare image paths attach before the text-file shortcut.
+    let userContent = input;
+    if (!/^\/[a-z][\w-]*(?:\s|$)/i.test(input)) {
+      try {
+        const prepared = await preparePromptAttachments(input, root, model, sessionAttachments);
+        if (prepared.attachments.length) {
+          input = prepared.prompt;
+          userContent = prepared.content;
+          for (const note of prepared.notes) (args.json ? console.error : console.log)(C.dim(`  [attach] ${note}`));
+        }
+      } catch (err) {
+        console.log(C.amber(`  [attach] ${err?.message || err}\n`));
+        continue;
+      }
+    }
     // `@path` pulls a file's text into the next request. The line editor also
     // completes the path on Tab; this handles the submitted form.
     if (input.startsWith('@')) {
@@ -3336,6 +3540,7 @@ async function main(workspaceOverride = null) {
         if (mentioned) {
           console.log(C.dim(`  [file] ${mentioned.path} · ${mentioned.bytes} chars${mentioned.truncated ? ' · truncated' : ''}`));
           input = mentioned.prompt;
+          userContent = input;
         }
       } catch (err) {
         console.log(C.amber(`  Could not read that file: ${err?.message || err}\n`));
@@ -3634,6 +3839,7 @@ async function main(workspaceOverride = null) {
 
     if (input === '/clear') {
       messages.length = 0;
+      sessionAttachments.length = 0;
       state.planningObjective = null;
       state.planningPanel = null;
       messages.push({ role: 'system', content: withPlanNote(SYSTEM_PROMPT, state.think) });
@@ -3888,6 +4094,17 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/images') {
+      const lines = renderAttachmentList(sessionAttachments).split('\n');
+      console.log('\n' + box(lines.flatMap((line) => wrap(line, width() - 6)), { title: 'images and PDFs', colour: C.sky }) + '\n');
+      continue;
+    }
+
+    if (input === '/keymap') {
+      console.log('\n' + box(formatKeymap().split('\n').flatMap((line) => wrap(line, width() - 6)), { title: 'keymap', colour: C.sky }) + '\n');
+      continue;
+    }
+
     if (input === '/status') {
       const usage = contextUsage({ messages, model });
       const g = gitBranchState(root);
@@ -3944,19 +4161,42 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/cost') {
-      const u = metrics.usage || { prompt: 0, completion: 0 };
-      const price = model.price;
-      const cost = price ? (u.prompt / 1e6) * price.in + (u.completion / 1e6) * price.out : null;
-      const lines = [
-        `model ${model.label} (${model.provider}/${model.id})`,
-        `tokens this session: ${u.prompt} in · ${u.completion} out · ${u.prompt + u.completion} total`,
-        cost === null
-          ? (model.free ? 'cost: free' : 'cost: price unknown for this model')
-          : `rough cost: $${cost.toFixed(4)} (list prices; cache and tool charges vary)`,
-        'usage is provider-reported and may be missing on gateway/text routes',
-      ];
-      console.log('\n' + box(lines, { title: 'cost' }) + '\n');
+    if (input === '/cost' || input.startsWith('/cost ')) {
+      const money = (value) => value === null || value === undefined ? 'tokens only (price unknown)' : `$${Number(value).toFixed(4)}`;
+      const lines = [];
+      if (/--total|\btotal\b/.test(input)) {
+        const totals = await usageTotals(process.env.TERMUX_CODE_USAGE_FILE || defaultUsageFile()).catch(() => null);
+        if (!totals) {
+          lines.push('Could not read the usage ledger.');
+        } else {
+          for (const period of ['today', 'week', 'month', 'all']) {
+            const t = totals[period];
+            lines.push(`${period.padEnd(5)} ${t.total_tokens} tok · ${t.prompt_tokens} in · ${t.completion_tokens} out · ${money(t.cost_usd)} · ${t.turns} turn(s)`);
+          }
+          for (const [name, m] of Object.entries(totals.all.models || {})) {
+            lines.push(`  ${name}: ${m.total} tok · ${money(m.priced ? m.costUsd : null)}`);
+          }
+        }
+        lines.push(`ledger: ${process.env.TERMUX_CODE_USAGE_FILE || defaultUsageFile()}`);
+      } else {
+        const s = usageLedger.snapshot();
+        lines.push(`models this session: ${Object.keys(s.models).join(', ') || 'none'}`);
+        lines.push(`tokens: ${s.prompt_tokens} in · ${s.completion_tokens} out · ${s.total_tokens} total`);
+        if (s.cache_read_tokens || s.cache_write_tokens) {
+          lines.push(`cache: ${s.cache_read_tokens} read · ${s.cache_write_tokens} written`);
+        }
+        lines.push(`cost: ${money(s.cost_usd)}${s.priced ? '' : ' (one or more turns had no usable price)'}`);
+        lines.push(`turns: ${s.turns} · wall: ${(s.wall_ms / 1000).toFixed(1)}s · usage source: ${s.source || 'none'}`);
+        for (const [name, m] of Object.entries(s.models)) {
+          lines.push(`  ${name}: ${m.total} tok · ${money(m.priced ? m.costUsd : null)} · ${m.turns} turn(s)`);
+        }
+        for (const [name, t] of Object.entries(s.tools)) {
+          lines.push(`  tool ${name}: ${t.calls} call(s) · ${(t.durationMs / 1000).toFixed(1)}s`);
+        }
+        if (s.persist_error) lines.push(`ledger warning: ${s.persist_error}`);
+        lines.push('/cost --total for today, week, month and per model');
+      }
+      console.log('\n' + box(lines.flatMap((line) => wrap(line, width() - 6)), { title: 'cost', colour: C.sky }) + '\n');
       continue;
     }
 
@@ -4671,7 +4911,7 @@ async function main(workspaceOverride = null) {
     }
     const reasoning = await prepareReasoning(input);
     console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
-    messages.push({ role: 'user', content: input });
+    messages.push({ role: 'user', content: userContent });
     // Save the user's message BEFORE the turn runs: if Termux is killed
     // mid-turn, the old code only persisted after turn() returned, so the
     // whole last message vanished. Now a restart re-answers it instead.
@@ -4705,7 +4945,7 @@ async function main(workspaceOverride = null) {
     const replSkillNote = await skillsUserNote(root, input);
     if (replSkillNote) {
       const lastUser = messages[messages.length - 1];
-      if (lastUser?.role === 'user') messages[messages.length - 1] = { ...lastUser, content: lastUser.content + replSkillNote };
+      if (lastUser?.role === 'user') messages[messages.length - 1] = { ...lastUser, content: appendTextToContent(lastUser.content, replSkillNote) };
     }
     const metrics = {};
     const turnCtl = new AbortController();
@@ -4730,6 +4970,7 @@ async function main(workspaceOverride = null) {
       // tool calls are approved automatically.
       destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),
       checkpoint: persist,
+      usageLedger,
       projectConfig,
       qualityGates: !args.scripted,
       memoryState,

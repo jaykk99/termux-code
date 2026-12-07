@@ -919,9 +919,9 @@ prompts does not bury the conversation you were actually in.
 | `/models --all` | Include stock builds (same as `--all-models`) |
 | `/fork [title]` | Fork this session into a new one and continue there |
 | `/resume` | Reopen the newest saved session |
-| `/cost` | Tokens and rough cost for this session |
+| `/cost [--total]` | Accurate session ledger, or today/week/month and per-model totals |
 | `/tools [filter]` | List the tools this session can call, with what each is for |
-| `/doctor` | Check node, git, permissions on the app folder and home, writable workspace, free disk, provider keys, reachability, and whether hooks/commands/agents loaded and from where (network checks are skipped without a key) |
+| `/doctor` | Check node, git, `gh`, `python3`, `ffmpeg`, shell, permissions on the app folder and home, writable workspace, free disk, provider keys, reachability, and whether hooks/commands/agents loaded and from where (network checks are skipped without a key) |
 | `/hooks` | List hooks per event with scope and timeout; `/hooks test <Event> [tool]` runs a sample payload |
 | `/agents` | List named subagents; `/agents run <name> <prompt>` starts one in a fresh context |
 | `/loop <time> <goal>` | Autopilot: work toward the goal for up to `<time>` (`30m`, `2h`, `1h30m`), then commit |
@@ -943,6 +943,8 @@ prompts does not bury the conversation you were actually in.
 | `/compact [instructions]` | Summarize older context now, optionally telling the summarizer what matters |
 | `/context [show]` | Show context usage including the memory breakdown; `show` opens the compacted summary |
 | `/status` | Box with model, permission mode, token gauge, todos and git state |
+| `/images` | List images and PDFs attached this session, with size, dimensions and PDF route |
+| `/keymap` | List every shortcut the editor and picker implement |
 | `/clear` | Forget the conversation, keep the session |
 | `/map` | Print the project map: languages, manifests, entry points, scripts, directories |
 | `/init [--force]` | Write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force) |
@@ -1068,9 +1070,72 @@ submitted per line. `Tab` completes an `@path`; the `@file` mention pulls the
 file into the conversation, and `!command` runs a shell command and adds its
 output as context. Resizing (SIGWINCH) clears and redraws the editor without
 duplicating lines, including 40x15 and 200x60 terminals. Assistant text streams
-as it arrives; the spinner stops on the first chunk and tool calls keep a
-compact label with the running tool name. Command history also persists across
-restarts (`~/.termux-code/history`, last 200 commands).
+as it arrives; the spinner stops on the first chunk and a streaming tool call
+shows its name and growing arguments while the JSON is still arriving. Command
+history also persists across restarts (`~/.termux-code/history`, last 200 commands).
+
+## Images, PDFs and phone screenshots
+
+Attach an image or PDF with `@shot.png`, a bare path in the prompt, or a path
+from a drag-and-drop. Detection uses magic bytes, never just the extension, so
+a renamed text file fails with a clear error instead of being sent. Small
+images are sent byte-for-byte; a PNG over ~1.5 MB or 1568 px on the long edge is
+decoded, bilinearly downscaled and re-encoded with `node:zlib` (no native
+module). Large JPEG/GIF/WebP files without a pure-JS decoder fail with the exact
+size and a shrink/re-save instruction. OpenAI-shaped providers receive
+`{type:"image_url",...}` blocks; Anthropic receives its native image block.
+
+PDFs are split per page with `--- page N ---` markers and the route is printed
+(`text layer` or `scanned`). A scanned PDF is rasterised with the optional
+system `pdftoppm` when the model advertises image support; without it you get a
+plain statement that only page markers were sent, never a silent drop.
+`/images` lists everything attached.
+
+On Termux, capture a screenshot or camera frame and make it visible to media
+scanners, then attach the resulting file:
+
+```sh
+termux-camera-photo -c 0 ~/storage/pictures/shot.jpg
+termux-media-scan ~/storage/pictures/shot.jpg
+termux-code
+# at the prompt:
+@/storage/pictures/shot.jpg explain what is on screen
+```
+
+A normal Android screenshot from `~/storage/screenshots/` works the same way
+with `@` and its path.
+
+## Streaming tool calls
+
+OpenAI-shaped SSE streams are parsed while the call is still arriving. The
+editor shows `[tool] name {growing arguments}` as soon as a name arrives;
+partial JSON and missing required fields are reported as `waiting for
+arguments`, not as an error. Schema validation runs as soon as the JSON parses,
+and only a completed call can be marked invalid and handed to the turn loop.
+Providers that return the whole call in one JSON response take the old path
+unchanged: no extra buffering and no callback. `--debug-tools` still prints the
+final arguments.
+
+## Cost ledger
+
+`/cost` now reads a real per-session ledger: prompt, completion, cache read and
+cache write tokens, wall time, turns, per-model and per-tool breakdown, and
+money from the model's price table. Provider-reported usage wins over the local
+four-chars-per-token estimate, and the output says which source was used. An
+unknown-priced model gets tokens only, never an invented dollar figure.
+
+Every completed model call appends one JSON line to
+`~/.termux-code/usage.jsonl` (override with `TERMUX_CODE_USAGE_FILE`).
+`/cost --total` aggregates today, this week, this month, all time and per
+model; corrupt lines are skipped and a write failure is reported without
+breaking the turn. `--output-format json` and `stream-json` use the same
+ledger for `cost_usd` and `num_turns`.
+
+A once-a-day cached update check prints one line when `main` is ahead; disable
+it with `--no-update-check`. `--doctor` checks git, `gh`, `python3`, `ffmpeg`
+and the shell (plus the existing node, permissions, disk and key checks) with
+one line each and exits non-zero only on a real failure. The README's keymap
+lives in `lib/keymap.mjs` and is also available as `/keymap`.
 
 ## Frontier tools
 
@@ -1184,7 +1249,7 @@ independent reads.
 
 ## Tests
 
-`npm test` runs the `node:test` battery in `tests/` (1616 tests): gateway HTTP
+`npm test` runs the `node:test` battery in `tests/` (1653 tests): gateway HTTP
 helpers, the model registry and its trusted resolution, the failover chain and
 circuit breaker, session persistence, the CLI argument parser, and an
 end-to-end one-shot run against a stub gateway — including the check that an

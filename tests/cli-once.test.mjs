@@ -1063,3 +1063,34 @@ describe('headless interrupt handling', () => {
     }
   });
 });
+
+describe('cost ledger in headless runs', () => {
+  it('uses provider usage and writes the same numbers to stream-json and usage.jsonl', async () => {
+    const stub = await stubGateway([{ text: 'ledger answer', usage: { prompt_tokens: 123, completion_tokens: 45 } }]);
+    const ctx = await sandbox(stub.url);
+    const usageFile = path.join(ctx.home, 'usage.jsonl');
+    try {
+      const out = await runCli(
+        ['-p', 'hello', '--output-format', 'stream-json'],
+        ctx,
+        { TERMUX_CODE_USAGE_FILE: usageFile }
+      );
+      assert.equal(out.code, 0, out.stderr);
+      const lines = out.stdout.trim().split('\n').map((line) => JSON.parse(line));
+      const result = lines.find((line) => line.type === 'result');
+      assert.ok(result);
+      assert.equal(result.usage.prompt_tokens, 123);
+      assert.equal(result.usage.completion_tokens, 45);
+      assert.equal(result.num_turns, 1);
+      assert.equal(result.cost_usd, 0);
+      const ledger = (await fs.readFile(usageFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+      assert.equal(ledger.length, 1);
+      assert.equal(ledger[0].prompt_tokens, 123);
+      assert.equal(ledger[0].completion_tokens, 45);
+      assert.equal(ledger[0].source, 'provider');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+});
