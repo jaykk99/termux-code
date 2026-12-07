@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { turn } from '../bin/termux-code.mjs';
+import { FailoverError } from '../lib/failover.mjs';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,4 +221,36 @@ test('result labels describe observed verification rather than reply or shell su
   assert.match(outcomeLine(failure), /Model provider failed.*1 tool result recorded/);
   assert.equal(turnOutcome({stopReason:'tool_protocol_error', toolResults:2}).status, 'interrupted');
   assert.equal(outcomeLine(turnOutcome({stopReason:'model_answer'})), '');
+});
+
+
+test('provider diagnostics do not clip the Horde shared-queue explanation', async (t) => {
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  await turn(model, [{ role: 'user', content: 'Read a local README' }], { closed: false }, null,
+    async () => { throw new FailoverError('Horde unavailable', [
+      { provider: 'horde', modelId: 'first', error: 'queue timeout', ok: false },
+      { provider: 'horde', modelId: 'second', error: 'skipped', skipped: true, ok: false },
+    ]); }, {}, { verify: { enabled: false } });
+  const box = logs.find(line => line.includes('no provider answered'));
+  assert.ok(box);
+  assert.match(box, /Horde queue congested/);
+  assert.match(box, /not a bad model/);
+});
+
+test('invalid tool reply reports a saved checkpoint without dispatching the request', async (t) => {
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-invalid-request-status-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const metrics = {};
+  let runCount = 0;
+  const result = await turn(model, [{ role: 'user', content: 'Read a local README' }], { closed: false }, root,
+    async () => ({ ...reply(), textProtocolErrors: ['not a valid request'] }), {},
+    { metrics, verify: { enabled: false }, toolRunner: async () => { runCount++; } });
+  assert.equal(result, null);
+  assert.equal(runCount, 0);
+  assert.equal(metrics.stopReason, 'tool_protocol_error');
+  assert.equal(JSON.parse(await fs.readFile(checkpointPath(root), 'utf8')).stopReason, 'tool_protocol_error');
+  assert.ok(logs.some(line => line.includes('Task checkpoint saved')));
 });

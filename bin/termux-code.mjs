@@ -925,6 +925,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }));
     } catch { return null; }
   };
+  const reportTaskCheckpoint = async (reason) => {
+    if (root && !agent.isSubagent && !agent.statelessOneShot) {
+      const savedTask = await saveTaskCheckpoint(reason);
+      if (savedTask) {
+        console.log(C.dim('  [recovery] Task checkpoint saved. In the same session, say "continue" to pick up from it.'));
+      } else {
+        console.log(C.amber('  [recovery] Task checkpoint could not be saved in this workspace.'));
+      }
+    }
+  };
   // The closing report: what changed, whether a real check passed, and the
   // command the user can run themselves. Only printed on a successful finish.
   const printTaskReport = () => {
@@ -1156,11 +1166,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (budgetSpent()) return stopForBudget();
       if (err instanceof FailoverError) {
         metrics.providerFailures = safeProviderFailureLines(err.attempts);
-        const lines = chainFailureLines(err, { verbose: agent.verbose });
+        const boxWidth = width();
+        const lines = chainFailureLines(err, { verbose: agent.verbose })
+          .flatMap((line) => wrap(line, boxWidth - 4));
         console.log(
           '\n' +
             box(lines.map((line, i) => (i > 1 ? C.dim(line) : line)), {
               title: C.red('no provider answered'),
+              w: boxWidth,
               colour: C.red,
             })
         );
@@ -1178,12 +1191,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       metrics.stopReason = 'provider_error';
       console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
-      const savedTask = await saveTaskCheckpoint('provider_error');
-      if (savedTask) {
-        console.log(C.dim('  [recovery] Task checkpoint saved. In the same session, say "continue" to pick up from it.'));
-      } else if (root && !agent.isSubagent && !agent.statelessOneShot) {
-        console.log(C.amber('  [recovery] Task checkpoint could not be saved in this workspace.'));
-      }
+      await reportTaskCheckpoint('provider_error');
       // Also checkpoint on the first completion failure, before any tool
       // result exists. Keep the provider error as the original stop reason.
       if (agent.checkpoint) {
@@ -1220,7 +1228,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Task completion is not verified.`));
         }
         metrics.stopReason = 'tool_protocol_error';
-        await saveTaskCheckpoint('tool_protocol_error');
+        await reportTaskCheckpoint('tool_protocol_error');
         return null;
       }
       protocolRetries += 1;
