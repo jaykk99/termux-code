@@ -782,8 +782,9 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     onRetry: opts.onRetry,
     stopOnFailure: opts.stopOnFailure,
     onAttempt: (a) => {
-      if (a.ok) return;
+      if (a.ok || a.skipped) return;
       failures.push(a);
+      opts.onFailure?.(a);
       if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
         console.log(C.amber(`  [quota] ${a.provider} is out of quota or rate-limited; skipping that provider for now.`));
       } else if (opts.verbose) {
@@ -1203,7 +1204,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (budgetSpent()) return stopForBudget();
       if (err instanceof ProviderWaitLimitError) {
         metrics.stopReason = 'provider_wait_limit';
-        console.log(C.amber('  [provider] ' + err.message + ' Change it with --provider-wait <seconds>.'));
+        console.log(C.amber('  [provider] ' + err.message));
+        if (err.providerFailures?.length) {
+          metrics.providerFailures = err.providerFailures;
+          metrics.providerAttemptDetails = err.providerAttemptDetails;
+          console.log(C.dim('  [provider] Before the wait limit: ' + err.providerFailures.join('; ')));
+          if (err.emptyRepliesOnly) console.log(C.dim('  [provider] Completed attempts returned no usable reply. More wait time does not fix an empty reply.'));
+        } else {
+          console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
+        }
         await reportTaskCheckpoint('provider_wait_limit');
         return null;
       }
@@ -3062,13 +3071,13 @@ async function main(workspaceOverride = null) {
    * catalogue when it fails or returns nothing. A down gateway falls back
    * to direct providers and can be tried again after its cooldown.
    */
-  const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted) => {
+  const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
     const primary = preferredModel || model;
     const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
     const effort = state.turnEffort;
     const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
-    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry };
+    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry, onFailure };
     const excerpts = msgs === messages ? chatContinuity : [];
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
       ? { ...msg, content: withChatContinuity(msg.content, excerpts) + '\n\n' + effortInstruction(effort) }
@@ -3127,10 +3136,27 @@ async function main(workspaceOverride = null) {
     }
   };
 
-  const completeFor = (msgs, preferredModel = null) => withProviderWaitLimit(
-    (signal, outputStarted) => completeForUnderLimit(msgs, preferredModel, signal, outputStarted),
-    { ms: timeouts.providerWaitMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
-  );
+  const completeFor = async (msgs, preferredModel = null) => {
+    const completedFailures = [];
+    try {
+      return await withProviderWaitLimit(
+        (signal, outputStarted) => completeForUnderLimit(
+          msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure),
+        ),
+        { ms: timeouts.providerWaitMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
+      );
+    } catch (err) {
+      // The outer wait timer can fire before an in-flight attempt hands back a
+      // FailoverError. Report only earlier, completed attempts and only their
+      // sanitized labels. Never classify the aborted request as a failure.
+      if (err instanceof ProviderWaitLimitError && completedFailures.length) {
+        err.providerFailures = safeProviderFailureLines(completedFailures);
+        err.providerAttemptDetails = safeProviderAttemptLines(completedFailures);
+        err.emptyRepliesOnly = /^empty reply: \d+$/.test(providerFailureSummary(completedFailures));
+      }
+      throw err;
+    }
+  };
 
   /** Model-written summary for context compaction (lib/context.mjs). */
   const summarize = async (prompt) => {
