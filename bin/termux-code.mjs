@@ -29,7 +29,7 @@ import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
-import { resolveTimeouts, timeoutSummary, retryLine } from '../lib/timeouts.mjs';
+import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable } from '../lib/http-client.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
@@ -993,6 +993,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const budgetSpent = () =>
     (deadlineMs !== null && now() >= deadlineMs) || agent.abortSignal?.aborted === true;
   const stopForBudget = async () => {
+    if (agent.abortSignal?.aborted && (deadlineMs === null || now() < deadlineMs)) {
+      metrics.stopReason = 'cancelled';
+      console.log(C.dim('  [interrupt] Turn cancelled; the session is still here.'));
+      await reportTaskCheckpoint('cancelled');
+      return null;
+    }
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
     console.log(C.dim(`  [autopilot] Time budget reached; stopping this turn with ${metrics.toolResults} tool result(s) recorded.`));
@@ -1111,11 +1117,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Name the brain answering: on a phone with a volunteer queue behind it,
     // "Thinking" for 40s says nothing, "Thinking · horde/any 40s" says why.
     const who = `${model.provider}/${model.id}`.slice(0, 22);
-    const spin = spinner(`${step === 0 ? 'Thinking' : 'Working'} · ${who}`);
+    const waitLimit = agent.timeouts?.providerWaitMs;
+    const waitHint = waitLimit ? ` · limit ${waitLimit / 1000}s` : '';
+    const spin = spinner(`${step === 0 ? 'Thinking' : 'Working'} · ${who}${waitHint}`);
     // The spinner already redraws on a TTY; elsewhere a long wait would look
     // frozen, so report elapsed time every heartbeatMs instead.
     const waitNote = process.stderr.isTTY ? { stop() {} } : startHeartbeat(({ elapsedMs }) => {
-      console.log(C.dim(`  [wait] ${Math.round(elapsedMs / 1000)}s waiting for ${who} · ctrl-c to stop`));
+      console.log(C.dim(`  [wait] ${Math.round(elapsedMs / 1000)}s waiting for ${who}${waitHint} · ctrl-c to stop`));
     }, { everyMs: agent.timeouts?.heartbeatMs ?? 10_000 });
     let reply;
     streamedThisReply = '';
@@ -1193,6 +1201,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the failure counters. The abort signal is the proof — the error
       // text alone ("Upstream timed out") cannot tell them apart.
       if (budgetSpent()) return stopForBudget();
+      if (err instanceof ProviderWaitLimitError) {
+        metrics.stopReason = 'provider_wait_limit';
+        console.log(C.amber('  [provider] ' + err.message + ' Change it with --provider-wait <seconds>.'));
+        await reportTaskCheckpoint('provider_wait_limit');
+        return null;
+      }
       if (err instanceof FailoverError) {
         metrics.providerFailures = safeProviderFailureLines(err.attempts);
         metrics.providerAttemptDetails = safeProviderAttemptLines(err.attempts);
@@ -1235,6 +1249,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     activeStreamDelta = previousDelta;
     spin.stop();
+    if (budgetSpent()) return stopForBudget();
 
     if (reply.toolCalls.length) {
       if (streamedThisReply) process.stdout.write('\n');
@@ -2559,7 +2574,7 @@ async function main(workspaceOverride = null) {
   for (const e of permissionSettings.errors || []) permLog(C.amber('  [permission] ' + e));
   // One policy for the whole session: CLI --timeout, then env vars, then the
   // config file, then the phone-friendly defaults (lib/timeouts.mjs).
-  const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null);
+  const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null, args.providerWait);
   const rewindSettings = checkpointSettings(cfg);
 
   // Per-tool permissions: saved rules from config, then --allow-tools /
@@ -3032,13 +3047,12 @@ async function main(workspaceOverride = null) {
    * catalogue when it fails or returns nothing. A down gateway falls back
    * to direct providers and can be tried again after its cooldown.
    */
-  const completeFor = async (msgs, preferredModel = null) => {
+  const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
     const primary = preferredModel || model;
     const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
     const effort = state.turnEffort;
     const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
-    const signal = activeTurnSignal ?? activeTurnAbort?.signal;
     const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry };
     const excerpts = msgs === messages ? chatContinuity : [];
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
@@ -3060,7 +3074,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta || undefined, onToolDelta: activeToolDelta || undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal }),
         sessionBadModels,
         chainOpts
       );
@@ -3097,6 +3111,11 @@ async function main(workspaceOverride = null) {
       return directTurn();
     }
   };
+
+  const completeFor = (msgs, preferredModel = null) => withProviderWaitLimit(
+    (signal, outputStarted) => completeForUnderLimit(msgs, preferredModel, signal, outputStarted),
+    { ms: timeouts.providerWaitMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
+  );
 
   /** Model-written summary for context compaction (lib/context.mjs). */
   const summarize = async (prompt) => {
@@ -3321,6 +3340,8 @@ async function main(workspaceOverride = null) {
               ? cycleAgent.metrics.toolResults > 0
               : messages.length > before,
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
+            interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
+              ? cycleAgent.metrics.stopReason : null,
           };
         },
       });
@@ -3329,6 +3350,8 @@ async function main(workspaceOverride = null) {
         budget: 'time budget reached — work is left undone',
         blocked: `blocked: ${result.blocked}`,
         stalled: 'stopped: the last cycle made no progress',
+        cancelled: 'cancelled',
+        provider_wait_limit: 'provider wait limit reached',
         'cycle-limit': `stopped after ${result.cycles.length} cycles`,
         error: `stopped on an error: ${oneLine(result.error?.message || result.error, 200)}`,
       };

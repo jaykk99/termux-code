@@ -216,6 +216,18 @@ and by `/todos`, saved in the session file, and restored by `--resume` or
 nudged to record one, and a final answer with pending or in-progress items is
 refused until every item is completed or marked blocked with a reason.
 
+### When a provider takes too long
+
+`termux-code --provider-wait 90` gives each model step up to 90 seconds of
+silent provider time, including queue polling, retries and fallback. The
+default is 120 seconds. This limit is separate from `--timeout` (provider
+request and stream idle settings) and doesn't include time spent running
+local commands or tests. Once actual streamed output arrives, the existing
+stream-idle timeout applies instead. A stalled task returns to the prompt
+and saves a checkpoint where supported; type `continue` in the same session
+when you're ready. Ctrl+C cancels a running turn instead of reporting a
+time-budget expiry.
+
 ## Skills and hooks
 
 **Skills** are reusable instructions for a kind of job. Put a `SKILL.md` in

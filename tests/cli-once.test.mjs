@@ -210,6 +210,33 @@ it('displays a completed provider decline as ordinary text without another reque
   }
 });
 
+it('stops at the provider wait limit after a real edit and keeps the named checkpoint', async () => {
+  const stub = await stubGateway([
+    { text: '', toolCalls: [{ name: 'write_file', args: { path: 'result.txt', content: 'partial edit\n' } }] },
+    { text: 'this late reply cannot complete the turn' },
+  ], { chatDelayMs: index => index === 0 ? 0 : 7000 });
+  const ctx = await sandbox(stub.url);
+  try {
+    const out = await runCli(['--ask', '--json', '--provider-wait', '5', '--session', 'wait-limit',
+      '--allowed-tools', 'write_file', '--allow-tools', 'write_file', '-p', 'Add a remove command to the todo CLI'], ctx);
+    const result = JSON.parse(out.stdout);
+    assert.equal(out.code, 1, out.stderr);
+    assert.equal(result.outcome.reason, 'provider_wait_limit');
+    assert.equal(result.execution.toolResults, 1);
+    assert.match(out.stderr, /Provider wait limit reached/);
+    assert.match(out.stderr, /paused work/);
+    assert.doesNotMatch(out.stderr, /no provider answered|this late reply/);
+    assert.equal(stub.seen.length, 2);
+    assert.equal(await fs.readFile(path.join(ctx.project, 'result.txt'), 'utf8'), 'partial edit\n');
+    const saved = await readTaskCheckpoint(ctx.project, 'wait-limit');
+    assert.equal(saved.stopReason, 'provider_wait_limit');
+    assert.equal(saved.changed, true);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
 it('honors an unattended run budget during a gateway outage and preserves other sessions', async () => {
   const stub = await stubGateway([FINAL], { chatDelayMs: 900 });
   const ctx = await sandbox(stub.url);

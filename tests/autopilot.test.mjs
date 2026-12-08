@@ -210,3 +210,18 @@ test('commitMessageFor makes a one-line subject capped for git log', () => {
   assert.equal(long.length, 40);
   assert.ok(long.endsWith('…'));
 });
+
+test('stops after a cancelled or provider-limited cycle even after real progress', async () => {
+  for (const interrupted of ['cancelled', 'provider_wait_limit']) {
+    let calls = 0;
+    const result = await runAutopilotLoop({
+      budgetMs: 60_000,
+      runCycle: async () => {
+        calls++;
+        return { answer: null, progressed: true, interrupted };
+      },
+    });
+    assert.equal(calls, 1);
+    assert.equal(result.reason, interrupted);
+  }
+});
