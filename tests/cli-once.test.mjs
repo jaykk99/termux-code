@@ -237,6 +237,28 @@ it('stops at the provider wait limit after a real edit and keeps the named check
   }
 });
 
+it('keeps completed attempt diagnostics when the next attempt hits the wait limit', async () => {
+  const stub = await stubGateway([
+    { text: '' }, { text: 'late reply that must not complete the turn' },
+  ], { chatDelayMs: index => index === 0 ? 0 : 7000 });
+  const ctx = await sandbox(stub.url);
+  try {
+    const out = await runCli(['--ask', '--json', '--provider-wait', '5', '-p', 'What is a manifest?'], ctx);
+    const result = JSON.parse(out.stdout);
+    assert.equal(out.code, 1, out.stderr);
+    assert.equal(result.outcome.reason, 'provider_wait_limit');
+    assert.deepEqual(result.execution.providerFailures, ['kilo: empty reply']);
+    assert.equal(result.execution.providerAttemptDetails.length, 1);
+    assert.match(result.execution.providerAttemptDetails[0], /kilo: empty reply/);
+    assert.match(out.stderr, /Before the wait limit: kilo: empty reply/);
+    assert.doesNotMatch(out.stderr, /late reply that must not complete|out of quota|--provider-wait <seconds>/);
+    assert.equal(stub.seen.length, 2);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
 it('honors an unattended run budget during a gateway outage and preserves other sessions', async () => {
   const stub = await stubGateway([FINAL], { chatDelayMs: 900 });
   const ctx = await sandbox(stub.url);
