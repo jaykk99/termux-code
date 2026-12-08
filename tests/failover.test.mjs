@@ -11,6 +11,7 @@ import {
   callWithTransientRetry,
   FailoverError,
   gatewayFallbackReason,
+  gatewayRetryDelayMs,
   isTransientError,
   isBadModelError,
   parseRetryAfterMs,
@@ -621,6 +622,20 @@ describe('gatewayFallbackReason()', () => {
 
   it('FailoverError (every provider failed through the gateway) falls back', () => {
     assert.equal(gatewayFallbackReason(new FailoverError('All failed', [])), 'failover');
+  });
+
+  it('distinguishes all upstream access failures from mixed or empty failures', () => {
+    const rejected = { provider: 'kilo', error: 'Provider returned HTTP 403', status: 502 };
+    const skipped = { provider: 'horde', error: 'queue busy', skipped: true };
+    const mixed = { provider: 'horde', error: 'HTTP 503', status: 503 };
+    const reason = (attempts) => gatewayFallbackReason(new FailoverError('All failed', attempts));
+    assert.equal(reason([rejected, skipped, {error:'Invalid API key'}]), 'upstream-access');
+    assert.equal(reason([rejected, mixed]), 'failover');
+    assert.equal(reason([skipped]), 'failover');
+    assert.equal(reason([{error:'Content policy: forbidden'}]), 'failover');
+    assert.equal(gatewayRetryDelayMs(reason([rejected])), 300_000);
+    assert.equal(gatewayRetryDelayMs(reason([rejected, mixed])), 30_000);
+    assert.equal(gatewayRetryDelayMs('terminal'), Infinity);
   });
 
   it('a lone transport error does not fall back', () => {

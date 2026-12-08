@@ -23,7 +23,7 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
-import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
@@ -33,7 +33,7 @@ import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, Prov
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable } from '../lib/http-client.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
-import { providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
+import { providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
@@ -719,6 +719,9 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
     const err = new Error(data.error ? renderError(data.error) : `Gateway returned HTTP ${res.status}.`);
     err.status = res.status;
     if (code) err.code = code;
+    // A gateway can wrap an upstream access denial in HTTP 502. The outer
+    // status is not evidence that sending the same route again can help.
+    if (providerFailureKind(err.message) === 'auth/access') err.retryable = false;
     const retryAfter = retryAfterMs(res.headers);
     if (retryAfter) err.retryAfterMs = retryAfter;
     else if (res.status === 429 && code === 'RATE_LIMIT') err.retryAfterSeconds = 60;
@@ -3125,9 +3128,10 @@ async function main(workspaceOverride = null) {
           if (probeError?.terminal) reason = 'terminal';
         }
       }
-      gatewayRetryAt = reason === 'terminal' ? Infinity : Date.now() + 30_000;
+      gatewayRetryAt = Date.now() + gatewayRetryDelayMs(reason);
       const message = reason === 'terminal'
         ? 'token rejected. Use /gateway-token to update it'
+        : reason === 'upstream-access' ? 'upstream providers denied access. Gateway paused for 5 minutes; check provider access on the gateway'
         : reason === 'transport' ? 'connection unavailable' : 'provider routes unavailable';
       console.log(C.dim(`  [gateway] ${message} · falling back to keyless direct models\n`));
       const summary = providerFailureSummary(err.attempts);
