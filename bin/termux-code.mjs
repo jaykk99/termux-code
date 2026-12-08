@@ -360,6 +360,22 @@ export function statusBarText({
   return columns > 0 ? joined.slice(0, Math.max(10, columns - 1)) : joined;
 }
 
+// Keep the provider and exact context count visible on narrow phone screens.
+export function statusPanelText({ model, permissionMode, usage, todos, git, columns = width() }) {
+  const count = `${usage.tokens}/${usage.window} tok`;
+  const narrow = columns < 50;
+  return box([
+    `${C.dim('model')}      ${model.label}`,
+    `${C.dim('provider')}   ${model.provider}${narrow ? '' : `/${model.id}`}`,
+    `${C.dim('permission')} ${permissionMode}`,
+    ...(narrow
+      ? [C.dim('context'), count]
+      : [`${C.dim('context')}    ${count} ${contextBar(usage.ratio, 10)}`]),
+    `${C.dim('todos')}      ${todoStatus(todos) || 'none'}`,
+    `${C.dim('git')}        ${git ? `${git.branch}${git.dirty ? ' · dirty' : ' · clean'}` : 'no git repository'}`,
+  ], { title: 'status', colour: C.sky, w: columns });
+}
+
 // Free-only mode fails closed on missing price metadata and opaque brokers.
 export function freeInferenceModels(models, freeOnly = false) {
   return (Array.isArray(models) ? models : []).filter(m => !freeOnly || (m?.free === true && m.provider !== 'bro'));
@@ -4117,14 +4133,9 @@ async function main(workspaceOverride = null) {
 
     if (input === '/status') {
       const usage = contextUsage({ messages, model });
-      const g = gitBranchState(root);
-      console.log('\n' + box([
-        `${C.dim('model')}      ${model.label} (${model.provider}/${model.id})`,
-        `${C.dim('permission')} ${permissionMode}`,
-        `${C.dim('context')}    ${contextBar(usage.ratio, width() < 40 ? 8 : 14)} ${usage.tokens}/${usage.window} tok`,
-        `${C.dim('todos')}      ${todoStatus(todos) || 'none'}`,
-        `${C.dim('git')}        ${g ? `${g.branch}${g.dirty ? ' · dirty' : ' · clean'}` : 'no git repository'}`,
-      ], { title: 'status', colour: C.sky }) + '\n');
+      console.log('\n' + statusPanelText({
+        model, permissionMode, usage, todos, git: gitBranchState(root),
+      }) + '\n');
       continue;
     }
 
