@@ -44,7 +44,7 @@ describe('parseArgs()', () => {
         noWorktree: false,
         worktree: false,
         maxSteps: null,
-        timeout: null,
+        timeout: null, providerWait: null,
         autopilot: false,
         forMs: null,
         commit: false,
@@ -144,6 +144,13 @@ describe('parseArgs()', () => {
     assert.equal(opts.maxSteps, 7);
     assert.equal(opts.yes, true);
     assert.equal(opts.error, null);
+  });
+
+  it('parses an independent provider wait limit', () => {
+    const opts = parseArgs(['--provider-wait=45', '--timeout', '20', '-p', 'hi']);
+    assert.equal(opts.providerWait, 45);
+    assert.equal(opts.timeout, 20);
+    assert.match(parseArgs(['--provider-wait', '2']).error, /5 to 3600/);
   });
 
   it('reads --timeout seconds and rejects a value outside 5..3600', () => {

@@ -15,8 +15,8 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { readSse, requestWithRetry, retryAfterMs, backoffMs } from '../lib/http-client.mjs';
-import { resolveTimeouts, retryLine, timeoutSummary, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
+import { readSse, requestWithRetry, retryAfterMs, backoffMs, sleepAbortable } from '../lib/http-client.mjs';
+import { resolveTimeouts, retryLine, timeoutSummary, TIMEOUT_DEFAULTS, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { complete } from '../lib/agent.mjs';
 import { callWithTransientRetry } from '../lib/failover.mjs';
@@ -412,4 +412,42 @@ describe('heartbeat', () => {
     assert.equal(ticks.length, after);
     assert.ok(ticks.at(-1).elapsedMs >= 40);
   });
+});
+
+
+it('separates the chain budget from request and local tool timeout configuration', () => {
+  const p = resolveTimeouts({ TERMUX_CODE_PROVIDER_WAIT_MS: '90000' }, { providerWaitMs: 80000 }, 20, 45);
+  assert.equal(p.providerWaitMs, 45_000);
+  assert.equal(p.firstTokenMs, 20_000);
+  assert.equal(p.toolMs, TIMEOUT_DEFAULTS.toolMs);
+  assert.equal(resolveTimeouts({}, {}, 5).providerWaitMs, 120_000);
+});
+
+it('one provider limit aborts a retry without granting a new clock', async () => {
+  const events = [];
+  await assert.rejects(withProviderWaitLimit(async signal => {
+    events.push('first attempt');
+    await sleepAbortable(2, signal);
+    events.push('retry');
+    await sleepAbortable(5_000, signal);
+    events.push('should not reach next route');
+  }, { ms: 40 }), ProviderWaitLimitError);
+  assert.deepEqual(events, ['first attempt', 'retry']);
+});
+
+it('lets a stream that is delivering output use its separate idle budget', async () => {
+  const result = await withProviderWaitLimit(async (signal, outputStarted) => {
+    outputStarted();
+    await sleepAbortable(35, signal);
+    return 'finished';
+  }, { ms: 5 });
+  assert.equal(result, 'finished');
+});
+
+it('distinguishes caller interruption from provider wait expiration', async () => {
+  const ctl = new AbortController();
+  const stopped = new Error('interrupted');
+  const work = withProviderWaitLimit(signal => sleepAbortable(10_000, signal), { ms: 1000, parentSignal: ctl.signal });
+  ctl.abort(stopped);
+  await assert.rejects(work, err => err === stopped);
 });

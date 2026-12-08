@@ -811,8 +811,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       ));
       assert.equal(calls, 0);
       assert.equal(out, null);
-      assert.equal(metrics.stopReason, 'budget');
-      assert.ok(!lines.some((l) => l.includes('no provider answered')), 'a budget stop is not a provider failure');
+      assert.equal(metrics.stopReason, 'cancelled');
+      assert.ok(!lines.some((l) => l.includes('no provider answered')), 'a cancellation is not a provider failure');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
