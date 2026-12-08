@@ -607,6 +607,34 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('names the outstanding check after a provider drops following a partial repair', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-paused-checks-'));
+    try {
+      const calls = [
+        { name: 'run_tests', args: { command: 'npm run lint' } },
+        { name: 'run_tests', args: { command: 'npm test' } },
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => {
+          const next = calls.shift();
+          if (next) return { text: '', toolCalls: [next], assistantMessage: { role: 'assistant', content: '' } };
+          throw new FailoverError('Provider unavailable', [
+            { ok: false, provider: 'kilo', error: 'HTTP 503', latencyMs: 10 },
+          ]);
+        }, {}, {
+          maxSteps: 8, autoContinue: false, sessionId: 'paused-checks', verify: { enabled: false },
+          toolRunner: async (_name, args) => args.command === 'npm test' ? 'exit 0' : 'exit 1',
+        },
+      ));
+      assert.equal(out, null);
+      const report = lines.find(line => line.includes('paused work'));
+      assert.match(report ?? '', /Failed check: npm run lint/);
+      assert.doesNotMatch(report, /A local check passed/);
+      assert.match(report, /Task is not verified/);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('distinguishes silent command success from a silent failure in the local test tool', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-exit-status-'));
     try {
