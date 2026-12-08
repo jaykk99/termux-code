@@ -967,12 +967,13 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget' }));
       const { out, lines } = await captureLog(() => turn(
         fakeModel,
-        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'what is the weather in winnipeg' }],
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Explain the retry logic in fetch.mjs.' }],
         null, root,
-        async () => plainAnswer('Cold and clear.'),
+        async () => plainAnswer('It waits between attempts.'),
         {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false } },
       ));
-      assert.equal(out, 'Cold and clear.');
+      assert.equal(out, 'It waits between attempts.');
+      assert.ok(!lines.some((l) => l.includes('Found an unfinished task checkpoint')));
       assert.ok(lines.some((l) => l.includes('Cleared a stale task checkpoint')));
       assert.equal(await readTaskCheckpoint(root), null, 'the stale record is gone, not left for a later run to trip over');
     } finally { await rm(root, { recursive: true, force: true }); }

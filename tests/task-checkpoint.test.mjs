@@ -392,6 +392,26 @@ test('checkpointRelates: a retry is a continuation, not a new task', () => {
   assert.equal(checkpointRelates(rec('Ship the login form'), 'once more'), true);
 });
 
+test('checkpointRelates: retry words inside a different request do not resume old work', () => {
+  const record = { prompt: 'Add a remove command to the todo CLI' };
+  for (const unrelated of [
+    'Explain the retry logic in fetch.mjs.',
+    'What time is it again?',
+    'Finish the invoice export.',
+    'Resume music playback.',
+    'Retry the failed image upload.',
+  ]) assert.equal(checkpointRelates(record, unrelated), false, unrelated);
+  for (const resume of [
+    'Please keep going.',
+    'Can you pick up where you left off?',
+    'Continue the previous task, please.',
+    'Continue on our last chat.',
+    'retry that',
+    'Try again!',
+    'Finish it',
+  ]) assert.equal(checkpointRelates(record, resume), true, resume);
+});
+
 test('checkpointSnapshot carries the session id; validate keeps it', async () => {
   // Checkpoints are per-session, not just per-workspace: a record from
   // session A must never resume in session B.
