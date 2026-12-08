@@ -13,7 +13,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  parseTodoBoard, planKey, planLines, planRecord, pendingPlanText, taskReport,
+  parseTodoBoard, planKey, planLines, planRecord, pendingPlanText, taskReport, interruptedTaskReport,
 } from '../lib/task-plan.mjs';
 import {
   checkpointPath, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, writeTaskCheckpoint,
@@ -281,4 +281,20 @@ test('a killed run leaves its plan on disk, and the next run shows the open step
     await new Promise((r) => server.close(r));
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test('an interrupted report bounds paths, strips terminal controls, and never declares completion', () => {
+  assert.deepEqual(interruptedTaskReport(), []);
+  const report = interruptedTaskReport({
+    changed: ['src/\x1b[31ma.mjs', 'b.mjs', 'c.mjs', 'd.mjs', 'e.mjs'],
+    plan: [{ text: 'inspect', done: true }, { text: 'write\nunit tests', done: false }],
+    verification: 'passed',
+  }).join('\n');
+  assert.match(report, /Edits recorded this turn: 5/);
+  assert.match(report, /src\/a\.mjs/);
+  assert.match(report, /\+ 1 more/);
+  assert.doesNotMatch(report, /\x1b|e\.mjs/);
+  assert.match(report, /A project check passed during this turn/);
+  assert.match(report, /Open plan item: write unit tests/);
+  assert.match(report, /Task is not verified/);
 });

@@ -575,6 +575,38 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('shows observed edits and unrun checks when a provider drops mid-task', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-paused-edit-'));
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => {
+          if (calls++ === 0) return {
+            text: '',
+            toolCalls: [{ name: 'write_file', args: { path: 'todo.js', content: 'export const remove = () => true;' } }],
+            assistantMessage: { role: 'assistant', content: '' },
+          };
+          throw new FailoverError('Provider unavailable', [
+            { ok: false, provider: 'kilo', error: 'HTTP 503', latencyMs: 10 },
+          ]);
+        }, {}, {
+          maxSteps: 5, autoContinue: false, sessionId: 'paused-coding',
+          verify: { enabled: true, command: 'npm test' },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, null);
+      const report = lines.find(line => line.includes('paused work'));
+      assert.match(report ?? '', /todo\.js/);
+      assert.match(report, /No project check result recorded/);
+      assert.match(report, /Task is not verified/);
+      assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
+      assert.equal((await readTaskCheckpoint(root, 'paused-coding')).stopReason, 'provider_error');
+      assert.equal(calls, 2);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('distinguishes silent command success from a silent failure in the local test tool', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-exit-status-'));
     try {
@@ -664,6 +696,9 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(checks, 1);
       assert.equal(calls, 2);
       assert.ok(lines.some(line => line.includes('starting-local-test')));
+      const report = lines.find(line => line.includes('paused work'));
+      assert.match(report ?? '', /Project check timed out/);
+      assert.match(report, /todo\.js/);
       assert.ok(!lines.some(line => line.includes('Done.')));
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
       const saved = await readTaskCheckpoint(root, 'local-timeout');
