@@ -177,6 +177,21 @@ describe('completeViaGateway()', () => {
     );
   });
 
+  it('does not retry the same gateway route when a 502 wraps an upstream 403', async () => {
+    seen = [];
+    const first = M('first', 'kilo');
+    const second = M('second', 'horde');
+    responder = (_url, options) => JSON.parse(options.body).model.id === first.id
+      ? jsonRes({ error: { code: 'UPSTREAM', message: 'Provider returned HTTP 403' } }, { ok: false, status: 502 })
+      : jsonRes({ text: 'working route' });
+    const reply = await runFailoverTurn(first, [first, second], messages, null,
+      (m, context) => completeViaGateway('https://gw.example.com', m, context, 'test-token'), new Set(),
+      { transientRetries: 2, retryBaseMs: 0 });
+    assert.equal(reply.text, 'working route');
+    assert.deepEqual(seen.map(x => JSON.parse(x.options.body).model.id), ['first', 'second']);
+    assert.ok(seen.every(x => x.options.headers.Authorization === 'Bearer test-token'));
+  });
+
   it('throws a plain error (not terminal) for other gateway failures', async () => {
     responder = () => jsonRes({ error: 'upstream exploded' }, { ok: false, status: 502 });
     await assert.rejects(
