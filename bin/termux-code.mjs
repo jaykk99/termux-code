@@ -1023,9 +1023,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Per-turn recovery counters. Each is capped so a stubborn model still stops.
   let stallNudges = 0;
   let noChangeRetries = 0;
-  let failedProjectCheck = null;
+  const pendingProjectChecks = new Map();
+  const repairedProjectChecks = new Set();
   let projectRepairPrompted = false;
-  let projectRepairPassed = false;
   // Consecutive steps that never did any work (unknown tool, unavailable
   // sub-agent, malformed call, decline). A model debugging real failures
   // still gets room; a loop of refusals is warned once, then stopped.
@@ -1361,20 +1361,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
-      if (failedProjectCheck) {
+      if (pendingProjectChecks.size) {
+        const remaining = [...pendingProjectChecks.keys()].join(`, `);
         // Repair only a check that actually ran through the normal tool gate.
         // Do not rerun commands here or suggest an alternative to a denied call.
         if (!progress.blocked && !projectRepairPrompted && spent + 1 < budget) {
           projectRepairPrompted = true;
           console.log(C.dim('  [verify] Local project check failed; allowing one repair attempt.'));
-          messages.push({ role: 'user', content: '[Local project check failed] Use the previous tool output to fix the smallest relevant source issue. If appropriate, request the same project check through its regular approval flow. Do not bypass or weaken the check. If blocked, report the blocker.' });
+          messages.push({ role: 'user', content: `[Local project check failed] Checks still failing or needing a fresh result: ${remaining}. Use the previous tool output to fix the smallest relevant source issue. If appropriate, rerun each failed check through its regular approval flow. Do not bypass or weaken the checks. If blocked, report the blocker.` });
           stillWorking = true;
           continue;
         }
-        const note = 'The local project check is still failing. Work is incomplete.';
+        const failed = [...pendingProjectChecks.values()].includes('failed');
+        if (failed) metrics.verification = 'failed';
+        const note = failed
+          ? `Local project checks still failing or needing a rerun: ${remaining}. Work is incomplete.`
+          : `Local project checks need a rerun after later edits: ${remaining}. Work is incomplete.`;
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
-        metrics.stopReason = progress.blocked ? 'task_blocked' : 'local_check_failed';
+        metrics.stopReason = progress.blocked ? 'task_blocked' : failed ? 'local_check_failed' : 'local_check_stale';
         await reportTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
@@ -1447,7 +1452,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
-      if (projectRepairPrompted && projectRepairPassed && !progress.blocked && hasImplementationChange(changed)) {
+      const v = agent.verify;
+      const repairCoversConfiguredCheck = !v?.enabled || !v.command || repairedProjectChecks.has(v.command.trim());
+      if (projectRepairPrompted && repairedProjectChecks.size && repairCoversConfiguredCheck &&
+          !progress.blocked && hasImplementationChange(changed)) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
         console.log(C.dim('  [verify] The local project check passed after repair.'));
@@ -1455,7 +1463,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         printTaskReport();
         return reply.text ?? '';
       }
-      const v = agent.verify;
       if (recoveredCoding) {
         const newEdits = hasImplementationChange(changed);
         const checkedEdits = (newEdits || recoveredCoding.changed) && observedCheck === 'passed';
@@ -1919,9 +1926,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : '';
         const configured = agent.verify?.command?.trim();
-        const command = call.name === 'run_tests' && call.args.command === undefined
-          ? defaultTestCommand
-          : (call.name === 'bash' || call.name === 'run_tests') && given === configured ? given : '';
+        const command = call.name === 'run_tests'
+          ? (call.args.command === undefined ? defaultTestCommand : given)
+          : call.name === 'bash' && given === configured ? given : '';
         const status = observedCheckStatus(command, result);
         // Time limits and signal exits are not failing tests to repair.
         if (status && exitCodeOf(result) < 124) projectCheck = { command, status };
@@ -1945,13 +1952,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : result);
       if (wroteFiles(call.name, result) || call.name === 'bash' || call.name === 'run_tests') {
         // Unknown shell commands may mutate files: invalidate old evidence.
-        projectRepairPassed = false;
         observedCheck = projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
       }
-      if (projectCheck?.status === 'failed') failedProjectCheck ??= projectCheck;
-      if (projectCheck?.status === 'passed' && projectCheck.command === failedProjectCheck?.command) {
-        failedProjectCheck = null;
-        projectRepairPassed = true;
+      // A later edit (or an unclassified command that may have written files)
+      // invalidates past repair evidence, not the outstanding failed checks.
+      if (wroteFiles(call.name, result) || (!projectCheck && (call.name === 'bash' || call.name === 'run_tests') &&
+          /^exit \d+\r?(?:\n|$)/.test(String(result ?? '')))) {
+        for (const command of repairedProjectChecks) pendingProjectChecks.set(command, 'stale');
+        repairedProjectChecks.clear();
+      }
+      if (projectCheck?.status === 'failed') {
+        pendingProjectChecks.set(projectCheck.command, 'failed');
+        repairedProjectChecks.delete(projectCheck.command);
+      }
+      if (projectCheck?.status === 'passed' && pendingProjectChecks.delete(projectCheck.command)) {
+        repairedProjectChecks.add(projectCheck.command);
       }
       metrics.observedCheck = observedCheck;
       if (wroteFiles(call.name, result)) {

@@ -667,6 +667,61 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('requires both failing project checks to pass independently', async () => {
+    for (const scenario of ['partial', 'complete', 'later-edit']) {
+      const repairBoth = scenario !== 'partial';
+      const root = await mkdtemp(path.join(os.tmpdir(), 'tc-multi-check-'));
+      const metrics = {};
+      try {
+        await writeFile(path.join(root, 'package.json'), JSON.stringify({
+          scripts: { test: 'node unit.mjs', lint: 'node lint.mjs' },
+        }));
+        await writeFile(path.join(root, 'math.mjs'), 'export const add = (a,b) => a - b;');
+        await writeFile(path.join(root, 'unit.mjs'),
+          "import assert from 'node:assert/strict'; import { add } from './math.mjs'; assert.equal(add(5, 2), 7);");
+        await writeFile(path.join(root, 'lint.mjs'),
+          "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; assert.match(readFileSync('math.mjs', 'utf8'), /^\\/\\/ Arithmetic/);");
+        const tool = (name, args = {}) => ({
+          text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+        });
+        const replies = [
+          tool('run_tests'), tool('bash', { command: 'npm run lint' }),
+          plainAnswer('Those checks failed.'),
+          tool('write_file', { path: 'math.mjs',
+            content: (repairBoth ? '// Arithmetic\n' : '') + 'export const add = (a,b) => a + b;' }),
+          tool('run_tests'),
+          ...(repairBoth ? [tool('bash', { command: 'npm run lint' })] : []),
+          ...(scenario === 'later-edit' ? [tool('write_file', {
+            path: 'math.mjs', content: '// Arithmetic\nexport const add = (a,b) => a - b;',
+          }), tool('bash', { command: 'npm run lint' })] : []),
+          plainAnswer('Both checks passed.'),
+        ];
+        const { out, lines } = await captureLog(() => turn(
+          fakeModel, [{ role: 'user', content: 'Fix the arithmetic module' }], null, root,
+          async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+            maxSteps: 10, autoContinue: false, metrics, verify: { enabled: false, command: 'npm run lint' },
+            toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+          },
+        ));
+        if (scenario === 'complete') {
+          assert.equal(out, 'Both checks passed.');
+          assert.equal(metrics.verification, 'passed');
+        } else {
+          const stale = scenario === 'later-edit';
+          assert.equal(out, null, lines.join('\n'));
+          assert.equal(metrics.stopReason, stale ? 'local_check_stale' : 'local_check_failed');
+          assert.equal(metrics.verification, stale ? 'not_run' : 'failed');
+          assert.ok(lines.some(line => stale
+            ? line.includes('need a rerun after later edits: npm test')
+            : line.includes('still failing or needing a rerun: npm run lint')));
+          assert.ok(!lines.some(line => line.includes('Both checks passed.')));
+          assert.equal((await readTaskCheckpoint(root)).stopReason, metrics.stopReason);
+        }
+        assert.equal(lines.filter(line => line.includes('one repair attempt')).length, 1);
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+
   it('preserves an edited coding task when automatic verification really times out', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-timeout-'));
     const metrics = {};
