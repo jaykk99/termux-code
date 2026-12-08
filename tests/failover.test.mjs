@@ -490,7 +490,7 @@ describe('transient retry', () => {
     assert.equal(attempts[0].ok, true);
   });
 
-  it('retries a persistent 429 once, then one second pass, then fails over', async () => {
+  it('retries a transient 429 once but skips the second pass if it persists', async () => {
     let calls = 0;
     const completeFn = async () => {
       calls += 1;
@@ -500,9 +500,9 @@ describe('transient retry', () => {
       completeWithFailover([M('m1', 'kilo', 'none', true)], [{ role: 'user', content: 'hi' }], completeFn),
       (e) => e instanceof FailoverError
     );
-    // Two calls in the walk (its transient retry), then the single second
-    // pass — which runs with no retry of its own.
-    assert.equal(calls, 3);
+    // The initial transient retry is retained, but the quota-blocked route
+    // must not run again during the second pass.
+    assert.equal(calls, 2);
   });
 
   it('does not retry a 400', async () => {

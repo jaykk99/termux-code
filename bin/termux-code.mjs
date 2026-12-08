@@ -768,8 +768,8 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     onAttempt: (a) => {
       if (a.ok) return;
       failures.push(a);
-      if (isQuotaError(a.error)) {
-        console.log(C.amber(`  [quota] ${a.provider} is out of quota or rate-limited; trying the next configured model.`));
+      if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
+        console.log(C.amber(`  [quota] ${a.provider} is out of quota or rate-limited; skipping that provider for now.`));
       } else if (opts.verbose) {
         console.log(C.dim(`  [chain] ${a.provider} failed (${a.latencyMs}ms): ${oneLine(a.error)}`));
       }
