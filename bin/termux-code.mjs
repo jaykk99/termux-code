@@ -33,7 +33,7 @@ import { resolveTimeouts, timeoutSummary, retryLine } from '../lib/timeouts.mjs'
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable } from '../lib/http-client.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
-import { providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
+import { providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
@@ -1166,6 +1166,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (budgetSpent()) return stopForBudget();
       if (err instanceof FailoverError) {
         metrics.providerFailures = safeProviderFailureLines(err.attempts);
+        metrics.providerAttemptDetails = safeProviderAttemptLines(err.attempts);
         const boxWidth = width();
         const lines = chainFailureLines(err, { verbose: agent.verbose })
           .flatMap((line) => wrap(line, boxWidth - 4));
@@ -2215,7 +2216,7 @@ export const HELP = [
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
   ['/plan [go|off]', 'plan first, read-only; /plan go approves it and builds'],
-  ['/verbose [on|off]', 'show every provider the failover chain tried'],
+  ['/verbose [on|off|last]', 'toggle live diagnostics or show the last turn’s provider failures'],
   ['/gateway <url>', 'point at a different deployment'],
   ['/gateway off', 'drop the gateway, use keyless direct models'],
   ['/gateway-token <t>', 'save the gateway token minted on the deployment\u2019s landing page'],
@@ -4266,10 +4267,17 @@ async function main(workspaceOverride = null) {
 
     if (input === '/verbose' || input.startsWith('/verbose ')) {
       const arg = input.slice('/verbose'.length).trim();
+      if (arg === 'last') {
+        const details = state.lastMetrics?.providerAttemptDetails;
+        console.log(details?.length
+          ? '\n  Provider failures from the last turn:\n' + details.map(line => '  ' + line).join('\n') + '\n'
+          : '  No failed provider attempts recorded for the last turn in this session.\n');
+        continue;
+      }
       if (arg === 'on') state.verbose = true;
       else if (arg === 'off') state.verbose = false;
       else state.verbose = !state.verbose;
-      console.log(C.dim(`  verbose ${state.verbose ? 'on: every provider the chain tries, and why it failed' : 'off: one line per turn, only when something failed'}`) + '\n');
+      console.log(C.dim(`  verbose ${state.verbose ? 'on: every attempt from now on; /verbose last shows the last failed turn' : 'off: one line per turn, only when something failed'}`) + '\n');
       continue;
     }
 
