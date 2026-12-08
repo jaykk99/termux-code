@@ -944,7 +944,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const printInterruptedReport = () => {
     if (agent.isSubagent || progress.recon || !(progress.coding || recoveredCoding)) return;
     const lines = interruptedTaskReport({
-      changed, plan: planSteps, verification: metrics.verification, observedCheck,
+      changed, plan: planSteps, verification: metrics.verification, observedCheck, pendingChecks: pendingProjectChecks,
     });
     if (lines.length) {
       const w = width();
