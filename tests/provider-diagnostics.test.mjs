@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { providerFailureKind, providerFailureSummary, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
+import { providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 
 test('classifies queue timeouts, connection errors and quota failures separately', () => {
   assert.equal(providerFailureKind('Horde timed out waiting in the queue.'), 'queue timeout');
@@ -49,7 +49,7 @@ test('shows safe route and status without copying arbitrary names, payloads, or 
     {provider:'privatekey', error:'400: details'},
     {provider:'horde', error:'HTTP 429 different secret'},
     {provider:'horde', skipped:true, error:'never tried'},
-  ]), ['horde: quota/rate limit (HTTP 429) ×2', 'kilo: unclassified error', 'unlabelled route: unclassified error (HTTP 400)']);
+  ]), ['horde: quota/rate limit (HTTP 429) ×2', 'kilo: unclassified error', 'unlabelled route: request rejected (HTTP 400)']);
 });
 
 test('distinguishes an unreadable Horde feed from no eligible workers', () => {
@@ -64,4 +64,23 @@ test('names recognizable Horde failures without echoing the provider payload', (
     {provider:'horde', error:'Horde: job faulted in the queue (sample private field).'},
     {provider:'horde', error:'Horde: job finished by replaying the prompt instead of answering.'},
   ]), ['horde: worker job failed', 'horde: prompt replay']);
+});
+
+
+test('last-turn diagnostics preserve Horde HTTP status without printing raw response text', () => {
+  const attempts = [
+    { provider: 'horde', error: 'Horde 400 (BadRequest): private payload', latencyMs: 200 },
+    { provider: 'horde', error: 'Horde 429: quota', latencyMs: 500 },
+    { provider: 'unknown-host.example', error: 'opaque credentials abc', latencyMs: 800 },
+    { provider: 'horde', error: 'ignored', skipped: true },
+  ];
+  assert.deepEqual(safeProviderAttemptLines(attempts), [
+    '1. horde: request rejected (HTTP 400) · 0.2s',
+    '2. horde: quota/rate limit (HTTP 429) · 0.5s',
+    '3. unlabelled route: unclassified error · 0.8s',
+  ]);
+  assert.equal(providerFailureKind('Horde: no job id returned.'), 'invalid provider response');
+  assert.deepEqual(safeProviderFailureLines(attempts), [
+    'horde: request rejected (HTTP 400)', 'horde: quota/rate limit (HTTP 429)', 'unlabelled route: unclassified error',
+  ]);
 });
