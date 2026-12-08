@@ -96,3 +96,12 @@ it('remembers a quota hit on the second pass and lets the cooldown expire', asyn
   now += 1;
   assert.equal((await completeWithFailover(routes, [], complete, tracker, opts)).reply.text, reply.text);
 });
+
+it('displays HTTP quota status even when the upstream message is vague', async () => {
+  await assert.rejects(completeWithFailover([model('primary-uncensored', 'horde')], [], async () => {
+    throw Object.assign(new Error('Request failed'), { status: 429, retryAfterMs: 120_000 });
+  }, new FailureTracker(), { transientRetries: 0 }), (err) => {
+    assert.match(chainFailureLines(err).join(' '), /horde: quota\/rate limit \(HTTP 429\)/);
+    return true;
+  });
+});
