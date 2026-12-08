@@ -253,6 +253,26 @@ describe('retryable transport errors', () => {
     assert.equal(seen[0].reason, 'rate limited');
   });
 
+  it('does not cut a long Retry-After short to fit the HTTP retry budget', async () => {
+    let hits = 0;
+    const waits = [];
+    await withServer((_req, res) => {
+      hits++;
+      if (hits === 1) {
+        res.writeHead(429, { 'retry-after': '120' });
+        res.end('slow down');
+      } else {
+        res.end('should not be requested this early');
+      }
+    }, async (url) => {
+      await assert.rejects(requestWithRetry(url, {}, {
+        policy: POLICY, headerTimeoutMs: 1000, sleep: async ms => waits.push(ms),
+      }), err => err.status === 429 && err.retryAfterMs === 120_000);
+    });
+    assert.equal(hits, 1);
+    assert.deepEqual(waits, []);
+  });
+
   it('retries a reset connection', async () => {
     const seen = [];
     let hits = 0;
