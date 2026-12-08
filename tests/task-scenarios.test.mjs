@@ -155,15 +155,15 @@ describe('provider quotas do not produce duplicate jobs', () => {
     ];
     const asked = [];
     const reply = { text: 'ANSWER', toolCalls: [], assistantMessage: { role: 'assistant', content: 'ANSWER' } };
-    const result = await completeWithFailover(models, [{ role: 'user', content: 'pentest example.com' }], async (model) => {
+    const result = await completeWithFailover(models, [{ role: 'user', content: 'Summarize a Markdown document' }], async (model) => {
       asked.push(`${model.provider}/${model.id}`);
       if (model.provider === 'kilo') throw rateLimited();
       return reply;
     }, new FailureTracker(), { maxRetryDelayMs: 0 });
 
-    // One bounded retry on the same route for the 429 (requirement: retry rate
-    // limits with backoff), then the whole kilo provider is parked.
-    assert.deepEqual(asked, ['kilo/dolphin-a', 'kilo/dolphin-a', 'horde/any'], 'the second kilo job must be skipped');
+    // Retry-After exceeds the wait budget. Do not retry that provider or
+    // submit a job to a sibling model before the quota resets.
+    assert.deepEqual(asked, ['kilo/dolphin-a', 'horde/any'], 'the second kilo job must be skipped');
     assert.equal(result.model.provider, 'horde');
     assert.equal(result.attempts.length, 2);
     assert.equal(result.attempts[0].ok, false);
