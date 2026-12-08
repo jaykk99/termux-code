@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { FailureTracker, completeWithFailover, isQuotaError } from '../lib/failover.mjs';
+import { FailureTracker, completeWithFailover, chainFailureLines, isQuotaError } from '../lib/failover.mjs';
 
 const model = (id, provider) => ({
   id,
@@ -62,4 +62,37 @@ describe('quota fallback', () => {
       (err) => err.attempts?.length === 1 && isQuotaError(err.attempts[0].error),
     );
   });
+});
+
+it('does not retry a rate-limited route when no shared tracker was supplied', async () => {
+  let calls = 0;
+  await assert.rejects(completeWithFailover([model('primary-uncensored', 'alpha')], [], async () => {
+    calls++;
+    throw Object.assign(new Error('rate limited'), { status: 429, retryAfterMs: 120_000 });
+  }, null, { transientRetries: 0 }));
+  assert.equal(calls, 1);
+});
+
+it('remembers a quota hit on the second pass and lets the cooldown expire', async () => {
+  let now = 1000;
+  const tracker = new FailureTracker({ now: () => now });
+  const routes = [model('primary-uncensored', 'alpha'), model('sibling-uncensored', 'alpha')];
+  const calls = [];
+  const complete = async (m) => {
+    calls.push(m.id);
+    if (calls.length <= 2) throw Object.assign(new Error('server busy'), { status: 503 });
+    if (calls.length === 3) throw Object.assign(new Error('rate limited'), { status: 429, retryAfterMs: 120_000 });
+    return reply;
+  };
+  const opts = { transientRetries: 0 };
+  await assert.rejects(completeWithFailover(routes, [], complete, tracker, opts));
+  assert.deepEqual(calls, ['primary-uncensored', 'sibling-uncensored', 'primary-uncensored']);
+  now += 119_999;
+  await assert.rejects(completeWithFailover(routes, [], complete, tracker, opts), (err) => {
+    assert.match(chainFailureLines(err).join(' '), /try again in about 1s/i);
+    return true;
+  });
+  assert.equal(calls.length, 3);
+  now += 1;
+  assert.equal((await completeWithFailover(routes, [], complete, tracker, opts)).reply.text, reply.text);
 });
