@@ -105,3 +105,16 @@ it('displays HTTP quota status even when the upstream message is vague', async (
     return true;
   });
 });
+
+it('keeps a provider cooldown if a blank reply is followed by a quota response', async () => {
+  const tracker = new FailureTracker({ now: () => 1000 });
+  const routes = [model('primary-uncensored', 'alpha'), model('sibling-uncensored', 'alpha')];
+  const seen = [];
+  await assert.rejects(completeWithFailover(routes, [], async m => {
+    seen.push(m.id);
+    if (seen.length === 1) return { text: '', toolCalls: [] };
+    throw Object.assign(new Error('Too many requests'), { status: 429, retryAfterMs: 120_000 });
+  }, tracker, { transientRetries: 0, emptyRetry: true }));
+  assert.deepEqual(seen, ['primary-uncensored', 'primary-uncensored']);
+  assert.equal(tracker.quotaRemainingMs('alpha'), 120_000);
+});

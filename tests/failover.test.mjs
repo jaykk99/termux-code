@@ -860,16 +860,16 @@ describe('callWithTransientRetry()', () => {
     }
   });
 
-  it('uses a structured retry-after hint within the delay cap', async () => {
+  it('honours a structured retry-after that fits the delay cap', async () => {
     let calls = 0;
     const retries = [];
     const answer = await callWithTransientRetry(model, messages, async () => {
       calls++;
       if (calls === 1) throw Object.assign(new Error('Too many requests'), { status: 429, retryAfterMs: 100 });
       return 'ok';
-    }, { transientRetries: 1, retryBaseMs: 0, maxRetryDelayMs: 10, onRetry: info => retries.push(info) });
+    }, { transientRetries: 1, retryBaseMs: 0, maxRetryDelayMs: 125, onRetry: info => retries.push(info) });
     assert.equal(answer, 'ok');
-    assert.deepEqual(retries, [{ attempt: 2, maxAttempts: 2, delayMs: 10, reason: 'rate limited', status: 429 }]);
+    assert.deepEqual(retries, [{ attempt: 2, maxAttempts: 2, delayMs: 100, reason: 'rate limited', status: 429 }]);
   });
 
   it('stops during backoff without trying another route', async () => {
@@ -1147,9 +1147,9 @@ describe('explicit provider quota', () => {
       if (m.provider === 'kilo') throw Object.assign(new Error('429'), { status:429, retryAfterSeconds:90 });
       return { text:'ok', toolCalls:[], assistantMessage:{role:'assistant',content:'ok'} };
     }, tracker, { maxRetryDelayMs:0, maxAttempts:2 });
-    // One extra try on the same route for the 429 (bounded backoff), then the
-    // quota guard skips the rest of that provider.
-    assert.deepEqual(seen, ['a','a','c']);
+    // The advertised 90s wait cannot fit, so neither the same route nor a
+    // sibling on the same provider may send another request before reset.
+    assert.deepEqual(seen, ['a','c']);
     assert.equal(result.model.id,'c');
     assert.equal(tracker.isQuotaBlocked('kilo'),true);
     assert.deepEqual(buildFailoverPlan(models,tracker).map(m=>m.id),['c']);
