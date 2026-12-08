@@ -234,8 +234,9 @@ test('provider diagnostics do not clip the Horde shared-queue explanation', asyn
     ]); }, {}, { verify: { enabled: false } });
   const box = logs.find(line => line.includes('no provider answered'));
   assert.ok(box);
-  assert.match(box, /Horde queue congested/);
-  assert.match(box, /not a bad model/);
+  assert.match(box, /Horde queue timed out/);
+  assert.match(box, /Skipped 1 other Horde model/);
+  assert.match(box, /same queue/);
 });
 
 test('invalid tool reply reports a saved checkpoint without dispatching the request', async (t) => {

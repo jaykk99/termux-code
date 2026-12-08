@@ -565,7 +565,12 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         ]); },
       ));
       assert.equal(out, null);
-      assert.ok(lines.some((line) => /Horde queue congested/i.test(line)));
+      const displayed = lines.join('\n').replaceAll(/\x1b\[[0-9;]*m/g, '').replaceAll(/\s*│\s*│\s*/g, ' ');
+      assert.match(displayed, /Horde queue timed out/);
+      assert.match(displayed, /not a quota error/);
+      assert.match(displayed, /different provider/);
+      assert.match(displayed, /Task checkpoint saved/);
+      assert.doesNotMatch(displayed, /Every uncensored provider failed/);
       assert.ok(!lines.some((line) => /cool down for 10 minutes/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });

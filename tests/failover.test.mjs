@@ -200,7 +200,7 @@ describe('completeWithFailover()', () => {
     } catch (err) {
       assert.ok(err instanceof FailoverError);
       assert.equal(err.attempts.length, 2);
-      assert.match(err.message, /2 provider\(s\) failed/);
+      assert.match(err.message, /2 provider attempt\(s\) failed/);
     }
   });
 
@@ -744,7 +744,7 @@ describe('quiet failure reporting', async () => {
     }));
     const lines = chainFailureLines({ attempts: many });
     assert.ok(lines.length <= 10, `expected a short box, got ${lines.length} lines`);
-    assert.match(lines[0], /19 tried/);
+    assert.match(lines[0], /19 attempts/);
     assert.equal(lines.filter((l) => l.startsWith('[fail]')).length, 0);
     // The detail is one line, cut short, never a stack.
     assert.ok(lines[2].length <= 141, lines[2]);
@@ -764,7 +764,7 @@ describe('quiet failure reporting', async () => {
 
   it('keeps the per-provider table behind verbose', () => {
     const lines = chainFailureLines({ attempts }, { verbose: true });
-    assert.match(lines[0], /Every provider in the chain failed/);
+    assert.match(lines[0], /No provider answered/);
     assert.ok(lines.some((l) => l.startsWith('[fail] horde/m1')));
     assert.equal(lines.filter((l) => l.startsWith('[fail]')).length, 3);
   });
@@ -773,6 +773,18 @@ describe('quiet failure reporting', async () => {
     const lines = chainFailureLines({});
     assert.match(lines[0], /0 tried/);
     assert.match(lines.join('\n'), /\/model/);
+  });
+
+  it('does not present mixed queue and quota failures as a queue-only incident', () => {
+    const lines = chainFailureLines({ attempts: [
+      { provider: 'horde', error: 'queue timeout' },
+      { provider: 'horde', error: 'skipped', skipped: true },
+      { provider: 'kilo', error: 'Request failed', status: 429 },
+    ] });
+    assert.match(lines[0], /2 attempts/);
+    assert.match(lines.join(' '), /queue timeout: 1/);
+    assert.match(lines.join(' '), /quota\/rate limit: 1/);
+    assert.doesNotMatch(lines.join(' '), /not a quota error/);
   });
 
   it('oneLine flattens whitespace and caps the length', () => {
@@ -1097,11 +1109,12 @@ describe('Horde queue timeout — family skip and job resume', () => {
     }
     assert.ok(err instanceof FailoverError);
     // First pass tries one Horde model and skips the other; the resume
-    // re-times out, so 2 providers were actually tried, 1 skipped.
-    assert.match(err.message, /2 provider\(s\) failed/);
+    // re-times out: two attempts on one provider, one model skipped.
+    assert.match(err.message, /2 provider attempt\(s\) failed/);
     const lines = chainFailureLines(err);
-    assert.ok(lines.some((l) => /Horde queue congested/.test(l)), 'the quiet box names the congestion');
-    assert.ok(lines.some((l) => /\(2 tried\)/.test(l)), 'the count is tried providers, not attempts');
+    assert.match(lines[0], /Horde queue timed out/);
+    assert.match(lines[0], /2 attempts/);
+    assert.ok(lines.some((line) => line.includes('Skipped 1 other Horde model')));
     const verbose = chainFailureLines(err, { verbose: true });
     assert.ok(verbose.some((l) => /\[skip\] horde\/koboldcpp\/Rocinante/.test(l)), 'verbose lists the skipped model');
     assert.ok(verbose.some((l) => /\[fail\] horde\/koboldcpp\/G4-Mer/.test(l)), 'verbose lists the timed-out model');
