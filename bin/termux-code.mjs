@@ -60,7 +60,7 @@ import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpoi
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
-import { loadMemoryHierarchy, nearestMemoryFile, createMemoryState, subdirMemoryNote } from '../lib/memory.mjs';
+import { loadMemoryHierarchy, nearestMemoryFile, createMemoryState, subdirMemoryNote, memoryStatusLines } from '../lib/memory.mjs';
 import { loadProjectConfig, isCommandAllowed, isPathExcluded } from '../lib/project-config.mjs';
 import { initTermuxMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
@@ -2249,6 +2249,7 @@ export const HELP = [
   ['/clear', 'forget this conversation'],
   ['/map', 'summarize this project: stack, files, entry points, scripts'],
   ['/init [--force]', 'write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
+  ['/memory status', 'show which startup memory files loaded without opening the editor'],
   ['/memory', 'show loaded memory files and open the nearest TERMUX.md for editing'],
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
   ['/rewind [turn]', 'restore files and conversation to a recent turn'],
@@ -4305,6 +4306,11 @@ async function main(workspaceOverride = null) {
         (err) => `repo_map failed: ${err.message}`
       );
       console.log('\n' + String(out).split('\n').map((l) => `  ${l}`).join('\n') + '\n');
+      continue;
+    }
+
+    if (input === '/memory status') {
+      console.log('\n' + memoryStatusLines(memory).map((line) => `  ${line}`).join('\n') + '\n');
       continue;
     }
 
