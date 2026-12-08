@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-  MEMORY_FILE, createMemoryState, loadMemoryHierarchy, nearestMemoryFile, subdirMemoryNote,
+  MEMORY_FILE, createMemoryState, loadMemoryHierarchy, nearestMemoryFile, subdirMemoryNote, memoryStatusLines,
 } from '../lib/memory.mjs';
 import { projectInstructions } from '../lib/project-context.mjs';
 import { initTermuxMemory } from '../lib/init.mjs';
@@ -171,4 +171,25 @@ test('/init writes TERMUX.md and refuses to overwrite silently', async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+
+test('memory status shows exact fits, shortened and skipped notes without printing their contents', async (t) => {
+  const root = await tmp();
+  const home = await tmp();
+  t.after(() => Promise.all([root, home].map(dir => rm(dir, { recursive: true, force: true }))));
+  const fixture = 'test note';
+  await writeFile(path.join(root, 'TERMUX.md'), fixture);
+  await writeFile(path.join(root, 'AGENTS.md'), 'repo guidance');
+  const exact = await loadMemoryHierarchy(root, { home, totalLimit: fixture.length });
+  assert.equal(exact.files[0].truncated, false);
+  assert.deepEqual(memoryStatusLines(exact), [
+    'Startup memory: 9/9 characters loaded.',
+    '[project] TERMUX.md: loaded (9 characters)',
+    '[project] AGENTS.md: skipped (memory budget full)',
+  ]);
+  const small = await loadMemoryHierarchy(root, { home, totalLimit: 4 });
+  assert.ok(memoryStatusLines(small).includes('[project] TERMUX.md: shortened (4 characters loaded)'));
+  assert.ok(!memoryStatusLines(exact).join(' ').includes(fixture));
+  assert.ok(memoryStatusLines({ files: [], totalChars: 0, limit: 20 }).some(line => line.includes('No startup notes')));
 });
