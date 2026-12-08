@@ -929,6 +929,41 @@ describe('sub-agents and MCP tools in a real run', () => {
 
 describe('local test evidence in the real CLI', () => {
   const call = (name, args) => ({ text: '', toolCalls: [{ name, args }] });
+  it('does not finish an edited project when a second repair check still fails', async () => {
+    const stub = await stubGateway([
+      call('read_file', { path: 'math.mjs' }),
+      call('run_tests', {}),
+      call('run_tests', { command: 'npm run lint' }),
+      { text: 'The checks failed.' },
+      call('write_file', { path: 'math.mjs', content: 'export const sum = (a,b) => a+b;\n' }),
+      call('run_tests', {}),
+      { text: 'Both checks passed.' },
+    ]);
+    const ctx = await sandbox(stub.url);
+    try {
+      await fs.writeFile(path.join(ctx.project, 'package.json'),
+        JSON.stringify({ scripts: { test: 'node math.test.mjs', lint: 'node lint.mjs' } }));
+      await fs.writeFile(path.join(ctx.project, 'math.mjs'), 'export const sum = (a,b) => a-b;\n');
+      await fs.writeFile(path.join(ctx.project, 'math.test.mjs'),
+        "import assert from 'node:assert/strict'; import {sum} from './math.mjs'; assert.equal(sum(7,2),9);");
+      await fs.writeFile(path.join(ctx.project, 'lint.mjs'),
+        "import assert from 'node:assert/strict'; import {readFileSync} from 'node:fs'; assert.ok(readFileSync('math.mjs','utf8').startsWith('// Arithmetic'));");
+      const result = await runCli(['--ask', '--allow-tools', 'write_file,run_tests', '--json', '-p',
+        'Fix the math module and verify it with the tests and the lint check.'], ctx);
+      assert.equal(result.code, 1, result.stderr);
+      const payload = JSON.parse(result.stdout);
+      assert.equal(payload.outcome.reason, 'local_check_failed');
+      assert.equal(payload.outcome.status, 'blocked');
+      assert.equal(payload.outcome.toolResults, 5);
+      assert.match(result.stderr, /still failing or needing a rerun: npm run lint/);
+      assert.doesNotMatch(result.stdout, /Both checks passed/);
+      assert.match(await fs.readFile(path.join(ctx.project, 'math.mjs'), 'utf8'), /a\+b/);
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
   for (const [label, first, second, repair] of [
     ['explicit then default', { command: 'npm test' }, {}, true],
     ['default then explicit', {}, { command: 'npm test' }, true],
