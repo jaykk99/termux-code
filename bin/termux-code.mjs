@@ -68,7 +68,7 @@ import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
-import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport } from '../lib/task-plan.mjs';
+import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport, interruptedTaskReport } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
@@ -941,7 +941,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }));
     } catch { return null; }
   };
+  const printInterruptedReport = () => {
+    if (agent.isSubagent || progress.recon || !(progress.coding || recoveredCoding)) return;
+    const lines = interruptedTaskReport({
+      changed, plan: planSteps, verification: metrics.verification, observedCheck,
+    });
+    if (lines.length) {
+      const w = width();
+      console.log('\n' + box(lines.flatMap(line => wrap(line, w - 4)), {
+        title: 'paused work', colour: C.amber, w,
+      }));
+    }
+  };
   const reportTaskCheckpoint = async (reason) => {
+    printInterruptedReport();
     if (root && !agent.isSubagent && !agent.statelessOneShot) {
       const savedTask = await saveTaskCheckpoint(reason);
       if (savedTask) {
@@ -983,7 +996,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
     console.log(C.dim(`  [autopilot] Time budget reached; stopping this turn with ${metrics.toolResults} tool result(s) recorded.`));
-    await saveTaskCheckpoint('budget');
+    await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
       catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
@@ -1347,7 +1360,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
         metrics.stopReason = progress.blocked ? 'task_blocked' : 'local_check_failed';
-        await saveTaskCheckpoint(metrics.stopReason);
+        await reportTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
@@ -1360,7 +1373,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : 'A requested local check could not finish. Task completion is not verified.';
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
-        await saveTaskCheckpoint(metrics.stopReason);
+        await reportTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
@@ -1394,7 +1407,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [todos] ' + note));
         metrics.stopReason = 'todos_open';
-        await saveTaskCheckpoint('todos_open');
+        await reportTaskCheckpoint('todos_open');
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
@@ -1446,7 +1459,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           console.log(C.amber('  [recovery] ' + note));
           metrics.stopReason = progress.blocked ? 'task_blocked' : 'resume_unverified';
-          await saveTaskCheckpoint(metrics.stopReason);
+          await reportTaskCheckpoint(metrics.stopReason);
           if (agent.checkpoint) await agent.checkpoint();
           return null;
         }
@@ -1487,6 +1500,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (verifyAttempts >= verifyLimit) {
         console.log(C.red(`\n  [verify] still failing after ${verifyLimit} fix attempts. Stopping here so you can take a look.`));
         metrics.stopReason = 'verification_failed';
+        printInterruptedReport();
         return null;
       }
       if (!v.approved) {
@@ -1505,7 +1519,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const note = explanation + '. The resumed coding task is still open; checkpoint kept.';
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             console.log(C.amber('  [recovery] ' + note));
-            await saveTaskCheckpoint('verification_declined');
+            await reportTaskCheckpoint('verification_declined');
             if (agent.checkpoint) await agent.checkpoint();
             return null;
           }
@@ -1546,7 +1560,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const tail = log.slice(-11).join('\n').slice(-6000);
         console.log(toolResult(tail ? status + '\n' + tail : status, { ok: false }));
         console.log(C.amber('  [verify] ' + note));
-        await saveTaskCheckpoint(metrics.stopReason);
+        await reportTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
@@ -2081,7 +2095,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       console.log(C.red('  [workflow] Still failing without doing any work after a warning. Stopping so you can look.'));
       metrics.stopReason = 'repeated_failures';
-      await saveTaskCheckpoint('repeated_failures');
+      await reportTaskCheckpoint('repeated_failures');
       return null;
     }
 
@@ -2109,7 +2123,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } else {
         console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
         metrics.stopReason = 'repeated_tool_call';
-        await saveTaskCheckpoint('repeated_tool_call');
+        await reportTaskCheckpoint('repeated_tool_call');
         return null;
       }
     }
@@ -2136,7 +2150,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     ? ' The model made no changes and ran no tools.'
     : '';
   console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. No verified completion.${noWorkNote}`));
-  await saveTaskCheckpoint('step_budget');
+  await reportTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
     catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
