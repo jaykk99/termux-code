@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { statusBarText } from '../bin/termux-code.mjs';
+import { statusBarText, statusPanelText } from '../bin/termux-code.mjs';
 
 const model = { provider: 'oneai', id: 'dealignai/deepseek', label: 'DeepSeek' };
 const context = { tokens: 5000, ratio: 0.5, warn: false };
@@ -35,3 +35,19 @@ test('narrow status lines truncate instead of wrapping', () => {
   assert.ok(line.length <= 29, line);
   assert.match(line, /tok/);
 });
+
+for (const columns of [24, 38, 72]) {
+  test(`status panel shows the provider and exact context count at ${columns} columns`, () => {
+    const panel = statusPanelText({
+      model: { ...model, label: 'A deliberately long model title '.repeat(4), id: 'long-example-id' },
+      permissionMode: 'default',
+      usage: { tokens: 123456, window: 128000, ratio: 0.96 },
+      todos: [],
+      git: null,
+      columns,
+    }).replaceAll(/\x1b\[[0-9;]*m/g, '');
+    assert.match(panel, /oneai/);
+    assert.match(panel, /123456\/128000 tok/);
+    assert.ok(panel.split('\n').every(line => line.length === columns), panel);
+  });
+}
