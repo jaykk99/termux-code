@@ -19,7 +19,7 @@ import { readSse, requestWithRetry, retryAfterMs, backoffMs, sleepAbortable } fr
 import { resolveTimeouts, retryLine, timeoutSummary, TIMEOUT_DEFAULTS, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { complete } from '../lib/agent.mjs';
-import { callWithTransientRetry } from '../lib/failover.mjs';
+import { FailureTracker, callWithTransientRetry, rememberQuotaBackoff } from '../lib/failover.mjs';
 import { run } from '../lib/tools.mjs';
 
 const POLICY = { ...TIMEOUT_DEFAULTS, retryBaseMs: 10, retryMaxMs: 40, maxAttempts: 4 };
@@ -251,6 +251,24 @@ describe('retryable transport errors', () => {
     assert.equal(seen.length, 1);
     assert.equal(seen[0].attempt, 2);
     assert.equal(seen[0].reason, 'rate limited');
+  });
+
+  it('remembers a transport quota cooldown when the wait is interrupted', async () => {
+    let hits = 0;
+    const stop = new AbortController();
+    const tracker = new FailureTracker({ now: () => 1000 });
+    await withServer((_req, res) => {
+      hits++;
+      res.writeHead(429, { 'retry-after': '15' });
+      res.end('slow down');
+    }, async url => {
+      await assert.rejects(requestWithRetry(url, {}, {
+        policy: { ...POLICY, retryMaxMs: 20_000 }, signal: stop.signal,
+        onRetry: info => { rememberQuotaBackoff(tracker, 'demo', info); stop.abort(); },
+      }), err => err.kind === 'aborted');
+    });
+    assert.equal(hits, 1);
+    assert.equal(tracker.quotaRemainingMs('demo'), 15_000);
   });
 
   it('does not cut a long Retry-After short to fit the HTTP retry budget', async () => {
