@@ -23,7 +23,7 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
-import { FailureTracker, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
@@ -3101,7 +3101,10 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: printRetry, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal }),
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
+          rememberQuotaBackoff(tracker, m.provider, info);
+          printRetry(info);
+        }, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal }),
         sessionBadModels,
         chainOpts
       );

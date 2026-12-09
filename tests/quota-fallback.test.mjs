@@ -118,3 +118,26 @@ it('keeps a provider cooldown if a blank reply is followed by a quota response',
   assert.deepEqual(seen, ['primary-uncensored', 'primary-uncensored']);
   assert.equal(tracker.quotaRemainingMs('alpha'), 120_000);
 });
+
+it('remembers a cooldown when the caller interrupts an in-flight backoff', async () => {
+  let now = 1000;
+  const tracker = new FailureTracker({ now: () => now });
+  const routes = [model('only-uncensored', 'alpha')];
+  const stop = new AbortController();
+  let hits = 0;
+  await assert.rejects(completeWithFailover(routes, [], async () => {
+    hits++;
+    throw Object.assign(new Error('Too many requests'), { status: 429, retryAfterMs: 15_000 });
+  }, tracker, {
+    transientRetries: 1, maxRetryDelayMs: 20_000, signal: stop.signal,
+    onRetry: () => stop.abort(),
+  }), { name: 'AbortError' });
+  assert.equal(hits, 1);
+  now += 14_999;
+  await assert.rejects(completeWithFailover(routes, [], async () => { hits++; return reply; }, tracker),
+    err => err.quotaWaitMs === 1 && err.attempts.length === 0);
+  assert.equal(hits, 1);
+  now += 1;
+  await completeWithFailover(routes, [], async () => { hits++; return reply; }, tracker);
+  assert.equal(hits, 2);
+});
