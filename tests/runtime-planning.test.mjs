@@ -22,3 +22,23 @@ test('does not replace other instructions or accumulate notes', () => {
   assert.match(note,/Local planning effort: deep/);
   assert.match(note,/Existing system instructions/);
 });
+
+
+test('public design reference guidance stays narrow and respects opt-outs', async () => {
+  const {designReferencePlan, withDesignReferencePlan, designQuestion} = await import('../lib/runtime-planning.mjs');
+  const plan = designReferencePlan('Build a landing page for my cabin rentals');
+  assert.deepEqual(plan, {research: true, questions: true});
+  const note = withDesignReferencePlan('base', plan);
+  assert.match(note, /web_search tool once/);
+  assert.match(note, /at most two relevant public examples/);
+  assert.match(note, /never send user data/);
+  assert.match(note, /do not work around it/);
+  assert.equal(withDesignReferencePlan(note, null), 'base');
+  assert.equal(withDesignReferencePlan(note, plan), note);
+  assert.deepEqual(designReferencePlan('Design a dashboard offline, no questions'), {research:false, questions:false});
+  assert.equal(designReferencePlan('Build an app to scan subdomains'), null);
+  assert.equal(designReferencePlan('Fix the sorting bug'), null);
+  assert.equal(designQuestion('Design question: Is this for renters or hosts?'), 'Is this for renters or hosts?');
+  assert.equal(designQuestion('Done.\nDesign question: Who is it for?'), null);
+  assert.equal(designQuestion('Design question: Is this for renters? Or hosts?'), null);
+});
