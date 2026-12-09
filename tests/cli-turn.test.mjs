@@ -1162,6 +1162,36 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('preserves a named research task through repeated provider waits and continue turns', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-resume-research-'));
+    const prompt = 'Compare public documentation for the example option and report the result.';
+    const plan = [{ text: 'Read the API manual', done: false }];
+    const sessionId = 'research-test';
+    const remainingUrl = 'https://example.com/manual';
+    const { ProviderWaitLimitError } = await import('../lib/timeouts.mjs');
+    let savedSessions = 0;
+    try {
+      await writeTaskCheckpoint(root, checkpointSnapshot({ inspected: true, urls: [remainingUrl] },
+        { prompt, stopReason: 'provider_wait_limit', sessionId, plan }));
+      for (let i = 0; i < 2; i++) {
+        const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'continue' }];
+        await captureLog(() => turn(fakeModel, messages, null, root, async () => {
+          assert.ok(messages.some(m => typeof m.content === 'string' &&
+            m.content.includes('Request at that point: ' + prompt)));
+          throw new ProviderWaitLimitError(1000);
+        }, {}, { maxSteps: 2, sessionId, verify: { enabled: false },
+          checkpoint: async () => { savedSessions++; } }));
+        const saved = await readTaskCheckpoint(root, sessionId);
+        assert.equal(saved?.prompt, prompt);
+        assert.equal(saved?.stopReason, 'provider_wait_limit');
+        assert.equal(saved?.inspected, true);
+        assert.deepEqual(saved?.plan, plan);
+        assert.deepEqual(saved?.remainingUrls, [remainingUrl]);
+      }
+      assert.equal(savedSessions, 2);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('a sub-agent turn neither reads nor clears the parent checkpoint', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-subagent-'));
     try {
