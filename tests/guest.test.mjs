@@ -14,6 +14,7 @@ import {
   guestFailureHint,
   clearGuestChainCache,
   guestChat,
+  isProviderWideDenial,
   createGuestRateLimiter,
   veniceGuestEnabled,
   veniceModel,
@@ -201,6 +202,40 @@ test('guestChat throws with attempts when every backend fails', async () => {
     env: {},
   }).catch((e) => e);
   assert.match(timeoutErr.hint, /timeout/i, 'a TimeoutIP exhaustion carries the hint');
+});
+
+test('guestChat skips the rest of a provider after a 403 TimeoutIP, still tries other providers', async () => {
+  const messages = [{ role: 'user', content: 'hi' }];
+  const calls = [];
+  const multiHorde = [
+    { id: 'qwen', provider: 'horde', label: 'horde qwen' },
+    { id: 'gemma', provider: 'horde', label: 'horde gemma' },
+    { id: 'kilo-free', provider: 'kilo', label: 'kilo' },
+  ];
+  const completeFn = async (model) => {
+    calls.push(model.id);
+    if (model.provider === 'horde') throw new Error('Horde 403 (TimeoutIP): Due to abuse prevention, your IP address has been put into timeout.');
+    return { text: 'answered by kilo', toolCalls: [] };
+  };
+  const out = await guestChat({ messages, sessionId: null, chain: multiHorde, completeFn, env: {} });
+  assert.equal(out.text, 'answered by kilo');
+  assert.deepEqual(calls, ['qwen', 'kilo-free'], 'second Horde model is never called after the IP block');
+  assert.equal(out.attempts.length, 3);
+  assert.equal(out.attempts[0].ok, false);
+  assert.equal(out.attempts[1].skipped, true, 'skipped attempt is flagged, not a failure');
+  assert.equal(out.attempts[1].ok, false);
+  assert.equal(out.attempts[1].latencyMs, 0, 'a skip costs no call time');
+  assert.match(out.attempts[1].error, /skipped: horde denied this turn/);
+  assert.equal(out.attempts[2].ok, true);
+});
+
+test('isProviderWideDenial matches only TimeoutIP, not plain 403s, timeouts, or 429s', () => {
+  assert.equal(isProviderWideDenial(new Error('Horde 403 (TimeoutIP): IP in timeout')), true);
+  assert.equal(isProviderWideDenial('timeoutip'), true);
+  assert.equal(isProviderWideDenial(new Error('Horde 403')), false);
+  assert.equal(isProviderWideDenial(new Error('fetch timed out')), false);
+  assert.equal(isProviderWideDenial(new Error('429 rate limit')), false);
+  assert.equal(isProviderWideDenial(null), false);
 });
 
 test('guestChat rejects an empty chain', async () => {

@@ -30,6 +30,7 @@ describe('parseArgs()', () => {
         allModels: false,
         debugTools: false,
         yes: false,
+        approveCommands: false,
         ask: false,
         json: false,
         verbose: false,
@@ -66,6 +67,12 @@ describe('parseArgs()', () => {
     assert.equal(parseArgs([]).denyTools, null);
     assert.match(USAGE, /--allow-tools/);
     assert.match(USAGE, /--deny-tools/);
+  });
+
+  it('reads --approve-commands as a run-only shell approval', () => {
+    assert.equal(parseArgs(['--approve-commands']).approveCommands, true);
+    assert.equal(parseArgs([]).approveCommands, false);
+    assert.match(USAGE, /--approve-commands/);
   });
 
   it('reads --resume / -r, and starts fresh without it', () => {
