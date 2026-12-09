@@ -713,6 +713,12 @@ off?” or name a previous task. The selected provider receives up to two
 short exchanges as reference. Use `/related` to see matching chat titles
 or `/sessions` to reopen a full chat.
 
+### Reference research for design builds
+
+For app, website, and interface builds, planning can consult a small number of public examples through the existing web tools. It should use generic search terms, use public README pages or documentation as design references, and link to the sources it actually read. It does not need to clone or run a reference project. Say “offline” to skip reference research or “no questions” to skip design clarifications.
+
+If an unresolved decision would change the result, such as who a booking page is for, the agent can ask one question before editing. Answer in the same session to continue. JSON output labels this as `awaiting_input`, not verified implementation.
+
 ## Command line
 
 The terminal shows a short result after verified work, unverified edits, or

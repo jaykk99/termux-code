@@ -73,7 +73,7 @@ import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
-import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning } from '../lib/runtime-planning.mjs';
+import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, findAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
@@ -918,6 +918,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // generic "implement … and verify" wording cannot fabricate a plan need.
   const requestText = turnText.split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
   const multiStepRequest = requestNeedsTodos(requestText);
+  const referencePlan = agent.qualityGates && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding
+    ? designReferencePlan(requestText) : null;
+  if (messages[0]?.role === 'system') {
+    messages[0] = { ...messages[0], content: withDesignReferencePlan(messages[0].content, referencePlan) };
+  }
   let todoNudges = 0;
   // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
@@ -1360,6 +1365,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           stillWorking = true;
           continue;
         }
+      }
+      // A design question is neither a failed implementation nor successful
+      // delivery. Do not ask the model to edit before the user answers.
+      if (referencePlan?.questions && !reply.refused && !reply.truncated && !progress.blocked &&
+          !progress.changed && !changed.size && !recoveredCoding?.changed && designQuestion(reply.text)) {
+        metrics.stopReason = 'awaiting_design_input';
+        printAnswer(reply.text);
+        return reply.text;
       }
       // A final answer after an unrecovered tool error is the "first error
       // stops it" failure: hand the actual error back once and ask for a

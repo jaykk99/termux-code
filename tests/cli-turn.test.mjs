@@ -569,6 +569,30 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
   const codingMessages = () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }];
   const plainAnswer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
 
+  it('pauses a design build for one clarification without retrying or claiming completion', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-design-question-'));
+    const metrics = {};
+    const question = 'Design question: Should this page invite bookings or sell a video service?';
+    const messages = [
+      {role:'system', content:'base instructions'},
+      {role:'user', content:'Build a landing page for my cabin business'},
+    ];
+    let calls = 0;
+    try {
+      const {out, lines} = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => { calls++; return plainAnswer(question); }, {},
+        {qualityGates:true, maxSteps:5, autoContinue:false, verify:{enabled:false}, metrics},
+      ));
+      assert.equal(out, question);
+      assert.equal(metrics.stopReason, 'awaiting_design_input');
+      assert.equal(metrics.toolResults, 0);
+      assert.equal(calls, 1);
+      assert.match(messages[0].content, /public examples/);
+      assert.ok(!lines.some(line => line.includes('asking once more')));
+    } finally { await rm(root, {recursive:true, force:true}); }
+  });
+
   it('does not tell the user to wait through a cooldown after a queue-only failure', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-queue-hint-'));
     try {
