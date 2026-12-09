@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus, focusedNodeCheckStatus } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -1479,7 +1479,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       const v = agent.verify;
       const repairCoversConfiguredCheck = !v?.enabled || !v.command || repairedProjectChecks.has(v.command.trim());
-      if (projectRepairPrompted && repairedProjectChecks.size && repairCoversConfiguredCheck &&
+      const repairedFullCheck = [...repairedProjectChecks].some(command => observedCheckStatus(command, 'exit 0'));
+      if (projectRepairPrompted && repairedFullCheck && repairCoversConfiguredCheck &&
           !progress.blocked && hasImplementationChange(changed)) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
@@ -1538,6 +1539,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.stopReason = 'unverified_changes';
           console.log(C.amber('  [verify] Automatic verification not run: changes are unverified. Model summary follows.'));
           if (observedCheck) console.log(C.dim(`  [verify] Last recognized shell check since edits: ${observedCheck}. Not a substitute for project verification.`));
+          else if (repairedProjectChecks.size) console.log(C.dim('  [verify] Focused test passed after repair; broader project checks were not run.'));
         }
         printAnswer(reply.text);
         printTaskReport();
@@ -1954,9 +1956,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const command = call.name === 'run_tests'
           ? (call.args.command === undefined ? defaultTestCommand : given)
           : call.name === 'bash' && given === configured ? given : '';
-        const status = observedCheckStatus(command, result);
+        const full = observedCheckStatus(command, result);
+        const focused = !full && call.name === 'run_tests' && !agent.isReconActive?.() &&
+          supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
+          ? focusedNodeCheckStatus(command, result)
+          : null;
         // Time limits and signal exits are not failing tests to repair.
-        if (status && exitCodeOf(result) < 124) projectCheck = { command, status };
+        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) };
       }
       if (root && !progress.recon && !hookPre.blocked && (call.name === 'run_tests' || projectCheck)) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
@@ -1977,7 +1983,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : result);
       if (wroteFiles(call.name, result) || call.name === 'bash' || call.name === 'run_tests') {
         // Unknown shell commands may mutate files: invalidate old evidence.
-        observedCheck = projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
+        observedCheck = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
       }
       // A later edit (or an unclassified command that may have written files)
       // invalidates past repair evidence, not the outstanding failed checks.
