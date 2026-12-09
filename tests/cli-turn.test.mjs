@@ -689,8 +689,9 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
         },
       ));
-      assert.ok(lines.some(line => line.includes('[shell] Command succeeded (exit 0) with no output. Not task verification.')));
+      assert.ok(lines.some(line => line.includes('[shell] Command succeeded (exit 0) with no output.')));
       assert.ok(lines.some(line => line.includes('[test] Command failed (exit 1) without printing a diagnostic.')));
+      assert.ok(!lines.some(line => line.includes('Not task verification.')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
