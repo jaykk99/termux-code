@@ -11,6 +11,7 @@ import {
   newSessionId,
   cleanSessionId,
   guestChain,
+  guestFailureHint,
   clearGuestChainCache,
   guestChat,
   createGuestRateLimiter,
@@ -83,7 +84,7 @@ test('session ids: issued ids are hex, client ids are validated', () => {
   assert.equal(cleanSessionId(42), null);
 });
 
-test('guestChain: Horde live workers first, Kilo next, HF last; empty feeds fall back', async () => {
+test('guestChain: Horde live workers first, Kilo next, no HF leg; empty feeds fall back', async () => {
   clearGuestChainCache();
   const deps = {
     fetchHordeLiveModels: async () => [
@@ -93,20 +94,16 @@ test('guestChain: Horde live workers first, Kilo next, HF last; empty feeds fall
     fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
   };
   const built = await guestChain({}, deps);
-  assert.equal(built[0].provider, 'horde');
-  assert.equal(built[1].provider, 'horde');
-  assert.equal(built[2].provider, 'kilo');
-  assert.ok(built.slice(3).every((m) => m.provider === 'hf'), 'HF pool is last');
-  assert.ok(built.length > 3, 'HF pool entries are included');
+  assert.deepEqual(built.map((m) => m.provider), ['horde', 'horde', 'kilo']);
+  assert.ok(built.every((m) => m.provider !== 'hf'), 'the dead HF pool is not in the chain');
 
   clearGuestChainCache();
   const fallback = await guestChain({}, {
     fetchHordeLiveModels: async () => [],
     fetchKiloModels: async () => [],
   });
-  assert.equal(fallback[0].provider, 'horde');
-  assert.equal(fallback[0].id, 'any', 'no live workers falls back to the any entry');
-  assert.ok(fallback.slice(1).every((m) => m.provider === 'hf'));
+  assert.deepEqual(fallback.map((m) => `${m.provider}/${m.id}`), ['horde/any'],
+    'no live workers falls back to the any entry only');
 
   clearGuestChainCache();
   const dead = await guestChain({}, {
@@ -114,6 +111,21 @@ test('guestChain: Horde live workers first, Kilo next, HF last; empty feeds fall
     fetchKiloModels: async () => { throw new Error('feed down'); },
   });
   assert.equal(dead[0].id, 'any', 'a dead feed still yields a usable chain');
+  assert.ok(dead.every((m) => m.provider !== 'hf'));
+});
+
+test('guestFailureHint names a Horde IP timeout and points at the CLI', () => {
+  const hint = guestFailureHint([
+    { provider: 'horde', model: 'any', ok: false, error: 'Horde 403 (TimeoutIP): your IP address has been put into timeout' },
+    { provider: 'kilo', model: 'k1', ok: false, error: '429 upstream' },
+  ]);
+  assert.match(hint, /Horde/);
+  assert.match(hint, /timeout/i);
+  assert.match(hint, /CLI/);
+  assert.equal(guestFailureHint([
+    { provider: 'horde', model: 'any', ok: false, error: 'Horde 503' },
+  ]), null, 'a plain outage gets no special hint');
+  assert.equal(guestFailureHint([]), null);
 });
 
 test('guestChain caches membership for 60s', async () => {
@@ -179,6 +191,16 @@ test('guestChat throws with attempts when every backend fails', async () => {
   assert.match(err.message, /Guest chain exhausted/);
   assert.equal(err.attempts.length, 4);
   assert.ok(err.attempts.every((a) => a.ok === false));
+  assert.equal(err.hint, null, 'a generic failure carries no special hint');
+
+  const timeoutErr = await guestChat({
+    messages: [{ role: 'user', content: 'hi' }],
+    sessionId: null,
+    chain,
+    completeFn: async () => { throw new Error('Horde 403 (TimeoutIP): IP in timeout'); },
+    env: {},
+  }).catch((e) => e);
+  assert.match(timeoutErr.hint, /timeout/i, 'a TimeoutIP exhaustion carries the hint');
 });
 
 test('guestChat rejects an empty chain', async () => {

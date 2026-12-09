@@ -1,9 +1,9 @@
 import { complete } from '../../../../lib/agent.mjs';
-import { PROVIDERS } from '../../../../lib/models.mjs';
 import { readJSON, bad, logRequest } from '../../../../lib/http.mjs';
 import {
   guestChain,
   guestChat,
+  guestFailureHint,
   createGuestRateLimiter,
   cleanSessionId,
   newSessionId,
@@ -25,10 +25,11 @@ export const maxDuration = 60;
  *
  * No gateway token, no cookie, no account: anyone can use it as a guest.
  * It routes through the free keyless backend chain (AI Horde uncensored
- * workers first, then Kilo's live free list, then the Hugging Face pool)
- * and rotates to a new backend every 5 user turns inside a session, so no
- * single backend's free limit takes the whole load. Failover walks the
- * rotated chain on errors, rate limits, blank generations and refusals.
+ * workers first, then Kilo's live free list) and rotates to a new backend
+ * every 5 user turns inside a session, so no single backend's free limit
+ * takes the whole load. Failover walks the rotated chain on errors, rate
+ * limits, blank generations and refusals. The Hugging Face pool was
+ * removed 2026-12-08: api-inference returns 530 on every keyless call.
  *
  * The server keeps no session store: rotation is derived from the session
  * id the client sends back plus the user-turn count in the message
@@ -150,6 +151,7 @@ export async function POST(req) {
       {
         ok: false,
         error: { code: 'UPSTREAM', message: String(err?.message || 'Upstream request failed.').slice(0, 500) },
+        ...(err?.hint ? { hint: err.hint } : {}),
         attempts: publicAttempts(err?.attempts || []),
       },
       { status: 502 }
@@ -181,11 +183,9 @@ async function probe(url, timeoutMs = 6000) {
 
 export async function GET(req) {
   const started = Date.now();
-  const hfFirst = PROVIDERS.hf.models[0]?.id || '';
-  const [horde, kilo, hf, veniceList] = await Promise.all([
+  const [horde, kilo, veniceList] = await Promise.all([
     probe('https://aihorde.net/api/v2/status/models?type=text'),
     probe('https://api.kilo.ai/api/gateway/v1/models'),
-    hfFirst ? probe(`https://api-inference.huggingface.co/models/${hfFirst}`) : Promise.resolve({ reachable: false, latencyMs: 0, error: 'no HF model configured' }),
     // Venice's models list answers keyless; completions do not (HTTP 402
     // without a key). Probing the list only confirms the catalogue — and
     // the uncensored model id — is reachable from this runtime.
@@ -198,7 +198,6 @@ export async function GET(req) {
     backends: [
       { provider: 'horde', label: 'AI Horde (uncensored workers)', ...horde },
       { provider: 'kilo', label: 'Kilo (live free list)', ...kilo },
-      { provider: 'hf', label: 'Hugging Face pool (last resort)', ...hf },
     ],
     venice: {
       model: GUEST_VENICE_MODEL_ID,
