@@ -64,16 +64,15 @@ describe('directModels()', () => {
     assert.ok(!alignedKeyed.includes('anthropic'));
   });
 
-  it('keeps Venice guest off until its endpoint is set, then lists DeepSeek V4.1 Flash Uncensored', () => {
-    const before = directModels(EMPTY_ENV).filter((m) => m.provider === 'venice-guest');
-    assert.deepEqual(before, []);
-    const after = directModels({ ...EMPTY_ENV, VENICE_GUEST_ENDPOINT: 'https://venice-guest.example.workers.dev' });
-    const guest = after.filter((m) => m.provider === 'venice-guest');
+  it('lists Venice guest by default (keyless, default URL set)', () => {
+    const models = directModels(EMPTY_ENV);
+    const guest = models.filter((m) => m.provider === 'venice-guest');
     assert.equal(guest.length, 1);
     assert.equal(guest[0].id, 'deepseek-v4-1-flash-uncensored');
     assert.equal(guest[0].auth, 'venice-guest');
     assert.equal(guest[0].free, true);
     assert.equal(guest[0].tools, true);
+    assert.equal(guest[0].url, 'https://venice-guest.jayomer1234.workers.dev');
   });
 
   it('marks every model with its source', () => {

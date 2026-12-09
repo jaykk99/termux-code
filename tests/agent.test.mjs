@@ -329,11 +329,20 @@ describe('complete() — Venice guest dispatch', () => {
     );
   });
 
-  it('throws loudly when the endpoint is not configured', async () => {
+  it('throws loudly when no endpoint is configured anywhere', async () => {
     await assert.rejects(
       () => complete(guestModel, [{ role: 'user', content: 'hi' }], {}),
-      /VENICE_GUEST_ENDPOINT is not set/,
+      /Venice guest: no endpoint configured/,
     );
+  });
+
+  it('uses the baked-in default URL when no endpoint env var is set', async () => {
+    seen = [];
+    responder = () => jsonRes({ ok: true, text: 'ok', model: 'deepseek-v4-1-flash-uncensored' });
+    const defaultModel = { ...guestModel, url: 'https://venice-guest.jayomer1234.workers.dev' };
+    const reply = await complete(defaultModel, [{ role: 'user', content: 'hi' }], {});
+    assert.equal(reply.text, 'ok');
+    assert.equal(seen[0].url, 'https://venice-guest.jayomer1234.workers.dev');
   });
 });
 
