@@ -521,3 +521,24 @@ it('both compact provider requests preserve the appropriate check for each bench
     }
   }
 });
+
+it('reports permanent status errors and cooldowns without polling or resubmitting', async () => {
+  for (const [status, rc] of [[400, 'BadRequest'], [404, 'RequestNotFound'], [429, 'TooManyPrompts']]) {
+    let polls = 0;
+    responder = async (url) => {
+      assert.match(url, /\/status\/fixture$/);
+      polls += 1;
+      return new Response(JSON.stringify({ rc, message: 'Controlled status error' }), {
+        status, headers: {'retry-after': '60'},
+      });
+    };
+    const model = {...hordeModel, url: `https://fixture-${status}.invalid/api/v2/generate/text/async`};
+    await assert.rejects(
+      () => complete(model, [{ role: 'user', content: 'hi' }], {}, [],
+        { resumeHordeJobId: 'fixture', hordeResumeBudgetMs: 1250 }),
+      err => err.status === status && err.retryable === false && !err.queueTimeout
+        && (status === 429 ? err.retryAfterMs === 60_000 : err.rc === rc),
+    );
+    assert.equal(polls, 1);
+  }
+});
