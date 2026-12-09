@@ -910,6 +910,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // does not resolve another command's failed result.
   const incompleteLocalChecks = new Map();
   let protocolRetries = 0;
+  let protocolRetryPending = false;
   // Optional caller-owned diagnostics. These are observations, not model claims.
   // Attached when the caller passed none (the interactive REPL and sub-agents
   // allocate no metrics object), so turn() can read the final stop reason and
@@ -1189,8 +1190,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     try {
       metrics.completionCalls++;
       const completionStarted = Date.now();
-      const promptEstimate = contextTokens(messages);
-      reply = await completeFn();
+      // A formatting correction is request-scoped: repeated invalid payloads
+      // and repair messages should not become history or fuel compaction.
+      const correction = protocolRetryPending ? {
+        role: 'user',
+        content: '<tool_result name="error">\nThe proposed tool request was not executed. To use a tool, send exactly one <tool_call> with a known tool name and valid JSON arguments, then stop. Do not repeat a tool that already ran.\n</tool_result>',
+      } : null;
+      protocolRetryPending = false;
+      const promptEstimate = contextTokens(messages) + (correction ? estimateTokens(correction.content) : 0);
+      if (correction) messages.push(correction);
+      try {
+        reply = await completeFn();
+      } finally {
+        if (correction) {
+          const correctionIndex = messages.lastIndexOf(correction);
+          if (correctionIndex !== -1) messages.splice(correctionIndex, 1);
+        }
+      }
       waitNote.stop();
       activeToolDelta = previousToolDelta;
       if (toolDeltaVisible) {
@@ -1306,13 +1322,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // A blank turn used to end the message with nothing on screen at all.
       console.log('\n' + C.dim('(empty reply — the model returned nothing; ask again, or /model for a different brain)'));
     }
-    messages.push(reply.assistantMessage);
-    if (reply.text && agent.stream?.assistant) agent.stream.assistant(reply.text);
-
-    // A tool call the text protocol could not read — invalid JSON, or a bare
-    // object buried in prose: tell the model and let it resend, instead of
-    // ending the turn on text nobody can act on. Two asks is the cap; after
-    // that the prose is the answer rather than a slow model looping.
+    // Invalid protocol-only replies are not part of the conversation.
+    // Keep the same two-attempt limit and never execute malformed calls.
     if (!reply.toolCalls.length && reply.textProtocolErrors?.length) {
       if (protocolRetries >= 2) {
         console.log(C.red('  [tools] Stopped: the model still returned an invalid tool request after two retries. No tool ran for that reply.'));
@@ -1321,17 +1332,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         metrics.stopReason = 'tool_protocol_error';
         await reportTaskCheckpoint('tool_protocol_error');
+        if (agent.checkpoint) {
+          try { await agent.checkpoint(); }
+          catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+        }
         return null;
       }
       protocolRetries += 1;
+      protocolRetryPending = true;
       console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Retrying in <tool_call> format (${protocolRetries}/2).`));
-      messages.push({
-        role: 'user',
-        content: `<tool_result name="error">\nThe proposed tool request was NOT executed:\n${reply.textProtocolErrors[0]}\nTo ACT, send ONLY <tool_call>{"name":"list_dir","args":{"path":"."}}</tool_call> (replace the example with the intended known tool and its valid args), then STOP. Do not explain, describe, fence, or simulate the call.\n</tool_result>`,
-      });
       stillWorking = true;
       continue;
     }
+
+    messages.push(reply.assistantMessage);
+    if (reply.text && agent.stream?.assistant) agent.stream.assistant(reply.text);
 
     // A reply that was cut off at the token limit with no tool call to run:
     // the model was mid-answer, not finished. Say so and let it carry on.
