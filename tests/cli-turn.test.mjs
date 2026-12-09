@@ -295,6 +295,43 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('keeps malformed retries out of long chat history and preserves earlier read results', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-format-long-chat-'));
+    const messages = system();
+    messages.splice(1, 0, ...Array.from({ length: 24 }, (_, n) => [
+      { role: 'user', content: `Previous request ${n}` },
+      { role: 'assistant', content: `Previous response ${n}` },
+    ]).flat());
+    const invalid = {
+      text: 'malformed-payload-fixture', toolCalls: [],
+      textProtocolErrors: ['raw-parser-detail-fixture'],
+      assistantMessage: { role: 'assistant', content: 'malformed-payload-fixture' },
+    };
+    const requests = [];
+    const replies = [toolReply(), invalid, invalid, invalid];
+    let lastSaved = [];
+    try {
+      await writeFile(path.join(root, 'earlier-read-marker.txt'), 'local fixture');
+      const { out, lines } = await captureLog(() => turn(fakeModel, messages, null, root, async () => {
+        requests.push(JSON.stringify(messages));
+        return replies.shift();
+      }, {}, {
+        maxSteps: 8, autoContinue: false, verify: { enabled: false },
+        checkpoint: async () => { lastSaved = JSON.stringify(messages); },
+      }));
+      assert.equal(out, null);
+      assert.equal(requests.length, 4);
+      for (const request of requests.slice(2)) {
+        assert.match(request, /earlier-read-marker/);
+        assert.equal((request.match(/was not executed/gi) || []).length, 1);
+        assert.doesNotMatch(request, /malformed-payload-fixture|raw-parser-detail-fixture/);
+      }
+      assert.match(lastSaved, /earlier-read-marker/);
+      assert.doesNotMatch(lastSaved, /malformed-payload-fixture|raw-parser-detail-fixture|was not executed/i);
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('carries on past the first window while tools are still being used', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-turn-'));
     let calls = 0;
