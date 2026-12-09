@@ -1392,7 +1392,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Do not rerun commands here or suggest an alternative to a denied call.
         if (!progress.blocked && !projectRepairPrompted && spent + 1 < budget) {
           projectRepairPrompted = true;
-          console.log(C.dim('  [verify] Local project check failed; allowing one repair attempt.'));
+          console.log(C.dim('  [verify] Local project check failed. Checking what broke before one repair attempt.'));
           messages.push({ role: 'user', content: `[Local project check failed] Checks still failing or needing a fresh result: ${remaining}. Use the previous tool output to fix the smallest relevant source issue. If appropriate, rerun each failed check through its regular approval flow. Do not bypass or weaken the checks. If blocked, report the blocker.` });
           stillWorking = true;
           continue;
