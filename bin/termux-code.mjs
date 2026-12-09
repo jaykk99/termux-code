@@ -1714,7 +1714,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           heldResults.set(call, verdict.instruction);
           console.log(C.amber(`  [args] ${call.name}: ${verdict.errors.join('; ')} — one correction requested.`));
         } else {
-          heldResults.set(call, `${verdict.instruction} This call already used its one repair; nothing ran for it.`);
+          heldResults.set(call, `INVALID_ARGS: ${call.name}: still invalid after one correction. Nothing ran. Do not repeat this call. Report the blocked step and what was already completed.`);
           console.log(C.red(`  [args] ${call.name}: still invalid after one repair; skipped.`));
         }
       }
@@ -1755,7 +1755,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
 
     // Rollback point for this step: snapshot only the files this batch will
     // write. A bad edit can be undone with /undo without losing earlier work.
-    const stepTargets = writeTargets(reply.toolCalls);
+    const stepTargets = writeTargets(runnableCalls);
     if (stepTargets.length && agent.snapshotSteps === true) {
       const snap = await (agent.toolRunner || runTool)('checkpoint', { action: 'create', paths: stepTargets }, {
         root,

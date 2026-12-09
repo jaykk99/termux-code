@@ -150,9 +150,10 @@ describe('argument repair — one correction, never a half-run', () => {
   it('repairs cut-off JSON once, then stops asking', async () => {
     const executed = [];
     let calls = 0;
+    const transcript = messages();
     await withRoot(async (root) => {
       const { out, lines } = await captureLog(() => turn(
-        model, messages(), null, root,
+        model, transcript, null, root,
         async () => {
           calls++;
           if (calls <= 2) return proposed([call('read_file', { _invalidJson: '{"path":"half' })]);
@@ -166,6 +167,26 @@ describe('argument repair — one correction, never a half-run', () => {
       assert.deepEqual(executed, []);
       assert.equal(lines.filter((line) => line.includes('one correction requested')).length, 1);
       assert.ok(lines.some((line) => line.includes('still invalid after one repair; skipped')));
+      assert.ok(transcript.some(m => String(m.content).includes('Do not repeat this call. Report the blocked step')));
+      assert.equal(transcript.filter(m => String(m.content).includes('Send one call with complete JSON')).length, 1);
+
+    });
+  });
+
+  it('does not create a rollback snapshot for a rejected write request', async () => {
+    const executed = [];
+    let calls = 0;
+    await withRoot(async (root) => {
+      await captureLog(() => turn(
+        model, messages(), null, root,
+        async () => (++calls === 1
+          ? proposed([call('write_file', { path: 'notes.txt' })])
+          : answer('No file was written.')),
+        {},
+        { maxSteps: 8, autoContinue: false, verify: { enabled: false }, snapshotSteps: true,
+          toolRunner: async (name) => { executed.push(name); return 'ok'; } },
+      ));
+      assert.deepEqual(executed, []);
     });
   });
 
