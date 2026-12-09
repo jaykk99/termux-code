@@ -2022,7 +2022,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (code === null) {
           status = 'No exit status reported; execution not verified.';
         } else if (code === 0) {
-          status = `Command succeeded (exit 0)${silent ? ' with no output' : ''}. Not task verification.`;
+          status = `Command succeeded (exit 0)${silent ? ' with no output' : ''}.`;
         } else {
           const detail = explainCommand({ code, command: call.args.command, output: body }) || '';
           if (/^(?:Command not found|Permission denied|Disk full|Killed|Stopped by|Timed out|Unsupported command option)/.test(detail)) {
