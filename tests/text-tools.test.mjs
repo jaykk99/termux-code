@@ -280,6 +280,33 @@ describe('parseTextToolCalls', () => {
     assert.equal(r.text, 'Let me read it.');
   });
 
+  it('parses the <tool_call> XML arg format small models actually emit', () => {
+    // Live 2026-12-09: Gemma/Skyfall/Qwen answered a coding task with this
+    // shape, and the JSON-only parser dropped the whole block as an error,
+    // leaving an empty reply even though the model had done the work.
+    const raw = "I'll create it. <tool_call>list_dir()</tool_call>\n\nNow the file:<tool_call>write_file<arg_key>path</arg_key><arg_value>index.html</arg_value><arg_key>content</arg_key><arg_value><!DOCTYPE html><html><body>hi</body></html></arg_value></tool_call>";
+    const r = parseTextToolCalls(raw);
+    assert.deepEqual(r.calls.map((c) => c.name), ['list_dir', 'write_file']);
+    assert.deepEqual(r.calls[0].args, {});
+    assert.deepEqual(r.calls[1].args, { path: 'index.html', content: '<!DOCTYPE html><html><body>hi</body></html>' });
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.truncated, false);
+    assert.match(r.text, /I'll create it/);
+  });
+
+  it('parses a <tool_call> with JSON in parens', () => {
+    const r = parseTextToolCalls('<tool_call>bash({"command": "ls"})</tool_call>');
+    assert.deepEqual(r.calls.map((c) => c.name), ['bash']);
+    assert.deepEqual(r.calls[0].args, { command: 'ls' });
+  });
+
+  it('holds back a tool call whose final value was truncated, and flags it', () => {
+    const r = parseTextToolCalls('<tool_call>write_file<arg_key>path</arg_key><arg_value>index.html</arg_value><arg_key>content</arg_key><arg_value><!DOCTYPE html><html>');
+    assert.deepEqual(r.calls, []);
+    assert.equal(r.truncated, true);
+    assert.match(r.errors[0], /truncated tool call: write_file/);
+  });
+
   it('parses a Hermes XML function block with a JSON body', () => {
     const r = parseTextToolCalls('<function=bash>{"command": "ls"}</function>');
     assert.deepEqual(r.calls.map((c) => c.name), ['bash']);
