@@ -125,7 +125,9 @@ describe('no API keys needed, and nothing censored runs', () => {
     assert.ok(pool.length > 0, 'an unkeyed install must still have a route');
     for (const model of pool) {
       assert.equal(isUncensoredModel(model), true, `${model.provider}/${model.id} is not uncensored`);
-      assert.ok(['none', 'horde'].includes(model.auth), `${model.provider}/${model.id} needs a key`);
+      // 'venice-guest' is keyless too: no key exists for it, the Worker URL
+      // is baked in (VENICE_GUEST_ENDPOINT only overrides the URL).
+      assert.ok(['none', 'horde', 'venice-guest'].includes(model.auth), `${model.provider}/${model.id} needs a key`);
     }
     const pick = defaultModel(pool);
     assert.ok(pick, 'a fresh session must seat a model');

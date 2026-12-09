@@ -182,9 +182,13 @@ export function defaultModel(models) {
     models.find((m) => m.id === PREFERRED_DEFAULT && isUncensoredModel(m)) ||
     // Then any free uncensored route, then a keyed uncensored route. Horde
     // workers are 1B–35B with a 512-token output cap, so they stay last.
-    models.find((m) => m.free === true && m.provider !== 'horde' && m.provider !== 'bro' && isUncensoredModel(m)) ||
+    // Venice guest is never the automatic default: it is slow (~1 min per
+    // call) and capped (~8 prompts/day on the Worker egress), so it is a
+    // picker choice and a failover rung, not the seat a fresh session
+    // starts in. The user picks it explicitly.
+    models.find((m) => m.free === true && m.provider !== 'horde' && m.provider !== 'bro' && m.provider !== 'venice-guest' && isUncensoredModel(m)) ||
     models.find((m) => m.provider !== 'horde' && isUncensoredModel(m) && (m.auth === 'bearer' || m.auth === 'none')) ||
-    models.find((m) => m.provider !== 'horde' && isUncensoredModel(m)) ||
+    models.find((m) => m.provider !== 'horde' && m.provider !== 'venice-guest' && isUncensoredModel(m)) ||
     models.find((m) => m.provider === 'horde' && isUncensoredModel(m)) ||
     models.find((m) => isUncensoredModel(m)) ||
     null
