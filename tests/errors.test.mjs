@@ -6,7 +6,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ERROR_MAP, explainError, explainCommand, explainSpawn, installHint } from '../lib/errors.mjs';
+import { ERROR_MAP, explainError, explainCommand, explainSpawn, installHint, missingCommandRecovery } from '../lib/errors.mjs';
 
 describe('explainError — one plain line for every mapped code', () => {
   for (const code of Object.keys(ERROR_MAP)) {
@@ -96,6 +96,25 @@ describe('explainCommand — shell failures get the right hint', () => {
     const line = explainCommand({ code: 127, command: 'ffmpeg -version', output: 'sh: ffmpeg: not found' });
     assert.match(line, /Command not found: ffmpeg/);
     assert.match(line, /pkg install -y ffmpeg/);
+  });
+
+  it('names the missing executable from the shell, not the first word of a compound command', () => {
+    const output = '/data/data/com.termux/files/usr/bin/sh: 1: solana-keygen: not found';
+    const line = explainCommand({code:127, command:'true && solana-keygen --version', output});
+    assert.match(line, /Command not found: solana-keygen/);
+    assert.match(line, /official Solana.*native Termux/);
+    assert.doesNotMatch(line, /pkg install/);
+  });
+
+  it('offers installation only for approved, known Termux packages', () => {
+    const known = 'exit 127\nsh: 1: rg: not found';
+    const recovery = missingCommandRecovery(known, {TERMUX_VERSION:'test'});
+    assert.match(recovery, /request approval.*pkg install -y ripgrep/);
+    assert.match(recovery, /command -v rg.*again/);
+    assert.equal(missingCommandRecovery(known, {}), '');
+    assert.equal(missingCommandRecovery('exit 0\nsh: 1: rg: not found', {TERMUX_VERSION:'test'}), '');
+    assert.equal(missingCommandRecovery('exit 127\nsh: 1: unknown-app: not found', {TERMUX_VERSION:'test'}), '');
+    assert.equal(installHint('constructor'), null);
   });
 
   it('126 is a missing exec bit', () => {

@@ -218,3 +218,15 @@ test('a policy refusal does not trigger the different-approach retry nudge', asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('missing dependency recovery requests only a verified package through normal approval', async () => {
+  const {retryDifferentApproach} = await import('../lib/turn-quality.mjs');
+  const note = binary => retryDifferentApproach({
+    name: 'bash', result: `exit 127\n/data/data/com.termux/files/usr/bin/sh: 1: ${binary}: not found`,
+  });
+  assert.match(note('rg'), /request approval.*pkg install -y ripgrep/);
+  assert.match(note('rg'), /command -v rg.*again/);
+  assert.match(note('solana-keygen'), /do not guess a package or installer/);
+  assert.doesNotMatch(note('solana-keygen'), /pkg install/);
+  assert.doesNotMatch(note('unknown-app'), /pkg install/);
+});
