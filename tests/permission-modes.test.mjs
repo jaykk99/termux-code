@@ -11,6 +11,7 @@ import path from 'node:path';
 import {
   evaluatePermission, loadPermissionSettings, parsePermissionRule, matchPermissionRule,
   resolvePermissionMode, normalizePermissionMode, globToRegExp,
+  approveCommandRules, withApproveCommands, withoutApproveCommands,
 } from '../lib/permission-modes.mjs';
 
 const call = (name, args = {}) => ({ name, args });
@@ -141,4 +142,36 @@ test('project settings combine with user rules and project mode wins', async () 
     await rm(root, { recursive: true, force: true });
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test('approve-command rules match every shell command and nothing else', () => {
+  const rules = approveCommandRules();
+  assert.equal(rules.length, 2);
+  assert.ok(rules.every((r) => !r.error));
+  assert.ok(matchPermissionRule(rules[0], 'bash', { command: 'rm -rf build' }));
+  assert.ok(matchPermissionRule(rules[0], 'bash', { command: 'git status' }));
+  assert.ok(matchPermissionRule(rules[1], 'run_tests', {}));
+  assert.ok(!matchPermissionRule(rules[0], 'write_file', { path: 'a.js' }));
+  assert.ok(!matchPermissionRule(rules[1], 'bash', { command: 'ls' }));
+});
+
+test('/approve lets shell commands run in default mode, and deny still wins', () => {
+  const allow = withApproveCommands([]);
+  assert.equal(evaluatePermission({ mode: 'default', allow, name: 'bash', args: { command: 'npm test' }, isTTY: true }).decision, 'allow');
+  assert.equal(evaluatePermission({ mode: 'default', allow, name: 'run_tests', args: {}, isTTY: true }).decision, 'allow');
+  assert.equal(evaluatePermission({ mode: 'default', allow, name: 'write_file', args: { path: 'a.js' }, isTTY: true }).decision, 'ask');
+  const deny = [parsePermissionRule('Bash(rm:*)', { decision: 'deny', scope: 'settings' })];
+  assert.equal(evaluatePermission({ mode: 'default', allow, deny, name: 'bash', args: { command: 'rm -rf build' }, isTTY: true }).decision, 'deny');
+  assert.equal(evaluatePermission({ mode: 'default', allow, deny, name: 'bash', args: { command: 'git status' }, isTTY: true }).decision, 'allow');
+});
+
+test('withApproveCommands is idempotent and withoutApproveCommands only removes its own rules', () => {
+  const other = parsePermissionRule('Edit(src/**)', { decision: 'allow', scope: 'settings' });
+  const once = withApproveCommands([other]);
+  const twice = withApproveCommands(once);
+  assert.equal(twice.length, once.length);
+  assert.equal(twice.length, 3);
+  const stripped = withoutApproveCommands(twice);
+  assert.deepEqual(stripped.map((r) => r.raw), ['Edit(src/**)']);
+  assert.deepEqual(withoutApproveCommands([]), []);
 });

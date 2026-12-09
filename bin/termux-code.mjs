@@ -54,6 +54,7 @@ import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList 
 import {
   evaluatePermission, loadPermissionSettings, resolvePermissionMode, permissionModeNotice,
   permissionModeLine, isReadOnlyTool, normalizePermissionMode,
+  withApproveCommands, withoutApproveCommands, approveCommandsNotice,
 } from '../lib/permission-modes.mjs';
 import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, requestNeedsTodos } from '../lib/todo.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList } from '../lib/rewind.mjs';
@@ -508,6 +509,8 @@ let activeToolDelta = null;
 
 /** Per-tool rules for this run: cfg.toolPermissions plus --allow-tools / --deny-tools overrides. */
 let toolRules = {};
+/** /approve or --approve-commands: shell commands run without asking this session. */
+let approveCommands = false;
 /** Permission mode and argument-aware rules for this session. */
 let permissionMode = 'default';
 let permissionBeforePlan = 'default';
@@ -550,6 +553,18 @@ async function approve(rl, desc, detail, toolName) {
 }
 
 /**
+ * Flip the /approve switch for this session. On: the agent's allow list
+ * gains the session approve-command rules (bash, run_tests), so the
+ * permission evaluation allows shell commands; deny rules still win, and
+ * plan mode still refuses. Off: those rules come back out. The saved
+ * per-tool rules are the /approve command's job, not this helper's.
+ */
+function applyApproveCommands(on) {
+  approveCommands = on;
+  permissionAllow = on ? withApproveCommands(permissionAllow) : withoutApproveCommands(permissionAllow);
+}
+
+/**
  * Ask once for a mutating call under default/acceptEdits. The permission
  * evaluation already decided that an ask is needed; this only renders it and
  * never blocks without a terminal.
@@ -579,6 +594,17 @@ async function askPermission(rl, call, decision, mode, terminal = process.stdin.
  *   deny  one-shot without --yes: refuse and tell the model how to proceed
  *   allow --yes was passed: the user already approved destructive steps
  */
+/**
+ * Which destructive mode a turn runs under. Bypass (unless the mode was
+ * assumed for a non-TTY run) and /approve both mean the user already said
+ * yes to destructive steps; otherwise an interactive session asks and a
+ * non-TTY run refuses.
+ */
+function destructiveModeFor({ bypass, assumed, approve, isTTY }) {
+  if ((bypass && !assumed) || approve) return 'allow';
+  return isTTY ? 'ask' : 'deny';
+}
+
 async function approveDestructiveStep(rl, reason, command, agent = {}) {
   const mode = agent.destructiveMode || 'ask';
   if (mode === 'allow') return true;
@@ -2304,6 +2330,7 @@ export const HELP = [
   ['/keys', 'show which provider keys are set'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'always allow this tool, even under --ask (saved)'],
+  ['/approve [off|status]', 'always approve shell commands (bash, run_tests), incl. destructive ones'],
   ['/deny <tool>', 'never run this tool, even under --yes (saved)'],
   ['/unpermit <tool>', 'clear a per-tool rule'],
   ['/permits', 'list per-tool rules'],
@@ -2599,6 +2626,12 @@ async function main(workspaceOverride = null) {
     permLog(C.dim('  ' + permissionModeNotice(permissionMode)));
   }
   for (const e of permissionSettings.errors || []) permLog(C.amber('  [permission] ' + e));
+  // --approve-commands: shell commands run without asking for this run.
+  // Session-only; it never writes to the saved config.
+  if (args.approveCommands) {
+    applyApproveCommands(true);
+    permLog(C.amber('  ' + approveCommandsNotice() + '\n'));
+  }
   // One policy for the whole session: CLI --timeout, then env vars, then the
   // config file, then the phone-friendly defaults (lib/timeouts.mjs).
   const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null, args.providerWait);
@@ -3521,7 +3554,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', assumed: assumedMode, approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -4216,7 +4249,7 @@ async function main(workspaceOverride = null) {
     if (input === '/status') {
       const usage = contextUsage({ messages, model });
       console.log('\n' + statusPanelText({
-        model, permissionMode, usage, todos, git: gitBranchState(root),
+        model, permissionMode: permissionMode + (approveCommands ? ' · approve-commands' : ''), usage, todos, git: gitBranchState(root),
       }) + '\n');
       continue;
     }
@@ -4446,12 +4479,50 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/approve' || input.startsWith('/approve ')) {
+      const arg = input.slice('/approve'.length).trim().toLowerCase();
+      if (arg === 'off') {
+        applyApproveCommands(false);
+        let cleared = false;
+        for (const name of ['bash', 'run_tests']) {
+          if (name in toolRules) { toolRules = clearToolRule(toolRules, name); cleared = true; }
+        }
+        if (cleared) { cfg.toolPermissions = toolRules; await saveConfig(cfg); }
+        console.log(C.dim('  approve-commands is off. Shell commands ask again.' + (cleared ? ' Saved allow rules cleared.\n' : '\n')));
+        continue;
+      }
+      if (arg === 'status') {
+        console.log(C.dim(`  approve-commands is ${approveCommands ? 'on' : 'off'} (bash, run_tests).` + (approveCommands ? '\n' : ' /approve turns it on.\n')));
+        continue;
+      }
+      if (arg !== '') {
+        console.log(C.dim('  Usage: /approve [off|status]\n'));
+        continue;
+      }
+      if (approveCommands) {
+        console.log(C.dim('  approve-commands is already on. /approve off turns it off.\n'));
+        continue;
+      }
+      // On: session flag for this run, plus saved per-tool rules so plain
+      // shell commands stay approved in later sessions too. The destructive
+      // part (rm, mv, git reset --hard) is session-only and ends with it.
+      applyApproveCommands(true);
+      toolRules = setToolRule(toolRules, 'bash', 'allow');
+      toolRules = setToolRule(toolRules, 'run_tests', 'allow');
+      cfg.toolPermissions = toolRules;
+      await saveConfig(cfg);
+      console.log(C.amber('  ' + approveCommandsNotice() + '\n') +
+        C.dim('  Saved: /allow bash, /allow run_tests — they stay allowed in later sessions until /approve off.\n'));
+      continue;
+    }
+
     if (input === '/permissions' || input.startsWith('/permissions ')) {
       const arg = input.slice('/permissions'.length).trim();
       if (!arg) {
         const lines = [
           C.bold('mode: ' + permissionMode),
           permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny }),
+          'approve-commands: ' + (approveCommands ? 'on — shell commands run without asking' : 'off (/approve to turn it on)'),
           '',
           'allow:',
           ...(permissionAllow.length ? permissionAllow.map((r) => '  ' + r.raw) : ['  (none)']),
@@ -5084,7 +5155,7 @@ async function main(workspaceOverride = null) {
       session: sessionCommands,
       // Destructive shell steps always ask in the REPL, even though ordinary
       // tool calls are approved automatically.
-      destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : (process.stdin.isTTY ? 'ask' : 'deny'),
+      destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', assumed: assumedMode, approve: approveCommands, isTTY: process.stdin.isTTY }),
       checkpoint: persist,
       usageLedger,
       projectConfig,
