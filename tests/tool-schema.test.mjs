@@ -148,3 +148,20 @@ describe('validateCall — bad JSON is repaired once, never half-run', () => {
     assert.doesNotMatch(got.instruction, /cut off/);
   });
 });
+
+it('blocks malformed JSON for connected and schema-less tools without echoing contents', () => {
+  const cases = [
+    ['write_file', undefined],
+    ['mcp__fixture__find_notes', [{
+      name: 'mcp__fixture__find_notes', parameters: { type: 'object', properties: {query: {type:'string'}} },
+    }]],
+    ['connected_tool_without_local_schema', undefined],
+  ];
+  for (const [name, schemas] of cases) {
+    const got = validateCall({ name, args: {_invalidJson: '{"query":"private-fixture-content'} }, schemas);
+    assert.equal(got.ok, false, name);
+    assert.match(got.instruction, /Nothing ran/);
+    assert.doesNotMatch(got.instruction, /private-fixture-content/);
+    assert.deepEqual(got.value, {});
+  }
+});
