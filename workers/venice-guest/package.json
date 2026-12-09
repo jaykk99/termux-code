@@ -1,0 +1,1 @@
+{"dependencies":{"@cloudflare/puppeteer":"^2.0.1"},"description":"Venice guest: Venice's public guest chat (DeepSeek V4.1 Flash Uncensored) as a server-side endpoint, via Cloudflare Browser Rendering.","main":"src/index.js","name":"venice-guest","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev"},"version":"0.1.0"}

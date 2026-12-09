@@ -64,6 +64,17 @@ describe('directModels()', () => {
     assert.ok(!alignedKeyed.includes('anthropic'));
   });
 
+  it('lists Venice guest by default (keyless, default URL set)', () => {
+    const models = directModels(EMPTY_ENV);
+    const guest = models.filter((m) => m.provider === 'venice-guest');
+    assert.equal(guest.length, 1);
+    assert.equal(guest[0].id, 'deepseek-v4-1-flash-uncensored');
+    assert.equal(guest[0].auth, 'venice-guest');
+    assert.equal(guest[0].free, true);
+    assert.equal(guest[0].tools, true);
+    assert.equal(guest[0].url, 'https://venice-guest.jayomer1234.workers.dev');
+  });
+
   it('marks every model with its source', () => {
     for (const m of directModels(EMPTY_ENV)) {
       assert.equal(m.source, 'direct');
