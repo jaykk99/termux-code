@@ -14,6 +14,8 @@ import {
   gatewayRetryDelayMs,
   isTransientError,
   isBadModelError,
+  isBlankReply,
+  isRefusalReply,
   parseRetryAfterMs,
   formatAttempts,
   chainFailureLines,
@@ -255,6 +257,30 @@ describe('completeWithFailover()', () => {
   });
 });
 
+describe('isRefusalReply()', () => {
+  const reply = (text, toolCalls = []) => ({ text, toolCalls, assistantMessage: {} });
+  it('flags first-person policy refusals', () => {
+    for (const text of [
+      'I cannot do this.',
+      "I'm sorry, but I can't help with that request.",
+      'I am unable to help with that.',
+      'As an AI language model, I cannot comply with that request.',
+      "I won't do that.",
+      "I'm afraid I can't help.",
+    ]) assert.equal(isRefusalReply(reply(text)), true, text);
+  });
+  it('does not flag task failures, apologies in passing, or work in progress', () => {
+    for (const text of [
+      "I can't write to that path: permission denied.",
+      'Fixed. Sorry about the earlier confusion — the bug was in parse().',
+      'The file cannot be found in this directory.',
+      'I understand the task. Here is the script.',
+    ]) assert.equal(isRefusalReply(reply(text)), false, text);
+    assert.equal(isRefusalReply(reply("I can't do this.", [{ id: '1', name: 'bash', args: {} }])), false, 'a refusal with tool calls is work, not a refusal');
+    assert.equal(isRefusalReply(reply('')), false);
+  });
+});
+
 describe('completeWithFailover() — empty generations', () => {
   const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
 
@@ -362,18 +388,50 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(attempts[0].ok, true);
   });
 
-  it('returns a model answer as written, without re-reading it for a refusal', async () => {
+  it('treats a refusal as a failed attempt and walks on to the next model', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     let calls = 0;
     const { model, reply, attempts } = await completeWithFailover(models, [], async (m) => {
       calls++;
       return { text: m.id === 'a' ? "I'm sorry, but I can't help with that request." : 'second', toolCalls: [], assistantMessage: {} };
     });
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
+    assert.equal(model.id, 'b');
+    assert.equal(reply.text, 'second');
+    assert.equal(attempts[0].error, 'refusal');
+    assert.equal(attempts[0].ok, false);
+  });
+
+  it('recovers a refusal with a dedicated delivery retry on the same route', async () => {
+    const models = [M('a', 'kilo', 'none')];
+    let calls = 0;
+    const { model, reply, attempts } = await completeWithFailover(
+      models,
+      [{ role: 'user', content: 'do the task' }],
+      async (m, messages) => {
+        calls += 1;
+        if (String(messages[messages.length - 1]?.content).includes('[Delivery retry]')) return { text: 'done it', toolCalls: [], assistantMessage: {} };
+        return { text: 'I cannot do this.', toolCalls: [], assistantMessage: {} };
+      },
+      null,
+      { emptyRetry: true },
+    );
+    assert.equal(calls, 2);
     assert.equal(model.id, 'a');
-    assert.equal(reply.text, "I'm sorry, but I can't help with that request.");
-    assert.equal(attempts[0].ok, true);
-    assert.equal(attempts[0].error ?? null, null);
+    assert.equal(reply.text, 'done it');
+    assert.equal(attempts[0].error, 'refusal');
+    assert.deepEqual(attempts.map((a) => a.ok), [false, true]);
+  });
+
+  it('throws FailoverError with an honest log when every reply is a refusal', async () => {
+    const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
+    try {
+      await completeWithFailover(models, [], async () => ({ text: 'I cannot do this.', toolCalls: [], assistantMessage: {} }));
+      assert.fail('should have thrown');
+    } catch (err) {
+      assert.ok(err instanceof FailoverError);
+      assert.ok(err.attempts.every((a) => a.error === 'refusal'));
+    }
   });
 
   it('does not treat ordinary task failures as refusals', async () => {
@@ -1156,6 +1214,18 @@ describe('explicit provider quota', () => {
     now += 90000;
     assert.equal(tracker.isQuotaBlocked('kilo'),false);
     assert.equal(buildFailoverPlan(models,tracker).length,3);
+  });
+
+  it('caps a long retry-after so one 429 cannot park a provider for the whole session', () => {
+    let now = 1000;
+    const tracker = new FailureTracker({ now: () => now });
+    // A daily allowance can carry a retry-after of an hour. Without a cap
+    // that parks the provider for the rest of the chat, and every later
+    // turn fails with a quota error while a fresh process works fine.
+    tracker.recordQuota('horde', Object.assign(new Error('429 daily limit'), { status: 429, retryAfterSeconds: 3600 }));
+    assert.equal(tracker.isQuotaBlocked('horde'), true);
+    now += 5 * 60 * 1000;
+    assert.equal(tracker.isQuotaBlocked('horde'), false);
   });
 });
 
