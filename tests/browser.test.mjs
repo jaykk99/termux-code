@@ -356,6 +356,27 @@ test('CDP: open navigates, read returns page text, session is reused', async (t)
   assert.ok(ws.sent.some((m) => m.method === 'Page.navigate' && m.params.url === 'https://example.com'));
 });
 
+test('CDP: a rejected startup handshake closes the websocket and stops Chromium', async (t) => {
+  _resetBrowserSession();
+  t.after(() => _resetBrowserSession());
+  const deps = cdpDeps([]);
+  const proc = fakeProc();
+  deps.spawnFn = () => proc;
+  deps.WebSocketImpl = class extends FakeWS {
+    send(str) {
+      const next = JSON.parse(str);
+      queueMicrotask(() => this.emit('message', {
+        data: JSON.stringify({id:next.id,error:{message:'startup rejected'}}),
+      }));
+    }
+  };
+  const {ctx} = ctxSpy();
+  const out = await runBrowser({action:'click',selector:'#local'},ctx,deps);
+  assert.match(out,/needs the live browser session/);
+  assert.equal(proc.killed,true);
+  assert.equal(FakeWS.instances[0].readyState,3);
+});
+
 test('CDP: click approves first, then clicks; a missing element is reported', async (t) => {
   _resetBrowserSession();
   t.after(() => _resetBrowserSession());
