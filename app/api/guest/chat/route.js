@@ -74,6 +74,7 @@ function publicAttempts(attempts) {
     model: a.model,
     ok: a.ok,
     latencyMs: a.latencyMs,
+    ...(a.skipped ? { skipped: true } : {}),
     ...(a.error ? { error: a.error } : {}),
   }));
 }
