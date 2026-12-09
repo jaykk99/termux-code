@@ -6,7 +6,7 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox, veniceGuestPrompt, stripVeniceGuestEcho } from '../lib/agent.mjs';
 import { resolveTimeouts } from '../lib/timeouts.mjs';
 
 const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
@@ -283,5 +283,95 @@ describe('complete() — Anthropic dispatch', () => {
       () => complete(claudeModel, [{ role: 'user', content: 'hi' }], { ANTHROPIC_API_KEY: 'sk-test' }),
       /Anthropic 529: .*overloaded/,
     );
+  });
+});
+
+describe('complete() — Venice guest dispatch', () => {
+  const guestModel = { id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest', providerLabel: 'Venice Guest', auth: 'venice-guest', url: null };
+  const env = { VENICE_GUEST_ENDPOINT: 'https://venice-guest.example.workers.dev' };
+
+  it('posts the rendered prompt to the endpoint and returns the reply text', async () => {
+    seen = [];
+    let sentBody;
+    responder = (url, options) => {
+      sentBody = JSON.parse(options.body);
+      return jsonRes({ ok: true, text: 'Hey — what are you working on?', model: 'deepseek-v4-1-flash-uncensored' });
+    };
+    const reply = await complete(guestModel, [{ role: 'user', content: 'hi' }], env);
+    assert.equal(reply.text, 'Hey — what are you working on?');
+    assert.deepEqual(reply.toolCalls, []);
+    assert.equal(seen[0].url, 'https://venice-guest.example.workers.dev');
+    assert.equal(typeof sentBody.prompt, 'string');
+    assert.ok(sentBody.prompt.includes('hi'));
+  });
+
+  it('sends the access code when one is set, and none when it is not', async () => {
+    seen = [];
+    responder = () => jsonRes({ ok: true, text: 'ok', model: 'deepseek-v4-1-flash-uncensored' });
+    await complete(guestModel, [{ role: 'user', content: 'hi' }], { ...env, VENICE_GUEST_ACCESS_CODE: 'code-123' });
+    assert.equal(seen[0].options.headers.Authorization, 'Bearer code-123');
+    await complete(guestModel, [{ role: 'user', content: 'hi' }], env);
+    assert.equal(seen[1].options.headers.Authorization, undefined);
+  });
+
+  it('throws with capped set when the guest budget is spent, so the chain can fail over', async () => {
+    responder = () => jsonRes({ ok: false, capped: true, error: 'Daily limit reached: the Venice guest budget on this egress IP is spent.' });
+    await assert.rejects(
+      async () => {
+        try {
+          await complete(guestModel, [{ role: 'user', content: 'hi' }], env);
+        } catch (err) {
+          assert.equal(err.capped, true);
+          throw err;
+        }
+      },
+      /Venice guest: Daily limit reached/,
+    );
+  });
+
+  it('throws loudly when the endpoint is not configured', async () => {
+    await assert.rejects(
+      () => complete(guestModel, [{ role: 'user', content: 'hi' }], {}),
+      /VENICE_GUEST_ENDPOINT is not set/,
+    );
+  });
+});
+
+describe('veniceGuestPrompt()', () => {
+  it('frames the ask as a message to answer, never ending on an assistant header', () => {
+    const prompt = veniceGuestPrompt([
+      { role: 'system', content: 'SYS' },
+      { role: 'user', content: 'first ask' },
+      { role: 'assistant', content: 'first answer' },
+      { role: 'user', content: 'second ask' },
+    ], '');
+    assert.ok(prompt.includes('SYS'));
+    assert.ok(prompt.includes('first ask'));
+    assert.ok(prompt.includes('second ask'));
+    assert.ok(!prompt.trimEnd().endsWith('Assistant:'));
+    assert.ok(!prompt.includes('### Assistant:'));
+    assert.ok(prompt.includes('Answer the current request directly.'));
+  });
+});
+
+describe('stripVeniceGuestEcho()', () => {
+  it('leaves a genuine answer alone', () => {
+    assert.equal(stripVeniceGuestEcho('OK'), 'OK');
+    assert.equal(stripVeniceGuestEcho('Here is the file.'), 'Here is the file.');
+  });
+
+  it('keeps only the answer after the last assistant header of an echo', () => {
+    const echo = 'You are termux-code, a coding agent in Termux on A\nYou are termux-code, a coding agent in Termux on Android.\nCurrent request:\nReply with just the word OK and nothing else.\nAssistant:\nOK';
+    assert.equal(stripVeniceGuestEcho(echo), 'OK');
+  });
+
+  it('strips the exact echo seen live 2026-12-09 (plain User:/Assistant: headers)', () => {
+    const echo = 'You are termux-code, a coding agent in Termux on A\nYou are termux-code, a coding agent in Termux on Android.\nDo what the last message asks, every part, on any topic.\nAnswer as a direct engineer: first person, no preamble.\nFor scans/pentests/OSINT call recon_anything (health first).\nRead URLs with fetch_url.\nUser:\nReply with just the word OK and nothing else.\nAssistant:\nOK';
+    assert.equal(stripVeniceGuestEcho(echo), 'OK');
+  });
+
+  it('returns null when the echo carries no answer after the header', () => {
+    assert.equal(stripVeniceGuestEcho('Current request:\nDo the thing.\nAssistant:\n'), null);
+    assert.equal(stripVeniceGuestEcho('### User:\nDo the thing.'), null);
   });
 });
