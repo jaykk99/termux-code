@@ -3,7 +3,7 @@
  * check command, parse its outcome, and hand failures back to the model.
  * Run: node --test tests/verify.test.mjs
  */
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,6 +17,7 @@ import {
   tailForModel,
   failureMessage,
   observedCheckStatus,
+  focusedNodeCheckStatus,
 } from '../lib/verify.mjs';
 
 describe('wroteFiles', () => {
@@ -291,4 +292,17 @@ describe('bounded verification discovery', () => {
       assert.equal(await detectVerifyCommand(root), 'python -m pytest -q');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+});
+
+test('focused Node checks require a local test path and evidence that tests ran', () => {
+  const pass = 'exit 0\nTAP version 13\n# tests 1\n';
+  assert.equal(focusedNodeCheckStatus('node --test tests/math.test.mjs', pass), 'passed');
+  assert.equal(focusedNodeCheckStatus('node --test tests/math.test.mjs', 'exit 0\nℹ tests 1\n'), 'passed');
+  assert.equal(focusedNodeCheckStatus('node --test ./math.spec.js', pass.replace('exit 0', 'exit 1')), 'failed');
+  for (const cmd of ['node --test ../math.test.mjs','node --test /math.test.mjs',
+    'node --test --require hook.cjs','node --test math.test.mjs && true','node --test math.mjs']) {
+    assert.equal(focusedNodeCheckStatus(cmd, pass), null);
+  }
+  assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', 'exit 1\nCould not find math.test.mjs'), null);
+  assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', pass.replace('# tests 1', '# tests 0')), null);
 });

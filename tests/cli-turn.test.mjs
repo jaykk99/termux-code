@@ -735,6 +735,40 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('investigates and reruns an approved focused Node test without calling the whole task verified', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-focused-repair-'));
+    const metrics = {};
+    const call = (name, args) => ({text:'', toolCalls:[{name,args}], assistantMessage:{role:'assistant', content:''}});
+    const check = call('run_tests', {command:'node --test math.test.mjs'});
+    try {
+      await writeFile(path.join(root, 'math.mjs'), 'export const add = (a,b) => a - b;');
+      await writeFile(path.join(root, 'math.test.mjs'),
+        "import assert from 'node:assert/strict'; import { add } from './math.mjs'; assert.equal(add(5, 2), 7);");
+      const replies = [check, plainAnswer('The test failed.'), call('read_file', {path:'math.mjs'}),
+        call('write_file', {path:'math.mjs', content:'export const add = (a,b) => a + b;'}),
+        check, plainAnswer('The focused test passed.')];
+      const seen = [];
+      const {out, lines} = await captureLog(() => turn(
+        fakeModel, [{role:'user',content:'Fix the arithmetic module in this project'}], null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {},
+        {maxSteps:9, autoContinue:false, metrics, verify:{enabled:false},
+          toolRunner: async (name,args,ctx) => {
+            const result = await runTool(name,args,ctx);
+            seen.push({name, result});
+            return result;
+          }},
+      ));
+      assert.equal(out, 'The focused test passed.', lines.join('\n'));
+      assert.deepEqual(seen.map(step=>step.name), ['run_tests','read_file','write_file','run_tests']);
+      assert.match(seen[0].result, /^exit 1\b/);
+      assert.match(seen[3].result, /^exit 0\b/);
+      assert.match(await readFile(path.join(root,'math.mjs'),'utf8'), /a \+ b/);
+      assert.ok(lines.some(line=>line.includes('one repair attempt')));
+      assert.equal(metrics.verification, 'not_run');
+      assert.equal(metrics.stopReason, 'unverified_changes');
+    } finally { await rm(root,{recursive:true,force:true}); }
+  });
+
   it('requires both failing project checks to pass independently', async () => {
     for (const scenario of ['partial', 'complete', 'later-edit']) {
       const repairBoth = scenario !== 'partial';
