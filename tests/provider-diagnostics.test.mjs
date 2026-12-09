@@ -84,3 +84,18 @@ test('last-turn diagnostics preserve Horde HTTP status without printing raw resp
     'horde: request rejected (HTTP 400)', 'horde: quota/rate limit (HTTP 429)', 'unlabelled route: unclassified error',
   ]);
 });
+
+test('Horde 400 context errors and 429 limits give distinct safe diagnoses', () => {
+  assert.deepEqual(safeProviderFailureLines([
+    {provider:'horde', error:'Horde 400 (PromptExceedsContext): user prompt and secret'},
+    {provider:'horde', error:'Horde 400 (MaintenanceMode): do not echo'},
+    {provider:'horde', error:'Horde 400 (PrivateIdentifier): do not echo'},
+    {provider:'horde', error:'Horde 429: do not echo'},
+    {provider:'horde', error:'Horde 404 (RequestNotFound): private job ID'},
+  ]), ['horde: conversation too long (HTTP 400)', 'horde: Horde is in maintenance (HTTP 400)',
+       'horde: request rejected (HTTP 400)', 'More failures: see /verbose locally.']);
+  assert.deepEqual(safeProviderFailureLines([
+    {provider:'horde', error:'Horde 404 (RequestNotFound): private job ID'},
+    {provider:'horde', error:'Horde 429: do not echo'},
+  ]), ['horde: queued job no longer exists (HTTP 404)', 'horde: quota/rate limit (HTTP 429)']);
+});
