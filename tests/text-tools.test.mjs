@@ -271,6 +271,73 @@ describe('parseTextToolCalls', () => {
     const r = parseTextToolCalls('a\n\n\n\n<tool_call>{"name": "bash", "args": {}}</tool_call>\n\n\n\nb');
     assert.equal(r.text, 'a\n\nb');
   });
+
+  it('parses a Hermes XML function block with parameter pairs', () => {
+    const r = parseTextToolCalls('Let me read it. <function=read_file><parameter=path>a.js</parameter></function>');
+    assert.deepEqual(r.calls.map((c) => c.name), ['read_file']);
+    assert.deepEqual(r.calls[0].args, { path: 'a.js' });
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.text, 'Let me read it.');
+  });
+
+  it('parses a Hermes XML function block with a JSON body', () => {
+    const r = parseTextToolCalls('<function=bash>{"command": "ls"}</function>');
+    assert.deepEqual(r.calls.map((c) => c.name), ['bash']);
+    assert.deepEqual(r.calls[0].args, { command: 'ls' });
+    assert.equal(r.text, '');
+  });
+
+  it('parses a channel-style call and strips the leftover framing', () => {
+    const src = '<|channel|>commentary to=functions.read_file <|message|>{"path": "a.js"}<|call|> done';
+    const r = parseTextToolCalls(src);
+    assert.deepEqual(r.calls.map((c) => c.name), ['read_file']);
+    assert.deepEqual(r.calls[0].args, { path: 'a.js' });
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.text, 'done');
+  });
+
+  it('parses a channel-style call whose JSON is a full call object', () => {
+    const src = 'to=functions.bash <|message|>{"name": "bash", "args": {"command": "ls"}}<|call|>';
+    const r = parseTextToolCalls(src);
+    assert.deepEqual(r.calls.map((c) => c.name), ['bash']);
+    assert.deepEqual(r.calls[0].args, { command: 'ls' });
+  });
+
+  it('parses a [TOOL_CALLS] array, in order', () => {
+    const src = '[TOOL_CALLS] [{"name": "read_file", "args": {"path": "a.js"}}, {"name": "bash", "args": {"command": "ls"}}]';
+    const r = parseTextToolCalls(src);
+    assert.deepEqual(r.calls.map((c) => c.name), ['read_file', 'bash']);
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.text, '');
+  });
+
+  it('keeps dialect calls in document order across dialects', () => {
+    const src = 'to=functions.bash <|message|>{"command": "ls"}<|call|> then <function=read_file><parameter=path>a.js</parameter></function>';
+    const r = parseTextToolCalls(src);
+    assert.deepEqual(r.calls.map((c) => c.name), ['bash', 'read_file']);
+  });
+
+  it('reports a dialect block with a real tool and broken JSON as an error', () => {
+    const r = parseTextToolCalls('<function=read_file><parameter=path>a.js</parameter');
+    assert.equal(r.calls.length, 0);
+    assert.equal(r.errors.length, 1);
+  });
+
+  it('leaves a dialect block naming an unknown tool as prose', () => {
+    const src = 'See <function=teleport><parameter=where>home</parameter></function> for details';
+    const r = parseTextToolCalls(src);
+    assert.deepEqual(r.calls, []);
+    assert.deepEqual(r.errors, []);
+    assert.match(r.text, /teleport/);
+  });
+
+  it('leaves a [TOOL_CALLS] array with an unknown tool as prose', () => {
+    const src = 'Example: [TOOL_CALLS] [{"name": "teleport", "args": {}}]';
+    const r = parseTextToolCalls(src);
+    assert.deepEqual(r.calls, []);
+    assert.deepEqual(r.errors, []);
+    assert.match(r.text, /teleport/);
+  });
 });
 
 describe('parseToolArgs', () => {

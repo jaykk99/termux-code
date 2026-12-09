@@ -98,7 +98,13 @@ describe('loadCommands()', () => {
     assert.deepEqual(rejected, []);
   });
 
-  it('rejects a built-in name, an invalid filename, bad front matter and an unreadable file', async () => {
+  it('rejects a built-in name, an invalid filename, bad front matter and an unreadable file', async (t) => {
+    // Root bypasses file permissions, so a 0o000 file is still readable
+    // and the 'unreadable' case cannot be exercised as root.
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      t.skip('running as root: 0o000 files stay readable');
+      return;
+    }
     const h = path.join(tmp, 'reject-home');
     const r = path.join(tmp, 'reject-project');
     await write(r, '.termux-code/commands/help.md', '---\ndescription: no\n---\nX\n');

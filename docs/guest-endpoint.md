@@ -3,7 +3,7 @@
 The uncensored model with **no sign-in and no account**. Anyone can use it
 as a guest from the public site (termux-code.pages.dev). It routes through
 the free keyless backend chain — AI Horde (uncensored workers) first, then
-Kilo's live free list, then the Hugging Face pool — and rotates to a new
+Kilo's live free list — and rotates to a new
 backend every 5 user turns inside a session, so no single backend's free
 limit takes the whole load. It fails over on errors, rate limits, blank
 generations and refusals.
@@ -58,7 +58,11 @@ Response (200):
 
 Errors: `400 BAD_MESSAGES` (bad shape), `413 MESSAGE_TOO_LONG`,
 `429 RATE_LIMIT` (guest per-IP cap, with `Retry-After`), `502 UPSTREAM`
-(chain exhausted, attempts attached).
+(chain exhausted, attempts attached). When the chain dies on a Horde
+`TimeoutIP` the 502 also carries a `hint` in plain words: Horde put the
+server's IP in timeout, so no keyless backend can answer from the
+deployed site, and the CLI on the caller's own machine is the working
+route.
 
 ### `GET /api/guest/chat`
 
@@ -73,8 +77,7 @@ read-only endpoint is fetched with a 6s timeout, in parallel.
   "rotation": { "every": 5, "note": "Backend switches every 5 user turns in a session; fresh sessions also start on different backends." },
   "backends": [
     { "provider": "horde", "label": "AI Horde (uncensored workers)", "reachable": true, "latencyMs": 812, "error": null },
-    { "provider": "kilo", "label": "Kilo (live free list)", "reachable": true, "latencyMs": 431, "error": null },
-    { "provider": "hf", "label": "Hugging Face pool (last resort)", "reachable": false, "latencyMs": 6000, "error": "..." }
+    { "provider": "kilo", "label": "Kilo (live free list)", "reachable": true, "latencyMs": 431, "error": null }
   ],
   "limits": { "ratePerIp": "30 requests / 10 min (best-effort, per isolate)", "maxReplyChars": 8192 }
 }
@@ -114,9 +117,11 @@ In order, Horde first:
    this rung contributes nothing most days. The endpoint itself supports
    native function calling (verified live), but the guest route sends plain
    chat only — no tools are offered or executed for a guest.
-3. **Hugging Face pool** — the curated uncensored pool, last. Keyless calls
-   to the inference endpoint return empty replies today, so this rung is a
-   last resort that usually fails over to nothing.
+3. **Hugging Face pool — REMOVED 2026-12-08.** It used to be last, but
+   api-inference.huggingface.co answers 530 (error 1016) on every keyless
+   call, so the leg only burned six attempts per turn and never answered.
+   Re-add it only if the endpoint starts answering keyless generations
+   again — verify live first, do not assume.
 
 Deliberately NOT in the default chain: Venice (API needs a key or x402
 payment — see the Venice section below) and LLM7's uncensored entry, which
@@ -269,6 +274,23 @@ the real state. Re-probe the POST after any of these change: Horde
 lifts the Workers-egress block, the HF pool recovers, or Kilo's free
 list gains an uncensored model. Until then, do not claim the guest
 endpoint works.
+
+### Dec 8, 2026 update (this change)
+
+Re-probed first-hand Dec 8: the POST still fails the same way (Horde
+403 TimeoutIP from Pages egress), and the HF leg still 530s on every
+call. Two changes landed: the dead HF leg is out of the chain (it only
+burned attempts), and a `TimeoutIP` exhaustion now returns a `hint`
+naming the cause and the working route (the CLI from the caller's own
+IP) instead of a bare chain-exhausted error. Re-checked the same day
+that no other keyless uncensored backend exists to add: Pollinations'
+list is down to one aligned model (GPT-6 Luna), OpenRouter's `:free`
+routes carry no uncensored-lineage model, Kilo's `:free` list has no
+uncensored model (its uncensored models need sign-in), LLM7 keyless
+POSTs 401, and the HF router answers with a login page keyless. The
+CLI chain itself works from a normal IP — a real Horde completion from
+this VM answered in ~10s — so the block is the Pages egress IP, not the
+chain.
 
 ## How to use it
 

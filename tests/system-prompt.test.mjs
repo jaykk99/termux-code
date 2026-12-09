@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
-import { PLAN_NOTE, DEEP_NOTE, withPlanNote, withDeepNote } from '../lib/cli-args.mjs';
+import { PLAN_NOTE } from '../lib/plan-mode.mjs';
 
 /**
  * The app may describe the environment and the tools. It may not tell the
@@ -19,12 +19,14 @@ describe('capability-only system prompt', () => {
     }
   });
 
-  it('keeps the optional plan/deep notes capability-only too', () => {
-    const assembled = [withPlanNote(SYSTEM_PROMPT, true), withDeepNote(SYSTEM_PROMPT, true)].join('\n');
+  it('keeps the optional plan note capability-only too', () => {
+    // bin/termux-code.mjs appends PLAN_NOTE to the user message while plan
+    // mode is on. There is no DEEP_NOTE in the product: deep is an effort
+    // level, not a prompt note, so there is nothing deep to gate here.
+    const assembled = SYSTEM_PROMPT + PLAN_NOTE;
     const hit = assembled.match(POLICY_LANGUAGE);
     assert.equal(hit, null, `assembled prompt contains ${hit?.[0]}`);
     assert.ok(assembled.includes(PLAN_NOTE.trim().split('\n')[0]));
-    assert.ok(assembled.includes(DEEP_NOTE.trim().split('\n')[0]));
   });
 
   it('still tells the model how to use the tools', () => {
