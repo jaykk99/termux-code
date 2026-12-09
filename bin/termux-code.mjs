@@ -2025,7 +2025,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           status = `Command succeeded (exit 0)${silent ? ' with no output' : ''}. Not task verification.`;
         } else {
           const detail = explainCommand({ code, command: call.args.command, output: body }) || '';
-          if (/^(?:Command not found|Permission denied|Disk full|Killed|Stopped by|Timed out)/.test(detail)) {
+          if (/^(?:Command not found|Permission denied|Disk full|Killed|Stopped by|Timed out|Unsupported command option)/.test(detail)) {
             status = detail;
           } else {
             const rest = detail.replace(/^Command failed \(exit \d+\)[^.]*\.\s*/, '');

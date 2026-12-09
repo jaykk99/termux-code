@@ -90,6 +90,20 @@ test('a final claim after a failed tool gets the real error back and a different
   }
 });
 
+test('feeds the model a specific recovery step after a rejected shell flag', async () => {
+  const root = await tmp();
+  try {
+    const { messages } = await drive(root, 'Inspect the command output', [
+      call('b1', 'bash', {command: `node -e "console.error('unknown flag: --asset');process.exit(2)"`}),
+      done('Everything works now.'),
+      done('The command did not accept the flag.'),
+    ]);
+    const nudge = messages.find(m => m.role === 'user' && /failed and you have not recovered/.test(String(m.content)));
+    assert.match(nudge?.content ?? '', /check the exact subcommand.*--help/i);
+    assert.match(nudge.content, /remove or replace --asset/i);
+  } finally { await rm(root, {recursive:true,force:true}); }
+});
+
 test('the same file read twice carries a you-have-already-seen-this note', async () => {
   const root = await tmp();
   try {

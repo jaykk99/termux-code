@@ -128,6 +128,22 @@ describe('explainCommand — shell failures get the right hint', () => {
     assert.match(line, /df -h \$HOME/);
   });
 
+  it('gives a help hint for explicitly rejected flags instead of rerunning', () => {
+    for (const stderr of [
+      'unknown flag: --asset',
+      "example: unrecognized option '--asset'",
+      'error: unexpected argument \'--asset\' found',
+      'flag provided but not defined: -asset',
+    ]) {
+      const line = explainCommand({code:2, command:'example --asset demo', stderr});
+      assert.match(line, /Unsupported command option.*asset/);
+      assert.match(line, /--help/);
+      assert.match(line, /remove or replace/i);
+      assert.doesNotMatch(line, /run just that command/);
+    }
+    assert.doesNotMatch(explainCommand({code:2, command:'npm test', stderr:'2 tests failed'}), /Unsupported command option/);
+  });
+
   it('an ordinary nonzero exit keeps the code, the output, and a next step', () => {
     const line = explainCommand({ code: 1, command: 'npm test', stderr: '2 tests failed' });
     assert.match(line, /Command failed \(exit 1\): npm test/);
