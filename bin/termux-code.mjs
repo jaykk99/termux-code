@@ -885,7 +885,7 @@ export function isNoWorkToolResult(result) {
   );
 }
 
-async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null) {
+async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   const changed = new Set();
   const turnTools = [];
   let streamedThisReply = '';
@@ -965,19 +965,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     try {
       // Keep the real task across repeated drops; "continue" is not a task description.
       // Earlier evidence is saved for context only, not used as proof of completion.
-      const state = recoveredCoding ? {
+      // A second timeout after "continue" must not replace the saved task
+      // with those two words. Carry observations for research as well as code.
+      const state = resumedTask ? {
         ...progress,
-        coding: true,
-        inspected: progress.inspected || recoveredCoding.inspected,
-        changed: hasImplementationChange(changed) || recoveredCoding.changed,
-        tested: progress.tested || recoveredCoding.tested,
-        urls: [...new Set([...progress.urls, ...recoveredCoding.remainingUrls])],
+        coding: Boolean(recoveredCoding) || progress.coding,
+        inspected: progress.inspected || resumedTask.inspected,
+        changed: hasImplementationChange(changed) || resumedTask.changed,
+        tested: progress.tested || resumedTask.tested,
+        urls: [...new Set([...progress.urls, ...resumedTask.remainingUrls])],
       } : progress;
       return await writeTaskCheckpoint(root, checkpointSnapshot(state, {
-        prompt: recoveredCoding?.prompt ?? originalRequest,
+        prompt: resumedTask?.prompt || originalRequest,
         stopReason,
         sessionId: agent.sessionId ?? null,
-        plan: planSteps,
+        plan: planSteps.length ? planSteps : resumedTask?.plan,
       }));
     } catch { return null; }
   };
@@ -1268,6 +1270,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
         }
         await reportTaskCheckpoint('provider_wait_limit');
+        if (agent.checkpoint) {
+          try { await agent.checkpoint(); }
+          catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+        }
         return null;
       }
       if (err instanceof FailoverError) {
@@ -2324,7 +2330,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // that is a deliberate cancellation, not an internal failure.
   let answer;
   try {
-    answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding);
+    // Keep checkpoint storage improvements separate from recon execution.
+    const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
+      ? resumedCheckpoint : null;
+    answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding, resumedTask);
   } catch (err) {
     if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
     console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
