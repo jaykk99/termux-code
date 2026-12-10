@@ -2,7 +2,7 @@
  * The real-model quality controls, exercised through the actual turn loop
  * with real local tools and a scripted completion sequence. No provider.
  */
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -229,4 +229,59 @@ test('missing dependency recovery requests only a verified package through norma
   assert.match(note('solana-keygen'), /do not guess a package or installer/);
   assert.doesNotMatch(note('solana-keygen'), /pkg install/);
   assert.doesNotMatch(note('unknown-app'), /pkg install/);
+});
+
+describe('retryDifferentApproach() — escalating nudge (Claude-parity audit gap 3)', () => {
+  const missingFile = {
+    name: 'edit_file',
+    args: { path: 'src/missing.js', old_string: 'x', new_string: 'y' },
+    result: 'src/missing.js does not exist. Use write_file to create it.',
+  };
+
+  test('attempt 1 renders the original generic nudge, unchanged', async () => {
+    const { retryDifferentApproach, MAX_RETRY_NUDGES } = await import('../lib/turn-quality.mjs');
+    assert.equal(MAX_RETRY_NUDGES, 3);
+    const note = retryDifferentApproach(missingFile);
+    assert.match(note, /failed and you have not recovered/);
+    assert.match(note, /different approach/);
+    assert.doesNotMatch(note, /The failing call was/);
+    assert.doesNotMatch(note, /Most likely fix/);
+    assert.equal(note, retryDifferentApproach(missingFile, { attempt: 1 }), 'attempt 1 is the default rendering');
+  });
+
+  test('attempt 2 names the exact failing call and suggests the fix', async () => {
+    const { retryDifferentApproach } = await import('../lib/turn-quality.mjs');
+    const note = retryDifferentApproach(missingFile, { attempt: 2 });
+    assert.match(note, /The failing call was edit_file\("src\/missing\.js"\)/);
+    assert.match(note, /Most likely fix: Try write_file instead/);
+    assert.match(note, /different approach/);
+  });
+
+  test('attempt 2 diagnoses a grep with no results', async () => {
+    const { retryDifferentApproach } = await import('../lib/turn-quality.mjs');
+    const note = retryDifferentApproach(
+      { name: 'grep', args: { pattern: 'zzz' }, result: 'No matches.' },
+      { attempt: 2 },
+    );
+    assert.match(note, /The failing call was grep\("zzz"\)/);
+    assert.match(note, /Most likely fix: Try glob/);
+  });
+
+  test('attempt 3 says not to repeat a failed approach', async () => {
+    const { retryDifferentApproach } = await import('../lib/turn-quality.mjs');
+    const note = retryDifferentApproach(missingFile, { attempt: 3 });
+    assert.match(note, /This is attempt 3 on the same failure/);
+    assert.match(note, /Do not repeat any approach that already failed/);
+    assert.match(note, /Most likely fix: Try write_file instead/);
+  });
+
+  test('an unclassifiable failure escalates without inventing a fix', async () => {
+    const { retryDifferentApproach } = await import('../lib/turn-quality.mjs');
+    const note = retryDifferentApproach(
+      { name: 'bash', args: { command: 'make' }, result: 'exit 2' },
+      { attempt: 2 },
+    );
+    assert.match(note, /The failing call was bash\("make"\)/);
+    assert.doesNotMatch(note, /Most likely fix/);
+  });
 });

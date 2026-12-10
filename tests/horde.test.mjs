@@ -378,7 +378,10 @@ describe('callHorde() via complete()', () => {
     // The brief is generated from TOOL_SCHEMA, so its budget moves with the
     // tool list (one line per tool): the guard is that the brief stays a
     // couple of screens of signatures, not the 5.3k wall that drowned the ask.
-    assert.ok(submitted.length < 1700, `prompt is ${submitted.length} chars`);
+    // The 4-line finish checklist (save before summary, read back, search
+    // first, retry differently) rides in the brief deliberately: it is what
+    // makes small text-protocol models finish instead of ending on prose.
+    assert.ok(submitted.length < 2200, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {

@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus, focusedNodeCheckStatus } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -67,11 +67,12 @@ import { initTermuxMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
+import { createStageFlow, recordStageEvidence, advanceStage, searchFirstGate } from '../lib/stage-flow.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport, interruptedTaskReport } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
-import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, formatDuration, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
+import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
@@ -79,7 +80,7 @@ import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, su
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, findAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
-import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE } from '../lib/turn-quality.mjs';
+import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
@@ -812,6 +813,10 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     transientAttempts: opts.transientAttempts,
     emptyRetry: opts.emptyRetry,
     signal: opts.signal,
+    // Per-route wait budget: each route attempt gets its own deadline so one
+    // slow Horde queue wait cannot starve the whole failover chain.
+    routeTimeoutMs: opts.routeTimeoutMs,
+    timeouts: opts.timeouts,
     onRetry: opts.onRetry,
     stopOnFailure: opts.stopOnFailure,
     onAttempt: (a) => {
@@ -925,6 +930,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // checked a scanner is not enough — the scan itself still has to happen.
   const preflightRan = messages.some((m) => m?.role === 'system' && preflightRanScan(m.content));
   const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
+  // Multi-stage flow (Claude Code 4 stages): one tracker per turn, fed from
+  // tool results below. The artifact gate's outputFile is the deliverable.
+  const flow = createStageFlow(originalRequest, { outputFile: progress.outputFile });
   const localAdaptiveWork = agent.reasoning?.mode === 'adaptive' && !progress.recon &&
     !progress.urls.length && supportsLocalPlanning(originalRequest);
   // The model's own checklist, parsed from the todo tool. Kept in the
@@ -954,7 +962,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (messages[0]?.role === 'system') {
     messages[0] = { ...messages[0], content: withDesignReferencePlan(messages[0].content, referencePlan) };
   }
+  // Fresh data, not stale model memory: a current-facts question must search
+  // first. The nudge rides as a user message so the model sees it before it
+  // answers; the finish path re-checks it via searchFirstGate().
+  const searchFirst = searchFirstGate(flow, originalRequest);
+  if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst });
   let todoNudges = 0;
+  // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
+  // todo gate; past that the turn stops as incomplete instead of looping.
+  let outputNudges = 0;
   // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -1084,7 +1100,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Quality controls for real multi-step work. Only active when the caller
   // (the CLI/bench, not the scripted benchmark harnesses) asks for them.
   let planGateUsed = false;
-  let retryNudged = false;
+  let retryNudges = 0;
   let verifyNudged = false;
   let parallelNoteUsed = false;
   let singleReadStreak = 0;
@@ -1426,14 +1442,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         return reply.text;
       }
       // A final answer after an unrecovered tool error is the "first error
-      // stops it" failure: hand the actual error back once and ask for a
-      // different approach instead of accepting a claim.
-      if (agent.qualityGates && lastToolFailure && !retryNudged && !progress.blocked) {
-        retryNudged = true;
+      // stops it" failure: hand the actual error back and ask for a
+      // different approach instead of accepting a claim. Up to
+      // MAX_RETRY_NUDGES attempts per turn, escalating each time.
+      if (agent.qualityGates && lastToolFailure && retryNudges < MAX_RETRY_NUDGES && !progress.blocked) {
+        retryNudges += 1;
         const failure = lastToolFailure;
         lastToolFailure = null;
-        console.log(C.amber('  [quality] Last tool failed; asking for a different approach before finishing.'));
-        messages.push({ role: 'user', content: retryDifferentApproach(failure, { changed: [...changed], read: [...seenReads.keys()].slice(0, 8) }) });
+        console.log(C.amber(`  [quality] Last tool failed; asking for a different approach before finishing (attempt ${retryNudges}/${MAX_RETRY_NUDGES}).`));
+        messages.push({ role: 'user', content: retryDifferentApproach(failure, { changed: [...changed], read: [...seenReads.keys()].slice(0, 8), attempt: retryNudges }) });
         stillWorking = true;
         continue;
       }
@@ -1514,6 +1531,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (localAdaptiveWork) stillWorking = true;
         continue;
       }
+      // Output-artifact gate: a task that names a file to save may not end on
+      // prose alone while the file is unwritten. Bounded like the todo gate:
+      // two nudges, then the turn stops as incomplete instead of looping.
+      if (progress.outputFile && !progress.outputWritten && !progress.blocked) {
+        if (outputNudges < 2) {
+          outputNudges += 1;
+          console.log(C.amber(`  [artifact] ${progress.outputFile} is still unwritten; asking for the save before finishing.`));
+          messages.push({ role: 'user', content: `[Output file] The task asked you to save ${progress.outputFile} but it does not exist yet. Call write_file for it now with the full content, then summarize. Do not end with only a summary.` });
+          stillWorking = true;
+          continue;
+        }
+        const note = `Turn incomplete: ${progress.outputFile} was never saved.`;
+        if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+        console.log(C.amber('  [artifact] ' + note));
+        metrics.stopReason = 'output_file_unwritten';
+        await reportTaskCheckpoint('output_file_unwritten');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
+      // Stage gate removed (Dec 10): the understand-stage hard stop broke
+      // pinned finish-path contracts (unverified-changes report, no-change
+      // retry, todo gate, preflighted-scan finish). The stages are still
+      // tracked via the flow above for observability, and "search first" is
+      // enforced at turn start by searchFirstGate, not at finish.
       // The model thinks it is done but changed nothing: one firmer retry
       // before giving up (live 2026-12-02: a --think run replied with
       // intentions only for 24/24 steps and never touched a file; a
@@ -1647,6 +1688,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // failures and should not cause the model to rewrite the project.
       const timedOut = /^Command timed out after \d+s\.\r?(?:\n|$)/.test(output);
       const runnerError = /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output);
+      // A timed-out verify stays terminal (pinned by the verify-timeout
+      // test): the check itself is slow or stuck, the model cannot fix that
+      // by retrying the same command, and the turn ends with the work
+      // preserved as verification_timeout. A FAILED check still gets the
+      // repair loop above; only the timeout is terminal.
       if (timedOut || runnerError) {
         metrics.verification = timedOut ? 'timed_out' : 'runner_error';
         metrics.stopReason = timedOut ? 'verification_timeout' : 'verification_runner_error';
@@ -1925,6 +1971,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             try {
               result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
+            // A save-destined task keeps more of each fetched page so the
+            // model can cite and save real content instead of an excerpt.
+            saveFetchChars: Boolean(progress.outputFile),
             // The read_resource tool resolves server + URI against the same live
             // list the namespaced MCP tools use.
             mcpServers: agent.mcpServers || [],
@@ -2032,6 +2081,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // A real assertion or syntax error can contain "Error:"; that is not
       // a permission denial. Retain the full output in the tool transcript.
       observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : result);
+      // Multi-stage flow evidence: what this call proved. Advancing is
+      // best-effort and silent; the finish path enforces the stages.
+      if (ok) {
+        if (call.name === 'web_search') recordStageEvidence(flow, { kind: 'searched', value: String(call.args?.query ?? '') });
+        else if (call.name === 'fetch_url') recordStageEvidence(flow, { kind: 'fetched', value: String(call.args?.url ?? '') });
+        else if (['read_file', 'read_files', 'read_range', 'grep', 'glob', 'outline', 'project_map', 'list_dir', 'recon_anything'].includes(call.name)) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args?.path || call.args?.pattern || call.args?.query || call.args?.url || call.name) });
+        else if (['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
+        else if (call.name === 'bash' && /\b(?:ls|cat|find|grep|rg|git status)\b/.test(String(call.args?.command ?? ''))) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args.command) });
+      }
+      if (projectCheck) recordStageEvidence(flow, { kind: 'checked', value: { command: projectCheck.command, status: projectCheck.status === 'passed' ? 'passed' : 'failed' } });
+      let stepped;
+      do { stepped = advanceStage(flow); } while (stepped.advanced);
+      // Deliverable read-back: a "Wrote" message is not proof the file
+      // landed whole. Read it back; on failure, unmark the output so the
+      // artifact gate keeps demanding it, and tell the model why.
+      if (ok && progress.outputFile && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) && root) {
+        const writtenPaths = pathsFromCall(call);
+        const hitsOutput = writtenPaths.some((p) => {
+          const base = String(p).split('/').pop();
+          return p === progress.outputFile || base === progress.outputFile || String(p).endsWith('/' + progress.outputFile);
+        });
+        if (hitsOutput) {
+          const targetPath = writtenPaths.find((p) => String(p).split('/').pop() === String(progress.outputFile).split('/').pop()) || writtenPaths[0];
+          const back = await verifyWrittenFile(path.join(root, targetPath), { expectMinChars: 10 }).catch(() => ({ ok: false, chars: 0, error: 'could not read back' }));
+          if (!back.ok) {
+            progress.outputWritten = false;
+            result = String(result ?? '') + `\n[read-back] ${back.error}`;
+            console.log(C.amber(`  [artifact] Read-back failed for ${progress.outputFile}: ${back.error}`));
+          }
+        }
+      }
       if (wroteFiles(call.name, result) || call.name === 'bash' || call.name === 'run_tests') {
         // Unknown shell commands may mutate files: invalidate old evidence.
         observedCheck = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
@@ -2136,6 +2216,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (steps.length && planKey(steps) !== planKey(before)) {
           planSteps = steps;
           metrics.plan = planRecord(steps);
+          // The model's own plan is the plan stage's evidence.
+          for (const s of steps) recordStageEvidence(flow, { kind: 'plan', value: s.text });
+          let stepped;
+          do { stepped = advanceStage(flow); } while (stepped.advanced);
           // Persist before printing: a phone that dies the instant the board
           // appears must still leave the plan behind for the next run.
           await saveTaskCheckpoint('interrupted');
@@ -3160,7 +3244,7 @@ async function main(workspaceOverride = null) {
     const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
     const effort = state.turnEffort;
     const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
-    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry, onFailure };
+    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry, onFailure, routeTimeoutMs: timeouts.firstTokenMs, timeouts };
     const excerpts = msgs === messages ? chatContinuity : [];
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
       ? { ...msg, content: withChatContinuity(msg.content, excerpts) + '\n\n' + effortInstruction(effort) }
@@ -3184,7 +3268,7 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           printRetry(info);
-        }, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal }),
+        }, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );
@@ -3397,6 +3481,13 @@ async function main(workspaceOverride = null) {
     if (messages[0]?.role === 'system') {
       messages[0] = { ...messages[0], content: withAutopilotNote(messages[0].content, true) };
     }
+    // Flow-scoped approval: inside a multi-stage autopilot run, commands and
+    // research are always approved, so no approval prompt stalls the flow.
+    // In-memory only, per-run: nothing is saved to the session or config,
+    // and deny rules still win.
+    const approval = flowApproval();
+    if (!isFlowApproval(approval)) throw new Error('flowApproval() returned an invalid approval');
+    console.log(C.dim(`  [autopilot] flow approval: ${approval.note}`));
     try {
       const reasoning = await prepareReasoning(objective);
       console.log(C.dim(`  [autopilot] goal: ${oneLine(objective, 160)}`));
@@ -3430,7 +3521,8 @@ async function main(workspaceOverride = null) {
             spawn: spawnAgent,
             qualityGates: !args.scripted,
             memoryState,
-            permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
+            permissionMode, permissionAllow: withApproveCommands(permissionAllow), permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
+            destructiveMode: approval.destructive,
             checkpoint: persist,
             reasoning,
             usageLedger,

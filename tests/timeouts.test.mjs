@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { readSse, requestWithRetry, retryAfterMs, backoffMs, sleepAbortable } from '../lib/http-client.mjs';
-import { resolveTimeouts, retryLine, timeoutSummary, TIMEOUT_DEFAULTS, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
+import { resolveTimeouts, retryLine, timeoutSummary, TIMEOUT_DEFAULTS, routeWaitMs, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { complete } from '../lib/agent.mjs';
 import { FailureTracker, callWithTransientRetry, rememberQuotaBackoff } from '../lib/failover.mjs';
@@ -458,7 +458,7 @@ it('separates the chain budget from request and local tool timeout configuration
   assert.equal(p.providerWaitMs, 45_000);
   assert.equal(p.firstTokenMs, 20_000);
   assert.equal(p.toolMs, TIMEOUT_DEFAULTS.toolMs);
-  assert.equal(resolveTimeouts({}, {}, 5).providerWaitMs, 120_000);
+  assert.equal(resolveTimeouts({}, {}, 5).providerWaitMs, 300_000);
 });
 
 it('one provider limit aborts a retry without granting a new clock', async () => {
@@ -488,4 +488,38 @@ it('distinguishes caller interruption from provider wait expiration', async () =
   const work = withProviderWaitLimit(signal => sleepAbortable(10_000, signal), { ms: 1000, parentSignal: ctl.signal });
   ctl.abort(stopped);
   await assert.rejects(work, err => err === stopped);
+});
+
+describe('routeWaitMs() — per-route budget (Claude-parity audit gap 2)', () => {
+  it('defaults to the first-token wait, not the chain cap', () => {
+    assert.equal(routeWaitMs(), TIMEOUT_DEFAULTS.firstTokenMs);
+    assert.equal(routeWaitMs(), 180_000);
+    assert.ok(routeWaitMs() < TIMEOUT_DEFAULTS.providerWaitMs, 'one route must leave room for a fallback inside the chain cap');
+  });
+
+  it('follows a resolved policy firstTokenMs, including --timeout overrides', () => {
+    assert.equal(routeWaitMs(resolveTimeouts({ TERMUX_CODE_FIRST_TOKEN_TIMEOUT_MS: '240000' })), 240_000);
+    assert.equal(routeWaitMs(resolveTimeouts({}, {}, 45)), 45_000);
+  });
+
+  it('falls back to the default on a missing or unusable policy', () => {
+    assert.equal(routeWaitMs(undefined), 180_000);
+    assert.equal(routeWaitMs(null), 180_000);
+    assert.equal(routeWaitMs({}), 180_000);
+    assert.equal(routeWaitMs({ firstTokenMs: 0 }), 180_000);
+    assert.equal(routeWaitMs({ firstTokenMs: -5 }), 180_000);
+  });
+
+  it('is the same for every route index today', () => {
+    const policy = resolveTimeouts({});
+    assert.equal(routeWaitMs(policy, 0), routeWaitMs(policy, 4));
+  });
+});
+
+it('chain cap leaves room for one Horde queue wait plus a fallback route', () => {
+  // One Horde queue wait alone is 60-120s; the old 120s chain cap
+  // starved failover after a single slow route. 300s covers a queue
+  // wait plus a fallback route's own first-token wait.
+  assert.equal(TIMEOUT_DEFAULTS.providerWaitMs, 300_000);
+  assert.ok(TIMEOUT_DEFAULTS.providerWaitMs >= 120_000 + TIMEOUT_DEFAULTS.firstTokenMs);
 });
