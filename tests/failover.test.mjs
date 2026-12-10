@@ -868,6 +868,37 @@ describe('quiet failure reporting', async () => {
     assert.doesNotMatch(lines.join(' '), /not a quota error/);
   });
 
+  it('says plainly when every backend is at its limit, with the known caps', () => {
+    const lines = chainFailureLines({ attempts: [
+      { ok: false, provider: 'horde', modelId: 'm1', latencyMs: 900, error: 'HTTP 429 rate limited' },
+      { ok: false, provider: 'venice-guest', modelId: 'deepseek-v4-1-flash-uncensored', latencyMs: 1000, error: 'venice-guest is out of quota or rate-limited' },
+    ] });
+    assert.match(lines[0], /Every backend is at its limit right now \(2 attempts\)/);
+    assert.match(lines.join('\n'), /venice-guest: quota\/rate limit/);
+    assert.match(lines.join('\n'), /capped at about 8 replies a day/);
+    assert.match(lines.join('\n'), /Wait and retry later/);
+    assert.doesNotMatch(lines.join('\n'), /unlabelled route/);
+  });
+
+  it('keeps the attempt table behind verbose even when every backend is at its limit', () => {
+    const lines = chainFailureLines({ attempts: [
+      { ok: false, provider: 'horde', modelId: 'm1', latencyMs: 900, error: 'HTTP 429 rate limited' },
+    ] }, { verbose: true });
+    assert.match(lines[0], /No provider answered/);
+    assert.ok(lines.some((l) => l.startsWith('[fail] horde/m1')));
+  });
+
+  it('points a one-shot run at --model instead of the interactive /model', () => {
+    const lines = chainFailureLines({ attempts }, { oneShot: true });
+    assert.match(lines.join('\n'), /Re-run later, or re-run with --model/);
+    assert.doesNotMatch(lines.join('\n'), /Run \/model to switch/);
+    const queue = chainFailureLines({ attempts: [
+      { ok: false, provider: 'horde', modelId: 'm1', latencyMs: 1000, error: 'Horde timed out waiting in the queue.' },
+    ] }, { oneShot: true });
+    assert.match(queue.join('\n'), /Re-run with --model/);
+    assert.doesNotMatch(queue.join('\n'), /Use \/model/);
+  });
+
   it('oneLine flattens whitespace and caps the length', () => {
     assert.equal(oneLine('a\n\n  b\tc'), 'a b c');
     const long = oneLine('x'.repeat(300), 40);

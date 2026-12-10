@@ -129,6 +129,23 @@ describe('explainCommand — shell failures get the right hint', () => {
     assert.match(line, /timeout_s/);
   });
 
+  it('a timeout on a started server diagnoses the hang instead of asking for more time', () => {
+    const line = explainCommand({
+      timedOut: true, command: 'node http.test.js', timeoutMs: 30_000,
+      output: 'Server listening on 3000\n',
+    });
+    assert.match(line, /Timed out after 30s: node http\.test\.js/);
+    assert.match(line, /never closes/);
+    assert.match(line, /server\.close/);
+    assert.doesNotMatch(line, /timeout_s/);
+  });
+
+  it('a timeout on a test with no output diagnoses the hang', () => {
+    const line = explainCommand({ timedOut: true, command: 'npx jest api.test.js', timeoutMs: 60_000, output: '' });
+    assert.match(line, /still running with no new output/);
+    assert.match(line, /do not just rerun with a longer timeout/);
+  });
+
   it('SIGKILL is explained as Android killing the job', () => {
     const line = explainCommand({ signal: 'SIGKILL', command: 'node export.mjs' });
     assert.match(line, /Killed: node export\.mjs.*out of memory/);
