@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -109,6 +109,12 @@ const STALL_NUDGE =
 /** Sent when a reply hit the token ceiling mid-output. */
 const TRUNCATED_NUDGE =
   '[Output cut off] Your last reply hit the token limit before it finished. Check what actually reached disk, then continue in smaller pieces: several short edit_file/write_file calls instead of one long one.';
+/** Sent once when a check has passed but the model keeps re-reading files
+ *  instead of finishing. */
+const DONE_NUDGE =
+  '[Done] A project check passed after your last edit. The work is verified. Stop re-reading files: reply with the final summary only, no more tool calls.';
+/** Tools that only read, for the post-check read-only streak. */
+const READ_ONLY_TOOLS = new Set(['read_file', 'read_files', 'read_range', 'grep', 'glob', 'list_dir', 'outline', 'project_map']);
 /** Sent once when the same tool call keeps repeating with the same arguments. */
 const LOOP_NUDGE =
   'You have made the same tool call several times in a row with the same arguments. It is not getting anywhere. Change approach: read the error, try a different tool or different arguments, or say plainly what is blocking you.';
@@ -945,6 +951,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     console.log('\n' + renderMarkdown(value, width() - 2));
   };
   let verifyAttempts = 0;
+  // A timed-out project check gets exactly one repair round with the
+  // diagnosis; the second timeout stays terminal.
+  let verifyTimeoutDiagnosed = false;
   let observedCheck = null;
   // Explicit local test requests are independent: an exit 0 on one command
   // does not resolve another command's failed result.
@@ -1164,6 +1173,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let verifyNudged = false;
   let parallelNoteUsed = false;
   let singleReadStreak = 0;
+  // Consecutive read-only calls after a check has already passed. Live
+  // 2026-12-10 the T7 run passed its tests, then re-read files six times
+  // and theorized about a counter reset until the 1500s budget died.
+  let postCheckReadStreak = 0;
+  let doneNudged = false;
   let lastToolFailure = null;
   const seenReads = new Map();
   const recentCalls = [];
@@ -1725,6 +1739,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (!changed.size || !v?.enabled || !v.command) {
         metrics.stopReason = reply.text?.trim() ? 'model_answer' : 'empty_answer';
         if (!reply.text?.trim()) return null;
+        // A recognized check that passed after the last edit is verification
+        // when there is no configured project check to run: live 2026-12-10
+        // the T7/T9 workspaces had no package.json, so no verify command
+        // existed and every finished run printed "Edits were not verified"
+        // even though the model had run the tests and they passed.
+        if (changed.size && observedCheck === 'passed') {
+          metrics.verification = 'passed';
+          metrics.stopReason = 'verified_answer';
+          console.log(C.dim('  [verify] A project check passed after the last edit.'));
+          printAnswer(reply.text);
+          printTaskReport();
+          return reply.text;
+        }
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';
           console.log(C.amber('  [verify] Automatic verification not run: changes are unverified. Model summary follows.'));
@@ -1786,11 +1813,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // failures and should not cause the model to rewrite the project.
       const timedOut = /^Command timed out after \d+s\.\r?(?:\n|$)/.test(output);
       const runnerError = /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output);
-      // A timed-out verify stays terminal (pinned by the verify-timeout
-      // test): the check itself is slow or stuck, the model cannot fix that
-      // by retrying the same command, and the turn ends with the work
-      // preserved as verification_timeout. A FAILED check still gets the
-      // repair loop above; only the timeout is terminal.
+      // A timed-out check gets one repair round with the diagnosis: the
+      // model can fix the code that hangs the check (a server that never
+      // closes, a prompt waiting for input), even though it cannot fix it
+      // by retrying the same command. A second timeout, or a check that
+      // cannot launch at all, stays terminal.
+      if (timedOut && !verifyTimeoutDiagnosed && verifyAttempts < verifyLimit) {
+        verifyTimeoutDiagnosed = true;
+        console.log(C.amber(`  [verify] \`${v.command}\` timed out; handing the diagnosis back for one repair attempt.`));
+        messages.push({ role: 'user', content: timeoutDiagnosisMessage(v.command, output, verifyAttempts, verifyLimit) });
+        stillWorking = true;
+        continue;
+      }
       if (timedOut || runnerError) {
         metrics.verification = timedOut ? 'timed_out' : 'runner_error';
         metrics.stopReason = timedOut ? 'verification_timeout' : 'verification_runner_error';
@@ -2223,8 +2257,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       if (wroteFiles(call.name, result) || call.name === 'bash' || call.name === 'run_tests') {
-        // Unknown shell commands may mutate files: invalidate old evidence.
-        observedCheck = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
+        // A later edit invalidates a passing check, so a write clears it.
+        // But a plain listing must not: live 2026-12-10 the T7 run passed
+        // its tests, then six `ls -la` calls each reset the recorded check
+        // to null, so the finish path never knew any check had passed.
+        // Only a newly recognized check status replaces the recorded one;
+        // a shell command that looks like a write clears it instead.
+        // Redirections to a file count as writes; `2>&1` stream merges do not.
+        const shellText = String(call.args?.command ?? '').replace(/\d*>&\d|&>/g, '');
+        const shellWrite = call.name === 'bash' &&
+          /(^|[\s;&|])(?:sed\s+-i|tee|mv|rm|cp|chmod|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?/.test(shellText);
+        if (wroteFiles(call.name, result) || shellWrite) {
+          observedCheck = null;
+        } else {
+          const next = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
+          if (next) observedCheck = next;
+        }
       }
       // A later edit (or an unclassified command that may have written files)
       // invalidates past repair evidence, not the outstanding failed checks.
@@ -2297,6 +2345,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (ok && agent.qualityGates && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) seenReads.clear();
       const onlyRead = agent.qualityGates && reply.toolCalls.length === 1 && ['read_file', 'read_files', 'read_range'].includes(call.name);
       singleReadStreak = onlyRead ? singleReadStreak + 1 : 0;
+      // Post-check read-only streak: after a check passes, re-reading files
+      // is not progress. A write, a check run, or any other tool resets it;
+      // only consecutive successful reads count, and only while a passing
+      // check is still recorded (an edit clears it above).
+      const shellReadOnly = call.name === 'bash' &&
+        /^\s*(?:ls|cat|head|tail|wc|find|grep|rg|pwd|echo|git\s+(?:status|diff|log|show))\b[^;&|><]*$/.test(
+          String(call.args?.command ?? '').replace(/\d*>&\d|&>/g, ''));
+      postCheckReadStreak = ok && observedCheck === 'passed' && (READ_ONLY_TOOLS.has(call.name) || shellReadOnly)
+        ? postCheckReadStreak + 1 : 0;
       if (singleReadStreak >= 3 && !parallelNoteUsed) {
         parallelNoteUsed = true;
         qualityNotes += PARALLEL_READS_NOTE;
@@ -2431,6 +2488,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = 'repeated_tool_call';
         await reportTaskCheckpoint('repeated_tool_call');
         return null;
+      }
+    }
+
+    // Post-check read-only streak: a check has passed and the model keeps
+    // re-reading files instead of finishing. Live 2026-12-10 the T7 run
+    // passed its tests, then re-read files six times and theorized about a
+    // counter reset until the 1500s budget died. Nudge once at three, then
+    // finish as verified at five instead of looping until the budget dies.
+    // The summary is built from observed facts only (changed files, the
+    // passing check), never from model claims.
+    if (observedCheck === 'passed' && changed.size > 0 && postCheckReadStreak >= 3 && !progress.blocked) {
+      if (!doneNudged) {
+        doneNudged = true;
+        console.log(C.amber('  [workflow] A check passed, but the last 3 steps only re-read files; asking for the final summary.'));
+        messages.push({ role: 'user', content: DONE_NUDGE });
+        stillWorking = true;
+        continue;
+      }
+      if (postCheckReadStreak >= 5) {
+        const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ') || 'project files'}.`;
+        metrics.verification = 'passed';
+        metrics.stopReason = 'verified_answer';
+        console.log(C.dim('  [verify] Check passed; finishing instead of re-reading files.'));
+        printAnswer(summary);
+        printTaskReport();
+        if (agent.checkpoint) await agent.checkpoint();
+        return summary;
       }
     }
       stillWorking = true;
