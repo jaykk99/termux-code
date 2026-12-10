@@ -8,7 +8,7 @@
  */
 
 import readline from 'node:readline';
-import { promises as fs, existsSync, realpathSync } from 'node:fs';
+import { constants as fsConstants, promises as fs, existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
@@ -67,6 +67,7 @@ import { initTermuxMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
+import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
@@ -891,21 +892,26 @@ export function isNoWorkToolResult(result) {
 }
 
 /**
- * Read the named output file off disk and check it against the URLs this
- * run actually fetched. Returns null when the file cannot be read — the
- * caller then skips the citation gate instead of blocking on a read
- * failure (the artifact read-back already handles an unreadable file by
- * unmarking the output as written).
+ * Read the named output only inside the workspace. Missing, oversized or
+ * unsafe files are unverified; an earlier write cannot stand in for this read.
  */
 async function checkOutputCitations(root, outputFile, flow) {
   if (!root || !outputFile) return null;
-  let text;
+  let handle;
   try {
-    text = await fs.readFile(path.join(root, outputFile), 'utf8');
+    const target = await resolveSafe(root, outputFile);
+    handle = await fs.open(target, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const file = await handle.stat();
+    if (!file.isFile() || file.size > 1024 * 1024) return null;
+    const bytes = Buffer.alloc(file.size + 1);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== file.size) return null;
+    return citationsInText(flow, bytes.toString('utf8', 0, bytesRead));
   } catch {
     return null;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
   }
-  return citationsInText(flow, text);
 }
 
 /** What the model is told when the saved file cites none of its sources. */
@@ -950,7 +956,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
   Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete' });
-  const originalRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+  const currentRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+  const savedResearchFlow = resumedTask?.outputFile ? createStageFlow(resumedTask.prompt, {
+    outputFile: resumedTask.outputFile,
+    citationRequired: resumedTask.citationRequired,
+  }) : null;
+  const resumedResearch = Boolean(savedResearchFlow && citationsRequired(savedResearchFlow));
+  const originalRequest = resumedResearch ? resumedTask.prompt : currentRequest;
   // When the CLI's recon pre-flight already ran a scan (the built-in plugins,
   // or a scan it started on a connected backend), the recon continuation must
   // not ask for it again: it sent "call recon_anything and start a scan" twice
@@ -960,7 +972,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
   // Multi-stage flow (Claude Code 4 stages): one tracker per turn, fed from
   // tool results below. The artifact gate's outputFile is the deliverable.
-  const flow = createStageFlow(originalRequest, { outputFile: progress.outputFile });
+  if (resumedResearch) progress.outputFile = savedResearchFlow.outputFile;
+  // The checkpoint's file name is a requirement, not proof of a saved file
+  // or successful fetch. Observe both again before accepting completion.
+  const flow = resumedResearch ? savedResearchFlow : createStageFlow(originalRequest, { outputFile: progress.outputFile });
   // When the deliverable is already saved and no citations are owed, a
   // model stuck on bad calls should finish instead of burning more steps:
   // live 2026-12-10 the research file was saved, then bad tool calls
@@ -1002,7 +1017,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Fresh data, not stale model memory: a current-facts question must search
   // first. The nudge rides as a user message so the model sees it before it
   // answers; the finish path re-checks it via searchFirstGate().
-  const searchFirst = searchFirstGate(flow, originalRequest);
+  const searchFirst = resumedResearch
+    ? 'Re-fetch the public sources before finishing; the checkpoint does not verify any earlier fetches.'
+    : searchFirstGate(flow, originalRequest);
   if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst });
   let todoNudges = 0;
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
@@ -1036,6 +1053,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stopReason,
         sessionId: agent.sessionId ?? null,
         plan: planSteps.length ? planSteps : resumedTask?.plan,
+        citationRequired: citationsRequired(flow),
       }));
     } catch { return null; }
   };
@@ -1598,11 +1616,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // gate: two nudges, then the turn stops as incomplete.
       if (progress.outputFile && progress.outputWritten && citationsRequired(flow) && !progress.blocked) {
         const check = await checkOutputCitations(root, progress.outputFile, flow);
-        if (check && !check.ok) {
+        if (!check?.ok) {
           if (citationNudges < 2) {
             citationNudges += 1;
             console.log(C.amber(`  [citations] ${progress.outputFile} cites none of the fetched sources; asking for citations before finishing.`));
-            messages.push({ role: 'user', content: citationNudge(check) });
+            messages.push({ role: 'user', content: check
+              ? citationNudge(check)
+              : '[Citations] The saved report could not be read in the workspace. Check the requested file and its citations before finishing.' });
             stillWorking = true;
             continue;
           }
@@ -2151,7 +2171,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // best-effort and silent; the finish path enforces the stages.
       if (ok) {
         if (call.name === 'web_search') recordStageEvidence(flow, { kind: 'searched', value: String(call.args?.query ?? '') });
-        else if (call.name === 'fetch_url') recordStageEvidence(flow, { kind: 'fetched', value: String(call.args?.url ?? '') });
+        else if (call.name === 'fetch_url' &&
+            /^HTTP 2\d{2} https?:\/\/[^\r\n]+\r?\n\s*\S/.test(String(result ?? '')) &&
+            !String(result ?? '').split('\n', 1)[0].includes(' returned no readable text:')) {
+          recordStageEvidence(flow, { kind: 'fetched', value: String(call.args?.url ?? '') });
+        }
         else if (['read_file', 'read_files', 'read_range', 'grep', 'glob', 'outline', 'project_map', 'list_dir', 'recon_anything'].includes(call.name)) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args?.path || call.args?.pattern || call.args?.query || call.args?.url || call.name) });
         else if (['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
         else if (call.name === 'bash' && /\b(?:ls|cat|find|grep|rg|git status)\b/.test(String(call.args?.command ?? ''))) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args.command) });
