@@ -1233,6 +1233,62 @@ describe('Horde queue timeout — family skip and job resume', () => {
     assert.ok(verbose.some((l) => /\[skip\] horde\/koboldcpp\/Rocinante/.test(l)), 'verbose lists the skipped model');
     assert.ok(verbose.some((l) => /\[fail\] horde\/koboldcpp\/G4-Mer/.test(l)), 'verbose lists the timed-out model');
   });
+
+  it('skips the rest of the Horde family after the first network failure and reaches a non-Horde route', async () => {
+    // Live 2026-12-10: the T7/T9 re-runs burned all 9 attempts on Horde
+    // network errors and never reached Venice guest, because only queue
+    // timeouts triggered the family skip. A network failure is route
+    // level: every Horde model goes through the same API host.
+    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante'), hordeM('koboldcpp/Stheno'), M('venice-one', 'venice-guest', 'none')];
+    const seen = [];
+    const tr = new FailureTracker();
+    const { model, attempts } = await completeWithFailover(models, [], async (m) => {
+      seen.push(m.id);
+      if (m.provider === 'horde') throw new Error('fetch failed');
+      return replyFor(m);
+    }, tr, { pinFirst: models[0], maxRetryDelayMs: 0 });
+    assert.deepEqual(seen, ['koboldcpp/G4-Mer', 'koboldcpp/G4-Mer', 'venice-one'], 'the first Horde model gets its one transient retry, then the family is skipped and the fallback answers');
+    assert.equal(model.id, 'venice-one');
+    assert.equal(attempts.filter((a) => a.skipped).length, 2, 'the other two Horde models are logged as skipped, not failed');
+    assert.ok(attempts.filter((a) => a.skipped).every((a) => a.provider === 'horde'));
+    assert.equal(tr.failures('horde'), 1, 'one failure is recorded, but the provider is not parked');
+    assert.equal(tr.isCoolingDown('horde'), false);
+  });
+
+  it('says plainly that Horde was unreachable and the rest was skipped', async () => {
+    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante')];
+    let err;
+    try {
+      await completeWithFailover(models, [], async () => {
+        throw new Error('fetch failed');
+      }, null, { maxRetryDelayMs: 0 });
+      assert.fail('should have thrown');
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err instanceof FailoverError);
+    assert.match(err.message, /1 provider attempt\(s\) failed/);
+    const lines = chainFailureLines(err);
+    assert.match(lines.join(' '), /network/);
+    assert.ok(lines.some((line) => line.includes('Skipped 1 other Horde model on the same dead route')));
+    const verbose = chainFailureLines(err, { verbose: true });
+    assert.ok(verbose.some((l) => /\[skip\] horde\/koboldcpp\/Rocinante/.test(l)), 'verbose lists the skipped model');
+    assert.ok(verbose.some((l) => /Horde API unreachable/.test(l)), 'verbose shows the skip reason');
+  });
+
+  it('does not skip a non-Horde family after one network failure', async () => {
+    // The family skip is Horde-only: other providers have their own
+    // hosts, so one network failure on a sibling proves nothing.
+    const models = [M('a', 'kilo', 'none'), M('b', 'kilo', 'none'), M('c', 'llm7', 'none')];
+    const seen = [];
+    const { model } = await completeWithFailover(models, [], async (m) => {
+      seen.push(m.id);
+      if (m.id === 'a') throw new Error('fetch failed');
+      return replyFor(m);
+    }, null, { maxRetryDelayMs: 0 });
+    assert.deepEqual(seen, ['a', 'a', 'b'], 'a gets its one transient retry, then the sibling is still tried');
+    assert.equal(model.id, 'b');
+  });
 });
 
 describe('explicit provider quota', () => {
