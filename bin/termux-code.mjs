@@ -2082,6 +2082,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             todoWrite: (todoArgs) => {
               const parsed = validateTodos(todoArgs?.items);
               if (!parsed.ok) return todoWriteError(parsed.error);
+              // Live 2026-12-10: a model re-sent the unchanged list twice
+              // believing that completes the work (it even annotated the
+              // call "All tasks completed successfully"), then died with
+              // the todos still open. The board alone does not say so:
+              // name the no-change explicitly and how completion works.
+              if (todoItems.length && JSON.stringify(parsed.items) === JSON.stringify(todoItems)) {
+                return `${renderTodos(todoItems)}\nNo change: this list is identical to the current one, so nothing was marked done. To complete a step, send the full list again with that item's status set to "completed".`;
+              }
               todoItems = parsed.items;
               planSteps = todosToPlan(todoItems);
               if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
