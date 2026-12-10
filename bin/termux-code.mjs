@@ -78,7 +78,7 @@ import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resol
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
-import { loadAgents, findAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
+import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
@@ -944,6 +944,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const incompleteLocalChecks = new Map();
   let protocolRetries = 0;
   let protocolRetryPending = false;
+  let protocolRetryTool = null;
   // Optional caller-owned diagnostics. These are observations, not model claims.
   // Attached when the caller passed none (the interactive REPL and sub-agents
   // allocate no metrics object), so turn() can read the final stop reason and
@@ -1250,11 +1251,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const completionStarted = Date.now();
       // A formatting correction is request-scoped: repeated invalid payloads
       // and repair messages should not become history or fuel compaction.
+      // Name the intended call when the parser could identify it, so the
+      // model re-sends the call it was trying to make instead of moving
+      // on to something else (live 2026-12-10: a malformed first
+      // write_file was never re-attempted). Only the tool name is ever
+      // included — never the raw malformed text.
+      const retryHint = protocolRetryPending && protocolRetryTool
+        ? ` Your last attempt looked like a call to "${protocolRetryTool}": send that call again with valid JSON arguments.`
+        : '';
       const correction = protocolRetryPending ? {
         role: 'user',
-        content: '<tool_result name="error">\nThe proposed tool request was not executed. To use a tool, send exactly one <tool_call> with a known tool name and valid JSON arguments, then stop. Do not repeat a tool that already ran.\n</tool_result>',
+        content: `<tool_result name="error">\nThe proposed tool request was not executed. To use a tool, send exactly one <tool_call> with a known tool name and valid JSON arguments, then stop. Do not repeat a tool that already ran.${retryHint}\n</tool_result>`,
       } : null;
       protocolRetryPending = false;
+      protocolRetryTool = null;
       const promptEstimate = contextTokens(messages) + (correction ? estimateTokens(correction.content) : 0);
       if (correction) messages.push(correction);
       try {
@@ -1402,6 +1412,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       protocolRetries += 1;
       protocolRetryPending = true;
+      protocolRetryTool = reply.textProtocolIntendedTool || null;
       console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Retrying in <tool_call> format (${protocolRetries}/2).`));
       stillWorking = true;
       continue;
@@ -2964,12 +2975,9 @@ async function main(workspaceOverride = null) {
   const taskSchema = TOOL_SCHEMA.find((t) => t.name === 'task');
   if (taskSchema) taskSchema.description = agentTaskDescription(namedAgents);
   const spawnAgent = (prompt, context = '', agentName = null) => {
-    if (!agentName) return runSubagent(prompt, context);
-    const def = findAgent(namedAgents, agentName);
-    if (!def) {
-      return `No agent named "${agentName}". Available: ${namedAgents.map((a) => a.name).join(', ') || 'none'}. Omit agent for a general sub-agent, or use /agents to list them.`;
-    }
-    return runSubagent(prompt, context, def);
+    const resolved = resolveSpawnAgent(namedAgents, agentName);
+    if (resolved.error) return resolved.error;
+    return runSubagent(prompt, context, resolved.def);
   };
 
   const boot = spinner('Loading models');

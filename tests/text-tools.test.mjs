@@ -11,6 +11,7 @@ import {
   TOOL_CALL_CLOSE,
   normalizeToolDefs,
   describeTools,
+  intendedToolName,
   textProtocolPrompt,
   parseTextToolCalls,
   parseToolArgs,
@@ -364,6 +365,24 @@ describe('parseTextToolCalls', () => {
     assert.deepEqual(r.calls, []);
     assert.deepEqual(r.errors, []);
     assert.match(r.text, /teleport/);
+  });
+});
+
+// Live 2026-12-10: a malformed first write_file was never re-attempted
+// because the retry nudge did not say which call to re-send. The name
+// comes from the known tool list only — never raw model text — so the
+// malformed payload stays out of the conversation history.
+describe('intendedToolName', () => {
+  it('extracts the tool name from JSON, XML and truncated errors', () => {
+    assert.equal(intendedToolName(['{"name":"write_file","args":{"path":"index.html"}}']), 'write_file');
+    assert.equal(intendedToolName(['write_file<arg_key>path</arg_key>']), 'write_file');
+    assert.equal(intendedToolName(['truncated tool call: write_file']), 'write_file');
+  });
+
+  it('returns null when no known tool is named', () => {
+    assert.equal(intendedToolName(['raw-parser-detail-fixture']), null);
+    assert.equal(intendedToolName(['I wanted to call readfile but failed']), null);
+    assert.equal(intendedToolName([]), null);
   });
 });
 
