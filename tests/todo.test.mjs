@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import {
   validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan,
-  todoFinishGate, requestNeedsTodos, TODO_FIRST_NUDGE,
+  todoFinishGate, todoWriteError, requestNeedsTodos, TODO_FIRST_NUDGE,
 } from '../lib/todo.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { runTool } from '../lib/tools.mjs';
@@ -81,6 +81,18 @@ test('finish gate: an absent list never blocks the final answer; open items do',
   ]), null);
   assert.equal(requestNeedsTodos('fix the parser and add a test'), true);
   assert.equal(requestNeedsTodos('what is this function?'), false);
+});
+
+// Live 2026-12-10: a run died todos_open because its todo_write updates
+// kept failing validation (an item with status but no content). The error
+// must state the contract — full list, content on every item — or the
+// model loops on the same failure.
+test('todoWriteError tells the model to resend the full list with content', () => {
+  const msg = todoWriteError('item 1 needs non-empty content.');
+  assert.match(msg, /todo_write needs a valid list: item 1 needs non-empty content\./);
+  assert.match(msg, /Send the full list again/);
+  assert.match(msg, /\{"content": "\.\.\.", "status": "pending"\|"in_progress"\|"completed"\|"blocked"\}/);
+  assert.match(msg, /content is required on every item/);
 });
 
 test('session store persists todos across load (the --resume path)', async () => {

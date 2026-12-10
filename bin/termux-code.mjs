@@ -56,7 +56,7 @@ import {
   permissionModeLine, isReadOnlyTool, normalizePermissionMode,
   withApproveCommands, withoutApproveCommands, approveCommandsNotice,
 } from '../lib/permission-modes.mjs';
-import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, requestNeedsTodos } from '../lib/todo.mjs';
+import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList } from '../lib/rewind.mjs';
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
@@ -2050,7 +2050,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             approve: async () => true,
             todoWrite: (todoArgs) => {
               const parsed = validateTodos(todoArgs?.items);
-              if (!parsed.ok) return `todo_write needs a valid list: ${parsed.error}`;
+              if (!parsed.ok) return todoWriteError(parsed.error);
               todoItems = parsed.items;
               planSteps = todosToPlan(todoItems);
               if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
