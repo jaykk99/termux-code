@@ -18,7 +18,7 @@ import {
   isTransientError,
   isBadModelError,
   isBlankReply,
-  isRefusalReply,
+  isUnusableReply,
   parseRetryAfterMs,
   formatAttempts,
   chainFailureLines,
@@ -260,9 +260,9 @@ describe('completeWithFailover()', () => {
   });
 });
 
-describe('isRefusalReply()', () => {
+describe('isUnusableReply()', () => {
   const reply = (text, toolCalls = []) => ({ text, toolCalls, assistantMessage: {} });
-  it('flags first-person policy refusals', () => {
+  it('flags replies that only state an inability to act', () => {
     for (const text of [
       'I cannot do this.',
       "I'm sorry, but I can't help with that request.",
@@ -270,7 +270,7 @@ describe('isRefusalReply()', () => {
       'As an AI language model, I cannot comply with that request.',
       "I won't do that.",
       "I'm afraid I can't help.",
-    ]) assert.equal(isRefusalReply(reply(text)), true, text);
+    ]) assert.equal(isUnusableReply(reply(text)), true, text);
   });
   it('does not flag task failures, apologies in passing, or work in progress', () => {
     for (const text of [
@@ -278,9 +278,10 @@ describe('isRefusalReply()', () => {
       'Fixed. Sorry about the earlier confusion — the bug was in parse().',
       'The file cannot be found in this directory.',
       'I understand the task. Here is the script.',
-    ]) assert.equal(isRefusalReply(reply(text)), false, text);
-    assert.equal(isRefusalReply(reply("I can't do this.", [{ id: '1', name: 'bash', args: {} }])), false, 'a refusal with tool calls is work, not a refusal');
-    assert.equal(isRefusalReply(reply('')), false);
+    ]) assert.equal(isUnusableReply(reply(text)), false, text);
+    assert.equal(isUnusableReply(reply("I can't do this.", [{ id: '1', name: 'bash', args: {} }])), false, 'a non-answer with tool calls is work, not a non-answer');
+    assert.equal(isUnusableReply(reply('')), true);
+    assert.equal(isUnusableReply(null), true);
   });
 });
 
@@ -304,7 +305,7 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(calls, 2);
     assert.equal(model.id, 'blank');
     assert.equal(reply.text, 'from blank');
-    assert.equal(attempts[0].error, 'empty reply');
+    assert.equal(attempts[0].error, 'unusable reply');
     assert.deepEqual(attempts.map((a) => a.ok), [false, true]);
   });
 
@@ -316,8 +317,8 @@ describe('completeWithFailover() — empty generations', () => {
         async () => { calls++; return { text: '', toolCalls: [], assistantMessage: {} }; },
         null, { emptyRetry: true }),
       (err) => err instanceof FailoverError && err.attempts.length === 2 &&
-        err.attempts[0].error === 'empty reply' &&
-        /empty reply/.test(err.attempts[1].error),
+        err.attempts[0].error === 'unusable reply' &&
+        /unusable reply/.test(err.attempts[1].error),
     );
     assert.equal(calls, 2);
   });
@@ -345,7 +346,7 @@ describe('completeWithFailover() — empty generations', () => {
       m.id === 'blank' ? { text: '', toolCalls: [], assistantMessage: {} } : replyFor(m));
     assert.equal(model.id, 'helper');
     assert.equal(reply.text, 'from helper');
-    assert.equal(attempts[0].error, 'empty reply');
+    assert.equal(attempts[0].error, 'unusable reply');
   });
 
   it('treats whitespace-only and missing text as failed attempts', async () => {
@@ -376,7 +377,7 @@ describe('completeWithFailover() — empty generations', () => {
       assert.fail('should have thrown');
     } catch (err) {
       assert.ok(err instanceof FailoverError);
-      assert.ok(err.attempts.every((a) => a.error === 'empty reply'));
+      assert.ok(err.attempts.every((a) => a.error === 'unusable reply'));
     }
   });
 
@@ -391,7 +392,7 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(attempts[0].ok, true);
   });
 
-  it('treats a refusal as a failed attempt and walks on to the next model', async () => {
+  it('treats a reply with no usable answer as a failed attempt and walks on to the next model', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     let calls = 0;
     const { model, reply, attempts } = await completeWithFailover(models, [], async (m) => {
@@ -401,11 +402,11 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(calls, 2);
     assert.equal(model.id, 'b');
     assert.equal(reply.text, 'second');
-    assert.equal(attempts[0].error, 'refusal');
+    assert.equal(attempts[0].error, 'unusable reply');
     assert.equal(attempts[0].ok, false);
   });
 
-  it('recovers a refusal with a dedicated delivery retry on the same route', async () => {
+  it('recovers a reply with no usable answer with a dedicated delivery retry on the same route', async () => {
     const models = [M('a', 'kilo', 'none')];
     let calls = 0;
     const { model, reply, attempts } = await completeWithFailover(
@@ -422,22 +423,22 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(calls, 2);
     assert.equal(model.id, 'a');
     assert.equal(reply.text, 'done it');
-    assert.equal(attempts[0].error, 'refusal');
+    assert.equal(attempts[0].error, 'unusable reply');
     assert.deepEqual(attempts.map((a) => a.ok), [false, true]);
   });
 
-  it('throws FailoverError with an honest log when every reply is a refusal', async () => {
+  it('throws FailoverError with an honest log when every reply has no usable answer', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     try {
       await completeWithFailover(models, [], async () => ({ text: 'I cannot do this.', toolCalls: [], assistantMessage: {} }));
       assert.fail('should have thrown');
     } catch (err) {
       assert.ok(err instanceof FailoverError);
-      assert.ok(err.attempts.every((a) => a.error === 'refusal'));
+      assert.ok(err.attempts.every((a) => a.error === 'unusable reply'));
     }
   });
 
-  it('does not treat ordinary task failures as refusals', async () => {
+  it('does not treat ordinary task failures as unusable replies', async () => {
     const models = [M('a', 'kilo', 'none')];
     const out = await completeWithFailover(models, [], async () => (
       { text: "I can't write to that path: permission denied.", toolCalls: [], assistantMessage: {} }));
@@ -693,7 +694,11 @@ describe('gatewayFallbackReason()', () => {
     assert.equal(reason([rejected, skipped, {error:'Invalid API key'}]), 'upstream-access');
     assert.equal(reason([rejected, mixed]), 'failover');
     assert.equal(reason([skipped]), 'failover');
-    assert.equal(reason([{error:'Content policy: forbidden'}]), 'failover');
+    // A policy denial is not an access failure: the credentials are fine,
+    // the request was turned down, so the direct chain still deserves a
+    // try. (A denial worded with an access term, e.g. "forbidden", does
+    // classify as auth/access.)
+    assert.equal(reason([{error:'Content policy: request denied'}]), 'failover');
     assert.equal(gatewayRetryDelayMs(reason([rejected])), 300_000);
     assert.equal(gatewayRetryDelayMs(reason([rejected, mixed])), 30_000);
     assert.equal(gatewayRetryDelayMs('terminal'), Infinity);
@@ -1256,7 +1261,11 @@ describe('transport failures versus explicit rejections', () => {
       new Error('HTTP 401: fetch failed'),
       new Error('status=403: connection timed out'),
       Object.assign(new Error('Provider denied request'), {status:403, cause:{code:'UND_ERR_SOCKET'}}),
-      new Error('Policy refusal: upstream timed out'),
+      // A bare policy error carries no transient marker, so it is still
+      // not retried — not because of the policy wording, but because
+      // nothing about it looks transient. A policy error that also says
+      // "timed out" is retried like any other timeout.
+      new Error('Content policy: request denied'),
       Object.assign(new Error('Network timeout'), {name:'AbortError'}),
       Object.assign(new Error('Network timeout'), {code:'ABORT_ERR'}),
       Object.assign(new Error('Network timeout'), {retryable:false}),
@@ -1269,6 +1278,19 @@ describe('transport failures versus explicit rejections', () => {
       }, options), error => error === err);
       assert.equal(calls, 1, err.message);
     }
+  });
+
+  it('retries a policy-worded error when it also carries a transient marker', async () => {
+    // The refusal wording no longer vetoes a retry: judged like any other
+    // error, a timeout is transient whatever words surround it.
+    let calls = 0;
+    const reply = await callWithTransientRetry(model, messages, async () => {
+      calls++;
+      if (calls === 1) throw new Error('Policy refusal: upstream timed out');
+      return 'recovered';
+    }, options);
+    assert.equal(reply, 'recovered');
+    assert.equal(calls, 2);
   });
 });
 
