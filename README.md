@@ -144,6 +144,37 @@ and `/plan status` shows where you are. This is enforced in the tool gate, not
 just requested of the model, and a tool that is not on the short read-only list
 (including every MCP and Composio tool) is refused by default.
 
+## Proxy: route through a server you supply
+
+The agent can route its web and model calls through a proxy you control, so
+its traffic comes from a different location. Proxies are user-supplied only:
+there is no proxy list to fetch, no free-proxy source and no rotation.
+
+```
+/proxy set http://user:pass@proxy.example.com:8080   route through it
+/proxy add http://proxy.example.com:3128            save one for later
+/proxy list                                          what is configured
+/proxy clear                                         back to direct
+/proxy spawn [port] [upstream-url]                   start a local proxy on 127.0.0.1:8899
+/proxy stop                                          stop the local proxy
+/proxy test [url]                                    fetch a page through the active proxy
+```
+
+Env vars work too: `TERMUX_CODE_PROXY` wins, then `HTTPS_PROXY`, then
+`HTTP_PROXY`. `NO_PROXY` hosts always go direct. The active proxy is saved
+in `~/.termux-code/config.json` under `proxy`. The agent has a `proxy` tool
+with the same actions (`list`, `status`, `add`, `remove`, `use`, `clear`,
+`test`); switching proxies asks first, listing and testing do not.
+
+The optional upstream on `/proxy spawn` chains the local proxy through
+another proxy (for a network where only that upstream reaches the internet):
+`/proxy spawn 8899 http://user:pass@upstream.example.com:3128`.
+
+One honest limit: `/proxy spawn` starts a forward proxy on this machine, so
+it does NOT change geolocation — traffic still leaves from here. To change
+location, give it a remote proxy URL in the location you want and route
+through that.
+
 ## Permission modes and rules
 
 Every session has one permission mode. The same modes are available as

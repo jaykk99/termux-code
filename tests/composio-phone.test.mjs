@@ -59,6 +59,7 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
           'ports',
       'process',
       'project_map',
+    'proxy',
     'read_file',
     'read_files',
     'read_image',

@@ -13,6 +13,7 @@ import { SessionStore } from '../lib/sessions.mjs';
 import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { runTool, run } from '../lib/tools.mjs';
+import { getProxyRuntime, setProxyRuntime, ProxyRuntime } from '../lib/proxy.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { FailureTracker, FailoverError } from '../lib/failover.mjs';
@@ -25,13 +26,19 @@ const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
 let responder;
 let seen;
 const realFetch = globalThis.fetch;
+const realProxyRuntime = getProxyRuntime();
 before(() => {
   globalThis.fetch = async (url, options) => {
     seen.push({ url, options });
     return responder(url, options);
   };
+  // The turn's tools fetch through the process-wide proxy runtime, and
+  // this sandbox sets an egress proxy that would route those fetches
+  // around the stub above to the live network. Keep the runtime
+  // proxy-free here; proxy behaviour is covered in tests/proxy.test.mjs.
+  setProxyRuntime(new ProxyRuntime({ env: {} }));
 });
-after(() => { globalThis.fetch = realFetch; });
+after(() => { globalThis.fetch = realFetch; setProxyRuntime(realProxyRuntime); });
 
 /* Fixtures are uncensored-lineage by label marker, as in failover.test.mjs. */
 const M = (id, provider) => ({ id, provider, auth: 'none', free: true, source: 'direct', label: `${id} uncensored` });

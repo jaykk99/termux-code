@@ -17,6 +17,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { run, runTool } from '../lib/tools.mjs';
+import { getProxyRuntime, setProxyRuntime, ProxyRuntime } from '../lib/proxy.mjs';
 
 let root;
 const approve = async () => true;
@@ -82,6 +83,15 @@ describe('run_tests and sub-agents', () => {
 });
 
 describe('web tools', () => {
+  // These tests stub globalThis.fetch. The process-wide proxy runtime
+  // reads the environment, and this sandbox sets an egress proxy, which
+  // would route the tools' fetches around the stub to the live network.
+  // Run them with a proxy-free runtime; the proxy behaviour itself is
+  // covered in tests/proxy.test.mjs.
+  let prevRuntime;
+  before(() => { prevRuntime = getProxyRuntime(); setProxyRuntime(new ProxyRuntime({ env: {} })); });
+  after(() => { setProxyRuntime(prevRuntime); });
+
   it('web_search parses results and unwraps the DuckDuckGo redirect', async () => {
     const real = globalThis.fetch;
     const html =

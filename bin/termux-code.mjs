@@ -30,7 +30,7 @@ import { explainError, explainCommand } from '../lib/errors.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
-import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable } from '../lib/http-client.mjs';
+import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
 import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
@@ -78,6 +78,7 @@ import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
+import { ProxyRuntime, setProxyRuntime, proxyFetch, spawnLocalProxy, stopLocalProxy, localProxyStatus, maskProxyUrl, parseProxyUrl, proxyEnvError } from '../lib/proxy.mjs';
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
@@ -2571,6 +2572,7 @@ export const HELP = [
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'always allow this tool, even under --ask (saved)'],
   ['/approve [off|status]', 'always approve shell commands (bash, run_tests), incl. destructive ones'],
+  ['/proxy [set|add|remove|clear|spawn|stop|test|status]', 'route web and model calls through a proxy you supply'],
   ['/deny <tool>', 'never run this tool, even under --yes (saved)'],
   ['/unpermit <tool>', 'clear a per-tool rule'],
   ['/permits', 'list per-tool rules'],
@@ -2801,6 +2803,21 @@ async function main(workspaceOverride = null) {
   let root = process.cwd();
   const mainRoot = root;
   const cfg = await loadConfig();
+  // Proxy: user-supplied only (config file, then TERMUX_CODE_PROXY /
+  // HTTPS_PROXY / HTTP_PROXY). The runtime is process-wide, so web and
+  // model calls route through it whenever it applies; direct fetch is
+  // the behaviour when no proxy is configured.
+  const proxyRuntime = ProxyRuntime.fromJSON(cfg.proxy, {
+    env: process.env,
+    onChange: async () => {
+      cfg.proxy = proxyRuntime.toJSON();
+      await saveConfig(cfg).catch(() => {});
+    },
+  });
+  setProxyRuntime(proxyRuntime);
+  setDefaultFetch(proxyFetch);
+  const proxyEnvProblem = proxyEnvError(process.env);
+  if (proxyEnvProblem) console.log(C.amber(`  [proxy] env proxy ignored: ${proxyEnvProblem}\n`));
   // Worktree mode is opt-in and runs before project config or MCP startup:
   // every path below (memory, hooks, checkpoints, sessions) must describe the
   // experiment checkout, not the main tree. The branch is named after the
@@ -4761,6 +4778,115 @@ async function main(workspaceOverride = null) {
       await saveConfig(cfg);
       console.log(C.amber('  ' + approveCommandsNotice() + '\n') +
         C.dim('  Saved: /allow bash, /allow run_tests — they stay allowed in later sessions until /approve off.\n'));
+      continue;
+    }
+
+    // /proxy: route web and model calls through a proxy Rocket supplies.
+    // A local spawned proxy does NOT change geolocation — it forwards from
+    // this machine. Only a remote proxy in another location does that.
+    if (input === '/proxy' || input.startsWith('/proxy ')) {
+      const rest = input.slice('/proxy'.length).trim();
+      const [sub, ...tail] = rest.split(/\s+/).filter(Boolean);
+      const arg = tail.join(' ');
+      const persistProxy = async () => {
+        cfg.proxy = proxyRuntime.toJSON();
+        await saveConfig(cfg);
+      };
+      if (!sub || sub === 'status') {
+        const local = await localProxyStatus().catch(() => ({ running: false }));
+        const lines = [
+          proxyRuntime.describe(),
+          local.running ? `local spawned proxy: running on 127.0.0.1:${local.port} (pid ${local.pid})` : 'local spawned proxy: not running',
+          '',
+          C.dim('Usage: /proxy set <url> · /proxy add <url> · /proxy remove <url> · /proxy clear'),
+          C.dim('       /proxy spawn [port] [upstream-url] · /proxy stop · /proxy test [url]'),
+          C.dim('Proxies are user-supplied only. A local proxy does not change location;'),
+          C.dim('a remote proxy in another location does. Env: TERMUX_CODE_PROXY, HTTPS_PROXY, HTTP_PROXY.'),
+        ];
+        console.log('\n' + box(lines, { title: 'proxy' }) + '\n');
+        continue;
+      }
+      if (sub === 'set' || sub === 'add') {
+        const parsed = parseProxyUrl(arg);
+        if (!parsed.ok) {
+          console.log(C.red(`  bad proxy URL: ${parsed.reason}\n`));
+          continue;
+        }
+        if (sub === 'add') {
+          const res = proxyRuntime.add(arg);
+          if (!res.ok) { console.log(C.amber(`  ${res.reason}\n`)); continue; }
+          await persistProxy();
+          console.log(C.green(`  added proxy ${maskProxyUrl(res.proxy.url)}. /proxy set <url> to route through it.\n`));
+        } else {
+          proxyRuntime.setActive(arg);
+          await persistProxy();
+          console.log(C.green(`  active proxy: ${maskProxyUrl(parsed.proxy.url)}. Web and model calls route through it.\n`));
+        }
+        continue;
+      }
+      if (sub === 'remove') {
+        const res = proxyRuntime.remove(arg);
+        if (!res.ok) { console.log(C.amber(`  ${res.reason}\n`)); continue; }
+        await persistProxy();
+        console.log(C.green(`  removed proxy ${maskProxyUrl(res.proxy.url)}.\n`));
+        continue;
+      }
+      if (sub === 'clear' || sub === 'off') {
+        const res = proxyRuntime.clear();
+        if (!res.ok) { console.log(C.amber(`  ${res.reason}\n`)); continue; }
+        await persistProxy();
+        console.log(C.dim('  proxy cleared. Calls go direct' + (proxyRuntime.envProxy() ? ' except an env proxy is still set.' : '.') + '\n'));
+        continue;
+      }
+      if (sub === 'spawn') {
+        const [portArg, upstreamArg] = arg ? arg.split(/\s+/) : [];
+        const port = portArg ? Number(portArg) : 8899;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          console.log(C.red(`  bad port: ${portArg}\n`));
+          continue;
+        }
+        const spawned = await spawnLocalProxy({ port, upstream: upstreamArg || null });
+        if (!spawned.ok) {
+          console.log(C.red(`  could not spawn local proxy: ${spawned.reason}\n`));
+          continue;
+        }
+        proxyRuntime.setActive(spawned.url);
+        await persistProxy();
+        console.log(C.green(`  local proxy running on ${spawned.url} (pid ${spawned.pid})${spawned.upstream ? `, chaining through ${maskProxyUrl(spawned.upstream)}` : ''} and set active.\n`) +
+          C.dim('  Note: a local proxy forwards from this machine, so it does not change location.\n'));
+        continue;
+      }
+      if (sub === 'stop') {
+        const stopped = await stopLocalProxy();
+        if (!stopped.ok) {
+          console.log(C.amber(`  ${stopped.reason}\n`));
+          continue;
+        }
+        if (proxyRuntime.active === `http://127.0.0.1:${stopped.port}`) {
+          proxyRuntime.clear();
+          await persistProxy();
+        }
+        console.log(C.green(`  local proxy on port ${stopped.port} stopped.\n`));
+        continue;
+      }
+      if (sub === 'test') {
+        const target = arg || 'https://example.com';
+        const via = proxyRuntime.viaFor(target);
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 15_000);
+        const started = Date.now();
+        try {
+          const res = await proxyRuntime.fetch(target, { signal: ctl.signal });
+          const text = await res.text().catch(() => '');
+          console.log(C.green(`  via ${via}: HTTP ${res.status} from ${target} in ${Date.now() - started}ms, ${text.length} chars.\n`));
+        } catch (err) {
+          console.log(C.red(`  via ${via}: failed: ${err?.message || err}\n`));
+        } finally {
+          clearTimeout(timer);
+        }
+        continue;
+      }
+      console.log(C.dim('  Usage: /proxy [status|set <url>|add <url>|remove <url>|clear|spawn [port] [upstream-url]|stop|test [url]]\n'));
       continue;
     }
 
