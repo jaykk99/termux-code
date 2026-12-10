@@ -358,6 +358,84 @@ test('proxy spawner: spawn, fetch through it, stop', async (t) => {
   assert.equal(await portOpen(port), false);
 });
 
+test('proxy chaining: http target through downstream + upstream', async (t) => {
+  const seenUpstream = [];
+  const target = http.createServer((req, res) => res.end('chained-body'));
+  const targetPort = await listen(target);
+  t.after(() => closeServer(target));
+  const upstream = createProxyServer({ logger: (line) => seenUpstream.push(line) });
+  const upstreamPort = await listen(upstream);
+  t.after(() => closeServer(upstream));
+  const downstream = createProxyServer({ upstream: `http://127.0.0.1:${upstreamPort}` });
+  const downstreamPort = await listen(downstream);
+  t.after(() => closeServer(downstream));
+
+  const res = await fetchViaProxy(`http://127.0.0.1:${targetPort}/hello`, {}, {
+    url: `http://127.0.0.1:${downstreamPort}`, protocol: 'http:', host: '127.0.0.1', port: downstreamPort, username: '', password: '',
+  });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), 'chained-body');
+  assert.ok(seenUpstream.some((l) => l.includes('/hello')), 'upstream saw the request');
+});
+
+test('proxy chaining: https target tunnels through the upstream', { skip: !hasOpenssl() }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-chain-cert-'));
+  t.after(async () => fs.rm(dir, { recursive: true, force: true }));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', path.join(dir, 'key.pem'),
+    '-out', path.join(dir, 'cert.pem'), '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1',
+    '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' });
+  const target = https.createServer({
+    key: await fs.readFile(path.join(dir, 'key.pem')),
+    cert: await fs.readFile(path.join(dir, 'cert.pem')),
+  }, (req, res) => res.end('chained-secure-body'));
+  const targetPort = await listen(target);
+  t.after(() => closeServer(target));
+  const upstream = createProxyServer();
+  const upstreamPort = await listen(upstream);
+  t.after(() => closeServer(upstream));
+  const downstream = createProxyServer({ upstream: `http://127.0.0.1:${upstreamPort}` });
+  const downstreamPort = await listen(downstream);
+  t.after(() => closeServer(downstream));
+
+  const res = await fetchViaProxy(`https://127.0.0.1:${targetPort}/`, {}, {
+    url: `http://127.0.0.1:${downstreamPort}`, protocol: 'http:', host: '127.0.0.1', port: downstreamPort, username: '', password: '',
+  }, { rejectUnauthorized: false });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), 'chained-secure-body');
+});
+
+test('proxy spawner: spawn with upstream chains through it', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-home-up-'));
+  t.after(async () => {
+    await stopLocalProxy({ home }).catch(() => {});
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const target = http.createServer((req, res) => res.end('spawned-chain-body'));
+  const targetPort = await listen(target);
+  t.after(() => closeServer(target));
+  const upstream = createProxyServer();
+  const upstreamPort = await listen(upstream);
+  t.after(() => closeServer(upstream));
+
+  const port = await freePort();
+  const spawned = await spawnLocalProxy({ port, home, upstream: `http://127.0.0.1:${upstreamPort}` });
+  assert.equal(spawned.ok, true, JSON.stringify(spawned));
+  assert.equal(spawned.upstream, `http://127.0.0.1:${upstreamPort}`);
+  assert.equal((await localProxyStatus({ home })).upstream, `http://127.0.0.1:${upstreamPort}`);
+
+  const res = await fetchViaProxy(`http://127.0.0.1:${targetPort}/`, {}, {
+    url: spawned.url, protocol: 'http:', host: '127.0.0.1', port, username: '', password: '',
+  });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), 'spawned-chain-body');
+
+  await stopLocalProxy({ home });
+  // A bad upstream URL is refused before anything spawns.
+  const bad = await spawnLocalProxy({ port: await freePort(), home, upstream: 'socks5://127.0.0.1:1080' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /bad upstream proxy/);
+});
+
 test('proxy tool dispatch: list/add/use/test/clear through runTool', async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-tool-'));
   t.after(async () => fs.rm(home, { recursive: true, force: true }));

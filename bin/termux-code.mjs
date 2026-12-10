@@ -4791,7 +4791,7 @@ async function main(workspaceOverride = null) {
           local.running ? `local spawned proxy: running on 127.0.0.1:${local.port} (pid ${local.pid})` : 'local spawned proxy: not running',
           '',
           C.dim('Usage: /proxy set <url> · /proxy add <url> · /proxy remove <url> · /proxy clear'),
-          C.dim('       /proxy spawn [port] · /proxy stop · /proxy test [url]'),
+          C.dim('       /proxy spawn [port] [upstream-url] · /proxy stop · /proxy test [url]'),
           C.dim('Proxies are user-supplied only. A local proxy does not change location;'),
           C.dim('a remote proxy in another location does. Env: TERMUX_CODE_PROXY, HTTPS_PROXY, HTTP_PROXY.'),
         ];
@@ -4831,19 +4831,20 @@ async function main(workspaceOverride = null) {
         continue;
       }
       if (sub === 'spawn') {
-        const port = arg ? Number(arg) : 8899;
+        const [portArg, upstreamArg] = arg ? arg.split(/\s+/) : [];
+        const port = portArg ? Number(portArg) : 8899;
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
-          console.log(C.red(`  bad port: ${arg}\n`));
+          console.log(C.red(`  bad port: ${portArg}\n`));
           continue;
         }
-        const spawned = await spawnLocalProxy({ port });
+        const spawned = await spawnLocalProxy({ port, upstream: upstreamArg || null });
         if (!spawned.ok) {
           console.log(C.red(`  could not spawn local proxy: ${spawned.reason}\n`));
           continue;
         }
         proxyRuntime.setActive(spawned.url);
         await persistProxy();
-        console.log(C.green(`  local proxy running on ${spawned.url} (pid ${spawned.pid}) and set active.\n`) +
+        console.log(C.green(`  local proxy running on ${spawned.url} (pid ${spawned.pid})${spawned.upstream ? `, chaining through ${maskProxyUrl(spawned.upstream)}` : ''} and set active.\n`) +
           C.dim('  Note: a local proxy forwards from this machine, so it does not change location.\n'));
         continue;
       }
@@ -4877,7 +4878,7 @@ async function main(workspaceOverride = null) {
         }
         continue;
       }
-      console.log(C.dim('  Usage: /proxy [status|set <url>|add <url>|remove <url>|clear|spawn [port]|stop|test [url]]\n'));
+      console.log(C.dim('  Usage: /proxy [status|set <url>|add <url>|remove <url>|clear|spawn [port] [upstream-url]|stop|test [url]]\n'));
       continue;
     }
 

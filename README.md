@@ -155,7 +155,7 @@ there is no proxy list to fetch, no free-proxy source and no rotation.
 /proxy add http://proxy.example.com:3128            save one for later
 /proxy list                                          what is configured
 /proxy clear                                         back to direct
-/proxy spawn [port]                                  start a local proxy on 127.0.0.1:8899
+/proxy spawn [port] [upstream-url]                   start a local proxy on 127.0.0.1:8899
 /proxy stop                                          stop the local proxy
 /proxy test [url]                                    fetch a page through the active proxy
 ```
@@ -165,6 +165,10 @@ Env vars work too: `TERMUX_CODE_PROXY` wins, then `HTTPS_PROXY`, then
 in `~/.termux-code/config.json` under `proxy`. The agent has a `proxy` tool
 with the same actions (`list`, `status`, `add`, `remove`, `use`, `clear`,
 `test`); switching proxies asks first, listing and testing do not.
+
+The optional upstream on `/proxy spawn` chains the local proxy through
+another proxy (for a network where only that upstream reaches the internet):
+`/proxy spawn 8899 http://user:pass@upstream.example.com:3128`.
 
 One honest limit: `/proxy spawn` starts a forward proxy on this machine, so
 it does NOT change geolocation — traffic still leaves from here. To change
