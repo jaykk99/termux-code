@@ -12,9 +12,12 @@ test('classifies queue timeouts, connection errors and quota failures separately
   assert.equal(providerFailureKind('HTTP 401 Unauthorized'), 'auth/access');
   assert.equal(providerFailureKind('HTTP 503'), 'service error');
   assert.equal(providerFailureKind('empty reply'), 'empty reply');
+  assert.equal(providerFailureKind('unusable reply'), 'empty reply');
 });
-test('does not confuse a recorded refusal with an outage', () => {
-  assert.equal(providerFailureKind('refused the request; trying the next route'), 'provider declined');
+test('does not give a provider decline its own class', () => {
+  // No separate "declined" kind: a provider turning a request down is
+  // classified like any other unclassified failure.
+  assert.equal(providerFailureKind('refused the request; trying the next route'), 'other');
 });
 test('summarizes every failed attempt without exposing raw errors or keys', () => {
   const attempts = [

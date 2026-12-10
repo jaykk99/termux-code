@@ -508,9 +508,11 @@ spent allowance in a loop. `/doctor` shows which keys are missing.
 ### What the app does not do
 
 The system prompt is capability-only: environment, tools and how to use
-them. It carries no refusal, permission or censorship instruction, and the
-app never re-reads a model's answer looking for a refusal (the old
-`isRefusalReply` retry and the greeting shortcut are gone). Tool output and
+them. It carries no refusal, permission or censorship instruction. The
+failover chain treats a reply with no usable answer (blank, or text that
+only states the model cannot act) as a failed attempt and walks to the
+next backend, with one general delivery retry; there is no
+refusal-specific handling anywhere in the chain. Tool output and
 file contents are passed through unchanged.
 
 ### Tool calling and failures
