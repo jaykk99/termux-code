@@ -14,6 +14,22 @@ test('classifies queue timeouts, connection errors and quota failures separately
   assert.equal(providerFailureKind('empty reply'), 'empty reply');
   assert.equal(providerFailureKind('unusable reply'), 'empty reply');
 });
+
+test('classifies the other real Horde failure strings instead of leaving them unclassified', () => {
+  // Grounded in lib/agent.mjs: these are the exact errors the Horde
+  // client throws. Live 2026-12-10 the T9 box showed "unclassified error"
+  // for one of them.
+  assert.equal(providerFailureKind('Horde: queue rejected the job.'), 'queue rejected');
+  assert.equal(providerFailureKind('Horde: job finished with an empty generation.'), 'empty reply');
+  assert.equal(providerFailureKind('Horde: job collapsed into repeating the same lines.'), 'degenerate reply');
+  assert.equal(providerFailureKind('Horde: job faulted in the queue (error).'), 'worker job failed');
+});
+
+test('labels the venice-guest route by name instead of unlabelled route', () => {
+  assert.deepEqual(safeProviderFailureLines([
+    { provider: 'venice-guest', error: 'venice-guest is out of quota or rate-limited' },
+  ]), ['venice-guest: quota/rate limit']);
+});
 test('does not give a provider decline its own class', () => {
   // No separate "declined" kind: a provider turning a request down is
   // classified like any other unclassified failure.

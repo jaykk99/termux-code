@@ -1379,7 +1379,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.providerFailures = safeProviderFailureLines(err.attempts);
         metrics.providerAttemptDetails = safeProviderAttemptLines(err.attempts);
         const boxWidth = width();
-        const lines = chainFailureLines(err, { verbose: agent.verbose })
+        const lines = chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })
           .flatMap((line) => wrap(line, boxWidth - 4));
         console.log(
           '\n' +
