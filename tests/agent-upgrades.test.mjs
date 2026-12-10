@@ -277,7 +277,9 @@ describe('Horde / completion-style helpers', () => {
     // Names and arguments only — the long browser paragraph is what a worker
     // quoted back instead of doing the task (live 2026-11-22).
     assert.doesNotMatch(brief, /Chromium|lib\/browser\.mjs/);
-    assert.ok(brief.length < 1200, `brief is ${brief.length} chars`);
+    // Cap raised 1200 -> 1250 when the proxy tool landed (2026-12-10): the
+    // brief grows one line per tool and the proxy entry is already minimal.
+    assert.ok(brief.length < 1250, `brief is ${brief.length} chars`);
   });
 
   it('the protocol prompt lists the editing tools', () => {
