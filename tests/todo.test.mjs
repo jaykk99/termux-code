@@ -79,6 +79,20 @@ test('string items coerce to pending; empty strings still fail', () => {
 // Live 2026-12-10: a checklist run and an LRU run wrote the todo list,
 // then stalled on read/list calls and died todos_open with zero edits.
 // The finish nudge must name the next concrete action, not just the list.
+// Live 2026-12-10: a model re-sent the unchanged todo list twice
+// believing that completes the work, then died with the todos open.
+// An identical re-send must say so and spell out how completion works.
+test('re-sending the unchanged list says nothing was marked done', async () => {
+  const replies = [
+    toolReply('a', 'todo_write', { items }),
+    answer('done'),
+  ];
+  const { messages } = await runTurn(replies, { todos: items });
+  const results = messages.filter((m) => m.role === 'tool').map((m) => String(m.content));
+  assert.ok(results.some((r) => /identical to the current one/.test(r)), results.join('\n'));
+  assert.ok(results.some((r) => /status set to "completed"/.test(r)), results.join('\n'));
+});
+
 test('todoFinishNudge names the first open item as the next step', () => {
   const nudge = todoFinishNudge([
     { content: 'Create index.html', status: 'pending' },
