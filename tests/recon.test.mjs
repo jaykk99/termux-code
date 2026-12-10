@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
+import { validateCall } from '../lib/tool-schema.mjs';
 import {
   RECON_TOOL, RECON_START_RETRY_MS, createReconSessionState, discoverReconSettings, isReconIntent,
   normalizeReconAction, preflightRanScan, reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl,
@@ -363,6 +364,30 @@ describe('ReconAnything accepts the calls models actually make', () => {
     await runReconTool({ action: 'scan', targets: 'other.example' }, ctx);
     assert.equal(calls[2].body.targets, 'other.example');
     assert.equal(calls.length, 3);
+  });
+
+  it('an alias action passes validation and reaches the backend', async () => {
+    // Live 2026-12-10: the CLI validated args before dispatch, so "scan"
+    // died with INVALID_ARGS and never reached runReconTool's alias mapping.
+    const calls = [];
+    const ctx = {
+      recon, approve: async () => true,
+      fetch: async (url, options) => {
+        calls.push({ url, body: options.body && JSON.parse(options.body) });
+        return ok({ run_id: 'uuid-123' });
+      },
+    };
+    const checked = validateCall({ name: 'recon_anything', args: { action: 'scan', target: 'example.com' } });
+    assert.equal(checked.ok, true, checked.errors.join('; '));
+    assert.equal(checked.value.action, 'start_scan');
+    const started = await runReconTool(checked.value, ctx);
+    assert.match(started, /uuid-123/);
+    assert.equal(calls[0].body.targets, 'example.com');
+    // A genuinely unknown action still fails validation with the valid list.
+    const bad = validateCall({ name: 'recon_anything', args: { action: 'subdomain_enumeration' } });
+    assert.equal(bad.ok, false);
+    assert.match(bad.errors[0], /must be one of/);
+    assert.match(bad.instruction, /INVALID_ARGS: recon_anything/);
   });
 
   it('hands back the run already started instead of asking the model again', async () => {
