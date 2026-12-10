@@ -5,7 +5,7 @@ import { FailoverError } from '../lib/failover.mjs';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkpointSnapshot, checkpointPath, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { checkpointSnapshot, checkpointPath, writeTaskCheckpoint, readTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 
@@ -255,4 +255,133 @@ test('invalid tool reply reports a saved checkpoint without dispatching the requ
   assert.equal(metrics.stopReason, 'tool_protocol_error');
   assert.equal(JSON.parse(await fs.readFile(checkpointPath(root), 'utf8')).stopReason, 'tool_protocol_error');
   assert.ok(logs.some(line => line.includes('Task checkpoint saved')));
+});
+
+test('stateless one-shot with real progress saves its own unsaved checkpoint', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-progress-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Fix the local markdown parser' }];
+  const metrics = {};
+  let calls = 0;
+  const result = await turn(model, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+    async () => {
+      calls += 1;
+      if (calls === 1) return reply('', [call('write_file', { path: 'a.js', content: 'export const a = 1;\n' }, 'call-1')]);
+      throw new Error('Provider unavailable');
+    }, {},
+    {
+      metrics, verify: { enabled: false }, statelessOneShot: true, oneShot: true,
+      toolRunner: async (name) => (name === 'write_file' ? 'Wrote 1 lines to a.js.' : 'ok'),
+      checkpoint: async () => {},
+    });
+  assert.equal(result, null);
+  assert.equal(metrics.stopReason, 'provider_error');
+  const record = await readTaskCheckpoint(root);
+  assert.ok(record, 'an unsaved checkpoint was written');
+  assert.equal(record.prompt, 'Fix the local markdown parser');
+  assert.equal(record.changed, true);
+  assert.equal(record.stopReason, 'provider_error');
+  assert.ok(logs.some((line) => line.includes('Re-run the same prompt in this workspace to pick up from it.')),
+    'the recovery line names the re-run, not a session that no longer exists');
+});
+
+test('stateless one-shot with no progress writes no checkpoint', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-empty-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'What does this repo do?' }];
+  const metrics = {};
+  const result = await turn(model, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+    async () => { throw new Error('Provider unavailable'); }, {},
+    { metrics, verify: { enabled: false }, statelessOneShot: true, oneShot: true, checkpoint: async () => {} });
+  assert.equal(result, null);
+  assert.equal(metrics.stopReason, 'provider_error');
+  await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' });
+  assert.ok(!logs.some((line) => line.includes('Task checkpoint saved')));
+});
+
+test('a later stateless run with the same prompt resumes the unsaved checkpoint', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-resume-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const saved = checkpointSnapshot({ coding: true, inspected: true, changed: true }, {
+    prompt: 'Fix the local markdown parser', stopReason: 'provider_error', sessionId: null,
+  });
+  await writeTaskCheckpoint(root, saved);
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Fix the local markdown parser' }];
+  const metrics = {};
+  let calls = 0;
+  const result = await turn(model, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+    async () => {
+      calls += 1;
+      assert.ok(messages.some((m) => m.role === 'user' && String(m.content).includes('[Recovered task checkpoint]')),
+        'the recovery note rides into the resumed turn');
+      if (calls === 1) return reply('', [call('write_file', { path: 'a.js', content: 'export const a = 1;\n' }, 'call-1')]);
+      return reply('done');
+    }, {},
+    {
+      metrics, statelessOneShot: true, oneShot: true,
+      // A resumed coding run only concludes on a passing check, so the
+      // resumed turn gets a verify command that passes via the stubbed
+      // runner; the approval prompt is answered 'y' by the rl stub.
+      verify: { enabled: true, command: 'npm test' },
+      verifyRunner: async () => 'exit 0\n4 passed',
+      toolRunner: async (name) => (name === 'write_file' ? 'Wrote 1 lines to a.js.' : 'ok'),
+      checkpoint: async () => {},
+    });
+  assert.equal(result, 'done');
+  assert.ok(logs.some((line) => line.includes('[recovery] Found an unfinished task checkpoint')));
+  await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' }, 'a concluded resume clears its checkpoint');
+});
+
+test('a stateless run about other work clears a stale unsaved checkpoint', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-stale-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const saved = checkpointSnapshot({ coding: true, inspected: true }, {
+    prompt: 'Fix the local markdown parser', stopReason: 'provider_error', sessionId: null,
+  });
+  await writeTaskCheckpoint(root, saved);
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Write a haiku about rain' }];
+  const metrics = {};
+  const result = await turn(model, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+    async () => {
+      assert.ok(!messages.some((m) => m.role === 'user' && String(m.content).includes('[Recovered task checkpoint]')));
+      return reply('done');
+    }, {},
+    { metrics, verify: { enabled: false }, statelessOneShot: true, oneShot: true, checkpoint: async () => {} });
+  assert.equal(result, 'done');
+  await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' }, 'the stale checkpoint is cleared, not inherited');
+});
+
+test('one-shot with a named session names the --resume command in the recovery line', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-oneshot-resume-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Fix the local markdown parser' }];
+  const metrics = {};
+  let calls = 0;
+  const result = await turn(model, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+    async () => {
+      calls += 1;
+      if (calls === 1) return reply('', [call('write_file', { path: 'a.js', content: 'export const a = 1;\n' }, 'call-1')]);
+      throw new Error('Provider unavailable');
+    }, {},
+    {
+      metrics, verify: { enabled: false }, sessionId: 'sess-1', oneShot: true, statelessOneShot: false,
+      toolRunner: async (name) => (name === 'write_file' ? 'Wrote 1 lines to a.js.' : 'ok'),
+      checkpoint: async () => {},
+    });
+  assert.equal(result, null);
+  assert.equal(metrics.stopReason, 'provider_error');
+  const record = await readTaskCheckpoint(root, 'sess-1');
+  assert.ok(record, 'the named session checkpoint was written');
+  assert.ok(logs.some((line) => line.includes('termux-code --resume sess-1 -p "continue"')),
+    'the recovery line names the exact resume command');
 });

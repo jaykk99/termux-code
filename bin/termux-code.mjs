@@ -1044,8 +1044,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // workspace or a failed write must never break the turn. A sub-agent turn
   // never writes one: its state lives in the parent's transcript, and a
   // checkpoint in the parent's workspace would hijack the parent's next turn.
+  // A stateless one-shot has no session to resume from, so its own
+  // 'unsaved' checkpoint is the only way a re-run can pick up the work.
+  // Save it only when real progress exists: a run that died before doing
+  // anything writes nothing, so print turns and failed starts leave no
+  // litter (live 2026-12-10: a debug probe died on provider failure
+  // after edits and a failed check, with no checkpoint to resume from).
+  // A stateless run never reads or writes another session's checkpoint.
+  const statelessProgress = () =>
+    hasImplementationChange(changed) || planSteps.length > 0 ||
+    todoItems.some((t) => t.status === 'completed' || t.status === 'in_progress') ||
+    progress.outputWritten || progress.tested;
   const saveTaskCheckpoint = async (stopReason) => {
-    if (!root || agent.isSubagent || agent.statelessOneShot) return null;
+    if (!root || agent.isSubagent) return null;
+    if (agent.statelessOneShot && !statelessProgress()) return null;
     try {
       // Keep the real task across repeated drops; "continue" is not a task description.
       // Earlier evidence is saved for context only, not used as proof of completion.
@@ -1082,14 +1094,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const reportTaskCheckpoint = async (reason) => {
     printInterruptedReport();
-    if (root && !agent.isSubagent && !agent.statelessOneShot) {
-      const savedTask = await saveTaskCheckpoint(reason);
-      if (savedTask) {
-        console.log(C.dim('  [recovery] Task checkpoint saved. In the same session, say "continue" to pick up from it.'));
-      } else {
-        console.log(C.amber('  [recovery] Task checkpoint could not be saved in this workspace.'));
-      }
+    if (!root || agent.isSubagent) return;
+    const savedTask = await saveTaskCheckpoint(reason);
+    if (!savedTask) {
+      // A stateless run with no progress writes nothing by design; a
+      // failed write is best-effort and never breaks the turn.
+      if (!agent.statelessOneShot) console.log(C.amber('  [recovery] Task checkpoint could not be saved in this workspace.'));
+      return;
     }
+    // A one-shot process exits, so "say continue in the same session"
+    // is not an instruction it can follow. Name the real resume path:
+    // --resume for a named session, a same-prompt re-run for a
+    // stateless one (its 'unsaved' checkpoint).
+    if (agent.oneShot && agent.sessionId) console.log(C.dim(`  [recovery] Task checkpoint saved. Resume it with: termux-code --resume ${agent.sessionId} -p "continue"`));
+    else if (agent.oneShot) console.log(C.dim('  [recovery] Task checkpoint saved. Re-run the same prompt in this workspace to pick up from it.'));
+    else console.log(C.dim('  [recovery] Task checkpoint saved. In the same session, say "continue" to pick up from it.'));
   };
   // The closing report: what changed, whether a real check passed, and the
   // command the user can run themselves. Only printed on a successful finish.
@@ -2427,10 +2446,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.checkpoint) await agent.checkpoint();
       // Also leave the task checkpoint behind during the run (not only at a
       // stop path): a SIGKILL then still leaves the prompt and plan for the
-      // next process to resume. Only a plan is saved this way: a turn with
-      // no plan keeps the existing stop-path checkpoints, so ordinary one-
-      // shot runs do not litter a workspace they only read.
-      if (planSteps.length && !agent.isSubagent && !agent.statelessOneShot) {
+      // next process to resume. Only a plan is saved this way, and
+      // saveTaskCheckpoint itself gates stateless runs on real progress,
+      // so ordinary one-shot runs do not litter a workspace they only read.
+      if (planSteps.length && !agent.isSubagent) {
         await saveTaskCheckpoint('interrupted');
       }
       if (call.name === 'todo_write' && todoItems.length) {
@@ -2564,8 +2583,13 @@ const CONCLUDED = new Set(['model_answer', 'verified_answer', 'unverified_change
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
   const sessionId = agent.sessionId ?? null;
   let resumedCheckpoint = null;
-  // Sub-agents and unnamed print turns leave checkpoints alone.
-  if (root && !agent.isSubagent && !agent.statelessOneShot) {
+  // Sub-agents leave checkpoints alone. A stateless one-shot reads only
+  // its own 'unsaved' record (sessionId null): it never touches another
+  // session's checkpoint, and checkpointRelates still guards the resume,
+  // clearing a stale record when the new prompt is about other work
+  // (live 2026-12-10: a stateless debug probe died on provider failure
+  // after edits and a failed check, with no checkpoint to resume from).
+  if (root && !agent.isSubagent) {
     const recovered = await readTaskCheckpoint(root, sessionId);
     if (recovered) {
       // Only resume when this turn is about the checkpoint's task: a fresh
@@ -3742,6 +3766,7 @@ async function main(workspaceOverride = null) {
             autoContinue: false,
             sessionId: session.meta.id ?? null,
             statelessOneShot: oneShot && !session.meta.id,
+            oneShot: true,
             onChanged: noteChanged,
             allowedTools: allowedToolsRun,
             maxTurns: args.maxTurns ?? null,
@@ -3909,7 +3934,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', assumed: assumedMode, approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', assumed: assumedMode, approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
