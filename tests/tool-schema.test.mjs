@@ -76,6 +76,17 @@ describe('validateToolArgs', () => {
     assert.match(got.errors[0], /path must be a string, got 7/);
   });
 
+  // Live 2026-12-10: the todo_write schema required object items, so the
+  // validator rejected plain-string items with INVALID_ARGS before
+  // validateTodos could coerce them to pending. The schema leaves items
+  // open (like the todo tool); validation of each item is validateTodos'.
+  it('todo_write accepts plain-string items through the schema', () => {
+    const got = validateToolArgs('todo_write', {
+      items: ['Create index.html', { content: 'Verify it', status: 'pending' }],
+    });
+    assert.equal(got.ok, true, got.errors.join('; '));
+  });
+
   it('normalises a numeric string but rejects a fraction for an integer', () => {
     const ok = validateToolArgs('read_file', { path: 'a.mjs', start_line: '2' });
     assert.equal(ok.ok, true);

@@ -572,3 +572,22 @@ describe('unknown tool names (live 2026-12-10: bad calls killed the run)', () =>
     assert.equal(await runTool('not_a_tool', {}, ctx()), 'Unknown tool: not_a_tool');
   });
 });
+
+// Live 2026-12-10: `node server.js &` burned the full 300s bash timeout
+// on two stress-test runs (the backgrounded server holds the stdio pipes
+// open), and the same pattern inside a test script hung the test forever.
+// Bare backgrounding is refused up front with a pointer to the process tool.
+describe('bash background guard', () => {
+  it('refuses a bare backgrounded server and points at the process tool', async () => {
+    const out = await runTool('bash', { command: 'node server.js &' }, ctx());
+    assert.match(out, /backgrounds a process with &/);
+    assert.match(out, /process tool/);
+  });
+
+  it('allows ordinary commands, && chains, redirects and &> forms', async () => {
+    assert.match(await runTool('bash', { command: 'echo hi && echo ok' }, ctx()), /hi/);
+    assert.match(await runTool('bash', { command: 'echo hi 2>&1' }, ctx()), /hi/);
+    assert.match(await runTool('bash', { command: 'echo hi &> out.log; cat out.log' }, ctx()), /hi/);
+    assert.match(await runTool('bash', { command: 'nohup echo hi > out.log 2>&1 & sleep 0.1; cat out.log' }, ctx()), /hi/);
+  });
+});

@@ -20,6 +20,7 @@ import {
   parseAgentMarkdown,
   parseFrontMatter,
   parseToolList,
+  resolveSpawnAgent,
   toolAllowed,
 } from '../lib/agents.mjs';
 
@@ -188,6 +189,20 @@ test('the task description enumerates every agent, compactly', () => {
   const capped = agentTaskDescription(many);
   assert.ok(capped.length <= 1500, `description was ${capped.length} chars`);
   assert.match(capped, /more \(see \/agents\)/);
+});
+
+// Live 2026-12-10: an LRU run asked task for agent "termux-code", got an
+// error, and stalled with zero edits. With no named agents defined at
+// all, an unknown name falls back to a general sub-agent instead of
+// erroring; with real agents defined, the error still lists them.
+test('resolveSpawnAgent falls back to general when no agents exist', () => {
+  const agents = [{ name: 'reviewer', description: 'Reviews a diff' }];
+  assert.deepEqual(resolveSpawnAgent([], null), { def: null });
+  assert.deepEqual(resolveSpawnAgent(agents, 'reviewer'), { def: agents[0] });
+  assert.deepEqual(resolveSpawnAgent([], 'termux-code'), { def: null, fellBack: true });
+  const wrong = resolveSpawnAgent(agents, 'termux-code');
+  assert.match(wrong.error, /No agent named "termux-code"/);
+  assert.match(wrong.error, /Available: reviewer/);
 });
 
 test('the sub-agent prompt carries its body and the no-questions contract', () => {

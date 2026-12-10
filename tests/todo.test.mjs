@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import {
   validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan,
-  todoFinishGate, todoWriteError, requestNeedsTodos, TODO_FIRST_NUDGE,
+  todoFinishGate, todoFinishNudge, todoWriteError, requestNeedsTodos, TODO_FIRST_NUDGE,
 } from '../lib/todo.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { runTool } from '../lib/tools.mjs';
@@ -60,6 +60,32 @@ test('validates statuses and allows exactly one in_progress', () => {
   assert.equal(validateTodos('not a list').ok, false);
   assert.deepEqual(restoreTodos(ok.items), items);
   assert.deepEqual(restoreTodos('bad'), []);
+});
+
+// Live 2026-12-10: two stress-test runs burned a full Horde round-trip on
+// INVALID_ARGS because the model sent todo_write items as plain strings.
+// Strings coerce to pending items instead of failing the whole call.
+test('string items coerce to pending; empty strings still fail', () => {
+  const coerced = validateTodos(['Read the test', { content: 'Fix it', status: 'pending' }]);
+  assert.equal(coerced.ok, true);
+  assert.deepEqual(coerced.items, [
+    { content: 'Read the test', status: 'pending' },
+    { content: 'Fix it', status: 'pending' },
+  ]);
+  assert.equal(validateTodos(['  ']).ok, false);
+  assert.equal(validateTodos([42]).ok, false);
+});
+
+// Live 2026-12-10: a checklist run and an LRU run wrote the todo list,
+// then stalled on read/list calls and died todos_open with zero edits.
+// The finish nudge must name the next concrete action, not just the list.
+test('todoFinishNudge names the first open item as the next step', () => {
+  const nudge = todoFinishNudge([
+    { content: 'Create index.html', status: 'pending' },
+    { content: 'Verify it', status: 'pending' },
+  ]);
+  assert.match(nudge, /Next step: "Create index\.html"/);
+  assert.match(nudge, /write_file, edit_file, or bash/);
 });
 
 test('renders a compact board and status line', () => {
