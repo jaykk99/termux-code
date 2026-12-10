@@ -6,7 +6,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ERROR_MAP, explainError, explainCommand, explainSpawn, installHint, missingCommandRecovery } from '../lib/errors.mjs';
+import { ERROR_MAP, explainError, explainCommand, explainSpawn, installHint, missingCommandRecovery, suggestToolFix } from '../lib/errors.mjs';
 
 describe('explainError — one plain line for every mapped code', () => {
   for (const code of Object.keys(ERROR_MAP)) {
@@ -184,5 +184,56 @@ describe('explainSpawn — the shell or folder is gone', () => {
 
   it('falls back to the generic mapping', () => {
     assert.match(explainSpawn({ code: 'EACCES' }, { command: 'ls' }), /Permission denied/);
+  });
+});
+
+describe('suggestToolFix — one-line "try X instead" for common tool failures', () => {
+  it('edit_file on a missing file suggests write_file', () => {
+    assert.match(
+      suggestToolFix({ name: 'edit_file', args: { path: 'src/a.js' }, result: 'src/a.js does not exist. Use write_file to create it.' }),
+      /Try write_file instead/,
+    );
+  });
+
+  it('a wrong or missing path suggests list_dir and the real path', () => {
+    assert.match(
+      suggestToolFix({ name: 'read_file', args: { path: 'src/missing.mjs' }, result: 'File not found (ENOENT): src/missing.mjs' }),
+      /Try list_dir on the parent folder first/,
+    );
+    assert.match(
+      suggestToolFix({ name: 'grep', args: { pattern: 'x', path: 'src/nope' }, result: 'grep path "src/nope" not found.' }),
+      /Try list_dir/,
+    );
+  });
+
+  it('grep with no results suggests glob or a wider pattern', () => {
+    assert.match(
+      suggestToolFix({ name: 'grep', args: { pattern: 'zzz' }, result: 'No matches.' }),
+      /Try glob for the filename pattern/,
+    );
+    assert.match(
+      suggestToolFix({ name: 'grep', args: { pattern: 'zzz' }, result: 'No matches in the files searched.' }),
+      /wider pattern/,
+    );
+  });
+
+  it('truncated or malformed tool JSON suggests re-emitting the call', () => {
+    assert.match(
+      suggestToolFix({ name: 'write_file', args: {}, result: 'INVALID_ARGS: write_file: the arguments were not valid JSON (they stop mid-value, so the call was cut off). Nothing ran.' }),
+      /Try re-emitting the call in the documented shape/,
+    );
+  });
+
+  it('edit_file with a wrong old_string suggests re-reading for the exact text', () => {
+    assert.match(
+      suggestToolFix({ name: 'edit_file', args: { path: 'a.js' }, result: 'old_string was not found. Read the file again and retry.' }),
+      /copy the exact text/,
+    );
+  });
+
+  it('returns empty when nothing matches, and never mistakes a shell miss for a path miss', () => {
+    assert.equal(suggestToolFix({ name: 'bash', args: { command: 'make' }, result: 'exit 2' }), '');
+    assert.equal(suggestToolFix({}), '');
+    assert.equal(suggestToolFix({ name: 'bash', args: { command: 'rg foo' }, result: 'sh: 1: rg: not found' }), '');
   });
 });

@@ -10,6 +10,9 @@ import {
   completeWithFailover,
   callWithTransientRetry,
   FailoverError,
+  RouteTimeoutError,
+  routeTimeoutMsFor,
+  routeWaitMs,
   gatewayFallbackReason,
   gatewayRetryDelayMs,
   isTransientError,
@@ -1266,5 +1269,94 @@ describe('transport failures versus explicit rejections', () => {
       }, options), error => error === err);
       assert.equal(calls, 1, err.message);
     }
+  });
+});
+
+describe('per-route wait budget (Claude-parity audit gap 2)', () => {
+  const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
+
+  it('routeTimeoutMsFor prefers an explicit per-route budget', () => {
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000 }), 45_000);
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000, timeouts: { firstTokenMs: 180_000 } }), 45_000);
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 0 }), 180_000, 'a zero budget falls back, it does not mean "no time"');
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: -1 }), 180_000);
+  });
+
+  it('routeTimeoutMsFor falls back to the policy firstTokenMs', () => {
+    assert.equal(routeTimeoutMsFor({}), 180_000);
+    assert.equal(routeTimeoutMsFor({ timeouts: { firstTokenMs: 240_000 } }), 240_000);
+    assert.equal(routeTimeoutMsFor({}, 3), routeTimeoutMsFor({}, 0), 'same budget for every route index today');
+  });
+
+  it('routeWaitMs is re-exported from the failover module', () => {
+    assert.equal(routeWaitMs({ firstTokenMs: 90_000 }), 90_000);
+  });
+
+  it('a first route timing out still tries the second route', async () => {
+    const models = [M('slow', 'kilo', 'none'), M('fast', 'llm7', 'none')];
+    const calls = [];
+    const started = Date.now();
+    const { model, reply, attempts } = await completeWithFailover(models, [], async (m) => {
+      calls.push(m.id);
+      // Never settles: the route budget, not the call, must end it.
+      if (m.id === 'slow') return new Promise(() => {});
+      return replyFor(m);
+    }, null, { routeTimeoutMs: 40, maxRetryDelayMs: 0 });
+    assert.ok(Date.now() - started < 5000, 'the walk did not wait out the hanging route');
+    assert.deepEqual(calls, ['slow', 'fast']);
+    assert.equal(model.id, 'fast');
+    assert.equal(reply.text, 'from fast');
+    assert.equal(attempts[0].ok, false);
+    assert.match(attempts[0].error, /Route wait limit reached/);
+    assert.equal(attempts[1].ok, true);
+  });
+
+  it('a route timeout is a failed attempt, not a chain abort', async () => {
+    // Both routes hang: the walk must end in FailoverError with two
+    // route-timeout attempts, not in a bare RouteTimeoutError.
+    const models = [M('slow-a', 'kilo', 'none'), M('slow-b', 'llm7', 'none')];
+    await assert.rejects(
+      () => completeWithFailover(models, [], async () => new Promise(() => {}), null, { routeTimeoutMs: 30, maxRetryDelayMs: 0 }),
+      (err) => {
+        assert.ok(err instanceof FailoverError, `expected FailoverError, got ${err?.name}`);
+        assert.equal(err.attempts.filter((a) => !a.ok).length, 2);
+        assert.ok(err.attempts.every((a) => /Route wait limit reached/.test(a.error ?? '')));
+        return true;
+      },
+    );
+  });
+
+  it('the chain-level signal still ends the walk promptly (overall cap)', async () => {
+    const ctl = new AbortController();
+    const stopped = new Error('turn cancelled');
+    setTimeout(() => ctl.abort(stopped), 30);
+    const models = [M('slow', 'kilo', 'none'), M('fast', 'llm7', 'none')];
+    const started = Date.now();
+    // The fake honours the route signal the walk forwards as the
+    // completion call's third argument, the way a real provider call
+    // honours the chain signal: the abort must land at ~30ms, not at
+    // the 5000ms route budget.
+    await assert.rejects(
+      () => completeWithFailover(models, [], async (_m, _msgs, extra) => new Promise((_resolve, reject) => {
+        extra?.signal?.addEventListener('abort', () => reject(extra.signal.reason), { once: true });
+      }), null, { routeTimeoutMs: 5000, signal: ctl.signal, maxRetryDelayMs: 0 }),
+      (err) => err === stopped,
+    );
+    assert.ok(Date.now() - started < 2000, `chain abort took ${Date.now() - started}ms`);
+  });
+
+  it('a Horde route timeout is congestion, not a breaker failure', async () => {
+    const hordeM = (id) => ({ id, provider: 'horde', auth: 'horde', free: true, source: 'direct', label: `${id} uncensored` });
+    const tr = new FailureTracker();
+    // Rank 3 (keyed, chat-only) so the Horde model is tried first.
+    const models = [hordeM('koboldcpp/G4-Mer'), M('fallback', 'groq', 'gemini')];
+    const { model } = await completeWithFailover(models, [], async (m) => {
+      if (m.provider === 'horde') return new Promise(() => {});
+      return replyFor(m);
+    }, tr, { routeTimeoutMs: 30, maxRetryDelayMs: 0 });
+    assert.equal(model.id, 'fallback');
+    assert.equal(tr.failures('horde'), 0, 'a slow queue must not trip the circuit breaker');
+    assert.equal(tr.queueTimeouts('horde'), 1);
+    assert.equal(tr.isCoolingDown('horde'), false);
   });
 });

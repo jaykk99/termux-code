@@ -424,3 +424,68 @@ test('checkpointSnapshot carries the session id; validate keeps it', async () =>
   assert.equal(back.sessionId, 'sess-A');
   assert.equal(back.prompt, 'fix the login test');
 });
+
+// --- Output-artifact gate: outputFile round-trips through the checkpoint ---
+
+test('checkpoint round-trips outputFile and recovery names the unwritten file', async () => {
+  const root = await workspace();
+  const snapshot = checkpointSnapshot(
+    progress({ outputFile: 'research.md', outputWritten: false }),
+    { prompt: 'Research the Node.js event loop. Save it as research.md', stopReason: 'step_budget' },
+  );
+  assert.equal(snapshot.outputFile, 'research.md');
+  assert.equal(snapshot.outputWritten, false);
+  await writeTaskCheckpoint(root, snapshot);
+  const record = await readTaskCheckpoint(root);
+  assert.equal(record.outputFile, 'research.md');
+  assert.equal(record.outputWritten, false);
+  const note = recoveryInstruction(record);
+  assert.match(note, /research\.md is still unwritten/);
+  assert.match(note, /call write_file for it/);
+});
+
+test('recovery does not name the output file once it was written', async () => {
+  const root = await workspace();
+  await writeTaskCheckpoint(
+    root,
+    checkpointSnapshot(progress({ outputFile: 'research.md', outputWritten: true }), {
+      prompt: 'Research the Node.js event loop. Save it as research.md',
+      stopReason: 'provider_error',
+    }),
+  );
+  const record = await readTaskCheckpoint(root);
+  assert.equal(record.outputFile, 'research.md');
+  assert.equal(record.outputWritten, true);
+  assert.doesNotMatch(recoveryInstruction(record), /still unwritten/);
+});
+
+test('a checkpoint without an output file has a null one and no unwritten line', () => {
+  const snapshot = checkpointSnapshot(progress(), { prompt: 'Fix the parser', stopReason: 'step_budget' });
+  assert.equal(snapshot.outputFile, null);
+  assert.equal(snapshot.outputWritten, false);
+  const cleaned = validateTaskCheckpoint(
+    { version: 1, workspace: path.resolve('/tmp/example-workspace'), status: 'open' },
+    path.resolve('/tmp/example-workspace'),
+  );
+  assert.equal(cleaned.outputFile, null);
+  assert.equal(cleaned.outputWritten, false);
+  assert.doesNotMatch(recoveryInstruction(cleaned), /still unwritten/);
+});
+
+test('outputFile survives validate and stays inside the 8 KiB cap', () => {
+  const cleaned = validateTaskCheckpoint(
+    {
+      version: 1,
+      workspace: path.resolve('/tmp/example-workspace'),
+      status: 'open',
+      outputFile: 'docs/guide.md',
+      outputWritten: false,
+    },
+    path.resolve('/tmp/example-workspace'),
+  );
+  assert.equal(cleaned.outputFile, 'docs/guide.md');
+  assert.equal(cleaned.outputWritten, false);
+  const snapshot = checkpointSnapshot(progress({ outputFile: 'x'.repeat(500) + '.md' }));
+  assert.ok(snapshot.outputFile.length <= 200);
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < CHECKPOINT_LIMIT);
+});

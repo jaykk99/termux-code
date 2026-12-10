@@ -6,7 +6,7 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox, veniceGuestPrompt, stripVeniceGuestEcho } from '../lib/agent.mjs';
+import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox, veniceGuestPrompt, stripVeniceGuestEcho, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { resolveTimeouts } from '../lib/timeouts.mjs';
 
 const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
@@ -382,5 +382,33 @@ describe('stripVeniceGuestEcho()', () => {
   it('returns null when the echo carries no answer after the header', () => {
     assert.equal(stripVeniceGuestEcho('Current request:\nDo the thing.\nAssistant:\n'), null);
     assert.equal(stripVeniceGuestEcho('### User:\nDo the thing.'), null);
+  });
+});
+
+describe('system prompts — finish checklist (Claude-parity audit gap 3)', () => {
+  it('TEXT_SYSTEM_PROMPT tells the text-protocol model to save before summarising', () => {
+    assert.match(TEXT_SYSTEM_PROMPT, /Finish checklist/);
+    assert.match(TEXT_SYSTEM_PROMPT, /call write_file for it BEFORE your final summary/);
+    assert.match(TEXT_SYSTEM_PROMPT, /never end with only a summary/);
+  });
+
+  it('TEXT_SYSTEM_PROMPT carries the read-back, search-first and retry rules', () => {
+    assert.match(TEXT_SYSTEM_PROMPT, /After editing a file, read it back and fix any problem/);
+    assert.match(TEXT_SYSTEM_PROMPT, /search the web first and cite the pages you read/);
+    assert.match(TEXT_SYSTEM_PROMPT, /never answer from memory/);
+    assert.match(TEXT_SYSTEM_PROMPT, /retry once with a different approach instead of giving up/);
+  });
+
+  it('TEXT_SYSTEM_PROMPT stays short enough for a small model', () => {
+    // 5 lines before, 10 after (header + 4 rules). Small Horde workers
+    // drowned in the 5.3k-char native prompt; the checklist must stay a
+    // handful of one-line rules, not a second brief.
+    assert.ok(TEXT_SYSTEM_PROMPT.split('\n').length <= 12, `prompt is ${TEXT_SYSTEM_PROMPT.split('\n').length} lines`);
+    assert.ok(TEXT_SYSTEM_PROMPT.length < 1200, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
+  });
+
+  it('SYSTEM_PROMPT carries the same save-before-summary line', () => {
+    assert.match(SYSTEM_PROMPT, /call write_file for it\n\s*before your final summary/);
+    assert.match(SYSTEM_PROMPT, /never end with only a summary/);
   });
 });

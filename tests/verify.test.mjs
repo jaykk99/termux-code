@@ -12,6 +12,7 @@ import {
   WRITE_TOOLS,
   wroteFiles,
   pathsFromCall,
+  verifyWrittenFile,
   detectVerifyCommand,
   exitCodeOf,
   tailForModel,
@@ -305,4 +306,69 @@ test('focused Node checks require a local test path and evidence that tests ran'
   }
   assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', 'exit 1\nCould not find math.test.mjs'), null);
   assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', pass.replace('# tests 1', '# tests 0')), null);
+});
+
+describe('verifyWrittenFile — read a write back off disk', () => {
+  it('confirms a file that landed, with its character count', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-verify-'));
+    try {
+      const file = path.join(dir, 'research.md');
+      await writeFile(file, '# Notes\nhello\n');
+      const out = await verifyWrittenFile(file);
+      assert.deepEqual(out, { ok: true, chars: 14, error: null });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a file shorter than the expected minimum (truncated save)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-verify-'));
+    try {
+      const file = path.join(dir, 'half.md');
+      await writeFile(file, '# T');
+      const out = await verifyWrittenFile(file, { expectMinChars: 100 });
+      assert.equal(out.ok, false);
+      assert.equal(out.chars, 3);
+      assert.match(out.error, /only 3 characters, expected at least 100/);
+      assert.match(out.error, /truncated/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes when the content exactly meets the minimum', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-verify-'));
+    try {
+      const file = path.join(dir, 'exact.md');
+      await writeFile(file, 'abc');
+      assert.equal((await verifyWrittenFile(file, { expectMinChars: 3 })).ok, true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a file that was never written, with zero chars', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-verify-'));
+    try {
+      const out = await verifyWrittenFile(path.join(dir, 'missing.md'));
+      assert.equal(out.ok, false);
+      assert.equal(out.chars, 0);
+      assert.match(out.error, /could not read .* back/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('treats an empty file as unwritten by default', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-verify-'));
+    try {
+      const file = path.join(dir, 'empty.md');
+      await writeFile(file, '');
+      const out = await verifyWrittenFile(file);
+      assert.equal(out.ok, false);
+      assert.equal(out.chars, 0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

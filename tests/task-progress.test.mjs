@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTaskProgress, observeTaskTool, continuationInstruction, requestContinuation } from '../lib/task-progress.mjs';
+import { createTaskProgress, observeTaskTool, continuationInstruction, requestContinuation, RESEARCH_TURNS_BEFORE_SAVE, parseOutputFile } from '../lib/task-progress.mjs';
 
 test('a named security target is inspected, not handed back as a file question', () => {
   const state = createTaskProgress('do bug bounty on crypto.com billing');
@@ -158,4 +158,133 @@ test('actual read dispatch errors still block automated continuation', () => {
     assert.equal(state.blocked, true);
     assert.equal(continuationInstruction(state), null);
   }
+});
+
+// --- Output-artifact gate (research.md bug, 2026-12-09) ---
+
+const RESEARCH_PROMPT = 'Research the Node.js event loop. Use web_search to find sources, open the official Node.js guide, and write a short summary with citations to the URLs you used. Save it as research.md in this folder.';
+
+test('SAVE_AS parsing covers every phrasing variant', () => {
+  const cases = [
+    ['Save it as research.md', 'research.md'],
+    ['save the summary as notes.md', 'notes.md'],
+    ['write a short summary to research.md', 'research.md'],
+    ['save the findings to docs/guide.md', 'docs/guide.md'],
+    ['Save it as ./research.md in this folder.', 'research.md'],
+    ['Please save it as "report.md".', 'report.md'],
+  ];
+  for (const [prompt, expected] of cases) {
+    assert.equal(parseOutputFile(prompt), expected, prompt);
+    assert.equal(createTaskProgress(prompt).outputFile, expected, prompt);
+  }
+});
+
+test('SAVE_AS parsing has no false positive on negated or file-less prompts', () => {
+  for (const prompt of [
+    'Try reading missing.txt. Read present.txt instead. Do not create files.',
+    'Do not save it as research.md, just summarize in chat.',
+    'What is a JavaScript promise?',
+    'Research the Node.js event loop and summarize it.',
+    'write a short summary with citations to the URLs you used',
+    'Save it as a summary',
+  ]) {
+    assert.equal(createTaskProgress(prompt).outputFile, null, prompt);
+    assert.equal(parseOutputFile(prompt), null, prompt);
+  }
+  // The negated prompt stays non-coding too: no file was ever requested.
+  assert.equal(createTaskProgress('Do not create files.').coding, false);
+});
+
+test('the exact Dec 9 research prompt is coding with research.md as its output file', () => {
+  const state = createTaskProgress(RESEARCH_PROMPT);
+  assert.equal(state.outputFile, 'research.md');
+  assert.equal(state.outputWritten, false);
+  assert.equal(state.researchTurns, 0);
+  assert.equal(state.researchWrites, 0);
+  assert.equal(state.coding, true);
+});
+
+test('continuation demands the named save before any coding demand', () => {
+  const state = createTaskProgress(RESEARCH_PROMPT);
+  const note = continuationInstruction(state);
+  assert.match(note, /The task asked you to save research\.md but it does not exist yet/);
+  assert.match(note, /Call write_file for it now with the full content/);
+  assert.match(note, /Do not end with only a summary/);
+});
+
+test('outputWritten is set only by a successful write to the named file', () => {
+  const state = createTaskProgress(RESEARCH_PROMPT);
+  // A write to a different file does not satisfy the gate.
+  observeTaskTool(state, 'write_file', { path: 'other.md' }, 'Wrote 3 lines to other.md.');
+  assert.equal(state.outputWritten, false);
+  assert.equal(state.researchWrites, 1);
+  // A denied write does not satisfy it either.
+  observeTaskTool(state, 'write_file', { path: 'research.md' }, 'Declined by the user.');
+  assert.equal(state.outputWritten, false);
+  // Nor does a failed write.
+  observeTaskTool(state, 'edit_file', { path: 'research.md' }, 'Error: could not write file.');
+  assert.equal(state.outputWritten, false);
+  // A successful write to the bare filename does.
+  observeTaskTool(state, 'write_file', { path: 'research.md' }, 'Wrote 12 lines to research.md.');
+  assert.equal(state.outputWritten, true);
+  assert.equal(continuationInstruction(state), null);
+});
+
+test('outputWritten accepts a basename match for a bare filename and an exact subdir path', () => {
+  const bare = createTaskProgress('Save it as research.md');
+  observeTaskTool(bare, 'write_file', { path: 'src/research.md' }, 'Wrote 5 lines to src/research.md.');
+  assert.equal(bare.outputWritten, true);
+
+  const nested = createTaskProgress('Save the guide to docs/guide.md');
+  assert.equal(nested.outputFile, 'docs/guide.md');
+  observeTaskTool(nested, 'edit_file', { path: 'guide.md' }, 'Edited guide.md.');
+  assert.equal(nested.outputWritten, false, 'a bare basename must not satisfy a subdir output path');
+  observeTaskTool(nested, 'multi_edit', { path: 'docs/guide.md' }, 'Edited docs/guide.md.');
+  assert.equal(nested.outputWritten, true);
+  // Absolute workspace paths ending in the named relative path also count.
+  const absolute = createTaskProgress('Save the guide to docs/guide.md');
+  observeTaskTool(absolute, 'apply_patch', { path: '/home/user/project/docs/guide.md' }, 'Patched /home/user/project/docs/guide.md.');
+  assert.equal(absolute.outputWritten, true);
+});
+
+test('research turns are counted and the cap nudge fires only at the threshold', () => {
+  assert.equal(RESEARCH_TURNS_BEFORE_SAVE, 6);
+  const state = createTaskProgress(RESEARCH_PROMPT);
+  for (let i = 0; i < RESEARCH_TURNS_BEFORE_SAVE - 1; i++) {
+    observeTaskTool(state, i % 2 ? 'fetch_url' : 'web_search', { url: 'https://example.com/' + i }, 'page');
+    assert.equal(state.researchTurns, i + 1);
+    assert.match(
+      continuationInstruction(state),
+      /The task asked you to save research\.md/,
+      'below the cap the save demand, not the cap nudge, fires',
+    );
+  }
+  observeTaskTool(state, 'web_search', {}, 'results');
+  assert.equal(state.researchTurns, RESEARCH_TURNS_BEFORE_SAVE);
+  const note = continuationInstruction(state);
+  assert.match(note, /You have gathered enough sources/);
+  assert.match(note, /Write research\.md now with what you have/);
+  assert.match(note, /Do not run more searches first/);
+  // Once the file is written, neither nudge fires.
+  observeTaskTool(state, 'write_file', { path: 'research.md' }, 'Wrote 12 lines to research.md.');
+  assert.equal(continuationInstruction(state), null);
+});
+
+test('research-turn cap also fires for a coding task with no writes and no named file', () => {
+  const state = createTaskProgress('Build a multi-file web app and fix the repo');
+  for (let i = 0; i < RESEARCH_TURNS_BEFORE_SAVE; i++) {
+    observeTaskTool(state, 'web_search', {}, 'results');
+  }
+  assert.equal(state.outputFile, null);
+  assert.equal(state.researchWrites, 0);
+  assert.match(continuationInstruction(state), /You have gathered enough sources/);
+  assert.match(continuationInstruction(state), /Write the deliverable now with what you have/);
+  // A successful write before the cap means the cap nudge does not fire.
+  const written = createTaskProgress('Build a multi-file web app and fix the repo');
+  observeTaskTool(written, 'write_file', { path: 'src/app.mjs' }, 'Wrote 12 lines to src/app.mjs.');
+  for (let i = 0; i < RESEARCH_TURNS_BEFORE_SAVE; i++) {
+    observeTaskTool(written, 'web_search', {}, 'results');
+  }
+  assert.equal(written.researchWrites, 1);
+  assert.doesNotMatch(continuationInstruction(written) ?? '', /gathered enough sources/);
 });
