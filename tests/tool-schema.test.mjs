@@ -108,6 +108,47 @@ describe('validateToolArgs', () => {
     assert.match(got.errors[0], /action must be one of "read", "write", "add", "done", "clear"/);
   });
 
+  it('suggests the closest enum value for a near-miss', () => {
+    const got = validateToolArgs('todo', { action: 'writ' });
+    assert.equal(got.ok, false);
+    assert.match(got.errors[0], /did you mean "write"\?/);
+    const far = validateToolArgs('todo', { action: 'delete' });
+    assert.doesNotMatch(far.errors[0], /did you mean/);
+  });
+
+  it('maps recon_anything alias actions to their canonical action before the enum check', () => {
+    // Live 2026-12-10: a model sending action "scan" got INVALID_ARGS,
+    // because validation ran before the tool's own alias mapping.
+    for (const [sent, expected] of [
+      ['scan', 'start_scan'], ['start', 'start_scan'], ['run', 'start_scan'],
+      ['status', 'scan_status'], ['vulns', 'findings'], ['results', 'findings'],
+      ['list', 'list_scans'], ['ping', 'health'],
+      ['Start Scan', 'start_scan'], ['STARTSCAN', 'start_scan'],
+    ]) {
+      const got = validateToolArgs('recon_anything', { action: sent, targets: 'example.com' });
+      assert.equal(got.ok, true, `${sent}: ${got.errors.join('; ')}`);
+      assert.equal(got.value.action, expected, sent);
+    }
+  });
+
+  it('leaves canonical recon_anything actions untouched', () => {
+    for (const action of ['health', 'plugins', 'start_scan', 'scan_status', 'findings', 'list_scans']) {
+      const got = validateToolArgs('recon_anything', { action });
+      assert.equal(got.ok, true, action);
+      assert.equal(got.value.action, action);
+    }
+  });
+
+  it('rejects a genuinely unknown recon_anything action and names the valid ones', () => {
+    const got = validateToolArgs('recon_anything', { action: 'explode' });
+    assert.equal(got.ok, false);
+    assert.match(got.errors[0], /action must be one of "health", "plugins", "start_scan", "scan_status", "findings", "list_scans"/);
+    assert.doesNotMatch(got.errors[0], /did you mean/);
+    const near = validateToolArgs('recon_anything', { action: 'heath' });
+    assert.equal(near.ok, false);
+    assert.match(near.errors[0], /did you mean "health"\?/);
+  });
+
   it('enforces array bounds and item types', () => {
     const single = validateToolArgs('read_files', { paths: 'a.mjs' });
     assert.equal(single.ok, false);
@@ -157,6 +198,12 @@ describe('validateCall — bad JSON is repaired once, never half-run', () => {
     assert.equal(got.ok, false);
     assert.match(got.instruction, /not valid JSON/);
     assert.doesNotMatch(got.instruction, /cut off/);
+  });
+
+  it('returns the normalised recon_anything action in value', () => {
+    const got = validateCall({ name: 'recon_anything', args: { action: 'scan', targets: 'example.com' } });
+    assert.equal(got.ok, true, got.errors.join('; '));
+    assert.equal(got.value.action, 'start_scan');
   });
 });
 
