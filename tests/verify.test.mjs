@@ -17,7 +17,9 @@ import {
   exitCodeOf,
   tailForModel,
   failureMessage,
+  timeoutDiagnosisMessage,
   observedCheckStatus,
+  testRunnerSummaryStatus,
   focusedNodeCheckStatus,
 } from '../lib/verify.mjs';
 
@@ -252,6 +254,60 @@ describe('observedCheckStatus', () => {
     for (const output of ['all passed','exit 0garbage','exit 0.5','declined (shell)']) {
       assert.equal(observedCheckStatus('npm test',output),null);
     }
+  });
+
+  it('recognizes npx jest and npx vitest run with a simple test path', () => {
+    assert.equal(observedCheckStatus('npx jest api.test.js', 'exit 0'), 'passed');
+    assert.equal(observedCheckStatus('npx jest', 'exit 1'), 'failed');
+    assert.equal(observedCheckStatus('npx vitest run', 'exit 0'), 'passed');
+    assert.equal(observedCheckStatus('npx jest api.test.js && true', 'exit 0'), null);
+    assert.equal(observedCheckStatus('npx jest --watch', 'exit 0'), null);
+  });
+
+  it('reads a jest summary even when the command was wrapped and the exit code masked', () => {
+    // Live 2026-12-10: `npm test 2>&1 || true` ran jest 4/4, but the
+    // `|| true` forced exit 0 and the compound shape matched nothing, so
+    // the passing check was never recorded.
+    const out = 'exit 0\nTest Suites: 1 passed, 1 total\nTests: 4 passed, 4 total\n';
+    assert.equal(observedCheckStatus('npm test 2>&1 || true', out), 'passed');
+    assert.equal(observedCheckStatus('npx jest api.test.js 2>&1 || true', out), 'passed');
+    const failed = 'exit 0\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 3 passed, 4 total\n';
+    assert.equal(observedCheckStatus('npm test 2>&1 || true', failed), 'failed');
+    assert.equal(observedCheckStatus('npm test', 'no exit line here'), null);
+  });
+});
+
+describe('testRunnerSummaryStatus', () => {
+  it('reads jest and vitest summaries', () => {
+    assert.equal(testRunnerSummaryStatus('Test Suites: 2 passed, 2 total\nTests: 9 passed, 9 total'), 'passed');
+    assert.equal(testRunnerSummaryStatus('Test Files  1 passed (1)\nTests  4 passed (4)'), 'passed');
+    assert.equal(testRunnerSummaryStatus('Test Suites: 1 failed, 1 total\nTests: 1 failed, 3 passed, 4 total'), 'failed');
+    assert.equal(testRunnerSummaryStatus('Test Files  1 failed (1)\nTests  1 failed, 3 passed (4)'), 'failed');
+  });
+
+  it('needs both a suite line and a test line, with real counts', () => {
+    assert.equal(testRunnerSummaryStatus('Tests: 4 passed, 4 total'), null);
+    assert.equal(testRunnerSummaryStatus('Test Suites: 1 passed, 1 total'), null);
+    assert.equal(testRunnerSummaryStatus('Test Suites: 0 passed, 0 total\nTests: 0 passed, 0 total'), null);
+    assert.equal(testRunnerSummaryStatus('all passed, nothing failed'), null);
+    assert.equal(testRunnerSummaryStatus(''), null);
+  });
+});
+
+describe('timeoutDiagnosisMessage', () => {
+  it('names the command, the elapsed time, and the server hang when one started', () => {
+    const msg = timeoutDiagnosisMessage('npm test', 'Command timed out after 60s.\nServer listening on 3000\n', 1, 3);
+    assert.match(msg, /`npm test` timed out after 60s/);
+    assert.match(msg, /attempt 1 of 3/);
+    assert.match(msg, /never closes/);
+    assert.match(msg, /server\.close/);
+    assert.match(msg, /listening on 3000/);
+  });
+
+  it('gives a generic hang diagnosis when no server started', () => {
+    const msg = timeoutDiagnosisMessage('node http.test.js', 'Command timed out after 30s.\n', 1, 3);
+    assert.match(msg, /still running with no new output/);
+    assert.match(msg, /Do not just rerun the same command/);
   });
 });
 

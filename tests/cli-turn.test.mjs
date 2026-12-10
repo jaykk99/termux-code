@@ -894,9 +894,11 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'verification_timeout');
       assert.equal(metrics.verification, 'timed_out');
-      assert.equal(checks, 1);
-      assert.equal(calls, 2);
+      // One repair round with the diagnosis, then the second timeout ends it.
+      assert.equal(checks, 2);
+      assert.equal(calls, 3);
       assert.ok(lines.some(line => line.includes('starting-local-test')));
+      assert.ok(lines.some(line => line.includes('timed out; handing the diagnosis back')));
       const report = lines.find(line => line.includes('paused work'));
       assert.match(report ?? '', /Project check timed out/);
       assert.match(report, /todo\.js/);
@@ -907,6 +909,76 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(saved.prompt, 'Add a remove command to the todo CLI');
       assert.equal(saved.sessionId, 'local-timeout');
       assert.equal(saved.changed, true);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('treats a passing observed check as verification when no project check is configured', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-observed-verify-'));
+    const metrics = {};
+    const messages = codingMessages();
+    try {
+      await writeFile(path.join(root, 'package.json'), JSON.stringify({
+        scripts: { test: `node -e "console.log('Test Suites: 1 passed, 1 total'); console.log('Tests: 4 passed, 4 total')"` },
+      }));
+      const call = (name, args = {}) => ({
+        text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+      });
+      const replies = [
+        call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
+        call('run_tests'),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 5, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(lines.some(line => line.includes('A project check passed after the last edit.')));
+      assert.ok(!lines.some(line => line.includes('Edits were not verified')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('finishes as verified instead of re-reading files after a check passes', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-postcheck-reads-'));
+    const metrics = {};
+    const messages = codingMessages();
+    let calls = 0;
+    try {
+      await writeFile(path.join(root, 'package.json'), JSON.stringify({
+        scripts: { test: `node -e "console.log('Test Suites: 1 passed, 1 total'); console.log('Tests: 4 passed, 4 total')"` },
+      }));
+      const call = (name, args = {}) => ({
+        text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+      });
+      const replies = [
+        call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
+        call('run_tests'),
+        call('read_file', { path: 'todo.js' }),
+        call('list_dir', { path: '.' }),
+        call('read_file', { path: 'todo.js' }),
+        call('grep', { pattern: 'remove', path: '.' }),
+        call('read_file', { path: 'todo.js' }),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => { calls++; return replies.shift() ?? plainAnswer('Stopped.'); }, {}, {
+          maxSteps: 10, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      // Live 2026-12-10: the T7 run passed its tests, then re-read files
+      // six times until the 1500s budget died. The turn now nudges once,
+      // then finishes as verified.
+      assert.equal(calls, 7);
+      assert.match(out ?? '', /project check passed/i);
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(lines.some(line => line.includes('only re-read files; asking for the final summary')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
