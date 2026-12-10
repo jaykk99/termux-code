@@ -4,6 +4,7 @@ import {
   CURRENT_FACTS_PATTERNS,
   STAGES,
   advanceStage,
+  citationsInText,
   citationsRequired,
   createStageFlow,
   needsCurrentFacts,
@@ -273,6 +274,74 @@ test('citationsRequired needs current facts AND an output file', () => {
     outputFile: 'notes.md',
   });
   assert.equal(citationsRequired(noFacts), false);
+});
+
+// --- citation gate (live 2026-12-10: research.md saved with no citations) ---
+
+test('needsCurrentFacts detects citation and source requests', () => {
+  assert.equal(
+    needsCurrentFacts('Research the Node.js event loop. Use web_search to find sources, open the official Node.js guide, and write a short summary with citations to the URLs you used. Save it as research.md in this folder.'),
+    true,
+  );
+  assert.equal(needsCurrentFacts('write a summary with citations'), true);
+  assert.equal(needsCurrentFacts('explain the event loop'), false);
+});
+
+test('citationsRequired is true for the research task that failed live', () => {
+  const research = createStageFlow(
+    'Research the Node.js event loop. Use web_search to find sources, open the official Node.js guide, and write a short summary with citations to the URLs you used. Save it as research.md in this folder.',
+    { outputFile: 'research.md' },
+  );
+  assert.equal(citationsRequired(research), true);
+});
+
+test('recordStageEvidence tracks fetched URLs, deduped', () => {
+  const flow = createStageFlow('research the event loop, save it as research.md', { outputFile: 'research.md' });
+  assert.deepEqual(flow.fetchedUrls, []);
+  recordStageEvidence(flow, { kind: 'fetched', value: 'https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick' });
+  recordStageEvidence(flow, { kind: 'fetched', value: 'https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick' });
+  recordStageEvidence(flow, { kind: 'fetched', value: 'https://nodejs.org/api/timers.html' });
+  assert.deepEqual(flow.fetchedUrls, [
+    'https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick',
+    'https://nodejs.org/api/timers.html',
+  ]);
+});
+
+test('citationsInText passes when a fetched URL appears in the file', () => {
+  const flow = createStageFlow('research with citations, save it as research.md', { outputFile: 'research.md' });
+  recordStageEvidence(flow, { kind: 'fetched', value: 'https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick' });
+  recordStageEvidence(flow, { kind: 'fetched', value: 'https://nodejs.org/api/timers.html' });
+  const check = citationsInText(flow, '# Event loop\n\nSources:\n- https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick\n');
+  assert.equal(check.required, true);
+  assert.equal(check.ok, true);
+  assert.deepEqual(check.present, ['https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick']);
+  assert.deepEqual(check.missing, ['https://nodejs.org/api/timers.html']);
+});
+
+test('citationsInText fails when the file cites none of the fetched URLs', () => {
+  const flow = createStageFlow('research with citations, save it as research.md', { outputFile: 'research.md' });
+  recordStageEvidence(flow, { kind: 'fetched', value: 'https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick' });
+  const check = citationsInText(flow, '# Event loop\n\nThe event loop is what allows Node.js to perform non-blocking I/O.\n');
+  assert.equal(check.required, true);
+  assert.equal(check.ok, false);
+  assert.deepEqual(check.present, []);
+  assert.deepEqual(check.missing, ['https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick']);
+});
+
+test('citationsInText matches scheme-less and trailing-slash citations', () => {
+  const flow = createStageFlow('research with citations, save it as research.md', { outputFile: 'research.md' });
+  recordStageEvidence(flow, { kind: 'fetched', value: 'https://nodejs.org/en/learn/' });
+  const bare = citationsInText(flow, 'Sources: nodejs.org/en/learn/');
+  assert.equal(bare.ok, true);
+  const slashed = citationsInText(flow, 'Sources: https://nodejs.org/en/learn');
+  assert.equal(slashed.ok, true);
+});
+
+test('citationsInText is ok when citations are not required', () => {
+  const flow = createStageFlow('fix the bug in add.js');
+  const check = citationsInText(flow, 'no urls here');
+  assert.equal(check.required, false);
+  assert.equal(check.ok, true);
 });
 
 // --- flowApproval (autopilot additions) ---

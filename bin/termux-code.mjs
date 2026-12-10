@@ -56,7 +56,7 @@ import {
   permissionModeLine, isReadOnlyTool, normalizePermissionMode,
   withApproveCommands, withoutApproveCommands, approveCommandsNotice,
 } from '../lib/permission-modes.mjs';
-import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, requestNeedsTodos } from '../lib/todo.mjs';
+import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList } from '../lib/rewind.mjs';
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
@@ -67,7 +67,7 @@ import { initTermuxMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
-import { createStageFlow, recordStageEvidence, advanceStage, searchFirstGate } from '../lib/stage-flow.mjs';
+import { createStageFlow, recordStageEvidence, advanceStage, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport, interruptedTaskReport } from '../lib/task-plan.mjs';
@@ -890,6 +890,34 @@ export function isNoWorkToolResult(result) {
   );
 }
 
+/**
+ * Read the named output file off disk and check it against the URLs this
+ * run actually fetched. Returns null when the file cannot be read — the
+ * caller then skips the citation gate instead of blocking on a read
+ * failure (the artifact read-back already handles an unreadable file by
+ * unmarking the output as written).
+ */
+async function checkOutputCitations(root, outputFile, flow) {
+  if (!root || !outputFile) return null;
+  let text;
+  try {
+    text = await fs.readFile(path.join(root, outputFile), 'utf8');
+  } catch {
+    return null;
+  }
+  return citationsInText(flow, text);
+}
+
+/** What the model is told when the saved file cites none of its sources. */
+function citationNudge(check) {
+  const lines = [
+    '[Citations] The saved file does not cite the sources it used. Add a Sources section listing the URLs you fetched, then summarize.',
+  ];
+  if (check.missing.length) lines.push('URLs to cite: ' + check.missing.slice(0, 3).join(', '));
+  else lines.push('No source was fetched yet: use fetch_url on the sources first, then cite their URLs in the file.');
+  return lines.join('\n');
+}
+
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   const changed = new Set();
   const turnTools = [];
@@ -933,6 +961,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Multi-stage flow (Claude Code 4 stages): one tracker per turn, fed from
   // tool results below. The artifact gate's outputFile is the deliverable.
   const flow = createStageFlow(originalRequest, { outputFile: progress.outputFile });
+  // When the deliverable is already saved and no citations are owed, a
+  // model stuck on bad calls should finish instead of burning more steps:
+  // live 2026-12-10 the research file was saved, then bad tool calls
+  // killed the run as interrupted. Citation-owed tasks are excluded — the
+  // citation gate below still has to demand the edit at finish.
+  const artifactDoneNote = () =>
+    progress.outputFile && progress.outputWritten && !citationsRequired(flow)
+      ? ` The deliverable ${progress.outputFile} is already saved. Do not call more tools; reply with the final summary only.`
+      : '';
   const localAdaptiveWork = agent.reasoning?.mode === 'adaptive' && !progress.recon &&
     !progress.urls.length && supportsLocalPlanning(originalRequest);
   // The model's own checklist, parsed from the todo tool. Kept in the
@@ -971,6 +1008,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
   // todo gate; past that the turn stops as incomplete instead of looping.
   let outputNudges = 0;
+  // Nudge for the citation gate below: same 2-per-turn cap as the artifact
+  // gate, then the turn stops as incomplete instead of looping.
+  let citationNudges = 0;
   // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -1550,6 +1590,32 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
+      // Citation gate: the artifact gate above only proves the file exists.
+      // A research task must also cite the URLs it actually fetched in the
+      // saved file. Live 2026-12-10: research.md saved with real content
+      // but zero citation URLs, and the run ended interrupted — the file
+      // looked done while the task was not. Bounded like the artifact
+      // gate: two nudges, then the turn stops as incomplete.
+      if (progress.outputFile && progress.outputWritten && citationsRequired(flow) && !progress.blocked) {
+        const check = await checkOutputCitations(root, progress.outputFile, flow);
+        if (check && !check.ok) {
+          if (citationNudges < 2) {
+            citationNudges += 1;
+            console.log(C.amber(`  [citations] ${progress.outputFile} cites none of the fetched sources; asking for citations before finishing.`));
+            messages.push({ role: 'user', content: citationNudge(check) });
+            stillWorking = true;
+            continue;
+          }
+          const note = `Turn incomplete: ${progress.outputFile} does not cite the sources it used.`;
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.amber('  [citations] ' + note));
+          metrics.stopReason = 'output_file_uncited';
+          await reportTaskCheckpoint('output_file_uncited');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
+        if (check) for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
+      }
       // Stage gate removed (Dec 10): the understand-stage hard stop broke
       // pinned finish-path contracts (unverified-changes report, no-change
       // retry, todo gate, preflighted-scan finish). The stages are still
@@ -1984,7 +2050,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             approve: async () => true,
             todoWrite: (todoArgs) => {
               const parsed = validateTodos(todoArgs?.items);
-              if (!parsed.ok) return `todo_write needs a valid list: ${parsed.error}`;
+              if (!parsed.ok) return todoWriteError(parsed.error);
               todoItems = parsed.items;
               planSteps = todosToPlan(todoItems);
               if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
@@ -2285,7 +2351,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         errorWarned = true;
         errorStreak = 0;
         console.log(C.amber('  [workflow] The last 3 steps all failed without doing any work; asking the model to change approach.'));
-        messages.push({ role: 'user', content: ERROR_STREAK_NUDGE });
+        messages.push({ role: 'user', content: ERROR_STREAK_NUDGE + artifactDoneNote() });
         stillWorking = true;
         continue;
       }
@@ -2314,7 +2380,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (!loopWarned) {
         loopWarned = true;
         console.log(C.amber('  [workflow] Same tool call three times in a row; telling the model to change approach.'));
-        messages.push({ role: 'user', content: LOOP_NUDGE });
+        messages.push({ role: 'user', content: LOOP_NUDGE + artifactDoneNote() });
         recentCalls.length = 0;
       } else {
         console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
