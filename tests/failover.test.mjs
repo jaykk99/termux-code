@@ -10,6 +10,8 @@ import {
   completeWithFailover,
   callWithTransientRetry,
   FailoverError,
+  isRetryableFailover,
+  retryChainWalk,
   RouteTimeoutError,
   routeTimeoutMsFor,
   routeWaitMs,
@@ -1411,5 +1413,111 @@ describe('per-route wait budget (Claude-parity audit gap 2)', () => {
     assert.equal(tr.failures('horde'), 0, 'a slow queue must not trip the circuit breaker');
     assert.equal(tr.queueTimeouts('horde'), 1);
     assert.equal(tr.isCoolingDown('horde'), false);
+  });
+});
+
+describe('isRetryableFailover() — a fast-failing walk must not end the turn (live 2026-12-10)', () => {
+  const walk = (errors) => new FailoverError(
+    'All provider attempts failed.',
+    errors.map(([provider, error]) => ({ provider, modelId: 'm', ok: false, error })),
+  );
+  it('a worker-unavailable walk is retryable', () => {
+    assert.equal(isRetryableFailover(walk([
+      ['horde', 'AI Horde: worker status unavailable; no workers online'],
+    ])), true);
+  });
+  it('a mixed outage walk is retryable when any attempt can clear', () => {
+    assert.equal(isRetryableFailover(walk([
+      ['horde', 'AI Horde: worker status unavailable; no workers online'],
+      ['venice', 'quota/rate limit'],
+    ])), true);
+  });
+  it('an auth-only walk is not retryable: credentials do not fix themselves', () => {
+    assert.equal(isRetryableFailover(walk([
+      ['openai', '401 Unauthorized'],
+      ['groq', 'invalid api key'],
+    ])), false);
+  });
+  it('an empty-reply-only walk is not retryable: waiting does not fix an empty reply', () => {
+    assert.equal(isRetryableFailover(walk([
+      ['horde', 'unusable reply'],
+      ['llm7', 'empty reply'],
+    ])), false);
+  });
+  it('a bad-model-only walk is not retryable: stale ids never come back', () => {
+    assert.equal(isRetryableFailover(walk([
+      ['kilo', 'BAD_MODEL: Unknown model. Pick one from /api/models.'],
+    ])), false);
+  });
+  it('an empty plan has nothing to retry with', () => {
+    assert.equal(isRetryableFailover(new FailoverError('No models available for failover.', [])), false);
+  });
+  it('a non-FailoverError is not retryable', () => {
+    assert.equal(isRetryableFailover(new Error('AI Horde: worker status unavailable')), false);
+  });
+});
+
+describe('retryChainWalk() — re-walk the chain until the budget is spent', () => {
+  const workerDown = () => new FailoverError('All provider attempts failed.', [
+    { provider: 'horde', modelId: 'm', ok: false, error: 'AI Horde: worker status unavailable; no workers online' },
+  ]);
+  const authDown = () => new FailoverError('All provider attempts failed.', [
+    { provider: 'openai', modelId: 'm', ok: false, error: '401 Unauthorized' },
+  ]);
+  it('retries a transient walk with growing backoff, then returns the reply', async () => {
+    let calls = 0;
+    const sleeps = [];
+    const retries = [];
+    const out = await retryChainWalk(async () => {
+      calls += 1;
+      if (calls < 3) throw workerDown();
+      return { text: 'answered' };
+    }, {
+      sleep: async (ms) => { sleeps.push(ms); },
+      onRetry: (info) => retries.push(info),
+    });
+    assert.equal(out.text, 'answered');
+    assert.equal(calls, 3);
+    assert.deepEqual(sleeps, [5000, 10000], 'backoff doubles from the 5s base');
+    assert.equal(retries.length, 2);
+    assert.equal(retries[0].delayMs, 5000);
+  });
+  it('backoff caps at 30s', async () => {
+    let calls = 0;
+    const sleeps = [];
+    await retryChainWalk(async () => {
+      calls += 1;
+      if (calls < 8) throw workerDown();
+      return { text: 'answered' };
+    }, { sleep: async (ms) => { sleeps.push(ms); } });
+    assert.deepEqual(sleeps, [5000, 10000, 20000, 30000, 30000, 30000, 30000]);
+  });
+  it('a non-retryable walk throws at once without sleeping', async () => {
+    let calls = 0;
+    const sleeps = [];
+    await assert.rejects(
+      () => retryChainWalk(async () => { calls += 1; throw authDown(); }, { sleep: async (ms) => { sleeps.push(ms); } }),
+      (err) => err instanceof FailoverError,
+    );
+    assert.equal(calls, 1);
+    assert.deepEqual(sleeps, []);
+  });
+  it('an aborted signal ends the loop without another walk', async () => {
+    const ctl = new AbortController();
+    ctl.abort(new Error('wait limit reached'));
+    let calls = 0;
+    await assert.rejects(
+      () => retryChainWalk(async () => { calls += 1; throw workerDown(); }, { signal: ctl.signal, sleep: async () => {} }),
+      (err) => err instanceof FailoverError,
+    );
+    assert.equal(calls, 1, 'the aborted signal stops the loop after the first failure');
+  });
+  it('a plain error (not a FailoverError) is never retried', async () => {
+    let calls = 0;
+    await assert.rejects(
+      () => retryChainWalk(async () => { calls += 1; throw new Error('No eligible free inference model is available.'); }, { sleep: async () => {} }),
+      /No eligible free inference model/,
+    );
+    assert.equal(calls, 1);
   });
 });

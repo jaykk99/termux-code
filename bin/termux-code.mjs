@@ -23,7 +23,7 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
-import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
@@ -3518,8 +3518,14 @@ async function main(workspaceOverride = null) {
     const completedFailures = [];
     try {
       return await withProviderWaitLimit(
-        (signal, outputStarted) => completeForUnderLimit(
-          msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure),
+        (signal, outputStarted) => retryChainWalk(
+          () => completeForUnderLimit(
+            msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure),
+          ),
+          {
+            signal,
+            onRetry: ({ error, delayMs }) => console.log(C.dim(`  [provider] walk failed (${providerFailureSummary(error.attempts)}); retrying the chain in ${Math.round(delayMs / 1000)}s`)),
+          },
         ),
         { ms: timeouts.providerWaitMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
       );
