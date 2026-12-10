@@ -1192,6 +1192,61 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('rejects an uncited research file after two named-session interruptions', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-resume-citations-'));
+    const request = 'Research the latest documentation with citations. Save it as research.md.';
+    const sessionId = 'research-citations';
+    const { ProviderWaitLimitError } = await import('../lib/timeouts.mjs');
+    const messagesFor = (text) => [{ role: 'system', content: 'sys' }, { role: 'user', content: text }];
+    const command = 'npm test';
+    const options = (metrics = {}) => ({
+      sessionId, maxSteps: 8, autoContinue: false, verify: { enabled: false, command }, metrics,
+      toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+    });
+    const source = 'https://example.com/manufacturers-manual';
+    try {
+      await writeFile(path.join(root, 'package.json'), '{"scripts":{"test":"node --test fixture.test.mjs"}}\n');
+      await writeFile(path.join(root, 'fixture.test.mjs'), 'export const passingFixture = true;\n');
+      for (const text of [request, 'continue']) {
+        await captureLog(() => turn(fakeModel, messagesFor(text), null, root, async () => {
+          throw new ProviderWaitLimitError(1000);
+        }, {}, options()));
+        assert.equal((await readTaskCheckpoint(root, sessionId))?.prompt, request);
+      }
+
+      async function finish({ cited, status }) {
+        seen = [];
+        responder = () => new Response('The public manual explains the fixture.', { status });
+        const actions = [
+          ...(cited ? [{ name: 'fetch_url', args: { url: source } }] : []),
+          { name: 'write_file', args: { path: 'research.md', content: cited ? 'Source: ' + source + '\n' : 'A report with no cited sources.\n' } },
+          { name: 'run_tests', args: { command } },
+        ];
+        const metrics = {};
+        const { out, lines } = await captureLog(() => turn(fakeModel, messagesFor('continue'), null, root, async () => {
+          const action = actions.shift();
+          if (!action) return plainAnswer('The research is finished.');
+          return { text: '', toolCalls: [action], assistantMessage: { role: 'assistant', content: '' } };
+        }, {}, options(metrics)));
+        return { out, lines, reason: metrics.stopReason };
+      }
+
+      for (const scenario of [{ cited: false, status: 200 }, { cited: true, status: 404 }]) {
+        const { out, reason, lines } = await finish(scenario);
+        assert.equal(out, null);
+        assert.equal(reason, 'output_file_uncited', lines.join('\n'));
+        assert.ok(lines.some(line => line.includes('[citations]')));
+        assert.equal((await readTaskCheckpoint(root, sessionId))?.outputFile, 'research.md');
+      }
+
+      const verified = await finish({ cited: true, status: 200 });
+      assert.equal(verified.out, 'The research is finished.', verified.lines.join('\n'));
+      assert.equal(verified.reason, 'verified_answer');
+      assert.match(await readFile(path.join(root, 'research.md'), 'utf8'), /manufacturers-manual/);
+      assert.equal(await readTaskCheckpoint(root, sessionId), null);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('a sub-agent turn neither reads nor clears the parent checkpoint', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-subagent-'));
     try {
