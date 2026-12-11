@@ -22,6 +22,12 @@ import { getProxyRuntime, setProxyRuntime, ProxyRuntime } from '../lib/proxy.mjs
 let root;
 const approve = async () => true;
 const ctx = () => ({ root, approve });
+/** A spawn that fails the way a missing rg binary does: forces the Node grep walk. */
+const noRg = () => {
+  const err = new Error('spawn rg ENOENT');
+  err.code = 'ENOENT';
+  throw err;
+};
 
 before(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-tools-'));
@@ -288,13 +294,16 @@ describe('grep tool', () => {
   });
 
   it('does not claim there were no matches when the file limit was reached', async () => {
+    // The 4,000-file cap bounds the slow Node walk; the ripgrep fast path
+    // scans a whole tree in milliseconds and does not enforce it, so this
+    // test forces the Node fallback with a spawn that fails like a missing rg.
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-grep-cap-'));
     try {
       for (let offset = 0; offset < 4001; offset += 64) {
         await Promise.all(Array.from({length: Math.min(64, 4001 - offset)}, (_, i) =>
           fs.writeFile(path.join(dir, 'file-' + (offset + i)), 'ordinary content')));
       }
-      const out = await runTool('grep', {pattern:'missing-marker'}, {root:dir,approve});
+      const out = await runTool('grep', {pattern:'missing-marker'}, {root:dir,approve,rgSpawn:noRg});
       assert.match(out, /No matches in the files searched/);
       assert.match(out, /Partial search: 4,000-file limit reached/);
     } finally { await fs.rm(dir, {recursive:true,force:true}); }
