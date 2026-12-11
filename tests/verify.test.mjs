@@ -17,6 +17,8 @@ import {
   exitCodeOf,
   tailForModel,
   failureMessage,
+  syntaxCheckChangedFiles,
+  syntaxFailureMessage,
   timeoutDiagnosisMessage,
   observedCheckStatus,
   testRunnerSummaryStatus,
@@ -492,5 +494,99 @@ describe('verifyWrittenFile — read a write back off disk', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('syntaxCheckChangedFiles', () => {
+  it('passes valid JS and JSON, and names the check command', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
+    try {
+      await writeFile(path.join(dir, 'app.js'), 'module.exports = { ok: true };\n');
+      await writeFile(path.join(dir, 'data.json'), '{"a": 1}\n');
+      const out = await syntaxCheckChangedFiles(dir, ['app.js', 'data.json']);
+      assert.deepEqual(out.failures, []);
+      assert.equal(out.checked.length, 2);
+      assert.ok(out.checked.some((c) => c.command === 'node --check app.js'));
+      assert.ok(out.checked.some((c) => c.command === 'json parse data.json'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a JS syntax error with the node error, and keeps going', async () => {
+    // Deliberately ESM syntax in a .js file: Node 20/22's `node --check`
+    // exits 0 on it even with the syntax error, so this also pins the
+    // .mjs second pass in nodeCheckSyntax.
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
+    try {
+      await writeFile(path.join(dir, 'bad.js'), 'export const x = ;\n');
+      await writeFile(path.join(dir, 'good.js'), 'console.log(1);\n');
+      const out = await syntaxCheckChangedFiles(dir, ['bad.js', 'good.js']);
+      assert.equal(out.failures.length, 1);
+      assert.equal(out.failures[0].file, 'bad.js');
+      assert.match(out.failures[0].error, /SyntaxError|Unexpected/);
+      assert.equal(out.checked.length, 1);
+      assert.equal(out.checked[0].file, 'good.js');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a malformed JSON file', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
+    try {
+      await writeFile(path.join(dir, 'bad.json'), '{not json');
+      const out = await syntaxCheckChangedFiles(dir, ['bad.json']);
+      assert.equal(out.failures.length, 1);
+      assert.equal(out.failures[0].file, 'bad.json');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips non-checkable, missing, and outside-root files instead of failing them', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
+    try {
+      await writeFile(path.join(dir, 'notes.md'), '# hi\n');
+      const out = await syntaxCheckChangedFiles(dir, ['notes.md', 'missing.js', '../escape.js', '(project files)']);
+      assert.deepEqual(out, { checked: [], failures: [] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('respects maxFiles', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
+    try {
+      await writeFile(path.join(dir, 'a.js'), '1;\n');
+      await writeFile(path.join(dir, 'b.js'), '2;\n');
+      const out = await syntaxCheckChangedFiles(dir, ['a.js', 'b.js'], { maxFiles: 1 });
+      assert.equal(out.checked.length, 1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('parses ESM in a type-module package', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
+    try {
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+      await writeFile(path.join(dir, 'mod.js'), 'export const x = 1;\n');
+      const out = await syntaxCheckChangedFiles(dir, ['mod.js']);
+      assert.deepEqual(out.failures, []);
+      assert.equal(out.checked.length, 1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('syntaxFailureMessage', () => {
+  it('names the file, the error, and the attempt', () => {
+    const msg = syntaxFailureMessage([{ file: 'bad.js', command: 'node --check bad.js', error: 'SyntaxError: Unexpected token' }], 1, 3);
+    assert.match(msg, /\[verify\] Syntax check failed/);
+    assert.match(msg, /Attempt 1 of 3/);
+    assert.match(msg, /bad\.js: SyntaxError/);
+    assert.match(msg, /Fix the syntax error/);
   });
 });

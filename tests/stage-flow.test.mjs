@@ -7,6 +7,7 @@ import {
   citationsInText,
   citationsRequired,
   createStageFlow,
+  finishStageGate,
   needsCurrentFacts,
   recordStageEvidence,
   searchFirstGate,
@@ -195,6 +196,47 @@ test('stageFinishGate nudges with the missing item per stage', () => {
   const verify = createStageFlow('x');
   verify.stage = 'verify';
   assert.match(stageFinishGate(verify), /passed/);
+});
+
+// --- finishStageGate (Dec 11: the finish-path stage gate) ---
+
+test('finishStageGate is null when a check passed', () => {
+  const flow = createStageFlow('fix the bug in add.js');
+  recordStageEvidence(flow, { kind: 'changed', value: 'add.js' });
+  recordStageEvidence(flow, { kind: 'checked', value: { command: 'npm test', status: 'passed' } });
+  assert.equal(finishStageGate(flow), null);
+});
+
+test('finishStageGate is null at stage done', () => {
+  const flow = createStageFlow('x');
+  flow.stage = 'done';
+  assert.equal(finishStageGate(flow), null);
+});
+
+test('finishStageGate only enforces verify when files changed, even stuck at plan', () => {
+  // The work itself proves understand/plan/implement happened; a naive
+  // gate would stall runs that never used the todo tool.
+  const flow = createStageFlow('fix the bug in add.js');
+  flow.stage = 'plan';
+  recordStageEvidence(flow, { kind: 'changed', value: 'add.js' });
+  const nudge = finishStageGate(flow);
+  assert.match(nudge, /verify/);
+  assert.match(nudge, /passed/);
+  assert.doesNotMatch(nudge, /plan step/);
+});
+
+test('finishStageGate falls back to the plain gate with no implementation evidence', () => {
+  const flow = createStageFlow('x');
+  flow.stage = 'plan';
+  assert.match(finishStageGate(flow), /plan step/);
+});
+
+test('finishStageGate never mutates the flow stage', () => {
+  const flow = createStageFlow('fix the bug in add.js');
+  flow.stage = 'plan';
+  recordStageEvidence(flow, { kind: 'changed', value: 'add.js' });
+  finishStageGate(flow);
+  assert.equal(flow.stage, 'plan');
 });
 
 // --- needsCurrentFacts ---

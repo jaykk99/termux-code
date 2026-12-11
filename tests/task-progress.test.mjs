@@ -183,6 +183,19 @@ test('reading a file that does not exist yet does not block the turn', () => {
   assert.equal(state.changed, false);
 });
 
+test('a write that succeeds but reports a syntax error does not block the turn', () => {
+  // Live 2026-12-11: the write tool appends its syntax report to a
+  // successful write, and the "SyntaxError:" in it latched blocked, so
+  // the verify nudge never fired and the run ended todos_open with no
+  // check ever run — the same failure the Dec 10 read fix addressed.
+  // The file is on disk, so the write still counts as a change.
+  const state = createTaskProgress('Add a remove command to the todo CLI');
+  observeTaskTool(state, 'write_file', { path: 'server.js' },
+    'Wrote 2 lines (18 characters) to server.js.\nSyntax check failed:\nserver.js:1\nexport const x = ;\nSyntaxError: Unexpected token \';\'');
+  assert.equal(state.blocked, false);
+  assert.equal(state.changed, true);
+});
+
 // --- Output-artifact gate (research.md bug, 2026-12-09) ---
 
 const RESEARCH_PROMPT = 'Research the Node.js event loop. Use web_search to find sources, open the official Node.js guide, and write a short summary with citations to the URLs you used. Save it as research.md in this folder.';

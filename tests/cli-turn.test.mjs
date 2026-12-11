@@ -1483,6 +1483,169 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
   });
 });
 
+describe('turn() — verify gate and auto-verify (Dec 11)', () => {
+  const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
+  const codingMessages = () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }];
+  const plainAnswer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+  const call = (name, args = {}) => ({
+    text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+  });
+  const todoPlan = () => call('todo_write', { items: [
+    { content: 'Create server.js', status: 'pending' },
+    { content: 'Run the tests', status: 'pending' },
+  ] });
+  const todoDone = () => call('todo_write', { items: [
+    { content: 'Create server.js', status: 'completed' },
+    { content: 'Run the tests', status: 'completed' },
+  ] });
+  const toolRunner = (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true });
+
+  it('auto-verifies a coding finish with the syntax pre-check when no project command exists', async () => {
+    // The T7/T9 workspaces had no package.json, so no verify command
+    // existed and a finish without a check ended unverified even though
+    // the code was fine. The gate now runs node --check on the changed
+    // files and finishes verified.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-syntax-'));
+    const metrics = {};
+    const messages = codingMessages();
+    try {
+      const replies = [
+        todoPlan(),
+        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 6, autoContinue: false, metrics, qualityGates: true, verify: { enabled: true },
+          toolRunner,
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(lines.some((line) => line.includes('Syntax check passed')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('sends a syntax failure back and finishes verified once the model fixes it', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-fix-'));
+    const metrics = {};
+    const messages = codingMessages();
+    try {
+      const replies = [
+        todoPlan(),
+        call('write_file', { path: 'server.js', content: 'export const x = ;\n' }),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 8, autoContinue: false, metrics, qualityGates: true, verify: { enabled: true },
+          toolRunner,
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(messages.some((m) => m.role === 'user' && /Syntax check failed/.test(String(m.content))), 'the syntax failure was sent back');
+      assert.ok(lines.some((line) => line.includes('Syntax check passed')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('runs a configured project check without the approval prompt (auto-verify bypass)', async () => {
+    // rl is null here: without the bypass, approve() would throw and the
+    // turn would end in an error instead of verifying.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-cmd-'));
+    const metrics = {};
+    const messages = codingMessages();
+    let checks = 0;
+    try {
+      const replies = [
+        todoPlan(),
+        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        todoDone(),
+        plainAnswer('Done.'),
+      ];
+      const { out } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 6, autoContinue: false, metrics, qualityGates: true,
+          verify: { enabled: true, approved: false, command: 'npm test' },
+          verifyRunner: async () => { checks += 1; return 'exit 0\n4 passed'; },
+          toolRunner,
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.equal(checks, 1, 'the configured check ran exactly once');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('does not auto-verify when verify is disabled, preserving unverified_changes', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-off-'));
+    const metrics = {};
+    const messages = codingMessages();
+    try {
+      const replies = [
+        todoPlan(),
+        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        todoDone(),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 6, autoContinue: false, metrics, qualityGates: true, verify: { enabled: false },
+          toolRunner,
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'unverified_changes');
+      assert.notEqual(metrics.verification, 'passed');
+      assert.ok(!lines.some((line) => line.includes('Syntax check passed')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('caps the stage nudge at two and then falls through to unverified_changes', async () => {
+    // Non-JS changes have nothing the syntax pre-check can run on, so
+    // the gate can only nudge; the run must stay bounded, not loop.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-cap-'));
+    const metrics = {};
+    const messages = codingMessages();
+    let calls = 0;
+    try {
+      const replies = [
+        todoPlan(),
+        call('write_file', { path: 'notes.md', content: '# notes\n' }),
+        todoDone(),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => { calls += 1; return replies.shift() ?? plainAnswer('Stopped.'); }, {}, {
+          maxSteps: 10, autoContinue: false, metrics, qualityGates: true, verify: { enabled: true },
+          toolRunner,
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'unverified_changes');
+      assert.equal(lines.filter((line) => line.includes('[stages]')).length, 2, 'exactly two stage nudges');
+      assert.ok(calls <= 8, `bounded model calls, got ${calls}`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
 describe('resolveOneShotSession()', () => {
   it('returns an ephemeral session with no id when no --session is given', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-'));
