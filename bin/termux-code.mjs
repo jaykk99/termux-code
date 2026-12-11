@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -2297,6 +2297,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else {
           const next = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
           if (next) observedCheck = next;
+        }
+        // A test file written after the verify nudge re-arms it: live
+        // 2026-12-10 the T9 run got the "run your check" nudge before
+        // any test file existed, spent it by writing http.test.js, and
+        // then summarized without ever running it. The nudge only fires
+        // once per turn, so the model never got a second chance to run
+        // the test it just wrote. Only a test file re-arms it, and only
+        // while no check has passed yet.
+        if (verifyNudged && observedCheck !== 'passed' && wroteFiles(call.name, result) &&
+            pathsFromCall(call).some((p) => isTestFilePath(p))) {
+          verifyNudged = false;
+          console.log(C.dim('  [quality] A test file was written after the verify nudge; asking again to run it.'));
         }
       }
       // A later edit (or an unclassified command that may have written files)

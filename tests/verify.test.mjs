@@ -21,6 +21,7 @@ import {
   observedCheckStatus,
   testRunnerSummaryStatus,
   focusedNodeCheckStatus,
+  isTestFilePath,
 } from '../lib/verify.mjs';
 
 describe('wroteFiles', () => {
@@ -293,6 +294,17 @@ describe('observedCheckStatus', () => {
     assert.equal(observedCheckStatus('node server.js', out), null, 'a non-test file is not a check');
     assert.equal(observedCheckStatus('node api.test.js && true', out), null);
     assert.equal(observedCheckStatus('node api.test.js', 'no exit line here'), null);
+  });
+});
+
+describe('isTestFilePath', () => {
+  it('matches test files by name or by tests/ directory', () => {
+    for (const p of ['api.test.js', 'api.spec.mjs', 'test.js', './test.js', 'tests/api.test.js', 'test/foo.js', 'src/x.spec.cjs']) {
+      assert.equal(isTestFilePath(p), true, p);
+    }
+    for (const p of ['server.js', 'api.js', 'test.txt', 'contest.js', 'latest.js', '', 'api.test.js.bak']) {
+      assert.equal(isTestFilePath(p), false, p);
+    }
   });
 });
 
