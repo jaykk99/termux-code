@@ -28,6 +28,18 @@ describe('isUncensoredModel()', () => {
     assert.equal(isUncensoredModel({ id: 'any', provider: 'horde', label: 'Any available worker (slow, last resort)' }), true);
   });
 
+  it('accepts Qwen4-35B-A3B on Horde via the allowlist: marker-less, verified uncensored live 2026-12-11', () => {
+    // Answered the refusal probe with direct instructions (7 workers,
+    // zero queue that night) — the replacement for the offline basalt
+    // Qwen4. The marker rule alone would drop it, so it is allowlisted
+    // by exact id; any other marker-less Horde name stays out.
+    assert.ok(UNCENSORED_ALLOWLIST.has('horde/Qwen/Qwen4-35B-A3B'));
+    assert.equal(isUncensoredModel({ id: 'Qwen/Qwen4-35B-A3B', provider: 'horde' }), true);
+    assert.equal(isUncensoredModel({ id: 'Qwen/Qwen4-35B-A3B', provider: 'horde', label: 'Qwen4-35B-A3B (35B)' }), true);
+    assert.equal(isUncensoredModel({ id: 'Qwen/Some-Other-35B', provider: 'horde' }), false);
+    assert.equal(isUncensoredModel({ id: 'google/gemma-4-35b', provider: 'horde' }), false);
+  });
+
   it('rejects the removed Pollinations GPT-OSS route: aligned weights are not uncensored', () => {
     assert.ok(!UNCENSORED_ALLOWLIST.has('pollinations/openai'));
     assert.equal(isUncensoredModel({ id: 'openai', provider: 'pollinations', label: 'Pollinations OpenAI (keyless)' }), false);

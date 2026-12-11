@@ -60,6 +60,22 @@ describe('pickHordeUncensoredModels()', () => {
     assert.deepEqual(pickHordeUncensoredModels(null), []);
     assert.deepEqual(pickHordeUncensoredModels('nope'), []);
   });
+
+  it('picks the marker-less Qwen4-35B-A3B: allowlisted, verified uncensored live 2026-12-11', () => {
+    // Same admission rule as the CLI chain (lib/models.mjs): the shared
+    // uncensored policy, not a bare marker test. Without the allowlist
+    // entry this worker would never reach the guest chain either — the
+    // name carries no marker. Any other marker-less name stays out.
+    const rows = [
+      { name: 'Qwen/Qwen4-35B-A3B', count: 7, eta: 0 },
+      { name: 'koboldcpp/Qwen3.5-35B-A3B-heretic-v2', count: 3, eta: 512 },
+      { name: 'google/gemma-4-35b', count: 9, eta: 0 },
+    ];
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'Qwen/Qwen4-35B-A3B',
+      'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
+    ]);
+  });
 });
 
 describe('callHorde() via complete()', () => {
