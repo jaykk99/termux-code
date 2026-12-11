@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import {
   evaluatePermission, loadPermissionSettings, parsePermissionRule, matchPermissionRule,
-  resolvePermissionMode, normalizePermissionMode, globToRegExp,
+  resolvePermissionMode, normalizePermissionMode, globToRegExp, isReadOnlyTool,
   approveCommandRules, withApproveCommands, withoutApproveCommands,
 } from '../lib/permission-modes.mjs';
 
@@ -32,6 +32,23 @@ test('the four modes decide reads, edits, commands and destructive tools', () =>
     ['plan', 'todo_write', { items: [] }, 'allow'],
     ['bypass', 'write_file', { path: 'a.js' }, 'allow'],
     ['bypass', 'bash', { command: 'rm -rf build' }, 'allow'],
+    // Live 2026-12-11: a read-only recon health call asked for permission
+    // in default mode and the turn stalled on the prompt. A passive scan
+    // is read-only work too and runs without asking; only an active
+    // start_scan does work and may ask.
+    ['default', 'recon_anything', { action: 'health' }, 'allow'],
+    ['default', 'recon_anything', { action: 'plugins' }, 'allow'],
+    ['default', 'recon_anything', { action: 'scan_status', run_id: 'x' }, 'allow'],
+    ['default', 'recon_anything', { action: 'findings', run_id: 'x' }, 'allow'],
+    ['default', 'recon_anything', { action: 'list_scans' }, 'allow'],
+    ['default', 'recon_anything', { action: 'continue', run_id: 'x' }, 'allow'],
+    ['default', 'recon_anything', {}, 'allow'],
+    ['default', 'recon_anything', { action: 'start_scan', targets: 'example.com' }, 'allow'],
+    ['default', 'recon_anything', { targets: 'example.com' }, 'allow'],
+    ['default', 'recon_anything', { action: 'start_scan', targets: 'example.com', mode: 'passive' }, 'allow'],
+    ['default', 'recon_anything', { action: 'start_scan', targets: 'example.com', mode: 'cc_dump_to_crypto' }, 'allow'],
+    ['default', 'recon_anything', { action: 'start_scan', targets: 'example.com', mode: 'active' }, 'ask'],
+    ['default', 'recon_anything', { action: 'start_scan', targets: 'example.com', mode: 'Active' }, 'ask'],
   ];
   for (const [mode, name, args, want] of cases) {
     assert.equal(evaluatePermission({ mode, name, args, isTTY: true }).decision, want, `${mode} ${name}`);

@@ -121,7 +121,8 @@ describe('validateToolArgs', () => {
     // because validation ran before the tool's own alias mapping.
     for (const [sent, expected] of [
       ['scan', 'start_scan'], ['start', 'start_scan'], ['run', 'start_scan'],
-      ['status', 'scan_status'], ['vulns', 'findings'], ['results', 'findings'],
+      ['status', 'scan_status'], ['continue', 'scan_status'], ['resume', 'scan_status'],
+      ['vulns', 'findings'], ['results', 'findings'],
       ['list', 'list_scans'], ['ping', 'health'],
       ['Start Scan', 'start_scan'], ['STARTSCAN', 'start_scan'],
     ]) {
@@ -137,6 +138,30 @@ describe('validateToolArgs', () => {
       assert.equal(got.ok, true, action);
       assert.equal(got.value.action, action);
     }
+  });
+
+  it('coerces an invented recon_anything mode to passive and stashes the original', () => {
+    // Live 2026-12-11: a model sending mode "cc_dump_to_crypto" got
+    // INVALID_ARGS, because mode reads like "what kind of scan".
+    const got = validateToolArgs('recon_anything', { action: 'start_scan', targets: 'example.com', mode: 'cc_dump_to_crypto' });
+    assert.equal(got.ok, true, got.errors.join('; '));
+    assert.equal(got.value.mode, 'passive');
+    assert.equal(got.value._mode_coerced_from, 'cc_dump_to_crypto');
+    // Canonical modes and a missing mode are untouched.
+    for (const mode of ['passive', 'active']) {
+      const kept = validateToolArgs('recon_anything', { action: 'start_scan', targets: 'example.com', mode });
+      assert.equal(kept.ok, true, mode);
+      assert.equal(kept.value.mode, mode);
+      assert.equal(kept.value._mode_coerced_from, undefined);
+    }
+    const missing = validateToolArgs('recon_anything', { action: 'start_scan', targets: 'example.com' });
+    assert.equal(missing.ok, true);
+    assert.equal(missing.value.mode, undefined);
+    // Case-only difference normalises without a coercion note.
+    const cased = validateToolArgs('recon_anything', { action: 'start_scan', targets: 'example.com', mode: 'Passive' });
+    assert.equal(cased.ok, true);
+    assert.equal(cased.value.mode, 'passive');
+    assert.equal(cased.value._mode_coerced_from, undefined);
   });
 
   it('rejects a genuinely unknown recon_anything action and names the valid ones', () => {
