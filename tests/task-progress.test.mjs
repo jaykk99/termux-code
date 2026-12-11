@@ -160,6 +160,29 @@ test('actual read dispatch errors still block automated continuation', () => {
   }
 });
 
+test('reading a file that does not exist yet does not block the turn', () => {
+  // Live 2026-12-10: the T9 run read http/http.js before creating it,
+  // the ENOENT ("The path does not exist...") latched blocked for the
+  // rest of the turn, and the verify nudge never fired because it
+  // requires !blocked — the run ended todos_open with no check ever run.
+  // A missing file is routine exploration, not a denial: the model can
+  // still create it, and the turn must still ask for verification.
+  for (const [tool, args, response] of [
+    ['read_file', { path: 'http/http.js' }, 'read_file: File not found (ENOENT): http/http.js. The path does not exist, or a parent folder is missing. Next: list what is in the workspace.'],
+    ['list_dir', { path: 'http' }, 'list_dir: directory not found. File not found (ENOENT): http. The path does not exist, or a parent folder is missing.'],
+  ]) {
+    const state = createTaskProgress('Build a minimal HTTP server from scratch using only the node:net module');
+    observeTaskTool(state, tool, args, response);
+    assert.equal(state.blocked, false, `${tool} must not latch blocked`);
+    assert.equal(state.inspected, true);
+  }
+  // And a write that fails the same way is still not counted as a change.
+  const state = createTaskProgress('Build a minimal HTTP server from scratch using only the node:net module');
+  observeTaskTool(state, 'write_file', { path: 'http/http.js' }, 'write_file: The path does not exist, or a parent folder is missing.');
+  assert.equal(state.blocked, false);
+  assert.equal(state.changed, false);
+});
+
 // --- Output-artifact gate (research.md bug, 2026-12-09) ---
 
 const RESEARCH_PROMPT = 'Research the Node.js event loop. Use web_search to find sources, open the official Node.js guide, and write a short summary with citations to the URLs you used. Save it as research.md in this folder.';
