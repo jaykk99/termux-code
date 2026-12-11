@@ -65,6 +65,60 @@ test('validates statuses and allows exactly one in_progress', () => {
 // Live 2026-12-10: two stress-test runs burned a full Horde round-trip on
 // INVALID_ARGS because the model sent todo_write items as plain strings.
 // Strings coerce to pending items instead of failing the whole call.
+// Live 2026-12-10: a resumed debug run marked all four todo items done
+// by writing "✓ ..." into the text while leaving every status pending,
+// then died `todos_open` even though a local check had passed. The text
+// is the model's own claim that the step is done, so a leading done
+// marker on a pending item normalises to completed, marker stripped.
+test('a leading done marker on a pending item normalises to completed', () => {
+  const marked = validateTodos([
+    { content: '✓ Run the test suite', status: 'pending' },
+    { content: '[x] Fix the handler', status: 'pending' },
+    { content: '✔ Check the output', status: 'pending' },
+    { content: 'Write the report', status: 'pending' },
+  ]);
+  assert.equal(marked.ok, true);
+  assert.deepEqual(marked.items, [
+    { content: 'Run the test suite', status: 'completed' },
+    { content: 'Fix the handler', status: 'completed' },
+    { content: 'Check the output', status: 'completed' },
+    { content: 'Write the report', status: 'pending' },
+  ]);
+  // A marker mid-text is not a verdict; an explicit in_progress or
+  // blocked status is left alone; a bare marker with nothing after it
+  // stays pending so it never becomes an empty item.
+  const kept = validateTodos([
+    { content: 'Run ✓ the tests', status: 'pending' },
+    { content: '✓ Fix the handler', status: 'in_progress' },
+    { content: '✓', status: 'pending' },
+  ]);
+  assert.deepEqual(kept.items, [
+    { content: 'Run ✓ the tests', status: 'pending' },
+    { content: '✓ Fix the handler', status: 'in_progress' },
+    { content: '✓', status: 'pending' },
+  ]);
+  // A plain-string item marked done in the text normalises the same way.
+  const strings = validateTodos(['✓ Read the test', 'Fix it']);
+  assert.deepEqual(strings.items, [
+    { content: 'Read the test', status: 'completed' },
+    { content: 'Fix it', status: 'pending' },
+  ]);
+  // The finish gate now sees a fully marked list as done.
+  assert.equal(todoFinishGate(marked.items.slice(0, 3)), null);
+});
+
+test('a final answer is accepted when todos were marked done in the text', async () => {
+  const replies = [
+    toolReply('a', 'todo_write', { items: [
+      { content: '✓ Read the test', status: 'pending' },
+      { content: '✓ Fix the handler', status: 'pending' },
+    ] }),
+    answer('All done'),
+  ];
+  const { output } = await runTurn(replies);
+  assert.equal(output, 'All done');
+});
+
 test('string items coerce to pending; empty strings still fail', () => {
   const coerced = validateTodos(['Read the test', { content: 'Fix it', status: 'pending' }]);
   assert.equal(coerced.ok, true);
