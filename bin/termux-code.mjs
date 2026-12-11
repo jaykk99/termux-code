@@ -73,6 +73,7 @@ import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskChe
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport, interruptedTaskReport } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
+import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
@@ -805,14 +806,25 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
  * then the rest of the catalogue in failover order (keyless tool-capable,
  * then keyed, then chat-only, cooling-down providers last). Failed attempts
  * print one dim line each so a flapping provider is visible, not silent.
+ *
+ * opts.routeClass ('heavy' | 'fast') is task-based routing: the chain is
+ * reordered for this run (strongest routes first / smallest first) and
+ * the decision is logged, so a bad routing call is diagnosable. Routing
+ * never runs under a pin: opts.manualModel (a --model / /model choice)
+ * keeps the pinned model first, and 'balanced' leaves the order alone.
  */
 export async function runFailoverTurn(model, models, messages, tracker, completeOne, sessionBadModels, opts = {}) {
   const rest = models.filter(
     (m) => !(m.id === model.id && m.provider === model.provider && m.source === model.source)
   );
   const failures = [];
+  const routed = (opts.routeClass === 'heavy' || opts.routeClass === 'fast') && !opts.manualModel;
+  if (routed) {
+    console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}) — ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
+  }
   const { model: winner, reply } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
-    pinFirst: model,
+    pinFirst: routed ? undefined : model,
+    routeClass: routed ? opts.routeClass : undefined,
     sessionBadModels,
     maxAttempts: opts.maxAttempts,
     retryBaseMs: opts.retryBaseMs,
@@ -2714,6 +2726,7 @@ export const HELP = [
   ['/rename <t>', 'rename the current session'],
   ['/export [file]', 'export the session as Markdown'],
   ['/failover', 'show provider failover status'],
+  ['/routing [on|off|status]', 'task-based model routing: strongest routes for heavy tasks, fastest for small ones'],
   ['/verify [on|off|<cmd>]', 'auto-check changes with the project\u2019s tests'],
   ['/compact [instructions]', 'summarize older context now, optionally saying what matters'],
   ['!<cmd>', 'run a shell command and add its output to the conversation'],
@@ -3168,13 +3181,16 @@ async function main(workspaceOverride = null) {
   boot.stop();
   if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
 
-  let model =
-    // A saved /model choice wins, but only while it is still uncensored: a
-    // config written before the policy tightened (or by hand) must not keep
-    // an aligned model in the seat.
-    models.find((m) => m.id === cfg.modelId && m.source === cfg.modelSource &&
-      (!cfg.modelProvider || m.provider === cfg.modelProvider) && !m.disabled && isUncensoredModel(m)) ||
-    defaultModel(models);
+  // A saved /model choice wins, but only while it is still uncensored: a
+  // config written before the policy tightened (or by hand) must not keep
+  // an aligned model in the seat.
+  const savedModel = models.find((m) => m.id === cfg.modelId && m.source === cfg.modelSource &&
+    (!cfg.modelProvider || m.provider === cfg.modelProvider) && !m.disabled && isUncensoredModel(m));
+  let model = savedModel || defaultModel(models);
+  // A manual model choice (--model, or a saved /model pick) always wins
+  // over task-based routing: routing only ever reorders the chain while
+  // the seat is the default model. Flipped again by the /model command.
+  let modelManuallyChosen = Boolean(savedModel);
 
   // --model wins over the saved /model choice when it names something real;
   // a typo must fail loudly instead of quietly running on another model.
@@ -3187,6 +3203,7 @@ async function main(workspaceOverride = null) {
       });
     }
     model = chosen;
+    modelManuallyChosen = true;
   }
 
   if (!model) {
@@ -3389,6 +3406,7 @@ async function main(workspaceOverride = null) {
   const state = {
     verbose: Boolean(args.verbose),
     turnEffort: 'fast',
+    turnRoute: null,
     planningObjective: null,
     planningPanel: null,
     reconnectLocalTask: false,
@@ -3404,6 +3422,11 @@ async function main(workspaceOverride = null) {
     const { objective, continued } = resolvePlanningObjective(text, state.planningObjective);
     const policy = reasoningPolicy(objective, 'adaptive', MAX_STEPS);
     state.turnEffort = policy.effort;
+    // Task-based routing for this turn, from the same objective text the
+    // effort policy reads. A manual model choice overrides it later, at
+    // the call site; a compaction/summarize call never sees it (it runs
+    // on its own message list, not the conversation).
+    state.turnRoute = classifyTaskRoute(objective);
     state.reconnectLocalTask = supportsLocalPlanning(objective);
     if (transcript[0]?.role === 'system') {
       // Saved decisions are project-local and re-read each turn, including
@@ -3502,6 +3525,16 @@ async function main(workspaceOverride = null) {
     const effort = state.turnEffort;
     const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
     const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry, onFailure, routeTimeoutMs: timeouts.firstTokenMs, timeouts };
+    // Task-based routing: only for the conversation's own turns (msgs ===
+    // messages — a compaction/summarize call runs on its own list), only
+    // while the seat is the default model, and only while the knob is on.
+    // A preferredModel for this call or a manual --model / /model choice
+    // wins over routing, and 'balanced' leaves the chain order alone.
+    const route = msgs === messages && !preferredModel && !modelManuallyChosen && routingEnabled(cfg) ? state.turnRoute : null;
+    if (route?.routeClass === 'heavy' || route?.routeClass === 'fast') {
+      chainOpts.routeClass = route.routeClass;
+      chainOpts.routeReason = route.reason;
+    }
     const excerpts = msgs === messages ? chatContinuity : [];
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
       ? { ...msg, content: withChatContinuity(msg.content, excerpts) + '\n\n' + effortInstruction(effort) }
@@ -4243,6 +4276,11 @@ async function main(workspaceOverride = null) {
         console.log(C.dim('  That model is unavailable; keeping the current selection.\n'));
         continue;
       }
+      if (next) {
+        // Even re-picking the current model is a manual choice: routing
+        // stops reordering the chain from this turn on.
+        modelManuallyChosen = true;
+      }
       if (next && next !== model) {
         model = next;
         Object.assign(cfg, { modelId: model.id, modelSource: model.source, modelProvider: model.provider });
@@ -4814,6 +4852,20 @@ async function main(workspaceOverride = null) {
       else if (arg === 'off') state.verbose = false;
       else state.verbose = !state.verbose;
       console.log(C.dim(`  verbose ${state.verbose ? 'on: every attempt from now on; /verbose last shows the last failed turn' : 'off: one line per turn, only when something failed'}`) + '\n');
+      continue;
+    }
+
+    if (input === '/routing' || input.startsWith('/routing ')) {
+      const arg = input.slice('/routing'.length).trim().toLowerCase();
+      if (arg === 'on' || arg === 'off') {
+        cfg.taskRouting = arg === 'on';
+        await saveConfig(cfg);
+      } else if (arg !== '' && arg !== 'status') {
+        console.log(C.dim('  usage: /routing [on|off|status] — on reorders the chain per task (strongest first for heavy work, fastest first for small jobs); off keeps the fixed failover order.\n'));
+        continue;
+      }
+      const envOverride = typeof process.env.TERMUX_CODE_TASK_ROUTING === 'string' && process.env.TERMUX_CODE_TASK_ROUTING.trim() !== '';
+      console.log(C.dim(`  task routing ${routingEnabled(cfg) ? 'on' : 'off'}${envOverride ? ` (env TERMUX_CODE_TASK_ROUTING=${process.env.TERMUX_CODE_TASK_ROUTING} overrides the saved setting)` : ''}${modelManuallyChosen ? '; the current /model pick still wins over routing' : '; applies while the seat is the default model'}`) + '\n');
       continue;
     }
 
