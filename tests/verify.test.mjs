@@ -20,6 +20,7 @@ import {
   timeoutDiagnosisMessage,
   observedCheckStatus,
   testRunnerSummaryStatus,
+  nodeTestSummaryStatus,
   focusedNodeCheckStatus,
   isTestFilePath,
 } from '../lib/verify.mjs';
@@ -295,6 +296,25 @@ describe('observedCheckStatus', () => {
     assert.equal(observedCheckStatus('node api.test.js && true', out), null);
     assert.equal(observedCheckStatus('node api.test.js', 'no exit line here'), null);
   });
+
+  it('reads a node --test summary even when the command was wrapped', () => {
+    // Live 2026-12-10: `node search.test.mjs` printed the spec reporter's
+    // "ℹ pass 2 / ℹ fail 0" lines, but no recognizer read that format, so
+    // a resumed debug run ended unverified with the evidence in hand.
+    // (The plain-node command side is PR #181's plainNodeTestStatus; this
+    // test pins only the summary format it does not cover.)
+    const spec = 'exit 0\n✔ findFirst finds a match\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\n';
+    assert.equal(observedCheckStatus('node search.test.mjs 2>&1 || true', spec), 'passed');
+    const tap = 'exit 0\n# pass 2\n# fail 0\n# tests 2\n';
+    assert.equal(observedCheckStatus('node search.test.mjs 2>&1 || true', tap), 'passed');
+    const failed = 'exit 0\nℹ tests 2\nℹ pass 1\nℹ fail 1\n';
+    assert.equal(observedCheckStatus('node search.test.mjs', failed), 'failed');
+    assert.equal(observedCheckStatus('node search.test.mjs', 'ℹ pass 2\n'), null);
+    // A single-file `node --test <file>` summary stays on the focused
+    // path: it must not promote a one-file repair to a full check.
+    assert.equal(observedCheckStatus('node --test math.test.mjs', spec), null);
+    assert.equal(observedCheckStatus('node --test math.test.mjs', failed), null);
+  });
 });
 
 describe('isTestFilePath', () => {
@@ -322,6 +342,21 @@ describe('testRunnerSummaryStatus', () => {
     assert.equal(testRunnerSummaryStatus('Test Suites: 0 passed, 0 total\nTests: 0 passed, 0 total'), null);
     assert.equal(testRunnerSummaryStatus('all passed, nothing failed'), null);
     assert.equal(testRunnerSummaryStatus(''), null);
+  });
+});
+
+describe('nodeTestSummaryStatus', () => {
+  it('reads the spec and TAP reporter summaries', () => {
+    assert.equal(nodeTestSummaryStatus('ℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\n'), 'passed');
+    assert.equal(nodeTestSummaryStatus('# pass 2\n# fail 0\n# tests 2\n'), 'passed');
+    assert.equal(nodeTestSummaryStatus('ℹ tests 2\nℹ pass 1\nℹ fail 1\n'), 'failed');
+    assert.equal(nodeTestSummaryStatus('# pass 1\n# fail 1\n# tests 2\n'), 'failed');
+  });
+
+  it('needs real counts; an incomplete summary is not evidence', () => {
+    assert.equal(nodeTestSummaryStatus('ℹ pass 2\n'), null);
+    assert.equal(nodeTestSummaryStatus('ℹ tests 0\nℹ pass 0\nℹ fail 0\n'), null);
+    assert.equal(nodeTestSummaryStatus(''), null);
   });
 });
 
