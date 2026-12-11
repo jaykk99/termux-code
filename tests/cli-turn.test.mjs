@@ -1020,6 +1020,47 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('still asks for verification after reading a file that does not exist yet', async () => {
+    // Live 2026-12-10: the T9 re-run read http/http.js before creating
+    // it, the ENOENT latched blocked for the rest of the turn, and the
+    // verify nudge never fired because it requires !blocked — the run
+    // ended todos_open with no check ever run. A missing file is routine
+    // exploration: the nudge must still fire and the run must still be
+    // able to finish verified.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-missing-read-'));
+    const metrics = {};
+    const messages = codingMessages();
+    try {
+      const call = (name, args = {}) => ({
+        text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+      });
+      const replies = [
+        call('todo_write', { items: [
+          { content: 'Create server.js', status: 'pending' },
+          { content: 'Run the tests', status: 'pending' },
+        ] }),
+        call('read_file', { path: 'server.js' }),
+        call('write_file', { path: 'server.js', content: 'module.exports = {};\n' }),
+        plainAnswer('Done.'),
+        call('write_file', { path: 'api.test.js', content: "console.log('  PASS: works');\nconsole.log('All tests passed!');\n" }),
+        plainAnswer('Done.'),
+        call('bash', { command: 'node api.test.js' }),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 10, autoContinue: false, metrics, verify: { enabled: false }, qualityGates: true,
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(lines.some((line) => line.includes('Changes have no passing check')), 'the verify nudge fires despite the earlier missing-file read');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('finishes as verified instead of re-reading files after a check passes', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-postcheck-reads-'));
     const metrics = {};
