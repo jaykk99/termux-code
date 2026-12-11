@@ -988,6 +988,7 @@ prompts does not bury the conversation you were actually in.
 | `/rename <title>` | Rename the current session |
 | `/export [file]` | Export the session as Markdown |
 | `/failover` | Show provider failover status |
+| `/routing [on\|off\|status]` | Task-based model routing: strongest routes for heavy tasks, fastest for small ones (default: on) |
 | `/verify [on\|off\|<cmd>]` | Auto-check changes with the project's tests (default: on, detected) |
 | `/compact [instructions]` | Summarize older context now, optionally telling the summarizer what matters |
 | `/context [show]` | Show context usage including the memory breakdown; `show` opens the compacted summary |
@@ -1084,6 +1085,30 @@ asked — the "answered without a tool call" flake.
 A per-process circuit breaker backs it: three consecutive failures cool a
 provider down for ten minutes, then it becomes eligible again automatically.
 `/failover` shows which providers are cooling down and why.
+
+### Task-based routing
+
+While the seat is the default model, the chain order adapts to the task
+instead of walking the same fixed order every time. Heavy work — a
+multi-file refactor or rewrite, a migration, architecture, an audit, a
+deploy, deep debugging — starts on the strongest uncensored routes in
+the pool (the 1M-context flagship builds and the biggest Horde workers,
+tools first, Horde after non-Horde at the same size because its workers
+carry a 512-token output cap). Small work — a commit message, a summary,
+a syntax fix, a typo, a one-line question — starts on the smallest and
+fastest endpoints. Everything else keeps the fixed failover order.
+
+Routing is a preference, not a pin: if the preferred route is down, slow,
+or out of quota, the chain falls through to the rest of the pool as
+normal, and the retry, backoff, skip, and quota handling are unchanged.
+A manual `--model` or `/model` choice always wins over routing, and
+Venice guest stays a last-resort rung in every class (slow, ~8 prompts
+a day). The CLI logs the decision at the start of the run
+(`[route] heavy task (keyword "refactor") — strongest uncensored routes first`),
+so a bad routing call is diagnosable. Turn it off with
+`/routing off` (saved in `~/.termux-code/config.json` as `taskRouting`)
+or with `TERMUX_CODE_TASK_ROUTING=off`, which overrides the saved
+setting. Default on.
 
 ## Sessions
 
