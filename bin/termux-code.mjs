@@ -3495,7 +3495,7 @@ async function main(workspaceOverride = null) {
    * catalogue when it fails or returns nothing. A down gateway falls back
    * to direct providers and can be tried again after its cooldown.
    */
-  const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure) => {
+  const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure, toolScope) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
     const primary = preferredModel || model;
     const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
@@ -3522,7 +3522,7 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
+        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           printRetry(info);
         }, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
@@ -3564,13 +3564,15 @@ async function main(workspaceOverride = null) {
     }
   };
 
-  const completeFor = async (msgs, preferredModel = null) => {
+  const inToolScope = (names) => (name) => toolAllowed({ tools: names }, name);
+  const mainToolScope = allowedToolsRun ? inToolScope(allowedToolsRun) : undefined;
+  const completeFor = async (msgs, preferredModel = null, toolScope = mainToolScope) => {
     const completedFailures = [];
     try {
       return await withProviderWaitLimit(
         (signal, outputStarted) => retryChainWalk(
           () => completeForUnderLimit(
-            msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure),
+            msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure), toolScope,
           ),
           {
             signal,
@@ -3655,12 +3657,15 @@ async function main(workspaceOverride = null) {
     });
     const sub = run.messages;
     const subModel = run.model || model;
+    const allowedTools = allowedToolsRun
+      ? (run.allowedTools ? run.allowedTools.filter((t) => allowedToolsRun.includes(t)) : allowedToolsRun)
+      : run.allowedTools;
     const out = await turn(
       subModel,
       sub,
       rl,
       root,
-      () => completeFor(sub, run.model),
+      () => completeFor(sub, run.model, inToolScope(allowedTools)),
       { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken },
       // No spawn: a sub-agent must not start another one, or a misbehaving
       // model can nest tasks until the step budget is the only limit.
@@ -3685,9 +3690,7 @@ async function main(workspaceOverride = null) {
         // Enforced in the turn loop before hooks/approvals/dispatch. A run
         // restriction is inherited: a sub-agent can narrow it further but
         // never escape it.
-        allowedTools: allowedToolsRun
-          ? (run.allowedTools ? run.allowedTools.filter((t) => allowedToolsRun.includes(t)) : allowedToolsRun)
-          : run.allowedTools,
+        allowedTools,
         agentName: run.agentName,
         permissionMode, permissionAllow, permissionDeny,
         // A sub-agent never prompts: a call outside its mode/allow rules is
@@ -3919,7 +3922,7 @@ async function main(workspaceOverride = null) {
         ...TOOL_SCHEMA.map((t) => t.name),
         ...mcpToolsOAI.map((t) => t.function?.name || t.name).filter(Boolean),
       ];
-      const visible = allowedToolsRun ? toolNames.filter((n) => allowedToolsRun.includes(n)) : toolNames;
+      const visible = mainToolScope ? toolNames.filter(mainToolScope) : toolNames;
       headlessStream.init({
         model,
         tools: [...new Set(visible)],
@@ -4785,14 +4788,15 @@ async function main(workspaceOverride = null) {
 
     if (input === '/tools' || input.startsWith('/tools ')) {
       const filter = input.slice('/tools'.length).trim().toLowerCase();
-      const matched = TOOL_SCHEMA.filter((t) => {
+      const available = mainToolScope ? TOOL_SCHEMA.filter((t) => mainToolScope(t.name)) : TOOL_SCHEMA;
+      const matched = available.filter((t) => {
         if (!filter) return true;
         const purpose = TOOL_DOCS[t.name]?.purpose || t.description || '';
         return t.name.toLowerCase().includes(filter) || purpose.toLowerCase().includes(filter);
       });
       const rows = matched.map((t) => `${C.amber(t.name)} — ${TOOL_DOCS[t.name]?.purpose || oneLine(t.description, 70)}`);
       if (!rows.length) rows.push(C.dim(`No tool matches ${JSON.stringify(filter)}.`));
-      rows.push('', C.dim(`${TOOL_SCHEMA.length} tools · /tools <word> to filter · --debug-tools traces every call`));
+      rows.push('', C.dim(`${available.length} tools · /tools <word> to filter · --debug-tools traces every call`));
       console.log('\n' + box(rows, { title: 'tools' }) + '\n');
       continue;
     }

@@ -6,8 +6,9 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox, veniceGuestPrompt, stripVeniceGuestEcho, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, completionTimeoutMs, stripThinking, sendToErrorInbox, veniceGuestPrompt, stripVeniceGuestEcho, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT, textBrief } from '../lib/agent.mjs';
 import { resolveTimeouts } from '../lib/timeouts.mjs';
+import { toolAllowed } from '../lib/agents.mjs';
 
 const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
   ok, status, statusText: '',
@@ -411,4 +412,49 @@ describe('system prompts — finish checklist (Claude-parity audit gap 3)', () =
     assert.match(SYSTEM_PROMPT, /call write_file for it\n\s*before your final summary/);
     assert.match(SYSTEM_PROMPT, /never end with only a summary/);
   });
+});
+
+
+describe('direct completion gets only the active tool scope', () => {
+  const messages = [{ role: 'system', content: 'Local file review.' }, { role: 'user', content: 'Read README.md.' }];
+  const model = { auth: 'none', id: 'm', provider: 'x', url: 'https://example.invalid/chat' };
+  const connector = { type: 'function', function: { name: 'mcp_note', description: 'Read a note' } };
+  const onlyRead = (name) => name === 'read_file';
+
+  it('filters the actual native request, including connector tools', async () => {
+    seen = [];
+    responder = () => jsonRes({ choices: [{ message: { content: 'Done.' } }] });
+    await complete(model, messages, {}, [connector], { allowedTool: onlyRead, stream: false });
+    const sent = JSON.parse(seen[0].options.body);
+    assert.deepEqual(sent.tools.map(tool => tool.function.name), ['read_file']);
+  });
+
+  it('filters the text fallback and does not advertise a blocked example', async () => {
+    seen = [];
+    responder = () => seen.length === 1 ? new Response('tools not supported', { status: 400 })
+      : jsonRes({ choices: [{ message: { content: 'Done.' } }] });
+    await complete(model, messages, {}, [connector], { allowedTool: onlyRead, stream: false });
+    const sent = JSON.parse(seen[1].options.body);
+    assert.equal(sent.tools, undefined);
+    const system = sent.messages[0].content;
+    assert.match(system, /- read_file/);
+    assert.doesNotMatch(system, /^- (?:write_file|bash|mcp_note)\b/m);
+    assert.doesNotMatch(system, /"name":\s*"(?:write_file|bash|mcp_note)"/);
+  });
+
+  it('uses the named read-only agent scope in the short text brief', () => {
+    const reviewer = { name: 'reader', tools: ['read_file'] };
+    const brief = textBrief([], { allowedTool: (name) => toolAllowed(reviewer, name) });
+    assert.match(brief, /^- read_file/m);
+    assert.doesNotMatch(brief, /^- (?:write_file|bash|task)\b/m);
+    assert.doesNotMatch(brief, /"name":\s*"bash"/);
+  });
+
+  it('does not restore default tools in an empty scope', async () => {
+    seen = [];
+    responder = () => jsonRes({ choices: [{ message: { content: 'No tools.' } }] });
+    await complete(model, messages, {}, [connector], { allowedTool: () => false, stream: false });
+    assert.equal(JSON.parse(seen[0].options.body).tools, undefined);
+  });
+
 });
