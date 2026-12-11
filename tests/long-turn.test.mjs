@@ -338,6 +338,49 @@ test('a later stateless run with the same prompt resumes the unsaved checkpoint'
   await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' }, 'a concluded resume clears its checkpoint');
 });
 
+test('a fresh stateless run that concludes verified leaves no checkpoint behind', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-concluded-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Fix the local markdown parser' }];
+  const metrics = {};
+  let calls = 0;
+  const result = await turn(model, messages, { closed: false, question: (_q, cb) => cb('y') }, root,
+    async () => {
+      calls += 1;
+      // The todo_writes change the plan, so the run saves a checkpoint
+      // mid-run; the write then gives it real progress, the todos get
+      // marked done, and the verify step passes, so the run concludes
+      // verified. The tool runner is NOT stubbed here: todo_write must
+      // really run, or todoItems/planSteps stay empty and no checkpoint
+      // is ever saved.
+      if (calls === 1) return reply('', [call('todo_write', { items: [
+        { content: 'Fix the parser', status: 'in_progress' },
+        { content: 'Run the tests', status: 'pending' },
+      ] }, 'call-1')]);
+      if (calls === 2) return reply('', [call('write_file', { path: 'a.js', content: 'export const a = 1;\n' }, 'call-2')]);
+      if (calls === 3) return reply('', [call('todo_write', { items: [
+        { content: 'Fix the parser', status: 'completed' },
+        { content: 'Run the tests', status: 'completed' },
+      ] }, 'call-3')]);
+      return reply('done');
+    }, {},
+    {
+      metrics, statelessOneShot: true, oneShot: true,
+      // The todo_write saves a checkpoint mid-run (the plan is recorded
+      // immediately so a killed process still leaves it behind); the run
+      // then concludes on the passing verify step.
+      verify: { enabled: true, command: 'npm test' },
+      verifyRunner: async () => 'exit 0\n4 passed',
+      checkpoint: async () => {},
+    });
+  assert.equal(result, 'done');
+  assert.equal(metrics.stopReason, 'verified_answer');
+  await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' },
+    'a concluded fresh run clears the checkpoint it saved mid-finish, so a later related prompt does not resume a finished task');
+});
+
 test('a stateless run about other work clears a stale unsaved checkpoint', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-stale-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

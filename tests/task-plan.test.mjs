@@ -9,7 +9,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -102,6 +102,7 @@ test('the plan is rendered as it changes, before the final answer, and checkpoin
       { role: 'system', content: 'sys' },
       { role: 'user', content: 'map this repository' },
     ];
+    let sawCheckpointMidRun = null;
     const result = await turn(
       model, messages,
       { closed: false, question: (_q, cb) => cb('y') },
@@ -111,6 +112,15 @@ test('the plan is rendered as it changes, before the final answer, and checkpoin
       {
         verify: { enabled: false },
         metrics,
+        // The session checkpoint hook runs after each tool call, after the
+        // task checkpoint is saved: observe the plan on disk mid-run, while
+        // the turn is still going.
+        checkpoint: async () => {
+          try {
+            const saved = JSON.parse(await readFile(checkpointPath(root), 'utf8'));
+            if (saved.plan?.length === 2) sawCheckpointMidRun = saved;
+          } catch { /* not saved yet */ }
+        },
         toolRunner: async (name, args) => {
           if (name === 'todo') {
             const items = args.items
@@ -130,9 +140,14 @@ test('the plan is rendered as it changes, before the final answer, and checkpoin
     assert.ok(secondPlan > firstPlan, 'a completed step updates the board as it happens');
     assert.ok(answer > secondPlan, 'the plan streams before the final answer');
     assert.equal(metrics.plan.length, 2);
-    const saved = JSON.parse(await readFile(checkpointPath(root), 'utf8'));
-    assert.equal(saved.plan.length, 2, 'a killed run can resume the plan from disk');
-    assert.equal(saved.plan[0].done, true);
+    // The plan was checkpointed mid-run, so a killed run could resume it
+    // from disk; the concluded answer clears it, so a later related prompt
+    // does not resume a finished task.
+    assert.ok(sawCheckpointMidRun, 'the plan was on disk mid-run');
+    assert.equal(sawCheckpointMidRun.plan.length, 2);
+    assert.equal(sawCheckpointMidRun.plan[0].done, true);
+    await assert.rejects(access(checkpointPath(root)), { code: 'ENOENT' },
+      'a concluded run clears its checkpoint');
   } finally {
     console.log = realLog;
     await rm(root, { recursive: true, force: true });

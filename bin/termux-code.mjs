@@ -2661,7 +2661,15 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     return null;
   }
   const reason = agent.metrics?.stopReason;
-  if (root && !agent.isSubagent && resumedCheckpoint &&
+  // A concluded run leaves nothing to resume, so the record is cleared
+  // whether this run resumed one or started fresh. A fresh one-shot can
+  // save a checkpoint mid-finish ('unverified_steps') and then conclude
+  // verified, and the old resumed-only clear left that stale open record
+  // behind (live 2026-12-10: a verified ambiguous-task run left
+  // task-checkpoint-unsaved.json open, so a later related prompt would
+  // resume a finished task). Only a concluded reason clears; anything
+  // else keeps the record for the next run.
+  if (root && !agent.isSubagent &&
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
     await clearTaskCheckpoint(root, sessionId);
   }
