@@ -275,6 +275,25 @@ describe('observedCheckStatus', () => {
     assert.equal(observedCheckStatus('npm test 2>&1 || true', failed), 'failed');
     assert.equal(observedCheckStatus('npm test', 'no exit line here'), null);
   });
+
+  it('recognizes a plain node run of a model-written test script', () => {
+    // Live 2026-12-10: the T7 run's `node api.test.js` exited 0 with
+    // 4 PASS lines, but no recognizer matched, so the passing check was
+    // never recorded and the run ended "Completion was not verified".
+    const out = 'exit 0\nServer started on port 9876\nTest 1: GET /health\n  PASS: GET /health returns {ok: true}\nAll tests passed!\n';
+    assert.equal(observedCheckStatus('node api.test.js', out), 'passed');
+    assert.equal(observedCheckStatus('node ./api.test.js', out), 'passed');
+    assert.equal(observedCheckStatus('node tests/api.test.js', out), 'passed');
+    assert.equal(observedCheckStatus('node test.js', out), 'passed');
+    assert.equal(observedCheckStatus('node api.test.js', 'exit 1\n  FAIL: GET /health\n'), 'failed');
+    assert.equal(observedCheckStatus('node api.test.js', 'exit 0\n  FAIL: GET /health\n'), 'failed');
+    assert.equal(observedCheckStatus('node api.test.js', 'exit 0\nTests: 4 passed, 0 failed\n'), 'passed', '"0 failed" is not a failure');
+    assert.equal(observedCheckStatus('node api.test.js', 'exit 0\nTests: 1 failed, 3 passed\n'), 'failed');
+    assert.equal(observedCheckStatus('node api.test.js', 'exit 0\nServer started\n'), null, 'exit 0 with no PASS evidence is not evidence');
+    assert.equal(observedCheckStatus('node server.js', out), null, 'a non-test file is not a check');
+    assert.equal(observedCheckStatus('node api.test.js && true', out), null);
+    assert.equal(observedCheckStatus('node api.test.js', 'no exit line here'), null);
+  });
 });
 
 describe('testRunnerSummaryStatus', () => {
