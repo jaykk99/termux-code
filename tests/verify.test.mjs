@@ -370,6 +370,14 @@ describe('timeoutDiagnosisMessage', () => {
     assert.match(msg, /never closes/);
     assert.match(msg, /server\.close/);
     assert.match(msg, /listening on 3000/);
+    // Live 2026-12-11 (t9-r6): the old hint let the model blame the test
+    // client and edit the test. The hint must name the socket-`end`
+    // deadlock, the request-complete fix, and that it belongs in the server.
+    assert.match(msg, /socket `end`/);
+    assert.match(msg, /Fix the server, not the test/);
+    assert.match(msg, /request is complete/);
+    assert.match(msg, /Content-Length/);
+    assert.match(msg, /Do not fix this by editing the test/);
   });
 
   it('gives a generic hang diagnosis when no server started', () => {
