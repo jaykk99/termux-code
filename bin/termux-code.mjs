@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -68,7 +68,7 @@ import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
 import { resolveSafe } from '../lib/safe-path.mjs';
-import { createStageFlow, recordStageEvidence, advanceStage, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
+import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport, interruptedTaskReport } from '../lib/task-plan.mjs';
@@ -1051,6 +1051,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
+  // Nudge for the stage gate below: same 2-per-turn cap; past that the
+  // existing finish logic below decides (unverified_changes).
+  let stageNudges = 0;
   // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -1618,6 +1621,72 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      // Stage gate (Dec 11): the finish path enforces the verify stage,
+      // the half of plan-act-verify the audit found only tracked. It
+      // only fires for coding runs that actually changed files: the work
+      // itself satisfies the earlier stages, and a hard stop here for
+      // runs that changed nothing broke pinned finish-path contracts
+      // on Dec 10 (unverified-changes report, no-change retry, todo
+      // gate). Placed before the todo gate on purpose: a passing check
+      // is the real completion signal and outranks the bookkeeping, so
+      // the syntax pass below must be able to finish a run whose todos
+      // were never ticked. When the gate fires, auto-verify runs the
+      // check instead of only asking for it: a configured project
+      // command runs below (with the approval bypass there), else a
+      // syntax pre-check on the changed JS/JSON files. Bounded like
+      // the other gates: two stage nudges, then the existing finish
+      // logic below decides.
+      if (agent.qualityGates && progress.coding && hasImplementationChange(changed) &&
+          !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
+          agent.verify?.enabled !== false) {
+        const gate = finishStageGate(flow);
+        if (gate) {
+          if (agent.verify?.command) {
+            // The configured check runs below with the auto-verify
+            // approval bypass; nothing more to do here.
+          } else {
+            const syntax = await syntaxCheckChangedFiles(root, [...changed]);
+            if (syntax.failures.length > 0) {
+              const limit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
+              if (verifyAttempts >= limit) {
+                console.log(C.red(`\n  [verify] still failing after ${limit} fix attempts. Stopping here so you can take a look.`));
+                metrics.verification = 'failed';
+                metrics.stopReason = 'verification_failed';
+                printInterruptedReport();
+                return null;
+              }
+              verifyAttempts += 1;
+              observedCheck = 'failed';
+              metrics.observedCheck = 'failed';
+              metrics.verification = 'failed';
+              for (const failure of syntax.failures) {
+                recordStageEvidence(flow, { kind: 'checked', value: { command: failure.command, status: 'failed' } });
+              }
+              messages.push({ role: 'user', content: syntaxFailureMessage(syntax.failures, verifyAttempts, limit) });
+              stillWorking = true;
+              continue;
+            }
+            if (syntax.checked.length > 0) {
+              for (const check of syntax.checked) {
+                recordStageEvidence(flow, { kind: 'checked', value: { command: check.command, status: 'passed' } });
+              }
+              observedCheck = 'passed';
+              metrics.observedCheck = 'passed';
+              metrics.verification = 'passed';
+              console.log(C.dim(`  [verify] Syntax check passed on ${syntax.checked.length} changed file(s); no project test command found.`));
+              // Fall through: the finish logic below reports verified_answer.
+            } else if (stageNudges < 2) {
+              stageNudges += 1;
+              console.log(C.amber('  [stages] ' + gate.split('\n')[0]));
+              messages.push({ role: 'user', content: gate + '\nRun a check that exercises what you changed, then finish. If no check is possible, say so and name what remains unverified.' });
+              stillWorking = true;
+              continue;
+            }
+            // No checkable files and nudges spent: fall through to the
+            // existing finish logic below (unverified_changes).
+          }
+        }
+      }
       // Todo finish gate: a list with pending/in_progress items cannot be
       // presented as finished. One nudge is normal; after two, stop as
       // incomplete instead of looping. An absent list is handled by the
@@ -1699,11 +1768,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         if (check) for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
       }
-      // Stage gate removed (Dec 10): the understand-stage hard stop broke
-      // pinned finish-path contracts (unverified-changes report, no-change
-      // retry, todo gate, preflighted-scan finish). The stages are still
-      // tracked via the flow above for observability, and "search first" is
-      // enforced at turn start by searchFirstGate, not at finish.
+      // Stage gate removed here (Dec 10): the understand-stage hard stop
+      // broke pinned finish-path contracts (unverified-changes report,
+      // no-change retry, todo gate, preflighted-scan finish). The finish
+      // path now enforces only the verify stage, in the gate above the
+      // todo gate (Dec 11): it fires only for coding runs that changed
+      // files, so the contracts below still hold. The stages are still
+      // tracked via the flow above for observability, and "search first"
+      // is enforced at turn start by searchFirstGate, not at finish.
       // The model thinks it is done but changed nothing: one firmer retry
       // before giving up (live 2026-12-02: a --think run replied with
       // intentions only for 24/24 steps and never touched a file; a
@@ -1806,7 +1878,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         printInterruptedReport();
         return null;
       }
-      if (!v.approved) {
+      // Auto-verify (Dec 11): when the stage gate fired for this run,
+      // the project's own check runs once without the once-per-session
+      // approval prompt, under the standing run-commands-always-approve
+      // rule. Computed fresh here so a stale flag can never bypass it:
+      // it only applies to a quality-gated coding run that changed
+      // files, is not blocked, and has no passing check yet.
+      const autoVerifyApplies = agent.qualityGates && progress.coding && hasImplementationChange(changed) &&
+        !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
+        agent.verify?.enabled !== false && finishStageGate(flow) !== null;
+      if (!v.approved && !autoVerifyApplies) {
         v.approved = await approve(rl, `Verify changes: run \`${v.command}\` (asked once per session)`, v.command);
         if (!v.approved) {
           v.enabled = false;
