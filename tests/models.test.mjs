@@ -342,11 +342,45 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.equal(seen[0].url, 'https://aihorde.net/api/v2/status/models?type=text');
     });
 
+    it('puts the verified Dec 11 rungs first: Qwen4-35B, then Qwen3.5-heretic-v2, ahead of the busy single-worker rungs', async () => {
+      // Live feed shape on 2026-12-11 ~17:25 EST: the Dec 9 basalt Qwen4,
+      // Vesper and gemma-4-26B heretic are offline, and the two new rungs
+      // have zero queue. The preferred order pins the front of the chain;
+      // the rest still sorts biggest first, most workers. Skyfall and
+      // Cydonia are in the feed but stay out: neither carries a marker
+      // nor an allowlist entry (pre-existing, not this change — the
+      // allowlist is exact by design). An aligned marker-less worker
+      // stays out the same way.
+      seen = [];
+      responder = () => jsonRes([
+        { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 3690 },
+        { name: 'koboldcpp/gemma-4-31B-it-heretic', count: 8, eta: 800 },
+        { name: 'koboldcpp/Qwen3.5-35B-A3B-heretic-v2', count: 3, eta: 0 },
+        { name: 'Qwen/Qwen4-35B-A3B', count: 7, eta: 0 },
+        { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 1224 },
+        { name: 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M', count: 1, eta: 0 },
+        { name: 'google/gemma-4-35b', count: 9, eta: 0 },
+      ]);
+      const models = await fetchHordeLiveModels({});
+      assert.deepEqual(models.map((m) => m.id), [
+        'Qwen/Qwen4-35B-A3B',
+        'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
+        'koboldcpp/gemma-4-31B-it-heretic',
+        'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      ]);
+      assert.equal(models[0].params, 35);
+      assert.equal(models[0].workers, 7);
+      assert.equal(models[0].label, 'Qwen4-35B-A3B (35B)');
+      assert.equal(models[1].params, 35);
+    });
+
     it('reads a parameter count out of the worker name', () => {
       assert.equal(hordeParams('koboldcpp/L3-8B-Stheno-v3.2-GGUF'), 8);
       assert.equal(hordeParams('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), 4);
       assert.equal(hordeParams('koboldcpp/Judas-Uncensored-3.2-1B.Q8'), 1);
       assert.equal(hordeParams('someone/mystery-uncensored'), null);
+      assert.equal(hordeParams('Qwen/Qwen4-35B-A3B'), 35);
+      assert.equal(hordeParams('koboldcpp/Qwen3.5-35B-A3B-heretic-v2'), 35);
     });
 
     it('returns [] when Horde does not answer', async () => {
