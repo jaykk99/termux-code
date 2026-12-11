@@ -138,6 +138,16 @@ describe('explainCommand — shell failures get the right hint', () => {
     assert.match(line, /never closes/);
     assert.match(line, /server\.close/);
     assert.doesNotMatch(line, /timeout_s/);
+    // Live 2026-12-11 (t9-r6): the old hint blamed the hang on the server
+    // never closing and the model edited the test to close connections
+    // instead of fixing the server. The hint must name the socket-`end`
+    // deadlock, the request-complete fix, and that the fix belongs in the
+    // server, not the test.
+    assert.match(line, /socket `end`/);
+    assert.match(line, /Fix the server, not the test/);
+    assert.match(line, /request is complete/);
+    assert.match(line, /Content-Length/);
+    assert.match(line, /Do not fix this by editing the test/);
   });
 
   it('a timeout on a test with no output diagnoses the hang', () => {
