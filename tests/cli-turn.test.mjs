@@ -957,8 +957,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       });
       const replies = [
         call('todo_write', { items: [
-          { text: 'Create server.js', status: 'pending' },
-          { text: 'Run the tests', status: 'pending' },
+          { content: 'Create server.js', status: 'pending' },
+          { content: 'Run the tests', status: 'pending' },
         ] }),
         call('write_file', { path: 'api.test.js', content: "console.log('  PASS: GET /health returns {ok: true}');\nconsole.log('All tests passed!');\n" }),
         call('bash', { command: 'node api.test.js' }),
@@ -975,6 +975,48 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.equal(metrics.verification, 'passed');
       assert.ok(!lines.some(line => line.includes('todo item(s) are still open')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('re-arms the verify nudge when a test file is written after it fired', async () => {
+    // Live 2026-12-10: the T9 re-run got the "run your check" nudge
+    // before any test file existed, spent it by writing http.test.js,
+    // and then summarized without ever running it. Writing a test file
+    // re-arms the nudge so the model gets a second chance to run it.
+    // The todo_write first satisfies the plan gate so the first write
+    // lands; the open todos do not block the verified finish.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-renudge-'));
+    const metrics = {};
+    const messages = codingMessages();
+    try {
+      const call = (name, args = {}) => ({
+        text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+      });
+      const replies = [
+        call('todo_write', { items: [
+          { content: 'Create server.js', status: 'pending' },
+          { content: 'Run the tests', status: 'pending' },
+        ] }),
+        call('write_file', { path: 'server.js', content: 'module.exports = {};\n' }),
+        plainAnswer('Done.'),
+        call('write_file', { path: 'api.test.js', content: "console.log('  PASS: works');\nconsole.log('All tests passed!');\n" }),
+        plainAnswer('Done.'),
+        call('bash', { command: 'node api.test.js' }),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 9, autoContinue: false, metrics, verify: { enabled: false }, qualityGates: true,
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      const nudges = lines.filter((line) => line.includes('Changes have no passing check'));
+      assert.equal(nudges.length, 2, 'the nudge fires once before the test exists and once after it is written');
+      assert.ok(lines.some((line) => line.includes('A test file was written after the verify nudge')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
