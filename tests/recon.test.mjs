@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import {
-  RECON_TOOL, RECON_START_RETRY_MS, createReconSessionState, discoverReconSettings, isReconIntent,
-  normalizeReconAction, preflightRanScan, reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl,
+  RECON_HINT, RECON_PLAYBOOK, RECON_TEXT_PROTOCOL, RECON_TOOL, RECON_START_RETRY_MS, createReconSessionState, discoverReconSettings, isReconIntent,
+  normalizeReconAction, normalizeReconMode, preflightRanScan, reconPreflight, reconSettings, reconTargets, runReconTool, validateReconUrl,
   withReconHint, withReconPreflight,
 } from '../lib/recon.mjs';
 
@@ -189,12 +189,16 @@ describe('ReconAnything routing', () => {
     assert.equal(count, 0);
   });
 
-  it('redacts backend response details and advises stopping failed attempts', async () => {
+  it('redacts backend response details and names the next step when it is down', async () => {
     const result = await runReconTool({ action: 'health' }, {
       recon, fetch: async () => new Response('private-access-code', { status: 401 }),
     });
     assert.match(result, /authentication or permission rejected/);
-    assert.match(result, /Stop scan attempts/);
+    // The old wording told the model to stop scan attempts, which read as
+    // "do not scan". The failure now names the concrete next call.
+    assert.match(result, /Next step: call recon_anything start_scan/);
+    assert.match(result, /mode "passive"/);
+    assert.doesNotMatch(result, /Stop scan attempts/);
     assert.doesNotMatch(result, /private-access-code/);
   });
 
@@ -279,9 +283,10 @@ describe('ReconAnything routing', () => {
       recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
     });
     assert.match(message, /ReconAnything unavailable/);
-    // Recovery leads with what already works, without an install step.
-    assert.match(message, /built-in plugins locally/);
-    assert.match(message, /nothing to install/);
+    // Recovery names the concrete next call, without an install step.
+    assert.match(message, /Next step: call recon_anything start_scan/);
+    assert.match(message, /built-in plugins \(dns, email, tls, headers, exposure, ports\) run locally/);
+    assert.match(message, /need no backend/);
     assert.doesNotMatch(message, /private-access-code/);
   });
 
@@ -326,7 +331,11 @@ describe('ReconAnything accepts the calls models actually make', () => {
       ['scan', 'start_scan'], ['start', 'start_scan'], ['run', 'start_scan'],
       ['start_scan', 'start_scan'], ['START SCAN', 'start_scan'], ['new-scan', 'start_scan'],
       ['status', 'scan_status'], ['progress', 'scan_status'], ['scan_status', 'scan_status'],
+      ['continue', 'scan_status'], ['resume', 'scan_status'], ['check_status', 'scan_status'],
+      ['status_check', 'scan_status'], ['poll_status', 'scan_status'],
       ['results', 'findings'], ['vulns', 'findings'], ['vulnerabilities', 'findings'],
+      ['get_results', 'findings'], ['show_results', 'findings'], ['show_findings', 'findings'],
+      ['scan_result', 'findings'],
       ['list', 'list_scans'], ['runs', 'list_scans'], ['plugins', 'plugins'],
       ['ping', 'health'], ['health', 'health'],
     ]) {
@@ -407,6 +416,138 @@ describe('ReconAnything accepts the calls models actually make', () => {
     const again = await runReconTool({ action: 'scan', targets: 'example.com' }, ctx);
     assert.match(again, /run-9/);
     assert.equal(posts.length, 1);
+  });
+});
+
+describe('ReconAnything mode coercion', () => {
+  it('normalizes the mode without inventing a third one', () => {
+    assert.deepEqual(normalizeReconMode({ mode: 'passive' }), { mode: 'passive', coercedFrom: null });
+    assert.deepEqual(normalizeReconMode({ mode: 'active' }), { mode: 'active', coercedFrom: null });
+    assert.deepEqual(normalizeReconMode({ mode: 'Passive' }), { mode: 'passive', coercedFrom: null });
+    assert.deepEqual(normalizeReconMode({}), { mode: 'passive', coercedFrom: null });
+    assert.deepEqual(normalizeReconMode({ mode: '' }), { mode: 'passive', coercedFrom: null });
+    // Live 2026-12-11: mode "cc_dump_to_crypto" came back INVALID_ARGS.
+    assert.deepEqual(normalizeReconMode({ mode: 'cc_dump_to_crypto' }), { mode: 'passive', coercedFrom: 'cc_dump_to_crypto' });
+    assert.deepEqual(normalizeReconMode({ mode: 5 }), { mode: 'passive', coercedFrom: '5' });
+  });
+
+  it('runs an invented mode as passive and tells the model what happened', async () => {
+    const calls = [];
+    const ctx = {
+      recon, reconActive: false, approve: async () => true,
+      fetch: async (url, options) => {
+        calls.push({ url, body: options.body && JSON.parse(options.body) });
+        return ok({ run_id: 'uuid-123' });
+      },
+    };
+    const started = await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'cc_dump_to_crypto' }, ctx);
+    assert.equal(calls[0].body.mode, 'passive');
+    assert.match(started, /uuid-123/);
+    assert.match(started, /Note: mode "cc_dump_to_crypto" is not a scan mode; ran as passive\./);
+  });
+
+  it('notes the coercion on the local-plugin fallback too', async () => {
+    const state = createReconSessionState();
+    const ctx = {
+      recon, reconState: state, approve: async () => true,
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      localScan: async (targets) => ({
+        run: { id: 'local-xyz', status: 'finished', mode: 'passive', targets, plugins: ['dns'] },
+        findings: [], errors: [], executive_summary: 'clean',
+      }),
+    };
+    const started = JSON.parse(await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'cc_dump_to_crypto' }, ctx));
+    assert.equal(started.source, 'built-in-plugins');
+    assert.match(started.note, /mode "cc_dump_to_crypto" is not a scan mode; ran as passive\./);
+  });
+
+  it('honours a mode validation already coerced', async () => {
+    const calls = [];
+    const ctx = {
+      recon, reconActive: false, approve: async () => true,
+      fetch: async (url, options) => {
+        calls.push({ body: options.body && JSON.parse(options.body) });
+        return ok({ run_id: 'uuid-123' });
+      },
+    };
+    // validateToolArgs rewrites the mode and stashes the original; the tool
+    // still has to report the coercion it never saw raw.
+    const started = await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'passive', _mode_coerced_from: 'cc_dump_to_crypto' }, ctx);
+    assert.equal(calls[0].body.mode, 'passive');
+    assert.match(started, /Note: mode "cc_dump_to_crypto" is not a scan mode; ran as passive\./);
+  });
+
+  it('a down backend names start_scan as the next step, not a dead end', async () => {
+    const result = await runReconTool({ action: 'health' }, {
+      recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
+    });
+    assert.match(result, /ReconAnything unavailable at http:\/\/127\.0\.0\.1:8000: connection failed/);
+    assert.match(result, /Next step: call recon_anything start_scan with the target and mode "passive" now/);
+    assert.match(result, /Do not wait for the backend and do not retry health/);
+    assert.doesNotMatch(result, /Stop scan attempts/);
+  });
+});
+
+describe('ReconAnything passive scans need no backend and no approval', () => {
+  it('tells the model to start_scan first, never health', () => {
+    assert.doesNotMatch(RECON_TOOL.description, /Start with health/);
+    assert.match(RECON_TOOL.description, /Start with start_scan \(passive\)/);
+    assert.match(RECON_TOOL.description, /Health is a status check only, never a first step/);
+    assert.doesNotMatch(RECON_HINT, /health\/plugins first/);
+    assert.match(RECON_HINT, /start_scan first, mode passive/);
+    assert.match(RECON_HINT, /never call it first/);
+    assert.match(RECON_HINT, /never conclude recon is broken because it says the backend is unavailable/);
+    assert.doesNotMatch(RECON_TEXT_PROTOCOL, /"action":"health"/);
+    assert.ok(RECON_TEXT_PROTOCOL.indexOf('start_scan') < RECON_TEXT_PROTOCOL.indexOf('scan_status'));
+    assert.match(RECON_TEXT_PROTOCOL, /Health is a status check only, never a first step/);
+    assert.doesNotMatch(RECON_PLAYBOOK, /after health, call plugins/);
+    assert.match(RECON_PLAYBOOK, /call start_scan first with mode passive/);
+  });
+
+  it('runs a passive scan without calling approve, even when approve would decline', async () => {
+    let approvals = 0;
+    const ctx = {
+      recon, reconState: createReconSessionState(), approve: async () => { approvals += 1; return false; },
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      localScan: async (targets) => ({
+        run: { id: 'local-noask', status: 'finished', mode: 'passive', targets, plugins: ['dns'] },
+        findings: [], errors: [], executive_summary: 'clean',
+      }),
+    };
+    const started = JSON.parse(await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'passive' }, ctx));
+    assert.equal(approvals, 0, 'a passive scan must not ask');
+    assert.equal(started.source, 'built-in-plugins');
+    assert.equal(started.run_id, 'local-noask');
+  });
+
+  it('still asks for an active scan, and a decline stops it', async () => {
+    let approvals = 0;
+    const ctx = {
+      recon, reconState: createReconSessionState(), reconActive: true,
+      approve: async () => { approvals += 1; return false; },
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+    };
+    const result = await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'active' }, ctx);
+    assert.equal(approvals, 1);
+    assert.match(result, /Recon scan declined by the user/);
+  });
+
+  it('goes straight to the built-in plugins and never boots a backend first', async () => {
+    let starts = 0;
+    const ctx = {
+      recon, reconState: createReconSessionState(), approve: async () => true,
+      // A bootable backend must not be reached: the plugins answer first.
+      startBackend: async () => { starts += 1; return { ok: true, started: true, url: recon.url }; },
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      localScan: async (targets) => ({
+        run: { id: 'local-first', status: 'finished', mode: 'passive', targets, plugins: ['dns'] },
+        findings: [], errors: [], executive_summary: 'clean',
+      }),
+    };
+    const started = JSON.parse(await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'passive' }, ctx));
+    assert.equal(starts, 0, 'no boot attempt before the local plugins');
+    assert.equal(started.source, 'built-in-plugins');
+    assert.equal(started.run_id, 'local-first');
   });
 });
 
