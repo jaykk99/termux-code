@@ -40,3 +40,9 @@ test('suggestions are capped and best-first', () => {
   // Exact squashed match is never suggested: the name already exists.
   assert.deepEqual(suggestToolNames('bash', NAMES), []);
 });
+
+test('generic execution words are not guesses for a specialized tool', () => {
+  assert.deepEqual(suggestToolNames('run', NAMES), []);
+  assert.deepEqual(suggestToolNames('run-tets', NAMES), ['run_tests']);
+  assert.deepEqual(suggestToolNames('execute', ['execute_query', 'execute_test']), []);
+});

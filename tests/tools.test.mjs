@@ -578,6 +578,15 @@ describe('unknown tool names (live 2026-12-10: bad calls killed the run)', () =>
     assert.match(out, /^Unknown tool: readfile\. Did you mean: read_file(, read_files)?\?/);
   });
 
+  it('rejects run without guessing a task or starting a command', async () => {
+    const out = await runTool('run', { command: 'echo not-run' }, ctx({
+      approve: async () => { assert.fail('unknown tools must not request approval'); },
+    }));
+    assert.match(out, /^Unknown tool: run\./);
+    assert.match(out, /Nothing ran/);
+    assert.doesNotMatch(out, /run_tests/);
+  });
+
   it('stays a bare rejection when nothing is close', async () => {
     assert.equal(await runTool('not_a_tool', {}, ctx()), 'Unknown tool: not_a_tool');
   });
