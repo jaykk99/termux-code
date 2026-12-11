@@ -1609,9 +1609,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Todo finish gate: a list with pending/in_progress items cannot be
       // presented as finished. One nudge is normal; after two, stop as
       // incomplete instead of looping. An absent list is handled by the
-      // start-of-turn plan gate, so legacy work can still finish.
+      // start-of-turn plan gate, so legacy work can still finish. A passing
+      // observed check is the real completion signal and outranks the
+      // bookkeeping: live 2026-12-10 the T7 run's tests passed twice, but
+      // the model never ticked its todos (it wrote "completed" as text
+      // inside the items) and the turn ended todos_open even though the
+      // deliverable was verified.
       const todoGate = todoFinishGate(todoItems);
-      if (todoGate) {
+      const verifiedFinish = observedCheck === 'passed' || metrics.verification === 'passed';
+      if (todoGate && !verifiedFinish) {
         if (todoNudges < 2) {
           todoNudges += 1;
           console.log(C.amber(`  [todos] ${todoGate.open.length} item(s) still open.`));

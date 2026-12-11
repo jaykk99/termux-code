@@ -943,6 +943,41 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('finishes as verified when the check passed even with todos still open', async () => {
+    // Live 2026-12-10: the T7 re-run's `node api.test.js` passed twice,
+    // but the model never ticked its todos (it wrote "completed" as text
+    // inside the items) and the turn ended todos_open even though the
+    // deliverable was verified. A passing check outranks todo bookkeeping.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-todo-verified-'));
+    const metrics = {};
+    const messages = codingMessages();
+    try {
+      const call = (name, args = {}) => ({
+        text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+      });
+      const replies = [
+        call('todo_write', { items: [
+          { text: 'Create server.js', status: 'pending' },
+          { text: 'Run the tests', status: 'pending' },
+        ] }),
+        call('write_file', { path: 'api.test.js', content: "console.log('  PASS: GET /health returns {ok: true}');\nconsole.log('All tests passed!');\n" }),
+        call('bash', { command: 'node api.test.js' }),
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 6, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(!lines.some(line => line.includes('todo item(s) are still open')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('finishes as verified instead of re-reading files after a check passes', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-postcheck-reads-'));
     const metrics = {};
