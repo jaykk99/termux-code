@@ -388,9 +388,11 @@ test('citationsInText is ok when citations are not required', () => {
 
 // --- flowApproval (autopilot additions) ---
 
-test('flowApproval is flow-scoped, approves bash and run_tests, and never persists', () => {
+test('flowApproval is flow-scoped, approves bash, run_tests and process, and never persists', () => {
   const approval = flowApproval();
-  assert.deepEqual(approval.allowTools, ['bash', 'run_tests']);
+  // process joined 2026-12-12: starting a dev server is running a
+  // command, and the flow denied the very tool servers are routed to.
+  assert.deepEqual(approval.allowTools, ['bash', 'run_tests', 'process']);
   assert.equal(approval.destructive, 'allow');
   assert.equal(approval.scope, 'flow');
   assert.equal(approval.persist, false);
