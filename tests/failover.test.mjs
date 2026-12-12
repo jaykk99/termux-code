@@ -1178,6 +1178,81 @@ describe('Horde queue timeout — family skip and job resume', () => {
     assert.deepEqual(attempts.map((a) => [a.ok, a.skipped || false]), [[false, false], [false, true], [true, false]]);
   });
 
+  it('still tries a known-idle Horde sibling after the first queue timeout', async () => {
+    // Live 2026-12-12: the busy E4B queue reported wait_time 264s
+    // while the other preferred rungs were eta 0. A pinned job waits
+    // on that model's own workers, so skipping the idle siblings as a
+    // family threw away the working routes. A sibling with no queue
+    // state is still skipped (the test above); a known-idle one runs.
+    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 65 };
+    const idle = { ...hordeM('Qwen/Qwen4-35B-A3B'), eta: 0 };
+    const unknown = hordeM('koboldcpp/Rocinante');
+    const seen = [];
+    const { model, attempts } = await completeWithFailover([busy, idle, unknown], [], async (m) => {
+      seen.push(m.id);
+      if (m.id === busy.id) throw queueTimeout('job-busy');
+      return replyFor(m);
+    }, null, { pinFirst: busy, maxRetryDelayMs: 0 });
+    assert.deepEqual(seen, [busy.id, idle.id], 'the idle sibling is tried, the unknown-state sibling is not reached');
+    assert.equal(model.id, idle.id);
+    assert.equal(attempts.filter((a) => a.skipped).length, 0);
+  });
+
+  it('does not skip idle Horde siblings for a network flap after the API was reached', async () => {
+    // Live 2026-12-12: the pinned busy rung early-abandoned in 4.4s
+    // (proving the API reachable), the next Horde attempt hit a proxy
+    // socket hang-up, and the network family skip hid the idle Qwen4
+    // rung for two re-walks. A flap after a successful submit is not
+    // a dead route.
+    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 65 };
+    const flap = { ...hordeM('koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1'), eta: 12 };
+    const idle = { ...hordeM('Qwen/Qwen4-35B-A3B'), eta: 0 };
+    const seen = [];
+    const { model, attempts } = await completeWithFailover([busy, flap, idle], [], async (m) => {
+      seen.push(m.id);
+      if (m.id === busy.id) throw queueTimeout('job-busy');
+      if (m.id === flap.id) throw new Error('fetch failed');
+      return replyFor(m);
+    }, null, { pinFirst: busy, maxRetryDelayMs: 0, transientRetries: 0 });
+    assert.deepEqual(seen, [busy.id, flap.id, idle.id]);
+    assert.equal(model.id, idle.id);
+    assert.equal(attempts.filter((a) => a.skipped).length, 0);
+  });
+
+  it('caps Horde queue timeouts per walk so a stale idle snapshot cannot burn the chain', async () => {
+    // Every sibling claims eta 0 (stale catalogue snapshot) and every
+    // one times out anyway: after three queue timeouts the rest of
+    // the family is skipped and the non-Horde route answers.
+    const models = [0, 1, 2, 3, 4].map((i) => ({ ...hordeM(`koboldcpp/idle-${i}-uncensored`), eta: 0 }));
+    models.push(M('fallback', 'groq', 'gemini'));
+    const seen = [];
+    const { model, attempts } = await completeWithFailover(models, [], async (m, _msgs, extra) => {
+      seen.push(extra?.resumeHordeJobId ? `resume:${extra.resumeHordeJobId}` : m.id);
+      if (m.provider === 'horde') throw queueTimeout(`job-${m.id}`);
+      return replyFor(m);
+    }, null, { pinFirst: models[0], maxRetryDelayMs: 0 });
+    assert.equal(model.id, 'fallback');
+    assert.deepEqual(seen, [models[0].id, models[1].id, models[2].id, 'fallback'],
+      'three Horde attempts, then the family is skipped; the fallback win means no resume poll');
+    assert.equal(attempts.filter((a) => a.skipped).length, 2);
+  });
+
+  it('resumes only the first queued Horde job on the second pass', async () => {
+    // Several known-idle siblings can each leave a job queued. Polling
+    // every one for its full resume budget in series stacks waits past
+    // the chain cap; only the longest-waiting job resumes.
+    const models = [0, 1].map((i) => ({ ...hordeM(`koboldcpp/idle-${i}-uncensored`), eta: 0 }));
+    const resumes = [];
+    await assert.rejects(
+      () => completeWithFailover(models, [], async (m, _msgs, extra) => {
+        if (extra?.resumeHordeJobId) resumes.push(extra.resumeHordeJobId);
+        throw queueTimeout(`job-${m.id}`);
+      }, null, { pinFirst: models[0], maxRetryDelayMs: 0 }),
+      (e) => e instanceof FailoverError,
+    );
+    assert.deepEqual(resumes, [`job-${models[0].id}`], 'one resume poll, for the first submitted job');
+  });
+
   it('does not resume a Horde model that failed without a job id', async () => {
     // The existing rule stands: a Horde 503 has no submitted job to
     // resume, so the second pass must not send it back into the queue.
