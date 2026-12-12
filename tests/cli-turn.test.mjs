@@ -682,7 +682,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(out, null);
       const report = lines.find(line => line.includes('paused work'));
       assert.match(report ?? '', /todo\.js/);
-      assert.match(report, /No project check result recorded/);
+      assert.match(report, /Checks: none run/);
       assert.match(report, /Task is not verified/);
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
       assert.equal((await readTaskCheckpoint(root, 'paused-coding')).stopReason, 'provider_error');
@@ -712,7 +712,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       ));
       assert.equal(out, null);
       const report = lines.find(line => line.includes('paused work'));
-      assert.match(report ?? '', /Failed check: npm run lint/);
+      assert.match(report ?? '', /Checks: npm run lint failed/);
       assert.doesNotMatch(report, /A local check passed/);
       assert.match(report, /Task is not verified/);
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -900,7 +900,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.ok(lines.some(line => line.includes('starting-local-test')));
       assert.ok(lines.some(line => line.includes('timed out; handing the diagnosis back')));
       const report = lines.find(line => line.includes('paused work'));
-      assert.match(report ?? '', /Project check timed out/);
+      assert.match(report ?? '', /project checks timed out/);
       assert.match(report, /todo\.js/);
       assert.ok(!lines.some(line => line.includes('Done.')));
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);

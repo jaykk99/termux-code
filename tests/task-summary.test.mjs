@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  recordSummaryFile,
+  recordSummaryCheck,
+  taskSummaryLines,
+  taskSummaryTitle,
+} from '../lib/task-summary.mjs';
+
+test('summary names created and edited files, checks and the result', () => {
+  const files = [];
+  recordSummaryFile(files, 'hello.js', 'created', '3 lines');
+  recordSummaryFile(files, 'src/app.mjs', 'edited');
+  const checks = [];
+  recordSummaryCheck(checks, 'node hello.test.js', 'passed');
+  const lines = taskSummaryLines({
+    stopReason: 'verified_answer',
+    verification: 'passed',
+    summaryFiles: files,
+    summaryChecks: checks,
+    summaryPlan: [{ text: 'write it', done: true }, { text: 'test it', done: true }],
+  });
+  const text = lines.join('\n');
+  assert.match(text, /Done: project checks passed/);
+  assert.match(text, /Created: hello\.js \(3 lines\)/);
+  assert.match(text, /Edited: src\/app\.mjs/);
+  assert.match(text, /Checks: node hello\.test\.js passed/);
+  assert.match(text, /Plan: 2\/2 done/);
+  assert.equal(taskSummaryTitle({ stopReason: 'verified_answer', verification: 'passed' }), 'summary');
+});
+
+test('a file created then edited this turn still reads as created', () => {
+  const files = [];
+  recordSummaryFile(files, 'a.js', 'created');
+  recordSummaryFile(files, 'a.js', 'edited');
+  recordSummaryFile(files, 'a.js', 'wrote', '9 lines');
+  assert.equal(files.length, 1);
+  assert.equal(files[0].action, 'created');
+  assert.equal(files[0].detail, '9 lines');
+  recordSummaryFile(files, 'a.js', 'deleted');
+  assert.equal(files[0].action, 'deleted');
+});
+
+test('latest check result wins and failed checks are named', () => {
+  const checks = [];
+  recordSummaryCheck(checks, 'npm test', 'failed');
+  recordSummaryCheck(checks, 'npm test', 'passed');
+  recordSummaryCheck(checks, 'npm run lint', 'failed');
+  const lines = taskSummaryLines({
+    stopReason: 'unverified_changes',
+    verification: 'failed',
+    summaryFiles: [{ path: 'a.js', action: 'edited', detail: '' }],
+    summaryChecks: checks,
+  });
+  const text = lines.join('\n');
+  assert.match(text, /Done, unverified:/);
+  assert.match(text, /Checks: npm test passed · npm run lint failed/);
+});
+
+test('blocked ending says what got done, what remains, and is not verified', () => {
+  const lines = taskSummaryLines({
+    stopReason: 'provider_wait_limit',
+    verification: 'not_run',
+    summaryFiles: [{ path: 'http.js', action: 'edited', detail: '' }],
+    summaryChecks: [{ command: 'node http.test.js', status: 'failed' }],
+    summaryPlan: [
+      { text: 'fix the server', done: true },
+      { text: 'make POST /upper pass', done: false },
+    ],
+  });
+  const text = lines.join('\n');
+  assert.match(text, /Stopped: provider wait limit reached/);
+  assert.match(text, /Edited: http\.js/);
+  assert.match(text, /Checks: node http\.test\.js failed/);
+  assert.match(text, /Plan: 1\/2 done · still open: make POST \/upper pass/);
+  assert.match(text, /Task is not verified\./);
+  assert.equal(taskSummaryTitle({ stopReason: 'provider_wait_limit' }), 'paused work');
+});
+
+test('provider-dead ending with no work still reports where things stand', () => {
+  const lines = taskSummaryLines({ stopReason: 'provider_error', verification: 'not_run' });
+  const text = lines.join('\n');
+  assert.match(text, /Stopped: model provider failed/);
+  assert.match(text, /No files changed\./);
+  assert.match(text, /Task is not verified\./);
+});
+
+test('plain chat answer with no work prints no summary', () => {
+  assert.deepEqual(taskSummaryLines({ stopReason: 'model_answer' }), []);
+  assert.deepEqual(taskSummaryLines({ stopReason: 'awaiting_design_input' }), []);
+});
+
+test('changed files with no check say so and name the verify command', () => {
+  const lines = taskSummaryLines({
+    stopReason: 'unverified_changes',
+    verification: 'not_run',
+    summaryFiles: [{ path: 'a.js', action: 'wrote', detail: '12 lines' }],
+  }, { verifyCommand: 'npm test' });
+  const text = lines.join('\n');
+  assert.match(text, /Wrote: a\.js \(12 lines\)/);
+  assert.match(text, /Checks: none run — verify with: npm test/);
+});
+
+test('long file lists are capped for a phone terminal', () => {
+  const files = Array.from({ length: 9 }, (_, i) => ({ path: `f${i}.js`, action: 'edited', detail: '' }));
+  const lines = taskSummaryLines({
+    stopReason: 'verified_answer',
+    verification: 'passed',
+    summaryFiles: files,
+  });
+  assert.match(lines.join('\n'), /Edited: f0\.js, f1\.js, f2\.js, f3\.js, f4\.js, f5\.js \(\+3 more\)/);
+});
