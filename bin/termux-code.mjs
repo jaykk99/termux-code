@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
+import { recordSummaryFile, recordSummaryCheck, taskSummaryLines, taskSummaryTitle } from '../lib/task-summary.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
@@ -71,7 +72,7 @@ import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
-import { parseTodoBoard, planKey, planTitle, planLines, planRecord, taskReport, interruptedTaskReport } from '../lib/task-plan.mjs';
+import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
@@ -978,7 +979,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete' });
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false });
   const currentRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   const savedResearchFlow = resumedTask?.outputFile ? createStageFlow(resumedTask.prompt, {
     outputFile: resumedTask.outputFile,
@@ -1018,6 +1019,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // permissive behavior unless they pass a mode; the CLI always passes one.
   let todoItems = restoreTodos(agent.todos);
   if (todoItems.length) planSteps = todosToPlan(todoItems);
+  metrics.summaryPlan = planRecord(planSteps);
   const activePermissionMode = normalizePermissionMode(agent.permissionMode) || 'bypass';
   const activeAllow = Array.isArray(agent.permissionAllow) ? agent.permissionAllow : [];
   const activeDeny = Array.isArray(agent.permissionDeny) ? agent.permissionDeny : [];
@@ -1095,20 +1097,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }));
     } catch { return null; }
   };
-  const printInterruptedReport = () => {
-    if (agent.isSubagent || progress.recon || !(progress.coding || recoveredCoding)) return;
-    const lines = interruptedTaskReport({
-      changed, plan: planSteps, verification: metrics.verification, observedCheck, pendingChecks: pendingProjectChecks,
-    });
-    if (lines.length) {
-      const w = width();
-      console.log('\n' + box(lines.flatMap(line => wrap(line, w - 4)), {
-        title: 'paused work', colour: C.amber, w,
-      }));
-    }
-  };
   const reportTaskCheckpoint = async (reason) => {
-    printInterruptedReport();
+    // Unresolved checks are summary facts: the closing summary (printed
+    // once by turn() on every ending) names them instead of a second box.
+    for (const [command, state] of pendingProjectChecks) {
+      recordSummaryCheck(metrics.summaryChecks, command, state === 'failed' ? 'failed' : 'stale');
+    }
     if (!root || agent.isSubagent) return;
     const savedTask = await saveTaskCheckpoint(reason);
     if (!savedTask) {
@@ -1125,22 +1119,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     else if (agent.oneShot) console.log(C.dim('  [recovery] Task checkpoint saved. Re-run the same prompt in this workspace to pick up from it.'));
     else console.log(C.dim('  [recovery] Task checkpoint saved. In the same session, say "continue" to pick up from it.'));
   };
-  // The closing report: what changed, whether a real check passed, and the
-  // command the user can run themselves. Only printed on a successful finish.
-  const printTaskReport = () => {
-    if (!changed.size && !planSteps.length) return;
-    try {
-      console.log('\n' + box(
-        taskReport({
-          changed: [...changed],
-          plan: planSteps,
-          verification: metrics.verification,
-          command: agent.verify?.command ?? null,
-        }),
-        { title: 'report', colour: C.green }
-      ));
-    } catch { /* a report is optional */ }
-  };
+  // No closing box here: turn() prints one end-of-task summary on every
+  // ending (verified, unverified, blocked, provider-dead) from the facts
+  // recorded in metrics, so a run never just stops without saying what
+  // it did. Printing inside the finish paths only covered some endings.
   // Wall-clock deadline (autopilot): a turn that outlives its budget stops
   // instead of running until something kills the process (live 2026-12-02:
   // one 90s-budget turn ran 1028s). Checked before every model call and
@@ -1407,7 +1389,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.stopReason = 'verified_answer';
           console.log(C.dim('  [verify] Check already passed; finishing verified instead of waiting on a provider.'));
           printAnswer(summary);
-          printTaskReport();
           if (agent.checkpoint) {
             try { await agent.checkpoint(); }
             catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
@@ -1669,12 +1650,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           } else {
             const syntax = await syntaxCheckChangedFiles(root, [...changed]);
             if (syntax.failures.length > 0) {
+              recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'failed');
               const limit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
               if (verifyAttempts >= limit) {
                 console.log(C.red(`\n  [verify] still failing after ${limit} fix attempts. Stopping here so you can take a look.`));
                 metrics.verification = 'failed';
                 metrics.stopReason = 'verification_failed';
-                printInterruptedReport();
                 return null;
               }
               verifyAttempts += 1;
@@ -1689,6 +1670,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               continue;
             }
             if (syntax.checked.length > 0) {
+              recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'passed');
               for (const check of syntax.checked) {
                 recordStageEvidence(flow, { kind: 'checked', value: { command: check.command, status: 'passed' } });
               }
@@ -1821,7 +1803,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = 'verified_answer';
         console.log(C.dim('  [verify] The local project check passed after repair.'));
         if (reply.text) printAnswer(reply.text);
-        printTaskReport();
         return reply.text ?? '';
       }
       if (recoveredCoding) {
@@ -1833,7 +1814,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             metrics.stopReason = 'verified_answer';
             console.log(C.dim('  [recovery] A project check passed in this turn.'));
             printAnswer(reply.text);
-            printTaskReport();
             return reply.text;
           }
           const note = progress.blocked
@@ -1880,7 +1860,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.stopReason = 'verified_answer';
           console.log(C.dim('  [verify] A project check passed after the last edit.'));
           printAnswer(reply.text);
-          printTaskReport();
           return reply.text;
         }
         if (changed.size) {
@@ -1890,14 +1869,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           else if (repairedProjectChecks.size) console.log(C.dim('  [verify] Focused test passed after repair; broader project checks were not run.'));
         }
         printAnswer(reply.text);
-        printTaskReport();
         return reply.text;
       }
       const verifyLimit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
       if (verifyAttempts >= verifyLimit) {
         console.log(C.red(`\n  [verify] still failing after ${verifyLimit} fix attempts. Stopping here so you can take a look.`));
         metrics.stopReason = 'verification_failed';
-        printInterruptedReport();
         return null;
       }
       // Auto-verify (Dec 11): when the stage gate fired for this run,
@@ -1931,7 +1908,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
           console.log(C.amber('  [verify] ' + explanation + ': changes are unverified. Model summary follows.'));
           if (reply.text) printAnswer(reply.text);
-          printTaskReport();
           return reply.text ?? '';
         }
       }
@@ -1940,12 +1916,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const spinV = spinner('Checking');
       const output = await (agent.verifyRunner ?? runCommand)(v.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS);
       spinV.stop();
+      recordSummaryCheck(metrics.summaryChecks, v.command,
+        exitCodeOf(output) === 0 ? 'passed'
+          : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
+          : /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output) ? 'runner_error' : 'failed');
       if (exitCodeOf(output) === 0) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
         console.log(toolResult(`passed (${v.command})`, { ok: true }));
         if (reply.text) printAnswer(reply.text);
-        printTaskReport();
         return reply.text ?? '';
       }
       // The project check runner's status line is distinct from the log
@@ -2270,6 +2249,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               }
               todoItems = parsed.items;
               planSteps = todosToPlan(todoItems);
+              metrics.summaryPlan = planRecord(planSteps);
               if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
               return renderTodos(todoItems);
             },
@@ -2346,6 +2326,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : null;
         // Time limits and signal exits are not failing tests to repair.
         if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) };
+        if (projectCheck) recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
+        else if (call.name === 'bash') { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
+        else if (call.name === 'run_tests') { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
       }
       if (root && !progress.recon && !hookPre.blocked && (call.name === 'run_tests' || projectCheck)) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
@@ -2447,12 +2430,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (wroteFiles(call.name, result)) {
         const paths = pathsFromCall(call);
         for (const p of paths.length ? paths : ['(project files)']) changed.add(p);
+        // Summary facts: classify from the tool's own result verb, so
+        // the closing summary only claims what a write reported doing.
+        const verb = String(result ?? '').split(/\s/, 1)[0];
+        const action = verb === 'Created' ? 'created'
+          : verb === 'Deleted' ? 'deleted'
+          : verb === 'Moved' ? 'moved'
+          : verb === 'Wrote' ? 'wrote'
+          : verb === 'Edited' || verb === 'Patched' ? 'edited' : 'changed';
+        const linesMatch = /^Wrote (\d+) lines?\b/.exec(String(result ?? ''));
+        const detail = linesMatch ? `${linesMatch[1]} line${linesMatch[1] === '1' ? '' : 's'}` : '';
+        for (const p of paths) recordSummaryFile(metrics.summaryFiles, p, action, detail);
         if (typeof agent.onChanged === 'function') agent.onChanged(paths);
       }
       // A successful shell write is already recorded by the task progress
       // observer. Do not silently skip the existing approval-gated verifier
       // simply because the model chose a shell command rather than edit_file.
-      if (progress.changed && !changed.size) changed.add('(project files)');
+      if (progress.changed && !changed.size) { changed.add('(project files)'); recordSummaryFile(metrics.summaryFiles, '(project files)', 'changed'); }
       // Shell/test status describes a single command, not the whole task.
       // The runner preserves the status and both output streams separately
       // from this display, so no output cannot turn a failure into success.
@@ -2537,6 +2531,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const steps = parseTodoBoard(result);
         if (steps.length && planKey(steps) !== planKey(before)) {
           planSteps = steps;
+          metrics.summaryPlan = planRecord(planSteps);
           metrics.plan = planRecord(steps);
           // The model's own plan is the plan stage's evidence.
           for (const s of steps) recordStageEvidence(flow, { kind: 'plan', value: s.text });
@@ -2667,7 +2662,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = 'verified_answer';
         console.log(C.dim('  [verify] Check passed; finishing instead of re-reading files.'));
         printAnswer(summary);
-        printTaskReport();
         if (agent.checkpoint) await agent.checkpoint();
         return summary;
       }
@@ -2766,6 +2760,24 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // checkpoint write, a hook, something unforeseen) is reported in one plain
   // line and the REPL survives. A caller-requested abort still propagates:
   // that is a deliberate cancellation, not an internal failure.
+  // End-of-task summary, printed once here so every ending gets it:
+  // verified, unverified, blocked, provider-dead, internal error.
+  // Output only — it never changes when or how the run concluded.
+  // Sub-agents and autopilot cycles stay quiet; the parent reports.
+  const printTaskSummary = () => {
+    const metrics = agent.metrics;
+    if (!metrics || metrics.summaryPrinted || agent.isSubagent || agent.suppressSummary) return;
+    try {
+      const lines = taskSummaryLines(metrics, { verifyCommand: agent.verify?.command ?? null });
+      if (!lines.length) return;
+      metrics.summaryPrinted = true;
+      const title = taskSummaryTitle(metrics);
+      const colour = title === 'paused work' ? C.amber
+        : metrics.verification === 'passed' ? C.green : C.sky;
+      const w = width();
+      console.log('\n' + box(lines.flatMap((line) => wrap(line, w - 4)), { title, colour, w }));
+    } catch { /* a summary is optional; never break the turn for it */ }
+  };
   let answer;
   try {
     // Keep checkpoint storage improvements separate from recon execution.
@@ -2776,6 +2788,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
     console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
     if (agent.metrics) agent.metrics.stopReason = 'internal_error';
+    printTaskSummary();
     return null;
   }
   const reason = agent.metrics?.stopReason;
@@ -2791,6 +2804,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
     await clearTaskCheckpoint(root, sessionId);
   }
+  printTaskSummary();
   return answer;
 }
 
@@ -3932,6 +3946,7 @@ async function main(workspaceOverride = null) {
             reasoning,
             usageLedger,
             autoContinue: false,
+            suppressSummary: true,
             sessionId: session.meta.id ?? null,
             statelessOneShot: oneShot && !session.meta.id,
             oneShot: true,
@@ -4080,7 +4095,7 @@ async function main(workspaceOverride = null) {
         // hint names the way to skip it (a brief file in the workspace).
         answer = brandQuestions;
         reasoning = { effort: 'local', maxSteps: 0 };
-        Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'awaiting_brand_brief' });
+        Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'awaiting_brand_brief', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false });
         messages.push({ role: 'assistant', content: answer });
         if (headlessStream) headlessStream.assistant(answer);
         console.log(C.dim('  Put the five answers in brief.md to have them used automatically in a one-shot run.'));
@@ -4171,7 +4186,7 @@ async function main(workspaceOverride = null) {
       });
     } else if (outputFormat === 'text') {
       if (ok) stdoutWrite(answer);
-      if (outcome) {
+      if (outcome && !metrics.summaryPrinted) {
         const line = outcomeLine(outcome);
         if (line) console.log(C.dim(line));
       }
@@ -5868,8 +5883,10 @@ async function main(workspaceOverride = null) {
       activeTurnAbort = null;
     }
     state.lastMetrics = metrics;
-    const line = outcomeLine(turnOutcome(metrics));
-    if (line) console.log(C.dim(line));
+    if (!metrics.summaryPrinted) {
+      const line = outcomeLine(turnOutcome(metrics));
+      if (line) console.log(C.dim(line));
+    }
     await persist();
     console.log('');
   }
