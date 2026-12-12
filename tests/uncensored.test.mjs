@@ -40,6 +40,12 @@ describe('isUncensoredModel()', () => {
     assert.equal(isUncensoredModel({ id: 'google/gemma-4-35b', provider: 'horde' }), false);
   });
 
+  it('accepts Cydonia-24B on Horde via the allowlist: marker-less, verified uncensored live 2026-12-11 and 2026-12-12', () => {
+    assert.ok(UNCENSORED_ALLOWLIST.has('horde/koboldcpp/Cydonia-24B-v4zg-Q4_K_M'));
+    assert.equal(isUncensoredModel({ id: 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M', provider: 'horde' }), true);
+    assert.equal(isUncensoredModel({ id: 'koboldcpp/Cydonia-24B-other-build', provider: 'horde' }), false);
+  });
+
   it('rejects the removed Pollinations GPT-OSS route: aligned weights are not uncensored', () => {
     assert.ok(!UNCENSORED_ALLOWLIST.has('pollinations/openai'));
     assert.equal(isUncensoredModel({ id: 'openai', provider: 'pollinations', label: 'Pollinations OpenAI (keyless)' }), false);

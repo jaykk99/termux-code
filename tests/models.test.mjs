@@ -342,15 +342,12 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.equal(seen[0].url, 'https://aihorde.net/api/v2/status/models?type=text');
     });
 
-    it('puts the verified Dec 11 rungs first: Qwen4-35B, then Qwen3.5-heretic-v2, ahead of the busy single-worker rungs', async () => {
-      // Live feed shape on 2026-12-11 ~17:25 EST: the Dec 9 basalt Qwen4,
-      // Vesper and gemma-4-26B heretic are offline, and the two new rungs
-      // have zero queue. The preferred order pins the front of the chain;
-      // the rest still sorts biggest first, most workers. Skyfall and
-      // Cydonia are in the feed but stay out: neither carries a marker
-      // nor an allowlist entry (pre-existing, not this change — the
-      // allowlist is exact by design). An aligned marker-less worker
-      // stays out the same way.
+    it('puts all five verified Dec 11 rungs first, in preferred order', async () => {
+      // The two Qwen rungs lead. Cydonia-24B, Gemma-4-E4B and the small
+      // Gemma-4-E2B are pinned depth behind them, re-verified live on
+      // 2026-12-12. Skyfall stays out: it carries no marker and no
+      // allowlist entry. An aligned marker-less worker stays out too.
+      // Unpinned admitted workers still follow biggest first.
       seen = [];
       responder = () => jsonRes([
         { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 3690 },
@@ -359,19 +356,24 @@ describe('live model-list fetchers (mocked fetch)', () => {
         { name: 'Qwen/Qwen4-35B-A3B', count: 7, eta: 0 },
         { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 1224 },
         { name: 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M', count: 1, eta: 0 },
+        { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
         { name: 'google/gemma-4-35b', count: 9, eta: 0 },
       ]);
       const models = await fetchHordeLiveModels({});
       assert.deepEqual(models.map((m) => m.id), [
         'Qwen/Qwen4-35B-A3B',
         'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
-        'koboldcpp/gemma-4-31B-it-heretic',
+        'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
         'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
+        'koboldcpp/gemma-4-31B-it-heretic',
       ]);
       assert.equal(models[0].params, 35);
       assert.equal(models[0].workers, 7);
       assert.equal(models[0].label, 'Qwen4-35B-A3B (35B)');
       assert.equal(models[1].params, 35);
+      assert.equal(models[2].params, 24);
+      assert.equal(models[4].params, 2);
     });
 
     it('reads a parameter count out of the worker name', () => {
@@ -381,6 +383,8 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.equal(hordeParams('someone/mystery-uncensored'), null);
       assert.equal(hordeParams('Qwen/Qwen4-35B-A3B'), 35);
       assert.equal(hordeParams('koboldcpp/Qwen3.5-35B-A3B-heretic-v2'), 35);
+      assert.equal(hordeParams('koboldcpp/Cydonia-24B-v4zg-Q4_K_M'), 24);
+      assert.equal(hordeParams('koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1'), 2);
     });
 
     it('returns [] when Horde does not answer', async () => {

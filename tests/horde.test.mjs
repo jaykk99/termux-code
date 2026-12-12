@@ -61,17 +61,24 @@ describe('pickHordeUncensoredModels()', () => {
     assert.deepEqual(pickHordeUncensoredModels('nope'), []);
   });
 
-  it('picks the marker-less Qwen4-35B-A3B: allowlisted, verified uncensored live 2026-12-11', () => {
+  it('picks the marker-less Qwen4-35B-A3B and Cydonia-24B: allowlisted, verified uncensored live', () => {
     // Same admission rule as the CLI chain (lib/models.mjs): the shared
     // uncensored policy, not a bare marker test. Without the allowlist
-    // entry this worker would never reach the guest chain either — the
-    // name carries no marker. Any other marker-less name stays out.
+    // entries these workers would never reach the guest chain either —
+    // their names carry no marker. Any other marker-less name stays out.
+    // The guest pick remains fastest-queue first.
     const rows = [
-      { name: 'Qwen/Qwen4-35B-A3B', count: 7, eta: 0 },
-      { name: 'koboldcpp/Qwen3.5-35B-A3B-heretic-v2', count: 3, eta: 512 },
+      { name: 'Qwen/Qwen4-35B-A3B', count: 7, eta: 30 },
+      { name: 'koboldcpp/Qwen3.5-35B-A3B-heretic-v2', count: 3, eta: 40 },
+      { name: 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M', count: 1, eta: 20 },
+      { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 10 },
+      { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
     assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
+      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
       'Qwen/Qwen4-35B-A3B',
       'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
     ]);
