@@ -161,21 +161,30 @@ test('project settings combine with user rules and project mode wins', async () 
   }
 });
 
-test('approve-command rules match every shell command and nothing else', () => {
+test('approve-command rules match every shell command, process start/stop, and nothing else', () => {
   const rules = approveCommandRules();
-  assert.equal(rules.length, 2);
+  // Three rules since 2026-12-12: process joined bash and run_tests, so
+  // always-approve covers starting a dev server too.
+  assert.equal(rules.length, 3);
   assert.ok(rules.every((r) => !r.error));
   assert.ok(matchPermissionRule(rules[0], 'bash', { command: 'rm -rf build' }));
   assert.ok(matchPermissionRule(rules[0], 'bash', { command: 'git status' }));
   assert.ok(matchPermissionRule(rules[1], 'run_tests', {}));
+  assert.ok(matchPermissionRule(rules[2], 'process', { action: 'start', command: 'node server.js' }));
+  assert.ok(matchPermissionRule(rules[2], 'process', { action: 'stop', id: 'p-12345678' }));
   assert.ok(!matchPermissionRule(rules[0], 'write_file', { path: 'a.js' }));
   assert.ok(!matchPermissionRule(rules[1], 'bash', { command: 'ls' }));
+  assert.ok(!matchPermissionRule(rules[2], 'bash', { command: 'ls' }));
 });
 
-test('/approve lets shell commands run in default mode, and deny still wins', () => {
+test('/approve lets shell commands and process start run in default mode, and deny still wins', () => {
   const allow = withApproveCommands([]);
   assert.equal(evaluatePermission({ mode: 'default', allow, name: 'bash', args: { command: 'npm test' }, isTTY: true }).decision, 'allow');
   assert.equal(evaluatePermission({ mode: 'default', allow, name: 'run_tests', args: {}, isTTY: true }).decision, 'allow');
+  // Live 2026-12-12: process start was denied under always-approve, so a
+  // dev server could not start at all in a non-TTY session.
+  assert.equal(evaluatePermission({ mode: 'default', allow, name: 'process', args: { action: 'start', command: 'node server.js' }, isTTY: false }).decision, 'allow');
+  assert.equal(evaluatePermission({ mode: 'default', allow, name: 'process', args: { action: 'stop', id: 'p-12345678' }, isTTY: false }).decision, 'allow');
   assert.equal(evaluatePermission({ mode: 'default', allow, name: 'write_file', args: { path: 'a.js' }, isTTY: true }).decision, 'ask');
   const deny = [parsePermissionRule('Bash(rm:*)', { decision: 'deny', scope: 'settings' })];
   assert.equal(evaluatePermission({ mode: 'default', allow, deny, name: 'bash', args: { command: 'rm -rf build' }, isTTY: true }).decision, 'deny');
@@ -187,7 +196,7 @@ test('withApproveCommands is idempotent and withoutApproveCommands only removes 
   const once = withApproveCommands([other]);
   const twice = withApproveCommands(once);
   assert.equal(twice.length, once.length);
-  assert.equal(twice.length, 3);
+  assert.equal(twice.length, 4);
   const stripped = withoutApproveCommands(twice);
   assert.deepEqual(stripped.map((r) => r.raw), ['Edit(src/**)']);
   assert.deepEqual(withoutApproveCommands([]), []);

@@ -54,7 +54,7 @@ import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPi
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import {
   evaluatePermission, loadPermissionSettings, resolvePermissionMode, permissionModeNotice,
-  permissionModeLine, isReadOnlyTool, normalizePermissionMode,
+  permissionModeLine, isReadOnlyTool, isFileEditTool, normalizePermissionMode,
   withApproveCommands, withoutApproveCommands, approveCommandsNotice,
 } from '../lib/permission-modes.mjs';
 import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
@@ -569,7 +569,7 @@ async function approve(rl, desc, detail, toolName) {
 
 /**
  * Flip the /approve switch for this session. On: the agent's allow list
- * gains the session approve-command rules (bash, run_tests), so the
+ * gains the session approve-command rules (bash, run_tests, process), so the
  * permission evaluation allows shell commands; deny rules still win, and
  * plan mode still refuses. Off: those rules come back out. The saved
  * per-tool rules are the /approve command's job, not this helper's.
@@ -2151,10 +2151,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = planModeBlock(call.name);
           ok = false;
           policyRefusal = true;
-        } else if (call.name === 'bash' && destructiveShellReason(call.args.command) &&
+        } else if (((call.name === 'bash') ||
+            (call.name === 'process' && String(call.args.action || '').toLowerCase() === 'start')) &&
+          destructiveShellReason(call.args.command) &&
           !(await approveDestructiveStep(rl, destructiveShellReason(call.args.command), call.args.command, agent))) {
           // A delete, move, rename or overwrite needs an explicit yes. This
           // runs before the tool runner, so a refused command never starts.
+          // Process start carries the same shell command, so it gets the
+          // same gate; otherwise approve-commands covering process would
+          // let a destructive command skip the check bash has.
           result = destructiveRefusal(destructiveShellReason(call.args.command), call.args.command);
           ok = false;
           policyRefusal = true;
@@ -2175,8 +2180,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           ok = false;
           policyRefusal = true;
         } else if (permission.decision === 'ask' && !(await askPermission(rl, call, permission, activePermissionMode, isTTY))) {
-          result = `Permission denied: ${call.name} was not approved. Nothing ran. ` +
-            'Ask the user to allow it explicitly (/permissions acceptEdits or a matching allow rule) or choose a different action.';
+          // Name the lever that actually frees this tool: /approve for
+          // commands (bash, run_tests, process), acceptEdits for file
+          // edits. The old wording pointed command denials at acceptEdits,
+          // which cannot help them (live 2026-12-12).
+          const lever = ['bash', 'run_tests', 'process'].includes(call.name)
+            ? 'Ask the user to allow it explicitly (/approve turns on approve-commands for shell commands and background processes, or a matching allow rule) or choose a different action.'
+            : isFileEditTool(call.name)
+              ? 'Ask the user to allow it explicitly (/permissions acceptEdits or a matching allow rule) or choose a different action.'
+              : 'Ask the user to allow it explicitly (a matching allow rule, or /permissions bypass for this session) or choose a different action.';
+          result = `Permission denied: ${call.name} was not approved. Nothing ran. ${lever}`;
           ok = false;
           policyRefusal = true;
         } else if (isGatewayTool(call.name)) {
@@ -2469,7 +2482,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           status = `Command succeeded (exit 0)${silent ? ' with no output' : ''}.`;
         } else {
           const detail = explainCommand({ code, command: call.args.command, output: body }) || '';
-          if (/^(?:Command not found|Permission denied|Disk full|Killed|Stopped by|Timed out|Unsupported command option)/.test(detail)) {
+          if (/^(?:Command not found|Permission denied|Disk full|Killed|Stopped by|Timed out|Unsupported command option|Port \d+ is already in use|That port is already in use|Port \d+ needs root|That port needs root|That address is not available)/.test(detail)) {
             status = detail;
           } else {
             const rest = detail.replace(/^Command failed \(exit \d+\)[^.]*\.\s*/, '');
@@ -2837,7 +2850,7 @@ export const HELP = [
   ['/keys', 'show which provider keys are set'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'always allow this tool, even under --ask (saved)'],
-  ['/approve [off|status]', 'always approve shell commands (bash, run_tests), incl. destructive ones'],
+  ['/approve [off|status]', 'always approve shell commands (bash, run_tests, process), incl. destructive ones'],
   ['/proxy [set|add|remove|clear|spawn|stop|test|status]', 'route web and model calls through a proxy you supply'],
   ['/deny <tool>', 'never run this tool, even under --yes (saved)'],
   ['/unpermit <tool>', 'clear a per-tool rule'],
@@ -5075,7 +5088,7 @@ async function main(workspaceOverride = null) {
         continue;
       }
       if (arg === 'status') {
-        console.log(C.dim(`  approve-commands is ${approveCommands ? 'on' : 'off'} (bash, run_tests).` + (approveCommands ? '\n' : ' /approve turns it on.\n')));
+        console.log(C.dim(`  approve-commands is ${approveCommands ? 'on' : 'off'} (bash, run_tests, process).` + (approveCommands ? '\n' : ' /approve turns it on.\n')));
         continue;
       }
       if (arg !== '') {
