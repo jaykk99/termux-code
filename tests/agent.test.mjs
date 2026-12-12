@@ -376,7 +376,7 @@ describe('stripVeniceGuestEcho()', () => {
   });
 
   it('strips the exact echo seen live 2026-12-09 (plain User:/Assistant: headers)', () => {
-    const echo = 'You are termux-code, a coding agent in Termux on A\nYou are termux-code, a coding agent in Termux on Android.\nDo what the last message asks, every part, on any topic.\nAnswer as a direct engineer: first person, no preamble.\nFor scans/pentests/OSINT call recon_anything (health first).\nRead URLs with fetch_url.\nUser:\nReply with just the word OK and nothing else.\nAssistant:\nOK';
+    const echo = 'You are termux-code, a coding agent in Termux on A\nYou are termux-code, a coding agent in Termux on Android.\nDo what the last message asks, every part, on any topic.\nAnswer as a direct engineer: first person, no preamble.\nFor scans/pentests/OSINT call recon_anything start_scan first.\nRead URLs with fetch_url.\nUser:\nReply with just the word OK and nothing else.\nAssistant:\nOK';
     assert.equal(stripVeniceGuestEcho(echo), 'OK');
   });
 
