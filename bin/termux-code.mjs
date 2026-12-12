@@ -86,6 +86,8 @@ import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTas
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
+import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
+import { isSearchSuccess } from '../lib/web.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
@@ -1041,12 +1043,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     messages[0] = { ...messages[0], content: withDesignReferencePlan(messages[0].content, referencePlan) };
   }
   // Fresh data, not stale model memory: a current-facts question must search
-  // first. The nudge rides as a user message so the model sees it before it
-  // answers; the finish path re-checks it via searchFirstGate().
+  // first, and an external API/service integration must research the docs
+  // before writing files (Dec 12: guessing instead of searching is how the
+  // simulated scripts happened). The integration note also states the API
+  // key situation up front: keyless tier, env key present by name, or the
+  // exact missing key and signup page. One combined note, not two.
+  const integrationNote = resumedResearch ? null : researchNote(originalRequest, process.env, agent.projectConfig);
   const searchFirst = resumedResearch
     ? 'Re-fetch the public sources before finishing; the checkpoint does not verify any earlier fetches.'
     : searchFirstGate(flow, originalRequest);
-  if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst });
+  if (integrationNote) messages.push({ role: 'user', content: integrationNote });
+  else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst });
   let todoNudges = 0;
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
   // todo gate; past that the turn stops as incomplete instead of looping.
@@ -1061,6 +1068,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // that the turn stops incomplete (simulation_unresolved) instead of
   // letting fake work conclude as verified.
   let simulationNudges = 0;
+  // Nudge for the research-first gate below: same 2-per-turn cap;
+  // past that the turn stops incomplete (research_unresolved)
+  // instead of letting guessed integration code conclude as done.
+  let researchNudges = 0;
   // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -1193,6 +1204,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let retryNudges = 0;
   let verifyNudged = false;
   let parallelNoteUsed = false;
+  let researchCapNoteUsed = false;
   let singleReadStreak = 0;
   // Consecutive read-only calls after a check has already passed. Live
   // 2026-12-10 the T7 run passed its tests, then re-read files six times
@@ -1647,6 +1659,47 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           return null;
         }
       }
+      // Research-first gate (Dec 12): integration code written with
+      // no successful research this turn is guessing, and a
+      // hardcoded/placeholder API key never finishes as done.
+      // Placed with the no-simulation gate, before the verify
+      // gates: a guessed endpoint passing a syntax check is not
+      // verification. A real check that already passed after the
+      // edits exempts the research half (the integration demonstrably
+      // works against the real service), never the fake-key half.
+      // Bounded like the other gates: two nudges, then incomplete.
+      if (agent.qualityGates && changed.size && !progress.blocked) {
+        const need = researchNeed(originalRequest);
+        if (need.needed) {
+          const findings = await scanChangedFilesForResearch(root, [...changed]);
+          const fakeKeys = findings.filter((f) => f.kind !== 'integration');
+          const researched = (flow.searches > 0 && flow.fetches > 0) ||
+            flow.fetchedUrls.some((u) => /docs|developer|api/i.test(u));
+          const guessed = findings.some((f) => f.kind === 'integration') && !researched &&
+            observedCheck !== 'passed' && metrics.verification !== 'passed';
+          if (fakeKeys.length || guessed) {
+            if (researchNudges < MAX_RESEARCH_NUDGES) {
+              researchNudges += 1;
+              console.log(C.amber(fakeKeys.length
+                ? `  [research] Changed files carry an API key in source (${fakeKeys[0].path}:${fakeKeys[0].line} ${fakeKeys[0].kind}); asking for keyless/env handling.`
+                : `  [research] Integration code with no successful research this turn; asking for docs first.`));
+              messages.push({ role: 'user', content: researchNudge(findings, need, { researched, attempt: researchNudges, max: MAX_RESEARCH_NUDGES }) });
+              stillWorking = true;
+              continue;
+            }
+            const note = fakeKeys.length
+              ? `Turn incomplete: an API key literal remains in changed files (${fakeKeys.map((f) => `${f.path}:${f.line}`).join(', ')}). Use the keyless tier or an env key by name; a hardcoded or placeholder key is not done.`
+              : `Turn incomplete: integration code for ${need.topic} was written with no successful research this turn, so it is guessed, not verified.`;
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            console.log(C.amber('  [research] ' + note));
+            metrics.verification = 'failed';
+            metrics.stopReason = 'research_unresolved';
+            await reportTaskCheckpoint('research_unresolved');
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
+        }
+      }
       // Verify before finish: an artifact-producing task may not end on the
       // model's word alone when no check has passed. Auto-detection runs a
       // real command when it can; when it cannot, the model gets one explicit
@@ -1738,6 +1791,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // deliverable was verified.
       const todoGate = todoFinishGate(todoItems);
       const verifiedFinish = observedCheck === 'passed' || metrics.verification === 'passed';
+      // A passing check proves the part that was checked, not every
+      // part of a complex task (Dec 12: "on my complex tasks they
+      // can't do all of it"). Under quality gates, a verified finish
+      // with open items on a multi-part/research task (or a longer
+      // plan) gets one nudge to complete, tick or block each
+      // remaining part before concluding; after that the check still
+      // outranks the bookkeeping, so a model that merely forgot to
+      // tick on a simple task is not trapped (pinned Dec 10 contract).
+      const complexTask = multiStepRequest || researchNeed(originalRequest).needed || todoItems.length >= 3;
+      if (todoGate && verifiedFinish && complexTask && agent.qualityGates && !progress.blocked && todoNudges < 1) {
+        todoNudges += 1;
+        console.log(C.amber(`  [todos] Check passed but ${todoGate.open.length} item(s) still open; asking about the remaining parts.`));
+        messages.push({ role: 'user', content: '[Task completeness] A check passed, but todo_write still has open item(s): ' +
+          todoGate.open.slice(0, 6).map((i) => `"${i.content}"`).join(', ') +
+          '. Finish each remaining part now, or tick it completed if the passing check already covers it, or mark it blocked with the concrete reason. A dropped part is not done. Then give the final answer again.' });
+        stillWorking = true;
+        continue;
+      }
       if (todoGate && !verifiedFinish) {
         if (todoNudges < 2) {
           todoNudges += 1;
@@ -2399,7 +2470,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Multi-stage flow evidence: what this call proved. Advancing is
       // best-effort and silent; the finish path enforces the stages.
       if (ok) {
-        if (call.name === 'web_search') recordStageEvidence(flow, { kind: 'searched', value: String(call.args?.query ?? '') });
+        // Research evidence counts success, not the call: a failed
+        // search (verification page, 429) recorded as 'searched' let
+        // a guessed integration conclude as researched.
+        if (call.name === 'web_search' && isSearchSuccess(result)) recordStageEvidence(flow, { kind: 'searched', value: String(call.args?.query ?? '') });
         else if (call.name === 'fetch_url' &&
             /^HTTP 2\d{2} https?:\/\/[^\r\n]+\r?\n\s*\S/.test(String(result ?? '')) &&
             !String(result ?? '').split('\n', 1)[0].includes(' returned no readable text:')) {
@@ -2555,6 +2629,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (singleReadStreak >= 3 && !parallelNoteUsed) {
         parallelNoteUsed = true;
         qualityNotes += PARALLEL_READS_NOTE;
+      }
+      // Research cap, mid-loop: research-first must not become
+      // research-forever. Live 2026-12-12 the CoinGecko run fetched
+      // a dozen docs pages (llms.txt, endpoint overview, auth,
+      // coins-id, tickers...) before writing anything, burning the
+      // provider budget. The finish-path cap only fires when the
+      // model tries to stop; this note fires while it is still
+      // gathering, once, at the same threshold.
+      if (agent.qualityGates && progress.coding && !researchCapNoteUsed &&
+          (progress.researchTurns ?? 0) >= 6 && (progress.researchWrites ?? 0) === 0 &&
+          (call.name === 'web_search' || call.name === 'fetch_url')) {
+        researchCapNoteUsed = true;
+        qualityNotes += '\n[Research cap] You have gathered enough sources. Stop searching/fetching and write the deliverable now from what you have, then run it. Research again only if the code fails against the real service.';
       }
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
       if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result });

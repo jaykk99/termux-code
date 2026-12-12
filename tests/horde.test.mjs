@@ -406,9 +406,13 @@ describe('callHorde() via complete()', () => {
     // makes small text-protocol models finish instead of ending on prose.
     // The no-simulation line rides there too (Dec 12: the model made
     // everything simulated instead of doing real scripts), so the budget
-    // moved from 2200 to 2400 for that one deliberate line.
+    // moved from 2200 to 2400 for that one deliberate line. The
+    // research-first line joined it the same day (guessing instead of
+    // searching was the cause behind the simulation), moving the
+    // budget from 2400 to 2650 for that one deliberate line.
     assert.match(submitted, /Real work only/);
-    assert.ok(submitted.length < 2400, `prompt is ${submitted.length} chars`);
+    assert.match(submitted, /Research first on complex/);
+    assert.ok(submitted.length < 2650, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {
