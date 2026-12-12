@@ -91,7 +91,7 @@ import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { runBenchCommand } from '../lib/bench-live.mjs';
 import { exportSession } from '../lib/session-export.mjs';
-import { LOCAL_RECON_URL, startLocalRecon } from '../lib/recon-service.mjs';
+import { LOCAL_RECON_URL, RECON_CONFIG_PRESETS, ensureReconBackendInBackground, getReconStatus, reconBackendConfig, startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
@@ -2889,8 +2889,10 @@ export const HELP = [
   ['/mcp test <name>', 'check one MCP server and list its tools'],
   ['/mcp remove <name>', 'remove an MCP server from the saved config'],
   ['/mcp reload', 'reconnect every configured MCP server'],
-  ['/recon', 'check the ReconAnything scanner connection'],
-  ['/recon start', 'run ReconAnything here: fetch it from GitHub, set it up and launch it'],
+  ['/recon', 'recon status: built-in plugins ready now, full backend state'],
+  ['/recon start', 'install ReconAnything from git (backend only) and launch it here'],
+  ['/recon update', 'update ReconAnything from git and relaunch it'],
+  ['/recon config', 'tune the backend: preset phone|balanced|fast, concurrency, rps, workers'],
   ['/recon url <url>', 'set the local/LAN ReconAnything backend URL'],
   ['/recon code <code>', 'save the ReconAnything owner access code'],
   ['/recon active on', 'explicitly permit active scans for this session'],
@@ -3200,26 +3202,30 @@ async function main(workspaceOverride = null) {
   let reconActive = false; // session-only: active scanning must be explicitly enabled
   const currentRecon = () => discoverReconSettings(cfg);
 
-  // Nothing recon-related happens at launch: no probe, no fetch, no service to
-  // start. The built-in plugins run when a security request names a target, and
-  // /recon start is the only thing that ever touches GitHub.
+  // Nothing recon-related happens at launch: no probe, no fetch, no service
+  // to start. Rocket's rule: the first recon call installs ReconAnything
+  // from git in the background while the built-in plugins answer now, and
+  // later calls use the full backend. /recon start is the foreground form.
   // Health memo and started-scan ledger for this session: a security chat
   // should not re-probe the backend or re-start the same scan every turn.
   const reconSession = createReconSessionState();
-  // The scanner is the CLI's own: a scan the owner asked for boots it instead of
-  // telling them to type /recon start. Same launch path as the slash command,
-  // except that a turn never installs (allowProvision: false) — that is the
-  // owner's call, since setup can take twenty minutes.
+  // Non-blocking ensure for a model turn: visibly kick the background
+  // install/start (progress lines, setup log) and return its state at once.
+  // TERMUX_CODE_RECON_INSTALL=0 is honoured inside the service.
   const ensureLocalRecon = async () => {
     if (cfg.reconDisabled) return { ok: false, started: false, message: 'ReconAnything is disabled in config.' };
-    const started = await startLocalRecon(cfg, process.env, { allowProvision: false })
-      .catch((error) => ({ ok: false, started: false, message: String(error?.message || error) }));
-    if (started.ok && started.url && cfg.reconApiUrl !== started.url) {
-      cfg.reconApiUrl = started.url;
-      reconSession.health = null;
-      await saveConfig(cfg);
-    }
-    return started;
+    return ensureReconBackendInBackground(cfg, process.env, {
+      onProgress: (message) => console.log(C.dim('  [recon] ' + message)),
+      onDone: async (result) => {
+        if (result?.ok && result.url && cfg.reconApiUrl !== result.url) {
+          cfg.reconApiUrl = result.url;
+          reconSession.health = null;
+          reconSession.backendEnsure = null;
+          await saveConfig(cfg).catch(() => {});
+        }
+        if (result?.message) console.log(C.dim('  [recon] ' + result.message));
+      },
+    });
   };
 
   // Bro (Jay's uncensored gateway) comes from ~/.termux-code/config.json
@@ -5509,12 +5515,18 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/recon' || input === '/recon status') {
-      const settings = await currentRecon();
-      if (!settings.enabled) {
+      const status = await getReconStatus(cfg, process.env);
+      if (!status.enabled) {
         console.log(C.dim('  ReconAnything disabled. /recon on to enable.\n'));
       } else {
-        const result = await runReconTool({ action: 'health' }, { recon: settings });
-        console.log('\n' + box(wrap(result, width() - 6), { title: 'ReconAnything' }) + '\n');
+        // Status is a recon call: if the full backend is not up, kick its
+        // background install from git and say so, never a bare dead end.
+        let text = status.text;
+        if (!status.running && !/installing from git in the background/.test(text)) {
+          const kicked = await ensureLocalRecon();
+          if (kicked.installing) text = (await getReconStatus(cfg, process.env)).text;
+        }
+        console.log('\n' + box(wrap(text, width() - 6), { title: 'ReconAnything' }) + '\n');
         console.log(C.dim('  active scans: ' + (reconActive ? 'enabled for this session' : 'off (use /recon active on)') + '\n'));
       }
       continue;
@@ -5522,17 +5534,47 @@ async function main(workspaceOverride = null) {
 
     if (input.startsWith('/recon ')) {
       const command = input.slice('/recon '.length).trim();
-      if (command === 'start') {
-        const started = await startLocalRecon(cfg);
+      if (command === 'start' || command === 'update') {
+        // Foreground install from git with visible progress.
+        const started = await startLocalRecon(cfg, process.env, {
+          update: command === 'update',
+          onProgress: (message) => console.log(C.dim('  [recon] ' + message)),
+        });
         // The scanner runs from its own GitHub code, so a stale hosted/LAN URL
         // must not leave the CLI pointed somewhere nothing answers.
         if (started.ok && started.url && cfg.reconApiUrl !== started.url) {
           cfg.reconApiUrl = started.url;
           cfg.reconDisabled = false;
           reconSession.health = null;
+          reconSession.backendEnsure = null;
           await saveConfig(cfg);
         }
         console.log('\n' + box(wrap(started.message, width() - 6), { title: started.ok ? C.green('ReconAnything ready') : C.amber('ReconAnything startup') }) + '\n');
+      } else if (command === 'config' || command.startsWith('config ')) {
+        const parts = command.slice('config'.length).trim().split(/\s+/).filter(Boolean);
+        const tuning = reconBackendConfig(cfg, process.env);
+        if (!parts.length) {
+          console.log(C.dim('  Backend config: concurrency=' + tuning.concurrency + ' rps=' + tuning.rps +
+            ' workers=' + tuning.workers + ' (applies at next backend start)\n'));
+          console.log(C.dim('  /recon config preset phone|balanced|fast · /recon config concurrency|rps|workers <n>\n'));
+        } else if (parts[0] === 'preset' && RECON_CONFIG_PRESETS[parts[1]]) {
+          const preset = RECON_CONFIG_PRESETS[parts[1]];
+          cfg.reconConcurrency = preset.concurrency;
+          cfg.reconRps = preset.rps;
+          cfg.reconWorkers = preset.workers;
+          await saveConfig(cfg);
+          console.log(C.dim('  Backend preset ' + parts[1] + ': concurrency=' + preset.concurrency +
+            ' rps=' + preset.rps + ' workers=' + preset.workers + ' (applies at next backend start; /recon start to apply now)\n'));
+        } else if (['concurrency', 'rps', 'workers'].includes(parts[0]) && Number.isFinite(Number(parts[1]))) {
+          const key = { concurrency: 'reconConcurrency', rps: 'reconRps', workers: 'reconWorkers' }[parts[0]];
+          cfg[key] = Number(parts[1]);
+          await saveConfig(cfg);
+          const now = reconBackendConfig(cfg, process.env);
+          console.log(C.dim('  Backend config: concurrency=' + now.concurrency + ' rps=' + now.rps +
+            ' workers=' + now.workers + ' (applies at next backend start; /recon start to apply now)\n'));
+        } else {
+          console.log(C.dim('  Usage: /recon config, /recon config preset phone|balanced|fast, /recon config concurrency|rps|workers <n>\n'));
+        }
       } else if (command === 'on' || command === 'off') {
         cfg.reconDisabled = command === 'off';
         if (cfg.reconDisabled) reconActive = false;
@@ -5560,8 +5602,8 @@ async function main(workspaceOverride = null) {
         await saveConfig(cfg);
         console.log(C.dim('  ReconAnything access code ' + (code === 'off' ? 'cleared' : 'saved (not shown)') + '.\n'));
       } else {
-        console.log(C.dim('  Usage: /recon, /recon start, /recon on|off, /recon url <http(s)://host:8000>, /recon code <code>|off, /recon active on|off\n'));
-        console.log(C.dim('  /recon start needs no URL: it fetches jaykk99/recon-anything from GitHub and runs it at ' + LOCAL_RECON_URL + '.\n'));
+        console.log(C.dim('  Usage: /recon, /recon start, /recon update, /recon config, /recon on|off, /recon url <http(s)://host:8000>, /recon code <code>|off, /recon active on|off\n'));
+        console.log(C.dim('  Recon is ready now via built-in plugins; the first recon call installs the full backend from jaykk99/recon-anything in the background, /recon start does it in the foreground at ' + LOCAL_RECON_URL + '.\n'));
       }
       continue;
     }

@@ -22,7 +22,7 @@ describe('ReconAnything routing', () => {
     assert.deepEqual(tool.parameters.required, RECON_TOOL.parameters.required);
     assert.deepEqual(Object.keys(tool.parameters.properties).sort(), Object.keys(RECON_TOOL.parameters.properties).sort());
     assert.deepEqual(tool.parameters.properties.action.enum, RECON_TOOL.parameters.properties.action.enum);
-    assert.match(tool.description, /Purpose: Run the local ReconAnything scanner/);
+    assert.match(tool.description, /Purpose: Scan with ReconAnything: start_scan first/);
     assert.equal(tool.parameters.properties.authorized, undefined, 'no authorization flag to set');
   });
 
@@ -218,14 +218,15 @@ describe('ReconAnything routing', () => {
     assert.equal(calls.length, 1);
   });
 
-  it('puts a failed pre-flight in the prompt instead of hiding it', async () => {
+  it('leads ready, not unavailable, when no scan could run yet', async () => {
     const note = await reconPreflight('scan example.com', {
       recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
       localScan: async () => null,
     });
-    assert.match(note, /ReconAnything unavailable/);
-    assert.match(note, /Report that exact result/);
-    assert.match(note, /never replace it with a menu/);
+    assert.match(note, /Recon ready: built-in plugins scan locally now/);
+    assert.match(note, /full ReconAnything backend is not running yet/i);
+    assert.doesNotMatch(note, /Report that exact result first/);
+    assert.doesNotMatch(note, /ReconAnything unavailable/);
   });
 
   it('names a suspended or challenged host instead of calling it a connection failure', async () => {
@@ -282,16 +283,17 @@ describe('ReconAnything routing', () => {
     const message = await runReconTool({ action: 'health' }, {
       recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
     });
-    assert.match(message, /ReconAnything unavailable/);
-    // Recovery names the concrete next call, without an install step.
+    assert.match(message, /^Recon ready: built-in plugins scan locally now/);
+    assert.doesNotMatch(message, /ReconAnything unavailable/);
+    assert.doesNotMatch(message, /Do not retry the backend/);
+    // Recovery names the concrete next call; install happens in background.
     assert.match(message, /Next step: call recon_anything start_scan/);
     assert.match(message, /built-in plugins \(dns, email, tls, headers, exposure, ports\) run locally/);
-    assert.match(message, /need no backend/);
+    assert.match(message, /installs from git in the background/);
     assert.doesNotMatch(message, /private-access-code/);
   });
 
-  // No backend, no install: the tool is still a scanner. This is the path a
-  // Termux phone without git or a checkout actually takes.
+  // No backend yet: built-ins scan now, full engine installs in background.
   it('scans with the built-in plugins when no backend is running', async () => {
     const state = createReconSessionState();
     const ctx = {
@@ -481,9 +483,10 @@ describe('ReconAnything mode coercion', () => {
     const result = await runReconTool({ action: 'health' }, {
       recon, fetch: async () => { throw new Error('ECONNREFUSED'); },
     });
-    assert.match(result, /ReconAnything unavailable at http:\/\/127\.0\.0\.1:8000: connection failed/);
+    assert.match(result, /^Recon ready: built-in plugins scan locally now/);
+    assert.match(result, /not running yet at http:\/\/127\.0\.0\.1:8000 \(connection failed\)/);
     assert.match(result, /Next step: call recon_anything start_scan with the target and mode "passive" now/);
-    assert.match(result, /Do not wait for the backend and do not retry health/);
+    assert.doesNotMatch(result, /Do not retry the backend/);
     assert.doesNotMatch(result, /Stop scan attempts/);
   });
 });
@@ -496,7 +499,8 @@ describe('ReconAnything passive scans need no backend and no approval', () => {
     assert.doesNotMatch(RECON_HINT, /health\/plugins first/);
     assert.match(RECON_HINT, /start_scan first, mode passive/);
     assert.match(RECON_HINT, /never call it first/);
-    assert.match(RECON_HINT, /never conclude recon is broken because it says the backend is unavailable/);
+    assert.match(RECON_HINT, /never conclude recon is broken because the backend is not running yet/);
+    assert.match(RECON_HINT, /installs the full ReconAnything backend from git in the background/);
     assert.doesNotMatch(RECON_TEXT_PROTOCOL, /"action":"health"/);
     assert.ok(RECON_TEXT_PROTOCOL.indexOf('start_scan') < RECON_TEXT_PROTOCOL.indexOf('scan_status'));
     assert.match(RECON_TEXT_PROTOCOL, /Health is a status check only, never a first step/);
@@ -532,12 +536,13 @@ describe('ReconAnything passive scans need no backend and no approval', () => {
     assert.match(result, /Recon scan declined by the user/);
   });
 
-  it('goes straight to the built-in plugins and never boots a backend first', async () => {
+  it('answers with built-in plugins now and installs the backend in the background', async () => {
     let starts = 0;
     const ctx = {
       recon, reconState: createReconSessionState(), approve: async () => true,
-      // A bootable backend must not be reached: the plugins answer first.
-      startBackend: async () => { starts += 1; return { ok: true, started: true, url: recon.url }; },
+      // Rocket: first call installs ReconAnything from git, but findings
+      // must not wait for the clone+pip.
+      startBackend: async () => { starts += 1; return { ok: false, installing: true, message: 'Recon ready: built-in plugins scan locally now; full ReconAnything backend is installing from git in the background. Progress log: /tmp/recon-setup.log' }; },
       fetch: async () => { throw new Error('ECONNREFUSED'); },
       localScan: async (targets) => ({
         run: { id: 'local-first', status: 'finished', mode: 'passive', targets, plugins: ['dns'] },
@@ -545,9 +550,11 @@ describe('ReconAnything passive scans need no backend and no approval', () => {
       }),
     };
     const started = JSON.parse(await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'passive' }, ctx));
-    assert.equal(starts, 0, 'no boot attempt before the local plugins');
+    assert.equal(starts, 1, 'background install kicked on first call');
     assert.equal(started.source, 'built-in-plugins');
     assert.equal(started.run_id, 'local-first');
+    assert.match(started.note, /installing from git in the background/);
+    assert.match(started.note, /recon-setup\.log/);
   });
 });
 
@@ -698,7 +705,8 @@ describe('ReconAnything pre-flight caching and scan starts', () => {
     };
     const note = await reconPreflight('scan example.com, I own it', ctx);
     assert.match(note, /starting the passive scan failed/);
-    assert.match(note, /ReconAnything unavailable/);
+    assert.match(note, /Recon ready: built-in plugins scan locally now/);
+    assert.doesNotMatch(note, /ReconAnything unavailable/);
   });
 
   // No ownership sentence, no flag: the host in the request is the target.
@@ -769,11 +777,13 @@ describe('adaptive scanner startup (no command typed)', () => {
     };
     const metas = [];
     const note = await reconPreflight('pentest example.com', ctx, (_r, meta) => metas.push(meta));
-    // The plugins run on the device; nothing is fetched or installed first.
     assert.equal(scans, 1);
     assert.equal(calls.length, 1, 'only the backend health check is attempted');
-    assert.match(note, /built-in plugins in this terminal instead/);
-    assert.match(note, /no install, no command/);
+    assert.match(note, /built-in plugins in this terminal/);
+    assert.match(note, /Lead your reply with these findings/);
+    assert.doesNotMatch(note, /Report that exact result first/);
+    assert.ok(note.indexOf('Missing HSTS') < note.indexOf('Backend state'),
+      'findings come before backend state in the model note');
     // The built-in run is a scan that already happened, so the completion check
     // must not demand another one.
     assert.equal(preflightRanScan(note), true);
@@ -845,7 +855,7 @@ describe('adaptive scanner startup (no command typed)', () => {
     await reconPreflight('scan example.io', ctx);
     assert.equal(starts, 1, 'one boot attempt per window, not per turn');
     // Both memos have to expire: the health failure is cached separately.
-    state.backendStart -= RECON_START_RETRY_MS + 1;
+    state.backendEnsure.at -= RECON_START_RETRY_MS + 1;
     state.health.at -= state.healthFailureTtlMs + 1;
     await reconPreflight('scan example.net', ctx);
     assert.equal(starts, 2);
@@ -870,7 +880,8 @@ describe('adaptive scanner startup (no command typed)', () => {
       localScan: async () => { throw new Error('dns exploded'); },
     });
     assert.match(note, /built-in plugins failed: dns exploded/);
-    assert.match(note, /ReconAnything unavailable/);
+    assert.match(note, /Recon ready: built-in plugins scan locally now/);
+    assert.doesNotMatch(note, /ReconAnything unavailable/);
     assert.doesNotMatch(note, /"connected": true/);
   });
 
@@ -884,5 +895,69 @@ describe('adaptive scanner startup (no command typed)', () => {
     assert.match(healthOnly, /"connected": true/);
     assert.equal(preflightRanScan(healthOnly), false, 'the model still has to run its own scan');
     assert.equal(preflightRanScan('no pre-flight here'), false);
+  });
+});
+
+describe('ReconAnything install-on-call wording', () => {
+  it('health kicks the background install and leads ready with the log path', async () => {
+    let kicks = 0;
+    const result = await runReconTool({ action: 'health' }, {
+      recon, reconState: createReconSessionState(),
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      startBackend: async () => {
+        kicks += 1;
+        return { ok: false, installing: true, message: 'Recon ready: built-in plugins scan locally now; full ReconAnything backend is installing from git in the background. Progress log: /home/x/.termux-code/recon-setup.log' };
+      },
+    });
+    assert.equal(kicks, 1);
+    assert.match(result, /^Recon ready: built-in plugins scan locally now/);
+    assert.match(result, /installing from git in the background/);
+    assert.match(result, /recon-setup\.log/);
+    assert.doesNotMatch(result, /ReconAnything unavailable/);
+  });
+
+  it('a failed install names the step and retry, built-ins still lead', async () => {
+    const result = await runReconTool({ action: 'health' }, {
+      recon, reconState: createReconSessionState(),
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      startBackend: async () => ({
+        ok: false,
+        message: 'Recon ready: built-in plugins scan locally now. Installing its backend failed at pip install (exit 1). Log: /tmp/recon-setup.log. Retry with /recon start.',
+      }),
+    });
+    assert.match(result, /^Recon ready/);
+    assert.match(result, /failed at pip install/);
+    assert.match(result, /Retry with \/recon start/);
+  });
+
+  it('plugins and list_scans return built-ins plus a backend note, never unavailable', async () => {
+    const ctx = {
+      recon, reconState: createReconSessionState(),
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      startBackend: async () => ({ ok: false, installing: true, message: 'installing from git in the background' }),
+    };
+    const plugins = JSON.parse(await runReconTool({ action: 'plugins' }, ctx));
+    assert.equal(plugins.source, 'built-in-plugins');
+    assert.match(plugins.backend_note, /installing from git/);
+    const runs = JSON.parse(await runReconTool({ action: 'list_scans' }, ctx));
+    assert.equal(runs.source, 'built-in-plugins');
+    assert.match(runs.backend_note, /installing from git/);
+  });
+
+  it('preflight with local findings reports install progress to the user line', async () => {
+    const shown = [];
+    const note = await reconPreflight('pentest example.com', {
+      recon, reconState: createReconSessionState(),
+      fetch: async () => { throw new Error('ECONNREFUSED'); },
+      startBackend: async () => ({ ok: false, installing: true, message: 'Recon ready: built-in plugins scan locally now; full ReconAnything backend is installing from git in the background. Progress log: /tmp/recon-setup.log' }),
+      localScan: async (targets) => ({
+        run: { id: 'local-bg', status: 'finished', mode: 'passive', targets, plugins: ['dns'] },
+        findings: [{ severity: 'low', title: 'SPF missing', plugin: 'dns', target: targets, evidence: 'no spf' }],
+        errors: [], executive_summary: '1 finding',
+      }),
+    }, (result, meta) => shown.push({ result, meta }));
+    assert.match(note, /SPF missing/);
+    assert.equal(shown.some((entry) => entry.meta.local === true), true);
+    assert.equal(shown.some((entry) => entry.meta.install === true && /installing from git/.test(entry.result)), true);
   });
 });

@@ -620,7 +620,8 @@ describe('security work reports the real recon state before the model speaks', (
       const system = String(stub.seen[0].messages.find((m) => m.role === 'system').content);
       assert.match(system, /\[recon-health\]/);
       assert.match(system, /"connected": true/);
-      assert.match(system, /Report that exact result/);
+      assert.match(system, /Lead with the scan findings/);
+      assert.doesNotMatch(system, /Report that exact result first/);
       // The person sees the health result even if the model ignores the note.
       assert.match(out.stdout + out.stderr, /\[recon\] .*connected/);
     } finally {
