@@ -404,7 +404,11 @@ describe('callHorde() via complete()', () => {
     // The 4-line finish checklist (save before summary, read back, search
     // first, retry differently) rides in the brief deliberately: it is what
     // makes small text-protocol models finish instead of ending on prose.
-    assert.ok(submitted.length < 2200, `prompt is ${submitted.length} chars`);
+    // The no-simulation line rides there too (Dec 12: the model made
+    // everything simulated instead of doing real scripts), so the budget
+    // moved from 2200 to 2400 for that one deliberate line.
+    assert.match(submitted, /Real work only/);
+    assert.ok(submitted.length < 2400, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {

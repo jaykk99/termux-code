@@ -85,6 +85,7 @@ import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
+import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
@@ -1056,6 +1057,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Nudge for the stage gate below: same 2-per-turn cap; past that the
   // existing finish logic below decides (unverified_changes).
   let stageNudges = 0;
+  // Nudge for the no-simulation gate below: same 2-per-turn cap; past
+  // that the turn stops incomplete (simulation_unresolved) instead of
+  // letting fake work conclude as verified.
+  let simulationNudges = 0;
   // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -1610,6 +1615,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         await reportTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
+      }
+      // No-simulation gate (Dec 12, owner's standing rule): changed
+      // files carrying simulation markers the user did not ask for may
+      // not finish as done. Placed before the verify gates on purpose:
+      // a mock script passing its own fake tests, or a syntax pass on
+      // placeholder logic, is not verification of real behaviour, so
+      // the simulation has to go before any check can conclude the
+      // run verified. Test fixtures and an explicit simulation
+      // request in the user's own words are exempt (lib/no-simulation).
+      // Bounded like the other gates: two nudges, then the turn stops
+      // incomplete instead of looping or blessing the fake work.
+      if (agent.qualityGates && changed.size && !progress.blocked &&
+          !simulationRequested(originalRequest)) {
+        const simulation = await scanChangedFilesForSimulation(root, [...changed]);
+        if (simulation.length) {
+          if (simulationNudges < MAX_SIMULATION_NUDGES) {
+            simulationNudges += 1;
+            console.log(C.amber(`  [no-simulation] Changed files carry simulation markers (${simulation[0].path}:${simulation[0].line} ${simulation[0].marker}); asking for the real implementation.`));
+            messages.push({ role: 'user', content: simulationNudge(simulation, simulationNudges, MAX_SIMULATION_NUDGES) });
+            stillWorking = true;
+            continue;
+          }
+          const note = `Turn incomplete: simulation markers remain in changed files (${simulation.map((f) => `${f.path}:${f.line}`).join(', ')}). The work is not real yet, so it is not verified.`;
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.amber('  [no-simulation] ' + note));
+          metrics.verification = 'failed';
+          metrics.stopReason = 'simulation_unresolved';
+          await reportTaskCheckpoint('simulation_unresolved');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
       }
       // Verify before finish: an artifact-producing task may not end on the
       // model's word alone when no check has passed. Auto-detection runs a
