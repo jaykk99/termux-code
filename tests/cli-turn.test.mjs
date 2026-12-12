@@ -289,7 +289,10 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       text: 'invalid', toolCalls: [], textProtocolErrors: ['invalid'],
       assistantMessage: { role: 'assistant', content: 'invalid' },
     };
-    const replies = [invalid, invalid, toolReply(), invalid];
+    // Two invalid replies, a working tool step (which resets the
+    // correction budget), then three more invalid replies: the stop
+    // still names the earlier tool result instead of erasing it.
+    const replies = [invalid, invalid, toolReply(), invalid, invalid, invalid];
     try {
       await writeFile(path.join(root, 'local-marker.txt'), 'local test only');
       const { out, lines } = await captureLog(() => turn(fakeModel, system(), null, root,
@@ -330,11 +333,11 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(requests.length, 4);
       for (const request of requests.slice(2)) {
         assert.match(request, /earlier-read-marker/);
-        assert.equal((request.match(/was not executed/gi) || []).length, 1);
+        assert.equal((request.match(/invalid tool request\(s\); none ran/gi) || []).length, 1);
         assert.doesNotMatch(request, /malformed-payload-fixture|raw-parser-detail-fixture/);
       }
       assert.match(lastSaved, /earlier-read-marker/);
-      assert.doesNotMatch(lastSaved, /malformed-payload-fixture|raw-parser-detail-fixture|was not executed/i);
+      assert.doesNotMatch(lastSaved, /malformed-payload-fixture|raw-parser-detail-fixture|invalid tool request/i);
       assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });

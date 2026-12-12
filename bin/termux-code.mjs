@@ -24,7 +24,8 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
-import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
+import { repairToolName } from '../lib/text-tools.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
@@ -904,6 +905,8 @@ export function isNoWorkToolResult(result) {
   const text = String(result ?? '');
   return (
     text.startsWith('Unknown tool:') ||
+    text.startsWith('INVALID_ARGS:') ||
+    text.startsWith('UNKNOWN_TOOL:') ||
     text.startsWith('Unknown todo action') ||
     text.startsWith('Sub-agents are not available') ||
     text.startsWith('task needs a ') ||
@@ -976,7 +979,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const incompleteLocalChecks = new Map();
   let protocolRetries = 0;
   let protocolRetryPending = false;
-  let protocolRetryTool = null;
+  let protocolRetryCorrection = null;
   // Optional caller-owned diagnostics. These are observations, not model claims.
   // Attached when the caller passed none (the interactive REPL and sub-agents
   // allocate no metrics object), so turn() can read the final stop reason and
@@ -1322,15 +1325,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // on to something else (live 2026-12-10: a malformed first
       // write_file was never re-attempted). Only the tool name is ever
       // included — never the raw malformed text.
-      const retryHint = protocolRetryPending && protocolRetryTool
-        ? ` Your last attempt looked like a call to "${protocolRetryTool}": send that call again with valid JSON arguments.`
-        : '';
       const correction = protocolRetryPending ? {
         role: 'user',
-        content: `<tool_result name="error">\nThe proposed tool request was not executed. To use a tool, send exactly one <tool_call> with a known tool name and valid JSON arguments, then stop. Do not repeat a tool that already ran.${retryHint}\n</tool_result>`,
+        content: protocolRetryCorrection,
       } : null;
       protocolRetryPending = false;
-      protocolRetryTool = null;
+      protocolRetryCorrection = null;
       const promptEstimate = contextTokens(messages) + (correction ? estimateTokens(correction.content) : 0);
       if (correction) messages.push(correction);
       try {
@@ -1481,11 +1481,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // A blank turn used to end the message with nothing on screen at all.
       console.log('\n' + C.dim('(empty reply — the model returned nothing; ask again, or /model for a different brain)'));
     }
-    // Invalid protocol-only replies are not part of the conversation.
-    // Keep the same two-attempt limit and never execute malformed calls.
-    if (!reply.toolCalls.length && reply.textProtocolErrors?.length) {
+    // Invalid protocol-only replies are not part of the conversation and
+    // malformed calls never execute. In production the failover chain
+    // already handed the correction back on that route and walked to the
+    // next model, so an invalid reply reaching here means every route
+    // was tried or the caller is a single-route stub: two correction
+    // retries with the exact shape, then stop with the blocker named.
+    // A truncated call is not a format error; the continue-in-smaller-
+    // pieces nudge below owns it.
+    if (!reply.toolCalls.length && reply.textProtocolErrors?.length && !reply.truncated) {
       if (protocolRetries >= 2) {
-        console.log(C.red('  [tools] Stopped: the model still returned an invalid tool request after two retries. No tool ran for that reply.'));
+        console.log(C.red('  [tools] Stopped: every model tried returned invalid tool requests, even after correction retries. No tool ran for that reply.'));
         if (metrics.toolResults > 0) {
           console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Task completion is not verified.`));
         }
@@ -1499,11 +1505,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       protocolRetries += 1;
       protocolRetryPending = true;
-      protocolRetryTool = reply.textProtocolIntendedTool || null;
-      console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Retrying in <tool_call> format (${protocolRetries}/2).`));
+      protocolRetryCorrection = protocolCorrection(reply) +
+        (protocolRetries >= 2 ? '\nThis is the last correction retry: reply with ONLY the <tool_call> block, nothing else.' : '');
+      console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Handing back the exact call shape (${protocolRetries}/2).`));
       stillWorking = true;
       continue;
     }
+    // A usable reply resets the correction budget: invalid calls early in
+    // a long turn must not stop it twenty steps later.
+    if (reply.toolCalls.length || !reply.textProtocolErrors?.length) protocolRetries = 0;
 
     messages.push(reply.assistantMessage);
     if (reply.text && agent.stream?.assistant) agent.stream.assistant(reply.text);
@@ -2105,6 +2115,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (reply.toolCalls.length) {
       const repairs = (agent.argRepairs ||= new Map());
       for (const call of reply.toolCalls) {
+        // A near-miss name that unambiguously means one real tool
+        // (functions.read_file, Read_File, readfile) is repaired before
+        // validation; the repaired call still faces every permission
+        // and safety gate under its real name.
+        const fixedName = repairToolName(call.name, TOOL_SCHEMA);
+        if (fixedName && fixedName !== call.name) {
+          console.log(C.dim(`  [tools] ${call.name} read as ${fixedName}.`));
+          call.name = fixedName;
+        }
         const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
           (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
         if (verdict.ok) {
@@ -2724,6 +2743,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         await saveTaskCheckpoint('interrupted');
         if (agent.checkpoint) await agent.checkpoint();
       }
+    }
+
+    // A reply can carry valid calls AND an invalid sibling. The valid
+    // ones ran above; the invalid one used to vanish silently, so the
+    // model believed the whole batch landed. Report it back with the
+    // exact shape so it can resend just that call.
+    if (reply.toolCalls.length && reply.textProtocolErrors?.length && !reply.truncated) {
+      console.log(C.amber(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in that reply did not run; asking for a corrected resend.`));
+      messages.push({ role: 'user', content: protocolCorrection(reply) });
+      stillWorking = true;
     }
 
     // Error-streak guard: steps that never did any work are not progress.
