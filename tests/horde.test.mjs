@@ -488,6 +488,57 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits, 1, 'one submit, no resubmit on a queue timeout');
   });
 
+  it('abandons a queued job early when Horde wait_time exceeds the budget', async () => {
+    // Live 2026-12-12: a job on the busy E4B rung reported
+    // wait_time 246-264s, queue_position 8, processing 0, while the
+    // feed eta said 65s. Polling the full budget for a job that
+    // cannot land inside it burns the turn; abandon on the first
+    // poll that proves it, keeping the job id for the resume pass.
+    let polls = 0;
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-stuck' });
+      polls += 1;
+      return jsonRes({ done: false, faulted: false, wait_time: 264, queue_position: 8, processing: 0, is_possible: true });
+    };
+    const started = Date.now();
+    await assert.rejects(
+      () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 }),
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-stuck',
+    );
+    assert.equal(polls, 1, 'one poll proves the wait cannot fit the budget');
+    assert.ok(Date.now() - started < 10_000, 'abandoned in seconds, not after the 90s budget');
+  });
+
+  it('never abandons a job a worker is already processing, whatever wait_time says', async () => {
+    let polls = 0;
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-working' });
+      polls += 1;
+      if (polls === 1) return jsonRes({ done: false, faulted: false, wait_time: 999, queue_position: 0, processing: 1, is_possible: true });
+      return jsonRes({ done: true, generations: [{ text: 'worked answer' }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 });
+    assert.equal(reply.text, 'worked answer');
+    assert.equal(polls, 2);
+  });
+
+  it('abandons at once when Horde says the job is not possible', async () => {
+    let polls = 0;
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-impossible' });
+      polls += 1;
+      return jsonRes({ done: false, faulted: false, wait_time: 0, queue_position: 0, processing: 0, is_possible: false });
+    };
+    await assert.rejects(
+      () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 }),
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-impossible',
+    );
+    assert.equal(polls, 1);
+  });
+
   it('resumes polling the same job id instead of submitting a fresh job', async () => {
     let submits = 0;
     let probes = 0;

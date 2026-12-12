@@ -342,19 +342,23 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.equal(seen[0].url, 'https://aihorde.net/api/v2/status/models?type=text');
     });
 
-    it('puts all five verified Dec 11 rungs first, in preferred order', async () => {
+    it('puts the verified Dec 11 rungs first, idle queues ahead of busy ones', async () => {
       // The two Qwen rungs lead. Cydonia-24B, Gemma-4-E4B and the small
       // Gemma-4-E2B are pinned depth behind them, re-verified live on
       // 2026-12-12. Skyfall stays out: it carries no marker and no
       // allowlist entry. An aligned marker-less worker stays out too.
-      // Unpinned admitted workers still follow biggest first.
+      // Queue state outranks preference: the E4B eta here is 1224s, so
+      // the idle E2B (eta 0) goes ahead of it even though the E4B is
+      // preferred — a busy rung must not force the chain to wait while
+      // an idle rung sits behind it. Inside the idle bucket the
+      // preferred order still decides.
       seen = [];
       responder = () => jsonRes([
         { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 3690 },
         { name: 'koboldcpp/gemma-4-31B-it-heretic', count: 8, eta: 800 },
         { name: 'koboldcpp/Qwen3.5-35B-A3B-heretic-v2', count: 3, eta: 0 },
         { name: 'Qwen/Qwen4-35B-A3B', count: 7, eta: 0 },
-        { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 1224 },
+        { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 1224, queued: 752, jobs: 3 },
         { name: 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M', count: 1, eta: 0 },
         { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
         { name: 'google/gemma-4-35b', count: 9, eta: 0 },
@@ -364,16 +368,38 @@ describe('live model-list fetchers (mocked fetch)', () => {
         'Qwen/Qwen4-35B-A3B',
         'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
         'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
-        'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
         'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
+        // Both busy: the shorter queue (800s) ahead of the longer (1224s),
+        // preference does not rescue a rung deep in a queue.
         'koboldcpp/gemma-4-31B-it-heretic',
+        'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
       ]);
       assert.equal(models[0].params, 35);
       assert.equal(models[0].workers, 7);
       assert.equal(models[0].label, 'Qwen4-35B-A3B (35B)');
+      assert.equal(models[0].eta, 0);
       assert.equal(models[1].params, 35);
       assert.equal(models[2].params, 24);
-      assert.equal(models[4].params, 2);
+      assert.equal(models[3].params, 2);
+      assert.equal(models[5].eta, 1224, 'queue state rides on the model for the chain');
+      assert.equal(models[5].queued, 752);
+      assert.equal(models[5].jobs, 3);
+    });
+
+    it('keeps preferred order inside the idle bucket: a small eta does not demote a preferred rung', async () => {
+      // Qwen4 eta 20 is idle enough; the E2B eta 0 must not jump it.
+      // Preference breaks ties, queue only demotes the genuinely busy.
+      responder = () => jsonRes([
+        { name: 'Qwen/Qwen4-35B-A3B', count: 4, eta: 20 },
+        { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
+        { name: 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M', count: 1, eta: 90 },
+      ]);
+      const models = await fetchHordeLiveModels({});
+      assert.deepEqual(models.map((m) => m.id), [
+        'Qwen/Qwen4-35B-A3B',
+        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
+        'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
+      ]);
     });
 
     it('reads a parameter count out of the worker name', () => {
