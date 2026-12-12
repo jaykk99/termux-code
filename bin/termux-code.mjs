@@ -2032,7 +2032,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           heldResults.set(call, verdict.instruction);
           console.log(C.amber(`  [args] ${call.name}: ${verdict.errors.join('; ')} — one correction requested.`));
         } else {
-          heldResults.set(call, `INVALID_ARGS: ${call.name}: still invalid after one correction. Nothing ran. Do not repeat this call. Report the blocked step and what was already completed.`);
+          // Still name the exact valid shape: "report the blocked step"
+          // alone is a dead end for a model that just needs the example
+          // again to send a different, valid call.
+          heldResults.set(call, `INVALID_ARGS: ${call.name}: still invalid after one correction. Nothing ran. Do not repeat this call. Report the blocked step and what was already completed, or send a different call in exactly this shape: ${verdict.instruction}`);
           console.log(C.red(`  [args] ${call.name}: still invalid after one repair; skipped.`));
         }
       }

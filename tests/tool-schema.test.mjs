@@ -70,10 +70,17 @@ describe('validateToolArgs', () => {
     }
   });
 
-  it('rejects the wrong primitive type and names it', () => {
+  // Rocket, 2026-12-12: a wrong-but-unambiguous argument is repaired by
+  // the CLI, never bounced as INVALID_ARGS — each bounce costs a full
+  // model round-trip on the free backends. Only a value with no reading
+  // as the declared type still errors.
+  it('coerces a number where a string belongs, rejects an object', () => {
     const got = validateToolArgs('read_file', { path: 7 });
-    assert.equal(got.ok, false);
-    assert.match(got.errors[0], /path must be a string, got 7/);
+    assert.equal(got.ok, true, got.errors.join('; '));
+    assert.equal(got.value.path, '7');
+    const bad = validateToolArgs('read_file', { path: { name: 'a.mjs' } });
+    assert.equal(bad.ok, false);
+    assert.match(bad.errors[0], /path must be a string/);
   });
 
   // Live 2026-12-10: the todo_write schema required object items, so the
@@ -87,19 +94,28 @@ describe('validateToolArgs', () => {
     assert.equal(got.ok, true, got.errors.join('; '));
   });
 
-  it('normalises a numeric string but rejects a fraction for an integer', () => {
+  it('normalises a numeric string and truncates a fraction for an integer', () => {
     const ok = validateToolArgs('read_file', { path: 'a.mjs', start_line: '2' });
     assert.equal(ok.ok, true);
     assert.equal(ok.value.start_line, 2);
-    const bad = validateToolArgs('read_file', { path: 'a.mjs', start_line: 2.5 });
-    assert.equal(bad.ok, false);
-    assert.match(bad.errors[0], /whole number/);
+    const frac = validateToolArgs('read_file', { path: 'a.mjs', start_line: 2.5 });
+    assert.equal(frac.ok, true, frac.errors.join('; '));
+    assert.equal(frac.value.start_line, 2);
+    // Below the minimum clamps to it instead of failing.
+    const low = validateToolArgs('read_file', { path: 'a.mjs', start_line: 0 });
+    assert.equal(low.ok, true, low.errors.join('; '));
+    assert.equal(low.value.start_line, 1);
   });
 
-  it('does not quietly turn "true" into a boolean', () => {
-    const got = validateToolArgs('grep', { pattern: 'x', literal: 'true' });
-    assert.equal(got.ok, false);
-    assert.match(got.errors[0], /literal must be true or false/);
+  it('coerces unambiguous boolean spellings, rejects the rest', () => {
+    for (const [sent, expected] of [['true', true], ['False', false], ['yes', true], ['no', false], [1, true], [0, false]]) {
+      const got = validateToolArgs('grep', { pattern: 'x', literal: sent });
+      assert.equal(got.ok, true, `${sent}: ${got.errors.join('; ')}`);
+      assert.equal(got.value.literal, expected, String(sent));
+    }
+    const bad = validateToolArgs('grep', { pattern: 'x', literal: 'maybe' });
+    assert.equal(bad.ok, false);
+    assert.match(bad.errors[0], /literal must be true or false/);
   });
 
   it('enforces enums', () => {
@@ -174,18 +190,18 @@ describe('validateToolArgs', () => {
     assert.match(near.errors[0], /did you mean "health"\?/);
   });
 
-  it('enforces array bounds and item types', () => {
+  it('wraps a bare array item, truncates past the cap, coerces item types', () => {
     const single = validateToolArgs('read_files', { paths: 'a.mjs' });
-    assert.equal(single.ok, false);
-    assert.match(single.errors[0], /paths must be an array/);
+    assert.equal(single.ok, true, single.errors.join('; '));
+    assert.deepEqual(single.value.paths, ['a.mjs']);
 
     const many = validateToolArgs('read_files', { paths: Array.from({ length: 9 }, (_, i) => `f${i}.mjs`) });
-    assert.equal(many.ok, false);
-    assert.match(many.errors[0], /takes at most 8 item/);
+    assert.equal(many.ok, true, many.errors.join('; '));
+    assert.equal(many.value.paths.length, 8);
 
     const wrongItem = validateToolArgs('read_files', { paths: ['a.mjs', 2] });
-    assert.equal(wrongItem.ok, false);
-    assert.match(wrongItem.errors[0], /paths\[1\] must be a string/);
+    assert.equal(wrongItem.ok, true, wrongItem.errors.join('; '));
+    assert.deepEqual(wrongItem.value.paths, ['a.mjs', '2']);
   });
 
   it('keeps extra keys a model adds instead of dropping them', () => {

@@ -132,7 +132,8 @@ describe('argument repair — one correction, never a half-run', () => {
         model, messages(), null, root,
         async () => {
           calls++;
-          if (calls === 1) return proposed([call('read_file', { path: 42 })]);
+          // An object has no reading as a path; a bare number now coerces.
+          if (calls === 1) return proposed([call('read_file', { path: { name: 'real.mjs' } })]);
           if (calls === 2) return proposed([call('read_file', { path: 'real.mjs' })]);
           return answer('fixed');
         },
@@ -168,7 +169,10 @@ describe('argument repair — one correction, never a half-run', () => {
       assert.equal(lines.filter((line) => line.includes('one correction requested')).length, 1);
       assert.ok(lines.some((line) => line.includes('still invalid after one repair; skipped')));
       assert.ok(transcript.some(m => String(m.content).includes('Do not repeat this call. Report the blocked step')));
-      assert.equal(transcript.filter(m => String(m.content).includes('Send one call with complete JSON')).length, 1);
+      // The exact shape appears in the one correction request and again
+      // in the held result, so a different valid call is always possible;
+      // the repair itself is still requested only once (asserted above).
+      assert.equal(transcript.filter(m => String(m.content).includes('Send one call with complete JSON')).length, 2);
 
     });
   });
