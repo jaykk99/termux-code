@@ -33,9 +33,13 @@ test('read_files returns multiple real files and contains errors', async () => f
   assert.match(out,/1: const one/);
 }));
 
-test('read_files rejects oversize batch and never reads outside workspace', async () => fixture(async root => {
+test('read_files truncates an oversize batch and never reads outside workspace', async () => fixture(async root => {
   assert.match(await runTool('read_files',{paths:[]},ctx(root)),/1-8/);
-  assert.match(await runTool('read_files',{paths:Array(9).fill('a')},ctx(root)),/1-8/);
+  // Past the cap the first 8 read; the batch is not bounced whole.
+  await fs.writeFile(path.join(root,'a'),'const a = 1;\n');
+  const batch = await runTool('read_files',{paths:Array(9).fill('a')},ctx(root));
+  assert.match(batch,/const a = 1/);
+  assert.equal((batch.match(/const a = 1/g) || []).length, 8);
   const out=await runTool('read_files',{paths:['../private.txt']},ctx(root));
   assert.match(out,/outside the workspace/);
   const names=TOOL_SCHEMA.map(t=>t.name);

@@ -63,7 +63,7 @@ test('the namespaced MCP tool schema is enforced before the server is called', a
     const tools = await run({
       root,
       replies: [
-        reply('a', 'mcp__stub__echo', { text: 42 }),
+        reply('a', 'mcp__stub__echo', { text: { nested: true } }),
         reply('b', 'mcp__stub__echo', { text: 'hi' }),
         done('ok'),
       ],

@@ -92,7 +92,10 @@ describe('registration', () => {
   });
 
   it('an unknown tool still says so instead of falling through', async () => {
-    assert.equal(await runTool('not_a_tool', {}, ctx()), 'Unknown tool: not_a_tool');
+    const out = await runTool('not_a_tool', {}, ctx());
+    assert.match(out, /^Unknown tool: not_a_tool\./);
+    assert.match(out, /Nothing ran/);
+    assert.match(out, /read_file/);
   });
 
   it('the REPL advertises /map and /undo', () => {
@@ -136,9 +139,12 @@ describe('read_range and file_info', () => {
     assert.doesNotMatch(out, /line 7/);
   });
 
-  it('validates the window and the file', async () => {
-    assert.match(await runTool('read_range', { path: 'lines.txt', start: 0 }, ctx()), /1 or greater/);
-    assert.match(await runTool('read_range', { path: 'lines.txt', start: 9, end: 3 }, ctx()), /at or after start/);
+  it('repairs the window instead of bouncing it, still names a missing file', async () => {
+    // start 0 clamps to line 1; a swapped range reads the meant range.
+    assert.match(await runTool('read_range', { path: 'lines.txt', start: 0, end: 1 }, ctx()), /line 1/);
+    const swapped = await runTool('read_range', { path: 'lines.txt', start: 9, end: 3 }, ctx());
+    assert.match(swapped, /line 3/);
+    assert.match(swapped, /line 9/);
     assert.match(await runTool('read_range', { path: 'nope.txt' }, ctx()), /does not exist/);
   });
 

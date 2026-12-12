@@ -52,7 +52,8 @@ describe('session_command is a real tool', () => {
     const result = await runSessionCommand({ command: 'export' }, {
       session: { export: async () => { throw new Error('disk full'); } },
     });
-    assert.equal(result, 'session export failed: disk full');
+    assert.match(result, /^session export failed: disk full\./);
+    assert.match(result, /Continue with the file tools/);
   });
 
   it('passes the export path through to the session handler', async () => {

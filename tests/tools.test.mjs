@@ -526,9 +526,10 @@ describe('read_file context windows', () => {
     assert.match(second, /2\tnext line/);
   });
 
-  it('explains malformed ranges, missing files, and directories', async () => {
-    assert.match(await runTool('read_file', { path: 'real.txt', start_line: '2' }, ctx()), /positive integer/);
-    assert.match(await runTool('read_file', { path: 'real.txt', start_line: 2, end_line: 1 }, ctx()), /greater than or equal/);
+  it('repairs malformed ranges, explains missing files and directories', async () => {
+    // A numeric-string line and a swapped range read what was meant.
+    assert.match(await runTool('read_file', { path: 'real.txt', start_line: '2' }, ctx()), /second line/);
+    assert.match(await runTool('read_file', { path: 'real.txt', start_line: 2, end_line: 1 }, ctx()), /needle in a haystack/);
     assert.match(await runTool('read_file', { path: 'real.txt', start_line: 999 }, ctx()), /past the end/);
     assert.match(await runTool('read_file', { path: 'missing.txt' }, ctx()), /not found.*list_dir/);
     assert.match(await runTool('read_file', { path: 'sub' }, ctx()), /directory.*list_dir/);
@@ -596,8 +597,11 @@ describe('unknown tool names (live 2026-12-10: bad calls killed the run)', () =>
     assert.doesNotMatch(out, /run_tests/);
   });
 
-  it('stays a bare rejection when nothing is close', async () => {
-    assert.equal(await runTool('not_a_tool', {}, ctx()), 'Unknown tool: not_a_tool');
+  it('names real tools when nothing is close', async () => {
+    const out = await runTool('not_a_tool', {}, ctx());
+    assert.match(out, /^Unknown tool: not_a_tool\./);
+    assert.match(out, /Nothing ran/);
+    assert.match(out, /read_file/);
   });
 });
 
