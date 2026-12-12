@@ -1392,6 +1392,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // text alone ("Upstream timed out") cannot tell them apart.
       if (budgetSpent()) return stopForBudget();
       if (err instanceof ProviderWaitLimitError) {
+        // Verified work does not need another model turn to be done. Live
+        // 2026-12-11 (fresh stress pass T8): the edit landed and the
+        // project check passed, then every provider died before the model
+        // could say so, and the run exited 1 as "paused work" with a
+        // correct, verified deliverable on disk. A passing check recorded
+        // after the last edit (observedCheck resets on any later write)
+        // is the completion signal; conclude from observed facts, the
+        // same summary the post-check read streak builds.
+        if ((observedCheck === 'passed' || metrics.verification === 'passed') &&
+            changed.size > 0 && !progress.blocked) {
+          const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
+          metrics.verification = 'passed';
+          metrics.stopReason = 'verified_answer';
+          console.log(C.dim('  [verify] Check already passed; finishing verified instead of waiting on a provider.'));
+          printAnswer(summary);
+          printTaskReport();
+          if (agent.checkpoint) {
+            try { await agent.checkpoint(); }
+            catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+          }
+          return summary;
+        }
         metrics.stopReason = 'provider_wait_limit';
         console.log(C.amber('  [provider] ' + err.message));
         if (err.providerFailures?.length) {

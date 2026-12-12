@@ -237,6 +237,34 @@ it('stops at the provider wait limit after a real edit and keeps the named check
   }
 });
 
+it('finishes verified when the provider dies after a passing check', async () => {
+  // Live 2026-12-11 (fresh stress pass T8): edit landed, project check
+  // passed, then every provider hit the wait limit before the model could
+  // conclude, and the run exited 1 as paused work. A passing check after
+  // the last edit is the completion signal; no model turn is needed.
+  const stub = await stubGateway([
+    { text: '', toolCalls: [{ name: 'write_file', args: { path: 'fix.js', content: 'module.exports = 1;\n' } }] },
+    { text: '', toolCalls: [{ name: 'bash', args: { command: 'npm test' } }] },
+    { text: 'this late reply cannot complete the turn' },
+  ], { chatDelayMs: index => index < 2 ? 0 : 7000 });
+  const ctx = await sandbox(stub.url);
+  try {
+    await fs.writeFile(path.join(ctx.project, 'package.json'),
+      JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node -e "console.log(1)"' } }), 'utf8');
+    const out = await runCli(['--yes', '--json', '--provider-wait', '5', '--session', 'wait-limit-verified',
+      '-p', 'Fix the counter bug in this project and run the tests'], ctx);
+    const result = JSON.parse(out.stdout);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(result.outcome.reason, 'verified_answer');
+    assert.match(result.answer, /project check passed after the last edit/);
+    assert.doesNotMatch(out.stderr, /paused work|this late reply/);
+    assert.equal(await readTaskCheckpoint(ctx.project, 'wait-limit-verified'), null);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
 it('keeps completed attempt diagnostics when the next attempt hits the wait limit', async () => {
   const stub = await stubGateway([
     { text: '' }, { text: 'late reply that must not complete the turn' },
