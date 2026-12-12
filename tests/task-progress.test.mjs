@@ -183,6 +183,21 @@ test('reading a file that does not exist yet does not block the turn', () => {
   assert.equal(state.changed, false);
 });
 
+test('a failed search or fetch does not block the turn', () => {
+  // Live 2026-12-12: fetch_url "Could not read https://…" matched
+  // /could not/ and latched blocked, disarming every finish gate
+  // that requires !blocked — after one blocked page the model
+  // could guess and finish unchallenged (the Dec 11 T4 shape).
+  for (const [tool, args, response] of [
+    ['fetch_url', { url: 'https://openweathermap.org/current' }, 'Could not read https://openweathermap.org/current: socket hang up. The text reader could not get it either.'],
+    ['web_search', { query: 'docs' }, 'web_search failed on every backend (DuckDuckGo: HTTP 429). No search results were retrieved.'],
+  ]) {
+    const state = createTaskProgress('Create weather.js using the OpenWeatherMap API');
+    observeTaskTool(state, tool, args, response);
+    assert.equal(state.blocked, false, `${tool} failure must not latch blocked`);
+  }
+});
+
 test('a write that succeeds but reports a syntax error does not block the turn', () => {
   // Live 2026-12-11: the write tool appends its syntax report to a
   // successful write, and the "SyntaxError:" in it latched blocked, so
