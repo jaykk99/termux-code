@@ -68,7 +68,7 @@ import { loadProjectConfig, isCommandAllowed, isPathExcluded } from '../lib/proj
 import { initTermuxMemory } from '../lib/init.mjs';
 import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
-import { createTaskProgress, observeTaskTool, requestContinuation } from '../lib/task-progress.mjs';
+import { createTaskProgress, observeTaskTool, requestContinuation, continuationInstruction } from '../lib/task-progress.mjs';
 import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
@@ -88,6 +88,7 @@ import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
+import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision } from '../lib/natural-stop.mjs';
 import { isSearchSuccess } from '../lib/web.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
@@ -116,11 +117,9 @@ const STALL_NUDGE =
 const TRUNCATED_NUDGE =
   '[Output cut off] Your last reply hit the token limit before it finished. Check what actually reached disk, then continue in smaller pieces: several short edit_file/write_file calls instead of one long one.';
 /** Sent once when a check has passed but the model keeps re-reading files
- *  instead of finishing. */
+ *  or repeating finished work instead of finishing. */
 const DONE_NUDGE =
-  '[Done] A project check passed after your last edit. The work is verified. Stop re-reading files: reply with the final summary only, no more tool calls.';
-/** Tools that only read, for the post-check read-only streak. */
-const READ_ONLY_TOOLS = new Set(['read_file', 'read_files', 'read_range', 'grep', 'glob', 'list_dir', 'outline', 'project_map']);
+  '[Done] A project check passed after your last edit. The work is verified. Stop re-reading files and repeating finished work: reply with the final summary only, no more tool calls.';
 /** Sent once when the same tool call keeps repeating with the same arguments. */
 const LOOP_NUDGE =
   'You have made the same tool call several times in a row with the same arguments. It is not getting anywhere. Change approach: read the error, try a different tool or different arguments, or say plainly what is blocking you.';
@@ -1161,6 +1160,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await reportTaskCheckpoint('cancelled');
       return null;
     }
+    // A deadline that lands after the work verified is a natural
+    // stop, not an incomplete task.
+    const verified = await concludeVerifiedIfDone('instead of stopping on the time budget');
+    if (verified) return verified;
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
     console.log(C.dim(`  [autopilot] Time budget reached; stopping this turn with ${metrics.toolResults} tool result(s) recorded.`));
@@ -1208,12 +1211,57 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let verifyNudged = false;
   let parallelNoteUsed = false;
   let researchCapNoteUsed = false;
+  let researchEscalationUsed = false;
   let singleReadStreak = 0;
-  // Consecutive read-only calls after a check has already passed. Live
-  // 2026-12-10 the T7 run passed its tests, then re-read files six times
-  // and theorized about a counter reset until the 1500s budget died.
-  let postCheckReadStreak = 0;
+  // Consecutive steps that changed nothing after a check had already
+  // passed. Live 2026-12-10 the T7 run passed its tests, then re-read
+  // files six times and theorized about a counter reset until the
+  // 1500s budget died. The streak used to count read-only calls only,
+  // so re-running the passing check or ticking todos reset it and the
+  // model could grind past done; now any step with no file change
+  // counts, and a write resets it (lib/natural-stop.mjs).
+  let postCheckStreak = 0;
   let doneNudged = false;
+  let doneEscalated = false;
+  // One finish-nudge budget across every finish gate: each gate is
+  // bounded alone, but stacked they chained into ~17 extra provider
+  // calls on a single finish. When the budget is spent, the gate
+  // that wanted to nudge concludes with its own stop reason instead.
+  const finishBudget = createFinishNudgeBudget();
+  let finishBudgetNoteUsed = false;
+  const claimFinishNudge = () => {
+    if (finishBudget.claim()) return true;
+    if (!finishBudgetNoteUsed) {
+      finishBudgetNoteUsed = true;
+      console.log(C.dim(`  [workflow] Finish-nudge budget spent (${MAX_FINISH_NUDGES}); concluding with the gates as they stand.`));
+    }
+    return false;
+  };
+  // Repeated identical failing check with no edit between runs: the
+  // interleaved case (test, read, test, read) the identical-call
+  // loop detector cannot see.
+  let failureRepeat = null;
+  let failureRepeatNudged = false;
+  let wroteSinceFailure = false;
+  // Honest verified conclusion for grind stops (step budget, repeated
+  // failures, repeated call, wall-clock budget) that land after the
+  // work already verified: the sibling of the Dec 12 provider-death
+  // fix. Open todo parts block it: a passing check proves the part
+  // that was checked, not every part of a complex task.
+  const concludeVerifiedIfDone = async (why) => {
+    if (!verifiedDone({ observedCheck, verification: metrics.verification, changedSize: changed.size, blocked: progress.blocked })) return null;
+    if (todoFinishGate(todoItems)) return null;
+    const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
+    metrics.verification = 'passed';
+    metrics.stopReason = 'verified_answer';
+    console.log(C.dim(`  [verify] Check already passed; finishing verified ${why}.`));
+    printAnswer(summary);
+    if (agent.checkpoint) {
+      try { await agent.checkpoint(); }
+      catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+    }
+    return summary;
+  };
   let lastToolFailure = null;
   const seenReads = new Map();
   const recentCalls = [];
@@ -1593,7 +1641,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // stops it" failure: hand the actual error back and ask for a
       // different approach instead of accepting a claim. Up to
       // MAX_RETRY_NUDGES attempts per turn, escalating each time.
-      if (agent.qualityGates && lastToolFailure && retryNudges < MAX_RETRY_NUDGES && !progress.blocked) {
+      if (agent.qualityGates && lastToolFailure && retryNudges < MAX_RETRY_NUDGES && !progress.blocked && claimFinishNudge()) {
         retryNudges += 1;
         const failure = lastToolFailure;
         lastToolFailure = null;
@@ -1652,7 +1700,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           !simulationRequested(originalRequest)) {
         const simulation = await scanChangedFilesForSimulation(root, [...changed]);
         if (simulation.length) {
-          if (simulationNudges < MAX_SIMULATION_NUDGES) {
+          if (simulationNudges < MAX_SIMULATION_NUDGES && claimFinishNudge()) {
             simulationNudges += 1;
             console.log(C.amber(`  [no-simulation] Changed files carry simulation markers (${simulation[0].path}:${simulation[0].line} ${simulation[0].marker}); asking for the real implementation.`));
             messages.push({ role: 'user', content: simulationNudge(simulation, simulationNudges, MAX_SIMULATION_NUDGES) });
@@ -1688,7 +1736,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const guessed = findings.some((f) => f.kind === 'integration') && !researched &&
             observedCheck !== 'passed' && metrics.verification !== 'passed';
           if (fakeKeys.length || guessed) {
-            if (researchNudges < MAX_RESEARCH_NUDGES) {
+            if (researchNudges < MAX_RESEARCH_NUDGES && claimFinishNudge()) {
               researchNudges += 1;
               console.log(C.amber(fakeKeys.length
                 ? `  [research] Changed files carry an API key in source (${fakeKeys[0].path}:${fakeKeys[0].line} ${fakeKeys[0].kind}); asking for keyless/env handling.`
@@ -1716,7 +1764,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // chance to run its own check (or say plainly what is unverified).
       if (agent.qualityGates && progress.coding && hasImplementationChange(changed) && !verifyNudged &&
           !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
-          (!agent.verify?.enabled || !agent.verify?.command)) {
+          (!agent.verify?.enabled || !agent.verify?.command) && claimFinishNudge()) {
         verifyNudged = true;
         console.log(C.amber('  [quality] Changes have no passing check; asking for verification before finishing.'));
         messages.push({ role: 'user', content: VERIFY_BEFORE_FINISH_NUDGE });
@@ -1778,7 +1826,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               metrics.verification = 'passed';
               console.log(C.dim(`  [verify] Syntax check passed on ${syntax.checked.length} changed file(s); no project test command found.`));
               // Fall through: the finish logic below reports verified_answer.
-            } else if (stageNudges < 2) {
+            } else if (stageNudges < 2 && claimFinishNudge()) {
               stageNudges += 1;
               console.log(C.amber('  [stages] ' + gate.split('\n')[0]));
               messages.push({ role: 'user', content: gate + '\nRun a check that exercises what you changed, then finish. If no check is possible, say so and name what remains unverified.' });
@@ -1810,7 +1858,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // outranks the bookkeeping, so a model that merely forgot to
       // tick on a simple task is not trapped (pinned Dec 10 contract).
       const complexTask = multiStepRequest || researchNeed(originalRequest).needed || todoItems.length >= 3;
-      if (todoGate && verifiedFinish && complexTask && agent.qualityGates && !progress.blocked && todoNudges < 1) {
+      if (todoGate && verifiedFinish && complexTask && agent.qualityGates && !progress.blocked && todoNudges < 1 && claimFinishNudge()) {
         todoNudges += 1;
         console.log(C.amber(`  [todos] Check passed but ${todoGate.open.length} item(s) still open; asking about the remaining parts.`));
         messages.push({ role: 'user', content: '[Task completeness] A check passed, but todo_write still has open item(s): ' +
@@ -1820,7 +1868,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         continue;
       }
       if (todoGate && !verifiedFinish) {
-        if (todoNudges < 2) {
+        if (todoNudges < 2 && claimFinishNudge()) {
           todoNudges += 1;
           console.log(C.amber(`  [todos] ${todoGate.open.length} item(s) still open.`));
           messages.push({ role: 'user', content: todoFinishNudge(todoGate.open) });
@@ -1835,7 +1883,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
-      if (requestContinuation(progress, messages)) {
+      if (continuationInstruction(progress) && claimFinishNudge() && requestContinuation(progress, messages)) {
         console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
         await saveTaskCheckpoint('unverified_steps');
         if (agent.checkpoint) await agent.checkpoint();
@@ -1846,7 +1894,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // prose alone while the file is unwritten. Bounded like the todo gate:
       // two nudges, then the turn stops as incomplete instead of looping.
       if (progress.outputFile && !progress.outputWritten && !progress.blocked) {
-        if (outputNudges < 2) {
+        if (outputNudges < 2 && claimFinishNudge()) {
           outputNudges += 1;
           console.log(C.amber(`  [artifact] ${progress.outputFile} is still unwritten; asking for the save before finishing.`));
           messages.push({ role: 'user', content: `[Output file] The task asked you to save ${progress.outputFile} but it does not exist yet. Call write_file for it now with the full content, then summarize. Do not end with only a summary.` });
@@ -1870,7 +1918,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (progress.outputFile && progress.outputWritten && citationsRequired(flow) && !progress.blocked) {
         const check = await checkOutputCitations(root, progress.outputFile, flow);
         if (!check?.ok) {
-          if (citationNudges < 2) {
+          if (citationNudges < 2 && claimFinishNudge()) {
             citationNudges += 1;
             console.log(C.amber(`  [citations] ${progress.outputFile} cites none of the fetched sources; asking for citations before finishing.`));
             messages.push({ role: 'user', content: check
@@ -1904,7 +1952,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // 1 done). The plan file does not count as a change. The retry is
       // spent on the first such ending, so a model that still does
       // nothing falls through to the plain failure below.
-      if (progress.coding && !hasImplementationChange(changed) && !progress.blocked && noChangeRetries < 1) {
+      if (progress.coding && !hasImplementationChange(changed) && !progress.blocked && noChangeRetries < 1 && claimFinishNudge()) {
         noChangeRetries += 1;
         console.log(C.dim('  [workflow] No file changed yet; asking once more for the edit itself.'));
         messages.push({ role: 'user', content: NO_CHANGE_NUDGE });
@@ -2191,6 +2239,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
 
     const changedBefore = changed.size;
+    // Was a check already passing when this step started? The step
+    // that makes it pass is progress, not post-check grinding.
+    const checkPassedBeforeStep = observedCheck === 'passed' || metrics.verification === 'passed';
+    let stepWrote = false;
     let stepAllNoWork = reply.toolCalls.length > 0;
     for (const call of reply.toolCalls) {
       // The wall-clock budget outranks the remaining calls in this step:
@@ -2636,15 +2688,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (ok && agent.qualityGates && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) seenReads.clear();
       const onlyRead = agent.qualityGates && reply.toolCalls.length === 1 && ['read_file', 'read_files', 'read_range'].includes(call.name);
       singleReadStreak = onlyRead ? singleReadStreak + 1 : 0;
-      // Post-check read-only streak: after a check passes, re-reading files
-      // is not progress. A write, a check run, or any other tool resets it;
-      // only consecutive successful reads count, and only while a passing
-      // check is still recorded (an edit clears it above).
-      const shellReadOnly = call.name === 'bash' &&
-        /^\s*(?:ls|cat|head|tail|wc|find|grep|rg|pwd|echo|git\s+(?:status|diff|log|show))\b[^;&|><]*$/.test(
-          String(call.args?.command ?? '').replace(/\d*>&\d|&>/g, ''));
-      postCheckReadStreak = ok && observedCheck === 'passed' && (READ_ONLY_TOOLS.has(call.name) || shellReadOnly)
-        ? postCheckReadStreak + 1 : 0;
+      // Repeated identical failing check: same command, same failure,
+      // no edit between runs is grinding, not debugging. The streak
+      // decision (nudge, then stop) runs at step end below.
+      if (wroteFiles(call.name, result)) { wroteSinceFailure = true; stepWrote = true; }
+      const failedCheck = projectCheck?.status === 'failed' ||
+        ((call.name === 'bash' || call.name === 'run_tests') &&
+          observedCheckStatus(call.args.command ?? defaultTestCommand, result) === 'failed');
+      if (failedCheck) {
+        const sig = failureSignature(call.args.command ?? defaultTestCommand ?? call.name, result);
+        failureRepeat = nextFailureRepeat(failureRepeat, sig, wroteSinceFailure);
+        wroteSinceFailure = false;
+      }
       if (singleReadStreak >= 3 && !parallelNoteUsed) {
         parallelNoteUsed = true;
         qualityNotes += PARALLEL_READS_NOTE;
@@ -2661,6 +2716,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           (call.name === 'web_search' || call.name === 'fetch_url')) {
         researchCapNoteUsed = true;
         qualityNotes += '\n[Research cap] You have gathered enough sources. Stop searching/fetching and write the deliverable now from what you have, then run it. Research again only if the code fails against the real service.';
+      }
+      // Escalation behind the cap note: still gathering at 10 research
+      // turns with nothing written gets one firmer note, and the hard
+      // cap at step end concludes honestly instead of grinding.
+      if (agent.qualityGates && progress.coding && !progress.outputFile && !researchEscalationUsed &&
+          (progress.researchTurns ?? 0) >= RESEARCH_ESCALATE_TURNS && (progress.researchWrites ?? 0) === 0 &&
+          (call.name === 'web_search' || call.name === 'fetch_url')) {
+        researchEscalationUsed = true;
+        qualityNotes += '\n[Research cap] This is the second warning: write the code now from what you have and run it, or state the concrete blocker. More searching without writing ends the turn incomplete.';
       }
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
       if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result });
@@ -2771,6 +2835,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      const verified = await concludeVerifiedIfDone('instead of stopping on repeated failures');
+      if (verified) return verified;
       console.log(C.red('  [workflow] Still failing without doing any work after a warning. Stopping so you can look.'));
       metrics.stopReason = 'repeated_failures';
       await reportTaskCheckpoint('repeated_failures');
@@ -2799,6 +2865,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         messages.push({ role: 'user', content: LOOP_NUDGE + artifactDoneNote() });
         recentCalls.length = 0;
       } else {
+        const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
+        if (verified) return verified;
         console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
         metrics.stopReason = 'repeated_tool_call';
         await reportTaskCheckpoint('repeated_tool_call');
@@ -2806,30 +2874,93 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
-    // Post-check read-only streak: a check has passed and the model keeps
-    // re-reading files instead of finishing. Live 2026-12-10 the T7 run
-    // passed its tests, then re-read files six times and theorized about a
-    // counter reset until the 1500s budget died. Nudge once at three, then
-    // finish as verified at five instead of looping until the budget dies.
-    // The summary is built from observed facts only (changed files, the
-    // passing check), never from model claims.
-    if (observedCheck === 'passed' && changed.size > 0 && postCheckReadStreak >= 3 && !progress.blocked) {
-      if (!doneNudged) {
-        doneNudged = true;
-        console.log(C.amber('  [workflow] A check passed, but the last 3 steps only re-read files; asking for the final summary.'));
-        messages.push({ role: 'user', content: DONE_NUDGE });
-        stillWorking = true;
-        continue;
-      }
-      if (postCheckReadStreak >= 5) {
-        const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ') || 'project files'}.`;
-        metrics.verification = 'passed';
-        metrics.stopReason = 'verified_answer';
-        console.log(C.dim('  [verify] Check passed; finishing instead of re-reading files.'));
-        printAnswer(summary);
-        if (agent.checkpoint) await agent.checkpoint();
-        return summary;
-      }
+    // Research hard cap: notes at 6 and 10 research turns, then an
+    // honest incomplete stop instead of gathering forever. The
+    // checkpoint keeps the task resumable.
+    if (researchHardCapReached({
+      researchTurns: progress.researchTurns ?? 0,
+      researchWrites: progress.researchWrites ?? 0,
+      coding: progress.coding,
+      recon: progress.recon,
+      outputFile: progress.outputFile,
+    })) {
+      const note = `Turn incomplete: ${progress.researchTurns} research calls with no file written. The deliverable was never started, so nothing is verified.`;
+      console.log(C.amber('  [research] ' + note));
+      metrics.stopReason = 'research_without_writing';
+      await reportTaskCheckpoint('research_without_writing');
+      if (agent.checkpoint) await agent.checkpoint();
+      return null;
+    }
+
+    // Repeated identical failing check, no edit between runs: nudge
+    // once, then stop with the blocker named instead of grinding.
+    const failureDecision = repeatedFailureDecision({ count: failureRepeat?.count ?? 0, nudged: failureRepeatNudged });
+    if (failureDecision === 'stop') {
+      const note = `Turn incomplete: the same check failed identically ${failureRepeat.count} times with no edit between runs. Stopping so the blocker can be looked at.`;
+      console.log(C.red('  [verify] ' + note));
+      metrics.verification = 'failed';
+      metrics.stopReason = 'verification_failed';
+      await reportTaskCheckpoint('verification_failed');
+      if (agent.checkpoint) await agent.checkpoint();
+      return null;
+    }
+    if (failureDecision === 'nudge') {
+      failureRepeatNudged = true;
+      console.log(C.amber(`  [verify] Same check failed identically ${failureRepeat.count} times with no edit between runs; asking for a change or the blocker.`));
+      messages.push({ role: 'user', content: '[Repeated failure] The same check has now failed identically several times with no edit between runs. Re-running it unchanged will not pass. Read the failure, change the code, then run it again. If you are blocked, say so plainly and stop.' });
+      stillWorking = true;
+      continue;
+    }
+
+    // Post-check non-progress streak: a check has passed and the model
+    // keeps taking steps that change nothing instead of finishing.
+    // Live 2026-12-10 the T7 run passed its tests, then re-read files
+    // six times and theorized about a counter reset until the 1500s
+    // budget died. Any no-change step counts now (re-running the
+    // passing check and ticking todos used to reset the streak);
+    // a write resets it. Nudge once at three, finish as verified at
+    // five, unless todo parts are still open: then escalate once and
+    // stop incomplete rather than claiming parts that were dropped.
+    // The summary is built from observed facts only (changed files,
+    // the passing check), never from model claims.
+    postCheckStreak = checkPassedBeforeStep && !stepWrote && changed.size > 0 &&
+      !progress.blocked && observedCheck !== 'failed'
+      ? postCheckStreak + 1 : 0;
+    const postCheck = postCheckDecision({
+      streak: postCheckStreak,
+      nudged: doneNudged,
+      escalated: doneEscalated,
+      todosOpen: Boolean(todoFinishGate(todoItems)),
+    });
+    if (postCheck === 'nudge') {
+      doneNudged = true;
+      console.log(C.amber(`  [workflow] A check passed, but the last ${postCheckStreak} steps changed nothing; asking for the final summary.`));
+      messages.push({ role: 'user', content: DONE_NUDGE });
+      stillWorking = true;
+      continue;
+    }
+    if (postCheck === 'escalate') {
+      doneEscalated = true;
+      const open = todoFinishGate(todoItems)?.open ?? [];
+      console.log(C.amber(`  [workflow] A check passed, but ${open.length} todo item(s) are still open and nothing is changing; asking about the remaining parts.`));
+      messages.push({ role: 'user', content: '[Done?] A project check passed, but todo_write still has open item(s): ' +
+        open.slice(0, 6).map((i) => `"${i.content}"`).join(', ') +
+        '. Finish each remaining part now, or tick it completed if the passing check already covers it, or mark it blocked with the concrete reason. Steps that change nothing will end the turn incomplete.' });
+      stillWorking = true;
+      continue;
+    }
+    if (postCheck === 'finish') {
+      const summary = await concludeVerifiedIfDone('instead of repeating finished work');
+      if (summary) return summary;
+    }
+    if (postCheck === 'stop') {
+      const open = todoFinishGate(todoItems)?.open ?? [];
+      const note = `Turn incomplete: a check passed, but ${open.length} todo item(s) are still open and the last ${postCheckStreak} steps changed nothing.`;
+      console.log(C.amber('  [todos] ' + note));
+      metrics.stopReason = 'todos_open';
+      await reportTaskCheckpoint('todos_open');
+      if (agent.checkpoint) await agent.checkpoint();
+      return null;
     }
       stillWorking = true;
     }
@@ -2846,6 +2977,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     break;
   }
+  // A step budget that dies after the work verified is a natural
+  // stop, not an incomplete task.
+  const verifiedAtBudget = await concludeVerifiedIfDone('instead of stopping on the step budget');
+  if (verifiedAtBudget) return verifiedAtBudget;
   metrics.stopReason = 'step_budget';
   // Say plainly when the budget died with nothing done: a coding turn
   // that ran no tools and changed no files is a failed turn, not a
