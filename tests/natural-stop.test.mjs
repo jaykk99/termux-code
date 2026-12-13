@@ -1,0 +1,312 @@
+/**
+ * Natural stop (Dec 13): done and verified concludes cleanly, truly
+ * blocked stops with the blocker named, and stacked finish gates
+ * cannot chain into an endless run. Unit tests for lib/natural-stop
+ * plus turn-level tests through the real turn loop with a scripted
+ * model, mirroring tests/cli-turn.test.mjs.
+ * Run: node --test tests/natural-stop.test.mjs
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { turn } from '../bin/termux-code.mjs';
+import { runTool } from '../lib/tools.mjs';
+import {
+  MAX_FINISH_NUDGES,
+  createFinishNudgeBudget,
+  verifiedDone,
+  postCheckDecision,
+  researchHardCapReached,
+  failureSignature,
+  nextFailureRepeat,
+  repeatedFailureDecision,
+} from '../lib/natural-stop.mjs';
+
+const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
+const plainAnswer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+const call = (name, args = {}) => ({
+  text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+});
+
+async function captureLog(fn) {
+  const lines = [];
+  const realLog = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    const out = await fn();
+    return { out, lines };
+  } finally {
+    console.log = realLog;
+  }
+}
+
+const realTools = (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true });
+
+describe('natural-stop helpers', () => {
+  it('verifiedDone needs a passing check, changed files, and no block', () => {
+    assert.equal(verifiedDone({ observedCheck: 'passed', changedSize: 1 }), true);
+    assert.equal(verifiedDone({ verification: 'passed', changedSize: 2 }), true);
+    assert.equal(verifiedDone({ observedCheck: 'failed', changedSize: 1 }), false);
+    assert.equal(verifiedDone({ observedCheck: 'passed', changedSize: 0 }), false);
+    assert.equal(verifiedDone({ observedCheck: 'passed', changedSize: 1, blocked: true }), false);
+    assert.equal(verifiedDone({}), false);
+  });
+
+  it('post-check streak nudges, finishes, escalates, then stops honestly', () => {
+    assert.equal(postCheckDecision({ streak: 2 }), null);
+    assert.equal(postCheckDecision({ streak: 3 }), 'nudge');
+    assert.equal(postCheckDecision({ streak: 4, nudged: true }), null);
+    assert.equal(postCheckDecision({ streak: 5, nudged: true }), 'finish');
+    // Open todo parts may not claim verified done.
+    assert.equal(postCheckDecision({ streak: 5, nudged: true, todosOpen: true }), null);
+    assert.equal(postCheckDecision({ streak: 6, nudged: true, todosOpen: true }), 'escalate');
+    assert.equal(postCheckDecision({ streak: 9, nudged: true, escalated: true, todosOpen: true }), 'stop');
+  });
+
+  it('research hard cap exempts report tasks, recon, and any writing', () => {
+    const base = { researchTurns: 16, researchWrites: 0, coding: true };
+    assert.equal(researchHardCapReached(base), true);
+    assert.equal(researchHardCapReached({ ...base, researchTurns: 15 }), false);
+    assert.equal(researchHardCapReached({ ...base, researchWrites: 1 }), false);
+    assert.equal(researchHardCapReached({ ...base, outputFile: 'research.md' }), false);
+    assert.equal(researchHardCapReached({ ...base, recon: true }), false);
+    assert.equal(researchHardCapReached({ ...base, coding: false }), false);
+  });
+
+  it('failure signatures ignore timings but keep different failures apart', () => {
+    const a = failureSignature('npm test', 'exit 1\nTests: 1 failed, 4 passed in 1.23s');
+    const b = failureSignature('npm test', 'exit 1\nTests: 1 failed, 4 passed in 9.87s');
+    const c = failureSignature('npm test', 'exit 1\nTests: 2 failed, 3 passed in 1.23s');
+    // Counts normalize too, so a/b match; the wording is what differs.
+    assert.equal(a, b);
+    assert.equal(failureSignature('npm test', 'exit 1\nError: expected saved item'),
+      failureSignature('npm test', 'exit 1\nError: expected saved item'));
+    assert.notEqual(a, failureSignature('npm test', 'exit 1\nError: expected saved item'));
+    assert.notEqual(a, failureSignature('node other.js', 'exit 1\nTests: 1 failed, 4 passed in 1.23s'));
+    void c;
+  });
+
+  it('failure repeats reset on a write between runs', () => {
+    let state = nextFailureRepeat(null, 'sig', false);
+    assert.equal(state.count, 1);
+    state = nextFailureRepeat(state, 'sig', false);
+    assert.equal(state.count, 2);
+    state = nextFailureRepeat(state, 'sig', true);
+    assert.equal(state.count, 1, 'an edit between runs is debugging, not grinding');
+    state = nextFailureRepeat(state, 'other', false);
+    assert.equal(state.count, 1);
+  });
+
+  it('repeated failure nudges once, then stops', () => {
+    assert.equal(repeatedFailureDecision({ count: 2 }), null);
+    assert.equal(repeatedFailureDecision({ count: 3 }), 'nudge');
+    assert.equal(repeatedFailureDecision({ count: 4, nudged: true }), null);
+    assert.equal(repeatedFailureDecision({ count: 5, nudged: true }), 'stop');
+  });
+
+  it('finish-nudge budget is shared and finite', () => {
+    const budget = createFinishNudgeBudget();
+    for (let i = 0; i < MAX_FINISH_NUDGES; i++) assert.equal(budget.claim(), true);
+    assert.equal(budget.claim(), false);
+    assert.equal(budget.used, MAX_FINISH_NUDGES);
+  });
+});
+
+describe('natural stop in the turn loop', () => {
+  it('finishes verified when the model grinds past done without re-reading', async () => {
+    // The old streak counted read-only calls only, so re-running the
+    // passing check and ticking todos reset it forever.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-natural-grind-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      await writeFile(path.join(root, 'package.json'), JSON.stringify({
+        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+      }));
+      const replies = [
+        call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
+        call('run_tests'),
+        call('run_tests'),
+        call('todo_write', { items: [{ content: 'Write todo.js', status: 'completed' }] }),
+        call('run_tests'),
+        call('todo_write', { items: [{ content: 'Write todo.js', status: 'completed' }] }),
+        call('run_tests'),
+        call('run_tests'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }],
+        null, root,
+        async () => { calls++; return replies.shift() ?? plainAnswer('Stopped.'); }, {}, {
+          maxSteps: 20, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: realTools,
+        },
+      ));
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.match(out ?? '', /project check passed/i);
+      assert.ok(calls <= 7, `stopped naturally in ${calls} calls, not grinding`);
+      assert.ok(lines.some((line) => line.includes('steps changed nothing; asking for the final summary')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('concludes verified when the step budget dies after the check passed', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-natural-budget-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      await writeFile(path.join(root, 'package.json'), JSON.stringify({
+        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+      }));
+      const replies = [
+        call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
+        call('run_tests'),
+        call('read_file', { path: 'todo.js' }),
+        call('list_dir', { path: '.' }),
+        call('read_file', { path: 'todo.js' }),
+        call('grep', { pattern: 'remove', path: '.' }),
+      ];
+      const { out } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }],
+        null, root,
+        async () => { calls++; return replies.shift() ?? plainAnswer('Stopped.'); }, {}, {
+          maxSteps: 6, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: realTools,
+        },
+      ));
+      assert.equal(calls, 6);
+      assert.equal(metrics.stopReason, 'verified_answer', 'not step_budget: the work already verified');
+      assert.match(out ?? '', /project check passed/i);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('stops honestly when research never turns into writing', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-natural-research-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Build a script using the CoinGecko API to report the BTC price' }],
+        null, root,
+        async () => {
+          calls++;
+          return calls % 2
+            ? call('web_search', { query: `coingecko api docs ${calls}` })
+            : call('fetch_url', { url: `https://example.com/docs/${calls}` });
+        }, {}, {
+          maxSteps: 40, autoContinue: false, metrics, verify: { enabled: false }, qualityGates: true,
+          toolRunner: async (name) => name === 'web_search'
+            ? 'Search results for coingecko api docs'
+            : 'HTTP 200 https://example.com/docs\nCoinGecko API documentation text.',
+        },
+      ));
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'research_without_writing');
+      assert.equal(calls, 16, 'hard cap at 16 research calls, not the full step budget');
+      assert.ok(lines.some((line) => line.includes('research calls with no file written')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('nudges then stops on the same failing check with no edit between runs', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-natural-failure-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const replies = [
+        call('write_file', { path: 'check.test.js', content: "console.log('Tests: 1 failed, 1 total');\nprocess.exit(1);\n" }),
+        call('bash', { command: 'node check.test.js' }),
+        call('read_file', { path: 'check.test.js' }),
+        call('bash', { command: 'node check.test.js' }),
+        call('read_file', { path: 'check.test.js' }),
+        call('bash', { command: 'node check.test.js' }),
+        call('read_file', { path: 'check.test.js' }),
+        call('bash', { command: 'node check.test.js' }),
+        call('read_file', { path: 'check.test.js' }),
+        call('bash', { command: 'node check.test.js' }),
+        plainAnswer('Stopped.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Fix the failing check in check.test.js' }],
+        null, root,
+        async () => { calls++; return replies.shift() ?? plainAnswer('Stopped.'); }, {}, {
+          maxSteps: 30, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: realTools,
+        },
+      ));
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'verification_failed');
+      assert.ok(lines.some((line) => line.includes('failed identically 3 times')), 'nudged at three');
+      assert.ok(lines.some((line) => line.includes('failed identically 5 times')), 'stopped at five');
+      assert.ok(calls <= 10, `stopped in ${calls} calls`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('stacked finish gates share one nudge budget and conclude honestly', async () => {
+    // Retry, simulation, research, verify, todo, continuation and
+    // output gates each want nudges on this finish; together they
+    // must not chain past the shared budget.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-natural-gates-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const simulated = '// simulated price\nconsole.log(97412);\n';
+      const fakeKey = 'const key = "cg-demo-1234567890abcdef";\n' +
+        'fetch("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", { headers: { "x-cg-demo-api-key": key } });\n';
+      const keyless = 'fetch("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd")\n' +
+        '  .then((r) => r.json()).then((d) => console.log(d.bitcoin.usd));\n';
+      const replies = [
+        call('todo_write', { items: [
+          { content: 'Write price.js', status: 'pending' },
+          { content: 'Run it', status: 'pending' },
+        ] }),
+        call('write_file', { path: 'other.js', content: simulated }),
+        // A clean failure: sets the retry gate without latching blocked
+        // (an "Error:" line would disarm every quality gate).
+        call('bash', { command: 'node -e "process.exit(3)"' }),
+        plainAnswer('Done.'), // retry-different-approach nudge
+        plainAnswer('Done.'), // simulation nudge 1
+        call('write_file', { path: 'other.js', content: simulated + '// still fake\n' }),
+        plainAnswer('Done.'), // simulation nudge 2
+        call('write_file', { path: 'other.js', content: fakeKey }),
+        plainAnswer('Done.'), // research nudge 1 (key in source)
+        call('write_file', { path: 'other.js', content: fakeKey + '// key still here\n' }),
+        plainAnswer('Done.'), // research nudge 2
+        call('web_search', { query: 'coingecko api simple price docs' }),
+        call('fetch_url', { url: 'https://docs.coingecko.com/reference/simple-price' }),
+        call('write_file', { path: 'other.js', content: keyless }),
+        plainAnswer('Done.'), // verify-before-finish nudge
+        plainAnswer('Done.'), // todo nudge 1
+        plainAnswer('Done.'), // todo nudge 2, budget now spent
+        call('todo_write', { items: [
+          { content: 'Write price.js', status: 'completed' },
+          { content: 'Run it', status: 'completed' },
+        ] }),
+        plainAnswer('Done.'), // continuation + output gates want nudges; budget denies both
+        plainAnswer('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Build a script using the CoinGecko API and save it as price.js' }],
+        null, root,
+        async () => { calls++; return replies.shift() ?? plainAnswer('Stopped.'); }, {}, {
+          maxSteps: 30, autoContinue: false, metrics, verify: { enabled: false }, qualityGates: true,
+          toolRunner: (name, args, ctx) => name === 'web_search'
+            ? '1. CoinGecko API simple price docs\n   https://docs.coingecko.com/reference/simple-price'
+            : name === 'fetch_url'
+              ? 'HTTP 200 https://docs.coingecko.com/reference/simple-price\nSimple price endpoint documentation.'
+              : realTools(name, args, ctx),
+        },
+      ));
+      assert.equal(out, null);
+      assert.ok(lines.some((line) => line.includes('Finish-nudge budget spent')),
+        'the shared budget, not an endless gate chain, ended the finish attempts');
+      assert.equal(metrics.stopReason, 'output_file_unwritten');
+      assert.ok(calls <= 19, `concluded in ${calls} calls`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});

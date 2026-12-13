@@ -1099,7 +1099,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(out ?? '', /project check passed/i);
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.equal(metrics.verification, 'passed');
-      assert.ok(lines.some(line => line.includes('only re-read files; asking for the final summary')));
+      assert.ok(lines.some(line => line.includes('steps changed nothing; asking for the final summary')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
