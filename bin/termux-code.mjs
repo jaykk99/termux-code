@@ -88,6 +88,7 @@ import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
+import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision } from '../lib/natural-stop.mjs';
 import { isSearchSuccess } from '../lib/web.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
@@ -1054,8 +1055,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const searchFirst = resumedResearch
     ? 'Re-fetch the public sources before finishing; the checkpoint does not verify any earlier fetches.'
     : searchFirstGate(flow, originalRequest);
-  if (integrationNote) messages.push({ role: 'user', content: integrationNote });
+  // Research how (Dec 13): a non-trivial build task researches how
+  // the best version is done before writing files, builds to that
+  // standard, self-reviews, and creates files it does not have.
+  // Layered under the integration note when both fire: docs and
+  // keys first, quality bar in the same note, never two notes.
+  const howNote = resumedResearch ? null : researchHowNote(originalRequest);
+  if (integrationNote) messages.push({ role: 'user', content: howNote ? `${integrationNote}\n${howNote}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst });
+  else if (howNote) messages.push({ role: 'user', content: howNote });
   let todoNudges = 0;
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
   // todo gate; past that the turn stops as incomplete instead of looping.
@@ -1074,6 +1082,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // past that the turn stops incomplete (research_unresolved)
   // instead of letting guessed integration code conclude as done.
   let researchNudges = 0;
+  // Nudge for the self-review gate below: exactly one quality pass
+  // on a build task, claimed from the shared finish-nudge budget.
+  let selfReviewNudges = 0;
   // A turn that stops early leaves a bounded record for its session
   // so a later process can resume the thread. Best effort: a read-only
   // workspace or a failed write must never break the turn. A sub-agent turn
@@ -1857,7 +1868,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // remaining part before concluding; after that the check still
       // outranks the bookkeeping, so a model that merely forgot to
       // tick on a simple task is not trapped (pinned Dec 10 contract).
-      const complexTask = multiStepRequest || researchNeed(originalRequest).needed || todoItems.length >= 3;
+      const complexTask = multiStepRequest || researchNeed(originalRequest).needed || buildTaskNeed(originalRequest).needed || todoItems.length >= 3;
       if (todoGate && verifiedFinish && complexTask && agent.qualityGates && !progress.blocked && todoNudges < 1 && claimFinishNudge()) {
         todoNudges += 1;
         console.log(C.amber(`  [todos] Check passed but ${todoGate.open.length} item(s) still open; asking about the remaining parts.`));
@@ -1882,6 +1893,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         await reportTaskCheckpoint('todos_open');
         if (agent.checkpoint) await agent.checkpoint();
         return null;
+      }
+      // Self-review gate (Dec 13): a build task gets exactly one
+      // quality pass before finishing. Compare against the
+      // researched standard, fix gaps, create missing files, then
+      // the verify gates below judge the result. Claimed from the
+      // shared finish-nudge budget and capped at one, so quality
+      // cannot loop and natural stop still bounds the stop path.
+      // Placed after the todo gate so the pinned completeness
+      // nudge keeps its turn; edits made in the self-review clear
+      // the passing check, so the verify gates judge them on the
+      // next finish attempt.
+      if (agent.qualityGates && changed.size && !progress.blocked &&
+          selfReviewNudges < MAX_SELF_REVIEW_NUDGES) {
+        const buildNeed = buildTaskNeed(originalRequest);
+        if (buildNeed.needed && claimFinishNudge()) {
+          selfReviewNudges += 1;
+          const researched = flow.searches > 0 || flow.fetches > 0;
+          console.log(C.amber(researched
+            ? '  [self-review] Build task finishing; asking for one quality pass against the researched standard.'
+            : '  [self-review] Build task finishing with no research-how evidence; asking for research and a quality pass.'));
+          messages.push({ role: 'user', content: selfReviewNudge(buildNeed, { researched }) });
+          stillWorking = true;
+          continue;
+        }
       }
       if (continuationInstruction(progress) && claimFinishNudge() && requestContinuation(progress, messages)) {
         console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
