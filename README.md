@@ -252,7 +252,11 @@ refused until every item is completed or marked blocked with a reason.
 
 `termux-code --provider-wait 90` gives each model step up to 90 seconds of
 silent provider time, including queue polling, retries and fallback. The
-default is 120 seconds. This limit is separate from `--timeout` (provider
+default is 300 seconds. While it waits, the status line names the route
+being tried, the attempt count, and the Horde queue position when queued;
+each failed route prints one line. A failed chain walk is retried at most
+twice, and never after a walk that already took two minutes, so a dead
+provider set reports plainly instead of thinking until the limit. This limit is separate from `--timeout` (provider
 request and stream idle settings) and doesn't include time spent running
 local commands or tests. Once actual streamed output arrives, the existing
 stream-idle timeout applies instead. A stalled task returns to the prompt

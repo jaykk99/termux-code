@@ -857,20 +857,21 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
       opts.onFailure?.(a);
       if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
         console.log(C.amber(`  [quota] ${sanitizeNarrationText(a.provider, { max: 40 })} is out of quota or rate-limited; skipping that provider for now.`));
-      } else if (opts.verbose) {
-        console.log(C.dim(`  [chain] ${sanitizeNarrationText(a.provider, { max: 40 })} failed (${a.latencyMs}ms): ${sanitizeNarrationText(oneLine(a.error), { max: 160 })}`));
+      } else {
+        // Always, not just verbose: a failed route the user never sees
+        // is how a walking chain reads as a frozen "Thinking" line.
+        // Narration notes the same failure in plain words; this line
+        // carries the route, timing and error detail.
+        console.log(C.dim(`  [chain] ${sanitizeNarrationText(`${a.provider}/${a.modelId}`, { max: 90 })} failed (${Math.round(a.latencyMs / 100) / 10}s): ${sanitizeNarrationText(oneLine(a.error, 90), { max: 120 })} — trying the next route`));
       }
     },
   });
   const moved = winner.id !== model.id || winner.provider !== model.provider;
-  // One line, and only when there is something to say: a turn that walked
-  // four dead providers and landed on a working one should look like an
-  // answer, not like a crash log.
+  // One line, and only when there is something to say: each failed route
+  // already printed its own line above, so this only names the winner
+  // when the chain moved off the chosen model.
   if (opts.verbose || moved) {
     const bits = [];
-    if (failures.length) {
-      bits.push(`${failures.length} failed attempt${failures.length === 1 ? '' : 's'}`);
-    }
     if (moved) bits.push(`answered by ${sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 })}`);
     if (bits.length) console.log(C.dim(`  [chain] ${bits.join(', ')}`));
   }
@@ -1171,7 +1172,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return;
     }
     if (event.type === 'chain-retry') {
-      narration.note(`Provider walk failed${event.summary ? ` (${sanitizeNarrationText(event.summary, { max: 90 })})` : ''}; retrying the chain in ${Math.round((event.delayMs || 0) / 1000)}s`);
+      narration.note(`Provider walk failed${event.summary ? ` (${sanitizeNarrationText(event.summary, { max: 90 })})` : ''}; retrying the chain in ${Math.round((event.delayMs || 0) / 1000)}s${event.retry ? ` (re-walk ${event.retry}/${event.maxRetries})` : ''}`);
       narration.start('Waiting to retry the provider chain', totalWait);
       return;
     }
@@ -1694,6 +1695,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else {
           console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
         }
+        console.log(C.amber('  [provider] No answer this turn — every route was still busy or down at the limit. Ask again, or /model to switch brains.'));
         await reportTaskCheckpoint('provider_wait_limit');
         if (agent.checkpoint) {
           try { await agent.checkpoint(); }
@@ -4426,12 +4428,12 @@ async function main(workspaceOverride = null) {
           ),
           {
             signal,
-            onRetry: ({ error, delayMs }) => {
+            onRetry: ({ error, delayMs, retry, maxRetries }) => {
               const summary = providerFailureSummary(error.attempts);
               if (typeof narrationOpts?.onProviderEvent === 'function') {
-                try { narrationOpts.onProviderEvent({ type: 'chain-retry', summary, delayMs }); } catch { /* narration only */ }
+                try { narrationOpts.onProviderEvent({ type: 'chain-retry', summary, delayMs, retry, maxRetries }); } catch { /* narration only */ }
               } else {
-                console.log(C.dim(`  [provider] walk failed (${summary}); retrying the chain in ${Math.round(delayMs / 1000)}s`));
+                console.log(C.dim(`  [provider] every route failed (${summary}); walking the chain again in ${Math.round(delayMs / 1000)}s (re-walk ${retry}/${maxRetries})`));
               }
             },
           },
