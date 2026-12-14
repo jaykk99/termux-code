@@ -199,6 +199,26 @@ describe('completeViaGateway()', () => {
     assert.ok(seen.every(x => x.options.headers.Authorization === 'Bearer test-token'));
   });
 
+  it('reports a wrapped Horde IP block once and moves to a different provider', async () => {
+    seen = [];
+    const first = M('blocked-model', 'horde');
+    const sibling = M('same-block', 'horde');
+    const next = M('separate-provider', 'kilo');
+    const accessBlocks = new Map();
+    const events = [];
+    responder = (_url, options) => JSON.parse(options.body).model.provider === 'horde'
+      ? jsonRes({ error: { code: 'UPSTREAM', message: 'Horde 403 (TimeoutIP): IP temporarily blocked.' } },
+        { ok: false, status: 502 })
+      : jsonRes({ text: 'working route' });
+    const reply = await runFailoverTurn(first, [first, sibling, next], messages, null,
+      (m, context) => completeViaGateway('https://gw.example.com', m, context, 'test-token'), new Set(),
+      { transientRetries: 2, retryBaseMs: 0, accessBlocks, onEvent: event => events.push(event) });
+    assert.equal(reply.text, 'working route');
+    assert.deepEqual(seen.map(x => JSON.parse(x.options.body).model.id), [first.id, next.id]);
+    assert.equal(events.filter(event => event.type === 'route-failed').length, 1);
+    assert.ok(accessBlocks.has('horde'));
+  });
+
   it('throws a plain error (not terminal) for other gateway failures', async () => {
     responder = () => jsonRes({ error: 'upstream exploded' }, { ok: false, status: 502 });
     await assert.rejects(

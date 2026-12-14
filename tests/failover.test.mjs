@@ -1785,3 +1785,54 @@ describe('completeWithFailover() narration events', () => {
     assert.equal(reply.text, 'from a');
   });
 });
+
+describe('Horde IP-level access denial', () => {
+  const horde = [M('horde-one', 'horde', 'horde', true), M('horde-two', 'horde', 'horde', true)];
+  const other = M('other-one', 'kilo', 'kilo', true);
+  const blocked = () => Object.assign(new Error(JSON.stringify({
+    code: 'UPSTREAM',
+    message: 'Horde 403 (TimeoutIP): Due to abuse prevention, your IP address is in timeout.',
+  })), { status: 502, retryAfterMs: 600_000 });
+
+  it('makes one rejected request, skips sibling models, and tries a separate provider', async () => {
+    const calls = [];
+    const result = await completeWithFailover([...horde, other], [], async model => {
+      calls.push(model.id);
+      if (model.provider === 'horde') throw blocked();
+      return { text: 'hello' };
+    }, null, { pinFirst: horde[0], retryBaseMs: 0 });
+    assert.deepEqual(calls, ['horde-one', 'other-one']);
+    assert.equal(result.attempts.find(a => a.modelId === 'horde-two').skipped, true);
+    assert.equal(result.reply.text, 'hello');
+  });
+
+  it('honours access blocks across subsequent gateway/direct walks and reports zero sends', async () => {
+    const accessBlocks = new Map();
+    await assert.rejects(completeWithFailover(horde, [], async () => { throw blocked(); },
+      null, { accessBlocks }), err => {
+      assert.equal(gatewayFallbackReason(err), 'provider-ip-block');
+      assert.equal(isRetryableFailover(err), false);
+      return true;
+    });
+    assert.ok(accessBlocks.get('horde') - Date.now() > 590_000);
+    let called = false;
+    await assert.rejects(completeWithFailover(horde, [], async () => { called = true; },
+      null, { accessBlocks }), err => {
+      assert.match(chainFailureLines(err).join(' '), /Horde blocked access/);
+      assert.equal(err.attempts.filter(a => !a.skipped).length, 0);
+      return true;
+    });
+    assert.equal(called, false);
+  });
+
+  it('does not treat a plain 403 as an IP block', async () => {
+    const calls = [];
+    const result = await completeWithFailover(horde, [], async model => {
+      calls.push(model.id);
+      if (model.id === 'horde-one') throw Object.assign(new Error('Horde 403: forbidden'), { status: 403 });
+      return { text: 'hello' };
+    }, null, { pinFirst: horde[0], accessBlocks: new Map() });
+    assert.deepEqual(calls, ['horde-one', 'horde-two']);
+    assert.equal(result.reply.text, 'hello');
+  });
+});

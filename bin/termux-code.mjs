@@ -34,7 +34,7 @@ import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
-import { providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
+import { isHordeIpBlock, providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
@@ -851,11 +851,14 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     onRetry: opts.onRetry,
     onEvent: opts.onEvent,
     stopOnFailure: opts.stopOnFailure,
+    accessBlocks: opts.accessBlocks,
     onAttempt: (a) => {
       if (a.ok || a.skipped) return;
       failures.push(a);
       opts.onFailure?.(a);
-      if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
+      if (isHordeIpBlock(a.error)) {
+        if (!opts.onEvent) console.log(C.amber('  [provider] Horde blocked access; skipping other Horde models.'));
+      } else if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
         console.log(C.amber(`  [quota] ${sanitizeNarrationText(a.provider, { max: 40 })} is out of quota or rate-limited; skipping that provider for now.`));
       } else {
         // Always, not just verbose: a failed route the user never sees
@@ -1141,7 +1144,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const kind = providerFailureKind(event.error);
       providerLastFailure = { route, kind };
       // The quota line in runFailoverTurn already names this one.
-      if (kind !== 'quota/rate limit' && event.status !== 429 && event.status !== 402) {
+      if (kind === 'IP access block') {
+        narration.note('Horde blocked access; skipping other Horde models.');
+      } else if (kind !== 'quota/rate limit' && event.status !== 429 && event.status !== 402) {
         const plain = {
           timeout: 'timed out',
           'queue timeout': 'queue timed out',
@@ -4353,6 +4358,7 @@ async function main(workspaceOverride = null) {
    * catalogue when it fails or returns nothing. A down gateway falls back
    * to direct providers and can be tried again after its cooldown.
    */
+  const accessBlocks = new Map();
   const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure, toolScope, narrationOpts = null) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
     const primary = preferredModel || model;
@@ -4377,7 +4383,7 @@ async function main(workspaceOverride = null) {
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
+      onFailure, accessBlocks, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
     };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
@@ -4443,6 +4449,7 @@ async function main(workspaceOverride = null) {
         }
       }
       gatewayRetryAt = Date.now() + gatewayRetryDelayMs(reason);
+      if (reason === 'provider-ip-block') return directTurn();
       const message = reason === 'terminal'
         ? 'token rejected. Use /gateway-token to update it'
         : reason === 'upstream-access' ? 'upstream providers denied access. Gateway paused for 5 minutes; check provider access on the gateway'
