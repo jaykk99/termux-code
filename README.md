@@ -799,6 +799,7 @@ one answer. Exit `0` means an answer came back, `1` means the turn failed,
 | `--allow-tools <a,b>` | This run only: always allow these tools, even under `--ask` (e.g. `run_tests`) |
 | `--deny-tools <a,b>` | This run only: never run these tools, even under `--yes` (e.g. `bash`) |
 | `--verbose` | Show every provider the failover chain tried and why it failed |
+| `--quiet`, `--no-narration` | Hide live narration for this run (model waits, phase changes, elapsed time) |
 | `-m`, `--model <id>` | Start on this model, by id or label substring; a typo fails with exit 2 |
 | `-C`, `--cwd <dir>` | Workspace root (default: the current directory) |
 | `-n`, `--max-steps <n>` | Set a ceiling on model steps per adaptive window |
@@ -950,14 +951,27 @@ silently become a rule that never matches.
 first-person, direct answers — no preamble, no disclaimers, no moralising —
 and replies are rendered as Markdown on the way to the screen: bold, inline
 code, fenced code kept exactly as written, bullets sized to the phone's
-columns, instead of one flattened wall of text. The spinner names who is
-taking the turn (`Thinking · horde/any 12s`), and a reply that comes back
-empty says so instead of leaving a blank line.
+columns, instead of one flattened wall of text. While it works, a live
+status line says what it is doing, what it is waiting on, and how long
+that wait has run. Provider waits name the model, the route in the chain,
+queue state when the provider reports it, and when that route gives up
+and walks to the next one. Phase changes get short plain lines:
+researching a query, writing a file, running a check, part 2 of 4 done,
+a gate pushing back and why. On a terminal the status redraws in place.
+In pipes and logs it becomes throttled plain lines on stderr, so stdout
+stays the answer, and JSON or stream-json stdout stays parseable. A reply
+that comes back empty says so instead of leaving a blank line.
 
-**Quiet by default.** A turn that walks several dead providers reports one
-line (`[chain] 3 providers failed, answered by horde/...`) instead of a
-wall of failures, and the full per-provider detail is behind `--verbose`
-or `/verbose`.
+**Narration by default, detail on request.** A turn that walks several
+dead providers narrates each move in plain words (timed out, trying the
+next model) instead of going quiet, and the full per-provider failure
+detail is behind `--verbose` or `/verbose`. To turn the live narration
+down, use `--quiet` for one run, `/quiet on` in the REPL (saved in
+`~/.termux-code/config.json` as `quiet`), `"narration": false` in the
+config, or `TERMUX_CODE_NARRATION=off` / `TERMUX_CODE_QUIET=1` in the
+environment. Sub-agent turns and autopilot cycles stay quiet either way;
+the parent reports for them. The end-of-task summary still closes the
+run.
 
 One-shot runs are ephemeral: nothing lands in `~/.termux-code/sessions`
 unless `--session` or `--session-id` names one, so a script that runs fifty
@@ -994,6 +1008,7 @@ prompts does not bury the conversation you were actually in.
 | `/export [file]` | Export the session as Markdown |
 | `/failover` | Show provider failover status |
 | `/routing [on\|off\|status]` | Task-based model routing: strongest routes for heavy tasks, fastest for small ones (default: on) |
+| `/quiet [on\|off\|status]` | Live narration while it works: quiet on hides it, quiet off shows model waits, phases and elapsed time (saved) |
 | `/verify [on\|off\|<cmd>]` | Auto-check changes with the project's tests (default: on, detected) |
 | `/compact [instructions]` | Summarize older context now, optionally telling the summarizer what matters |
 | `/context [show]` | Show context usage including the memory breakdown; `show` opens the compacted summary |

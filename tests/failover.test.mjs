@@ -1652,3 +1652,95 @@ describe('retryChainWalk() — re-walk the chain until the budget is spent', () 
     assert.equal(calls, 1);
   });
 });
+
+describe('completeWithFailover() narration events', () => {
+  const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
+
+  it('emits route start, failure, next route and provider status', async () => {
+    const bad = { ...M('bad', 'kilo', 'none'), eta: 12, queued: 3, jobs: 2 };
+    const good = M('good', 'llm7', 'none');
+    const events = [];
+    const { model, attempts } = await completeWithFailover([bad, good], [], async (m, _msgs, extra) => {
+      if (m.id === 'bad') throw new Error('503 Service Unavailable');
+      extra?.onProviderStatus?.({ status: 'queued', queuePosition: 4, waitSeconds: 40 });
+      return replyFor(m);
+    }, null, {
+      transientRetries: 0,
+      maxRetryDelayMs: 0,
+      onEvent: (event) => events.push(event),
+    });
+    assert.equal(model.id, 'good');
+    assert.deepEqual(attempts.map((a) => a.ok), [false, true], 'attempt records unchanged');
+    const starts = events.filter((e) => e.type === 'route-start');
+    assert.equal(starts.length, 2);
+    assert.equal(starts[0].provider, 'kilo');
+    assert.equal(starts[0].attempt, 1);
+    assert.equal(starts[0].total, 2);
+    assert.equal(starts[0].etaSeconds, 12);
+    assert.equal(starts[0].queued, 3);
+    assert.equal(starts[0].jobs, 2);
+    assert.ok(starts[0].routeTimeoutMs > 0);
+    const failed = events.find((e) => e.type === 'route-failed');
+    assert.equal(failed.provider, 'kilo');
+    assert.equal(failed.phase, 'first');
+    const status = events.find((e) => e.type === 'provider-status');
+    assert.equal(status.provider, 'llm7');
+    assert.equal(status.status, 'queued');
+    assert.equal(status.queuePosition, 4);
+    assert.equal(status.waitSeconds, 40);
+  });
+
+  it('emits a retry event with the route named', async () => {
+    const events = [];
+    let calls = 0;
+    const { model } = await completeWithFailover([M('flaky', 'kilo', 'none')], [], async (m) => {
+      calls += 1;
+      if (calls === 1) throw new Error('503 Service Unavailable');
+      return replyFor(m);
+    }, null, {
+      retryBaseMs: 0,
+      maxRetryDelayMs: 0,
+      onEvent: (event) => events.push(event),
+    });
+    assert.equal(model.id, 'flaky');
+    const retry = events.find((e) => e.type === 'retry');
+    assert.ok(retry, 'retry event emitted');
+    assert.equal(retry.provider, 'kilo');
+    assert.equal(retry.modelId, 'flaky');
+    assert.equal(retry.attempt, 2);
+  });
+
+  it('emits skipped, second-pass and resume events for a queued Horde job', async () => {
+    const hordeM = (id) => ({ id, provider: 'horde', auth: 'horde', free: true, source: 'direct', label: `${id} uncensored` });
+    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante')];
+    const events = [];
+    const { model } = await completeWithFailover(models, [], async (m, _msgs, extra) => {
+      if (extra?.resumeHordeJobId === 'job-1') return replyFor(m);
+      const err = new Error('Horde timed out waiting in the queue.');
+      err.retryable = false;
+      err.queueTimeout = true;
+      err.hordeJobId = 'job-1';
+      throw err;
+    }, null, {
+      pinFirst: models[0],
+      maxRetryDelayMs: 0,
+      onEvent: (event) => events.push(event),
+    });
+    assert.equal(model.id, 'koboldcpp/G4-Mer');
+    assert.ok(events.some((e) => e.type === 'route-skipped' && e.reason === 'horde-queue'));
+    const second = events.find((e) => e.type === 'second-pass');
+    assert.ok(second, 'second-pass event emitted');
+    assert.equal(second.resumeCount, 1);
+    assert.ok(events.some((e) => e.type === 'route-start' && e.phase === 'resume'));
+    assert.ok(!JSON.stringify(events).includes('job-1'), 'job id never reaches narration events');
+  });
+
+  it('a throwing narration listener never breaks failover', async () => {
+    const { model, reply } = await completeWithFailover([M('a', 'kilo', 'none')], [], async (m) => replyFor(m), null, {
+      onEvent: () => { throw new Error('listener boom'); },
+      onAttempt: () => { throw new Error('attempt listener boom'); },
+    });
+    assert.equal(model.id, 'a');
+    assert.equal(reply.text, 'from a');
+  });
+});

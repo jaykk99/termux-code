@@ -234,7 +234,7 @@ describe('session survival', () => {
 });
 
 describe('--debug-tools trace', () => {
-  it('prints model, tool, arguments and result status per call', async () => {
+  it('prints model, tool, argument keys and result status per call', async () => {
     let calls = 0;
     await withRoot(async (root) => {
       const { lines } = await captureLog(() => turn(
@@ -245,7 +245,10 @@ describe('--debug-tools trace', () => {
           toolRunner: async () => 'a b c' },
       ));
       const trace = lines.filter((line) => line.includes('[tools]'));
-      assert.ok(trace.some((line) => line.includes('model=kilo/x tool=list_dir args={"path":"."}')), trace.join('\n'));
+      // Argument values never paint: they can carry file contents or
+      // secrets. Keys are enough to trace the call shape.
+      assert.ok(trace.some((line) => line.includes('model=kilo/x tool=list_dir argKeys=path')), trace.join('\n'));
+      assert.ok(!trace.some((line) => line.includes('args={')), trace.join('\n'));
       assert.ok(trace.some((line) => line.includes('list_dir → ok')), trace.join('\n'));
     });
   });

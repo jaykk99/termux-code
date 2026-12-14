@@ -33,7 +33,6 @@ import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
-import { startHeartbeat } from '../lib/heartbeat.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
@@ -50,7 +49,7 @@ import {
   createPullRequest, createWorktree, cleanupWorktree, worktreeSettings, listWorktrees, gitBase, gitHead,
 } from '../lib/git-workflow.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
-import { C, box, banner, toolHeader, toolResult, spinner, pick, wrap, width, renderMarkdown, contextBar, streamRendered } from '../lib/tui.mjs';
+import { C, box, banner, toolHeader, toolResult, pick, wrap, width, renderMarkdown, contextBar, streamRendered } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import {
@@ -100,6 +99,7 @@ import { runBenchCommand } from '../lib/bench-live.mjs';
 import { exportSession } from '../lib/session-export.mjs';
 import { LOCAL_RECON_URL, RECON_CONFIG_PRESETS, ensureReconBackendInBackground, getReconStatus, reconBackendConfig, startLocalRecon } from '../lib/recon-service.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
+import { createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, safeUrlLabel, sanitizeNarrationText } from '../lib/narration.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -545,7 +545,7 @@ let allowedToolsRun = null;
  * or the shell, because an agent that edits your phone unsupervised is a
  * different and much worse product.
  */
-async function approve(rl, desc, detail, toolName) {
+async function approve(rl, desc, detail, toolName, narrationController = null) {
   // A per-tool rule beats the global mode for that tool only: /deny bash
   // refuses shell commands even under --yes, /allow run_tests runs them
   // even under --ask. With no rule the global mode decides as before.
@@ -558,6 +558,7 @@ async function approve(rl, desc, detail, toolName) {
       : `  ${deniedNote(desc)}`));
     return false;
   }
+  narrationController?.stop();
   const cols = width() - 6;
   const lines = detail ? wrap(detail, cols).slice(0, 12) : [];
   console.log(
@@ -589,7 +590,8 @@ function applyApproveCommands(on) {
  * evaluation already decided that an ask is needed; this only renders it and
  * never blocks without a terminal.
  */
-async function askPermission(rl, call, decision, mode, terminal = process.stdin.isTTY === true) {
+async function askPermission(rl, call, decision, mode, terminal = process.stdin.isTTY === true, agent = {}) {
+  agent.narrationController?.stop();
   if (!terminal) {
     console.log(C.amber(`  [permission] ${call.name} needs approval, but stdin is not a TTY; assuming ${mode} and refusing it rather than blocking.`));
     return false;
@@ -628,6 +630,7 @@ function destructiveModeFor({ bypass, approve, isTTY }) {
 }
 
 async function approveDestructiveStep(rl, reason, command, agent = {}) {
+  agent.narrationController?.stop();
   const mode = agent.destructiveMode || 'ask';
   if (mode === 'allow') return true;
   if (mode === 'deny') {
@@ -846,15 +849,16 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     routeTimeoutMs: opts.routeTimeoutMs,
     timeouts: opts.timeouts,
     onRetry: opts.onRetry,
+    onEvent: opts.onEvent,
     stopOnFailure: opts.stopOnFailure,
     onAttempt: (a) => {
       if (a.ok || a.skipped) return;
       failures.push(a);
       opts.onFailure?.(a);
       if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
-        console.log(C.amber(`  [quota] ${a.provider} is out of quota or rate-limited; skipping that provider for now.`));
+        console.log(C.amber(`  [quota] ${sanitizeNarrationText(a.provider, { max: 40 })} is out of quota or rate-limited; skipping that provider for now.`));
       } else if (opts.verbose) {
-        console.log(C.dim(`  [chain] ${a.provider} failed (${a.latencyMs}ms): ${oneLine(a.error)}`));
+        console.log(C.dim(`  [chain] ${sanitizeNarrationText(a.provider, { max: 40 })} failed (${a.latencyMs}ms): ${sanitizeNarrationText(oneLine(a.error), { max: 160 })}`));
       }
     },
   });
@@ -867,7 +871,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     if (failures.length) {
       bits.push(`${failures.length} failed attempt${failures.length === 1 ? '' : 's'}`);
     }
-    if (moved) bits.push(`answered by ${winner.provider}/${winner.id}`);
+    if (moved) bits.push(`answered by ${sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 })}`);
     if (bits.length) console.log(C.dim(`  [chain] ${bits.join(', ')}`));
   }
   return { ...reply, responseRoute: { id: winner.id, provider: winner.provider, source: winner.source ?? null } };
@@ -1033,6 +1037,204 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const activeAllow = Array.isArray(agent.permissionAllow) ? agent.permissionAllow : [];
   const activeDeny = Array.isArray(agent.permissionDeny) ? agent.permissionDeny : [];
   const isTTY = agent.isTTY !== false;
+  // Live narration: what the turn is doing while it does it. The CLI
+  // passes a session controller (so /quiet can flip it mid-session);
+  // direct turn() callers get one only when they ask for narration, a
+  // one-shot, or a TTY, so scripted harnesses stay quiet. Sub-agent and
+  // autopilot-cycle turns never narrate; the parent reports.
+  const narrationQuietTurn = agent.isSubagent === true || agent.suppressSummary === true || agent.autopilot === true;
+  const narration = (!narrationQuietTurn && agent.narrationController) || createNarration({
+    enabled: narrationEnabled({
+      quiet: agent.quiet === true || agent.narration === false,
+      config: agent.narrationConfig || {},
+      env: process.env,
+      isSubagent: agent.isSubagent === true,
+      suppressSummary: agent.suppressSummary === true,
+      autopilot: agent.autopilot === true,
+    }) && (agent.narration === true || agent.oneShot === true || agent.isTTY === true),
+    heartbeatMs: Math.min(agent.timeouts?.heartbeatMs ?? 5_000, 5_000),
+  });
+  agent.narrationController = narration;
+  let lastPlanNote = '';
+  const notePlanProgress = () => {
+    const text = planProgressText(todoItems.length ? todoItems : planSteps);
+    if (text && text !== lastPlanNote) {
+      lastPlanNote = text;
+      narration.note(text);
+    }
+  };
+  // Provider-walk narration state for one model step. Reset before each
+  // completion call; the failover chain reports route starts, failures,
+  // skips, retries and Horde queue facts through onProviderEvent.
+  let providerWaitStartedAt = 0;
+  let providerSkipsNoted = new Set();
+  let providerProcessingNoted = new Set();
+  let providerSubmittedNoted = new Set();
+  let providerEarlyAbandonNoted = new Set();
+  let providerLastFailure = null;
+  const resetProviderNarration = () => {
+    providerWaitStartedAt = Date.now();
+    providerSkipsNoted = new Set();
+    providerProcessingNoted = new Set();
+    providerSubmittedNoted = new Set();
+    providerEarlyAbandonNoted = new Set();
+    providerLastFailure = null;
+  };
+  const routeLabel = (event) => sanitizeNarrationText(
+    `${event?.provider || 'provider'}/${event?.modelId || 'model'}`, { max: 90 });
+  const onProviderEvent = (event) => {
+    if (!event || typeof event !== 'object') return;
+    const route = routeLabel(event);
+    const totalWait = providerWaitStartedAt
+      ? `waited ${formatElapsed(Date.now() - providerWaitStartedAt)} total` : '';
+    if (event.type === 'route-start') {
+      const label = event.phase === 'resume'
+        ? `Checking queued job on ${route}`
+        : event.phase === 'second'
+          ? `Trying ${route} again`
+          : event.phase === 'nudge'
+            ? `Asking ${route} again`
+            : `Waiting on ${route}`;
+      const bits = [];
+      if (event.phase === 'first' && event.attempt > 1 && event.total > 1) {
+        bits.push(`route ${event.attempt} of ${event.total}`);
+      }
+      if (Number.isFinite(event.etaSeconds)) {
+        bits.push(event.etaSeconds <= 0 ? 'queue looks idle' : `queue eta about ${Math.round(event.etaSeconds)}s`);
+      }
+      if (event.queued > 0) bits.push(`queued ${event.queued}`);
+      if (event.jobs > 0) bits.push(`jobs ${event.jobs}`);
+      if (event.routeTimeoutMs > 0) bits.push(`route limit ${formatElapsed(event.routeTimeoutMs)}`);
+      if (agent.timeouts?.providerWaitMs > 0) {
+        bits.push(`total wait limit ${formatElapsed(agent.timeouts.providerWaitMs)}`);
+      }
+      if (providerLastFailure && event.phase === 'first' && event.attempt > 1) {
+        narration.note(`Trying ${route} next`);
+      } else if (event.phase === 'resume') {
+        narration.note(`Checking the queued Horde job again on ${route}`);
+      } else if (event.phase === 'second') {
+        narration.note(`Trying ${route} again`);
+      } else if (event.phase === 'nudge') {
+        narration.note(event.reason === 'correction'
+          ? `${route} sent invalid tool calls; asking it to resend one valid call`
+          : `${route} returned no usable reply; asking once more`);
+      }
+      narration.start(label, bits.join(' · '));
+      return;
+    }
+    if (event.type === 'route-failed') {
+      const kind = providerFailureKind(event.error);
+      providerLastFailure = { route, kind };
+      // The quota line in runFailoverTurn already names this one.
+      if (kind !== 'quota/rate limit' && event.status !== 429 && event.status !== 402) {
+        const plain = {
+          timeout: 'timed out',
+          'queue timeout': 'queue timed out',
+          'empty reply': 'returned no usable reply',
+          'invalid tool calls': 'sent invalid tool calls',
+          network: 'hit a network failure',
+          'auth/access': 'denied access',
+          'service error': 'hit a service error',
+          'queue rejected': 'had its queue job rejected',
+          'worker job failed': 'had its worker job fail',
+          'no eligible workers': 'has no eligible workers online',
+          'worker status unavailable': 'could not verify worker status',
+        }[kind] || 'failed';
+        narration.note(`${route} ${plain} after ${formatElapsed(event.latencyMs)}; moving on`);
+      }
+      narration.start('Finding another route', [route, kind, totalWait].filter(Boolean).join(' · '));
+      return;
+    }
+    if (event.type === 'route-skipped') {
+      const reason = event.reason || 'skipped';
+      if (!providerSkipsNoted.has(reason)) {
+        providerSkipsNoted.add(reason);
+        narration.note(reason === 'quota'
+          ? 'Skipping quota-blocked routes in this walk'
+          : reason === 'horde-network'
+            ? 'Skipping the rest of the Horde routes; the shared API route is unreachable this turn'
+            : 'Skipping busy Horde routes in this walk; the shared queue is congested');
+      }
+      narration.setDetail(`skipped ${route}`);
+      return;
+    }
+    if (event.type === 'retry') {
+      const delay = event.delayMs >= 1000
+        ? `${(event.delayMs / 1000).toFixed(event.delayMs % 1000 ? 1 : 0)}s`
+        : `${event.delayMs}ms`;
+      narration.note(`${route} ${sanitizeNarrationText(event.reason || 'failed', { max: 60 })}; retrying in ${delay} (attempt ${event.attempt}/${event.maxAttempts})`);
+      narration.start(`Waiting to retry ${route}`, `retry in ${delay}`);
+      return;
+    }
+    if (event.type === 'second-pass') {
+      narration.note(`First pass done; trying ${event.count} route${event.count === 1 ? '' : 's'} again${event.resumeCount ? ', including the queued Horde job' : ''}`);
+      return;
+    }
+    if (event.type === 'chain-retry') {
+      narration.note(`Provider walk failed${event.summary ? ` (${sanitizeNarrationText(event.summary, { max: 90 })})` : ''}; retrying the chain in ${Math.round((event.delayMs || 0) / 1000)}s`);
+      narration.start('Waiting to retry the provider chain', totalWait);
+      return;
+    }
+    if (event.type === 'gateway-reconnect') {
+      narration.note('Gateway connection lost; retrying the pending request after a short wait');
+      narration.start('Reconnecting to the gateway', totalWait);
+      return;
+    }
+    if (event.type === 'gateway-fallback') {
+      narration.note(`Gateway ${sanitizeNarrationText(event.message || 'unavailable', { max: 100 })}; falling back to keyless direct models`);
+      if (event.summary) narration.note(`Gateway failure categories: ${sanitizeNarrationText(event.summary, { max: 120 })}`);
+      return;
+    }
+    if (event.type === 'provider-status') {
+      if (event.status === 'checking-workers') {
+        narration.setDetail('checking Horde workers');
+        return;
+      }
+      if (event.status === 'submitted' || event.status === 'resubmitted') {
+        const key = `${route}:${event.status}`;
+        if (!providerSubmittedNoted.has(key)) {
+          providerSubmittedNoted.add(key);
+          narration.note(`${event.status === 'submitted' ? 'Queued' : 'Re-queued'} on Horde for ${route}; queue budget ${formatElapsed(event.budgetMs)}`);
+        }
+        narration.start(`Waiting in Horde queue for ${route}`, `queue budget ${formatElapsed(event.budgetMs)}`);
+        return;
+      }
+      if (event.status === 'resuming') {
+        narration.start(`Checking queued job on ${route}`, `resume budget ${formatElapsed(event.budgetMs)}`);
+        return;
+      }
+      if (event.status === 'resubmit') {
+        narration.note(`Horde worker returned nothing usable for ${route}; resubmitting once`);
+        return;
+      }
+      if (event.status === 'rescue') {
+        narration.note(`${route} only described a plan; asking it to act`);
+        return;
+      }
+      if (event.status === 'queued' || event.status === 'processing') {
+        const bits = [];
+        if (Number.isFinite(event.queuePosition)) bits.push(`queue position ${event.queuePosition}`);
+        if (Number.isFinite(event.waitSeconds)) bits.push(`Horde eta about ${Math.round(event.waitSeconds)}s`);
+        if (event.budgetMs > 0) bits.push(`queue budget ${formatElapsed(event.budgetMs)}`);
+        if (Number.isFinite(event.remainingMs)) bits.push(`${formatElapsed(event.remainingMs)} left on this route`);
+        if (totalWait) bits.push(totalWait);
+        if (event.processing && !providerProcessingNoted.has(route)) {
+          providerProcessingNoted.add(route);
+          narration.note(`A Horde worker picked up the job for ${route}; generating now`);
+        }
+        if (event.earlyAbandon && !providerEarlyAbandonNoted.has(route)) {
+          providerEarlyAbandonNoted.add(route);
+          narration.note(event.isPossible === false
+            ? `No Horde worker can serve ${route}; walking to the next route`
+            : `Horde eta about ${Math.round(event.waitSeconds)}s is past the ${formatElapsed(event.budgetMs)} queue budget for ${route}; walking to the next route`);
+        }
+        narration.start(
+          event.processing ? `Worker is generating on ${route}` : `Waiting in Horde queue for ${route}`,
+          bits.join(' · '),
+        );
+      }
+    }
+  };
   const turnStart = (() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i]?.role === 'user') return i;
     return 0;
@@ -1299,6 +1501,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } else if (agent.showStepCounter !== false) {
       console.log(C.dim(`  [step ${spent + 1}/${stepBudget}]`));
     }
+    notePlanProgress();
     // Adapt local planning to evidence from the current turn. This does not
     // change provider effort, tool permissions, refusals, or stop conditions.
     const localPlan = runtimePlanning({
@@ -1335,32 +1538,32 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (needsCompaction(messages, contextBudget)) {
       await archiveOnce();
-      const spinC = spinner('Compacting context');
+      narration.start('Compacting context', 'summarizing older messages');
       const res = await compactInPlace(messages, {
         summarize: agent.summarize,
         ...contextBudget,
         keepChars: contextBudget.keepChars,
         keepTurns: contextBudget.keepTurns,
         todos: agent.todos || [],
-      }).catch(() => null);
-      spinC.stop();
+      }).catch(() => null).finally(() => narration.stop());
       if (res) {
         console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'})`));
         await agent.onContextCompacted?.(res);
       }
     }
 
-    // Name the brain answering: on a phone with a volunteer queue behind it,
-    // "Thinking" for 40s says nothing, "Thinking · horde/any 40s" says why.
-    const who = `${model.provider}/${model.id}`.slice(0, 22);
+    // Name the brain answering, then let the failover chain update the
+    // status as it walks: route starts, failures, retries and Horde
+    // queue facts all land in onProviderEvent. On a phone with a
+    // volunteer queue behind it, "Thinking" for 40s says nothing;
+    // "Waiting in Horde queue for horde/model · queue position 8" does.
+    resetProviderNarration();
+    const who = sanitizeNarrationText(`${model.provider}/${model.id}`, { max: 90 });
     const waitLimit = agent.timeouts?.providerWaitMs;
-    const waitHint = waitLimit ? ` · limit ${waitLimit / 1000}s` : '';
-    const spin = spinner(`${step === 0 ? 'Thinking' : 'Working'} · ${who}${waitHint}`);
-    // The spinner already redraws on a TTY; elsewhere a long wait would look
-    // frozen, so report elapsed time every heartbeatMs instead.
-    const waitNote = process.stderr.isTTY ? { stop() {} } : startHeartbeat(({ elapsedMs }) => {
-      console.log(C.dim(`  [wait] ${Math.round(elapsedMs / 1000)}s waiting for ${who}${waitHint} · ctrl-c to stop`));
-    }, { everyMs: agent.timeouts?.heartbeatMs ?? 10_000 });
+    narration.start(
+      `${step === 0 ? 'Thinking' : 'Working'} · waiting on ${who}`,
+      waitLimit ? `total wait limit ${formatElapsed(waitLimit)}` : '',
+    );
     let reply;
     streamedThisReply = '';
     const previousDelta = activeStreamDelta;
@@ -1369,7 +1572,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let lastToolPaint = 0;
     if (liveStreaming) {
       activeStreamDelta = (chunk) => {
-        if (!streamedThisReply) spin.stop();
+        if (!streamedThisReply) narration.stop();
         streamedThisReply += String(chunk);
         process.stdout.write(String(chunk));
       };
@@ -1377,9 +1580,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const now = Date.now();
         if (!delta.complete && now - lastToolPaint < 70) return;
         lastToolPaint = now;
-        if (!streamedThisReply) spin.stop();
-        const args = String(delta.arguments || '').replace(/\s+/g, ' ').slice(-160);
-        process.stderr.write(`\r\x1b[2K${C.dim(`  [tool] ${delta.name || '…'} ${args}${delta.waiting ? ' … waiting for arguments' : ''}`)}`);
+        if (!streamedThisReply) narration.stop();
+        // Name and state only. Partial arguments are raw model output
+        // and can carry file contents or secrets; they never paint.
+        const toolName = sanitizeNarrationText(delta.name || 'tool', { max: 60 }) || 'tool';
+        process.stderr.write(`\r\x1b[2K${C.dim(`  [tool] ${toolName}${delta.waiting ? ' … waiting for arguments' : ' … preparing'}`)}`);
         toolDeltaVisible = true;
       };
     }
@@ -1402,14 +1607,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const promptEstimate = contextTokens(messages) + (correction ? estimateTokens(correction.content) : 0);
       if (correction) messages.push(correction);
       try {
-        reply = await completeFn();
+        reply = await completeFn({ onProviderEvent, narration });
       } finally {
         if (correction) {
           const correctionIndex = messages.lastIndexOf(correction);
           if (correctionIndex !== -1) messages.splice(correctionIndex, 1);
         }
       }
-      waitNote.stop();
+      narration.stop();
       activeToolDelta = previousToolDelta;
       if (toolDeltaVisible) {
         process.stderr.write('\r\x1b[2K');
@@ -1442,7 +1647,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the closest thing a text worker has to a visible train of thought.
       if (agent.trace) {
         const raw = String(reply?.text ?? '').trim();
-        if (raw) console.log(C.grey(`  [trace] ${raw.replace(/\s+/g, ' ').slice(0, 400)}`));
+        if (raw) console.log(C.grey(`  [trace] ${sanitizeNarrationText(raw, { max: 400 })}`));
       }
     } catch (err) {
       activeStreamDelta = previousDelta;
@@ -1451,8 +1656,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         process.stderr.write('\r\x1b[2K');
         toolDeltaVisible = false;
       }
-      waitNote.stop();
-      spin.stop();
+      narration.stop();
       // A deadline abort is a budget stop, not a provider failure: no red
       // "no provider answered" box, no 10-minute cooldown, no hijack of
       // the failure counters. The abort signal is the proof — the error
@@ -1538,7 +1742,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return null;
     }
     activeStreamDelta = previousDelta;
-    spin.stop();
+    narration.stop();
     if (budgetSpent()) return stopForBudget();
 
     if (reply.toolCalls.length) {
@@ -2152,10 +2356,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       verifyAttempts++;
-      console.log('\n' + toolHeader('verify', v.command));
-      const spinV = spinner('Checking');
-      const output = await (agent.verifyRunner ?? runCommand)(v.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS);
-      spinV.stop();
+      console.log('\n' + toolHeader('verify', sanitizeNarrationText(v.command, { max: 140 })));
+      narration.note(`Running check: ${sanitizeNarrationText(v.command, { max: 110 })}`);
+      narration.start('Running check', sanitizeNarrationText(v.command, { max: 110 }));
+      const output = await (agent.verifyRunner ?? runCommand)(v.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS)
+        .finally(() => narration.stop());
       recordSummaryCheck(metrics.summaryChecks, v.command,
         exitCodeOf(output) === 0 ? 'passed'
           : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
@@ -2163,7 +2368,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (exitCodeOf(output) === 0) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
-        console.log(toolResult(`passed (${v.command})`, { ok: true }));
+        console.log(toolResult(`passed (${sanitizeNarrationText(v.command, { max: 140 })})`, { ok: true }));
         if (reply.text) printAnswer(reply.text);
         return reply.text ?? '';
       }
@@ -2297,8 +2502,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let prefetched = null;
     if (parallelReadCalls(runnableCalls) && !summarizeHooks(hooks).length && !agent.allowedTools) {
       const started = Date.now();
-      prefetched = await runReadsTogether(runnableCalls, (call) =>
-        (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false }));
+      narration.note(`Reading ${runnableCalls.length} things together`);
+      narration.start(`Reading ${runnableCalls.length} things together`, 'read-only calls');
+      try {
+        prefetched = await runReadsTogether(runnableCalls, (call) =>
+          (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false }));
+      } finally {
+        narration.stop();
+      }
       console.log(C.dim(`  [parallel] ${reply.toolCalls.length} read-only calls finished in ${Date.now() - started}ms`));
     }
 
@@ -2326,24 +2537,46 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Belt and braces next to the gateway normalisation above: a
       // malformed call must never crash the loop on call.args.path.
       if (!call.args || typeof call.args !== 'object') call.args = {};
-      const arg =
+      // Header target is display text: safe path/command/query or URL
+      // host+path only. Prompts, selectors and raw text args never paint.
+      const rawArg =
       call.args.path ||
       call.args.command ||
       call.args.pattern ||
-      call.args.prompt ||
       call.args.tool_slug ||
       call.args.query ||
-      call.args.url ||
-      call.args.selector ||
       call.args.action ||
       call.args.from ||
       call.args.subcommand ||
-      call.args.text ||
       '';
-      console.log('\n' + toolHeader(call.name, arg));
+      const arg = call.args.url
+        ? safeUrlLabel(call.args.url, { max: 140 })
+        : sanitizeNarrationText(rawArg, { max: 140 });
+      console.log('\n' + toolHeader(sanitizeNarrationText(call.name, { max: 80 }), arg));
       const toolStarted = Date.now();
+      const researchSuffix = ['web_search', 'fetch_url'].includes(call.name)
+        ? ` (research call ${(progress.researchTurns ?? 0) + 1})` : '';
+      const toolNarration = describeToolCall(call) + researchSuffix;
+      const noteToolPhase = () => {
+        if ([
+          'web_search', 'fetch_url', 'write_file', 'edit_file', 'multi_edit',
+          'apply_patch', 'bash', 'run_tests', 'process', 'task',
+          'recon_anything', 'browser',
+        ].includes(call.name) || isGatewayTool(call.name) || parseQualified(call.name)) {
+          narration.note(toolNarration);
+        }
+      };
+      const beginToolNarration = () => {
+        noteToolPhase();
+        // A side task narrates through its own parent report, not this
+        // status line: sub-agent turns stay quiet as they do today.
+        if (call.name === 'task') narration.stop();
+        else narration.start(toolNarration, planProgressText(todoItems.length ? todoItems : planSteps));
+      };
+      narration.start(toolNarration, planProgressText(todoItems.length ? todoItems : planSteps));
       if (agent.debugTools) {
-        console.log(C.grey(`  [tools] model=${model.provider}/${model.id} tool=${call.name} args=${oneLine(JSON.stringify(call.args ?? {}), 240)}`));
+        const argKeys = Object.keys(call.args ?? {}).sort().join(',');
+        console.log(C.grey(`  [tools] model=${sanitizeNarrationText(`${model.provider}/${model.id}`, { max: 90 })} tool=${sanitizeNarrationText(call.name, { max: 80 })} argKeys=${sanitizeNarrationText(argKeys, { max: 160 })}`));
       }
       let result;
       let ok = true;
@@ -2432,7 +2665,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = permission.reason;
           ok = false;
           policyRefusal = true;
-        } else if (permission.decision === 'ask' && !(await askPermission(rl, call, permission, activePermissionMode, isTTY))) {
+        } else if (permission.decision === 'ask' && !(await askPermission(rl, call, permission, activePermissionMode, isTTY, agent))) {
           // Name the lever that actually frees this tool: /approve for
           // commands (bash, run_tests, process), acceptEdits for file
           // edits. The old wording pointed command denials at acceptEdits,
@@ -2454,7 +2687,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Permission mode already approved this call (or bypassed the
           // prompt); do not ask a second time here.
           {
-            const spinTool = spinner(`Running ${call.name}`);
+            beginToolNarration();
             try {
               result = await executeGatewayTool({
                 gateway: gateway.gateway,
@@ -2463,7 +2696,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 args: call.args,
               });
             } finally {
-              spinTool.stop();
+              narration.stop();
             }
           }
         } else if (parseQualified(call.name)) {
@@ -2473,21 +2706,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // so it cannot see main()'s local list (it used to throw
           // "mcpServers is not defined" on every MCP call).
           {
-            const spinTool = spinner(`Running ${call.name}`);
+            beginToolNarration();
             try {
               result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, async () => true);
             } finally {
-              spinTool.stop();
+              narration.stop();
             }
           }
         } else {
+          beginToolNarration();
           // Snapshot the same default the runner is about to select. Match
           // evidence by command, not whether the model named it explicitly.
           if (root && !progress.recon && call.name === 'run_tests' && call.args.command === undefined) {
             defaultTestCommand = await detectVerifyCommand(root);
+            if (defaultTestCommand) {
+              narration.setDetail(`check: ${sanitizeNarrationText(defaultTestCommand, { max: 100 })}`);
+            }
           }
           {
-            const spinTool = spinner(`Running ${call.name}`);
             try {
               result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
@@ -2542,10 +2778,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // the deadline policy decides the shell timeout.
             timeouts: agent.timeouts,
             signal: agent.abortSignal,
-            onSlow: agent.onSlow,
+            onSlow: ({ elapsedMs, backgroundAfterMs }) => {
+              if (narration.isEnabled()) {
+                const long = backgroundAfterMs > 0 && elapsedMs >= backgroundAfterMs
+                  ? ' · long job: use the process tool to keep it running in the background' : '';
+                narration.setDetail(`still running · ${formatElapsed(elapsedMs)}${long}`);
+              } else {
+                agent.onSlow?.({ elapsedMs, backgroundAfterMs });
+              }
+            },
               });
             } finally {
-              spinTool.stop();
+              narration.stop();
             }
           }
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
@@ -2571,9 +2815,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }) + (agent.debugTools && err?.stack ? `\n${err.stack}` : '');
         ok = false;
       }
+      narration.stop();
       if (agent.debugTools) {
-        const first = String(result ?? '').split('\n')[0].slice(0, 160);
-        console.log(C.grey(`  [tools] ${call.name} → ${ok ? 'ok' : 'failed'} · ${String(result ?? '').length} chars · ${first}`));
+        const first = sanitizeNarrationText(String(result ?? '').split('\n')[0], { max: 160 });
+        console.log(C.grey(`  [tools] ${sanitizeNarrationText(call.name, { max: 80 })} → ${ok ? 'ok' : 'failed'} · ${String(result ?? '').length} chars · ${first}`));
       }
       metrics.toolResults++;
       turnTools.push({ name: call.name, calls: 1, durationMs: Date.now() - toolStarted });
@@ -2815,6 +3060,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
       if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result });
       console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
+      if (call.name === 'task') narration.note(`Side task finished in ${formatElapsed(Date.now() - toolStarted)}`);
       // A rejected-arguments repair is not progress by itself: if the model
       // keeps sending unsupported arguments, the no-work streak must still
       // stop the turn. A corrected call that runs does reset it.
@@ -2846,6 +3092,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // appears must still leave the plan behind for the next run.
           await saveTaskCheckpoint('interrupted');
           console.log('\n' + box(planLines(steps), { title: planTitle(steps), colour: C.sky }));
+          notePlanProgress();
           // A step marked done is a claim that a piece of work is finished.
           // Check it now, not only at the end of the turn, and give the
           // failure back for one repair attempt.
@@ -2861,12 +3108,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 vf.approved = await approve(rl, `Verify the completed step: run \`${vf.command}\` (asked once per session)`, vf.command);
               }
               if (vf.approved) {
-                console.log('\n' + toolHeader('verify-step', vf.command));
-                const spinStep = spinner('Checking this step');
-                const stepOutput = await (agent.verifyRunner ?? runCommand)(vf.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS);
-                spinStep.stop();
+                console.log('\n' + toolHeader('verify-step', sanitizeNarrationText(vf.command, { max: 140 })));
+                narration.note(`Checking this step: ${sanitizeNarrationText(vf.command, { max: 110 })}`);
+                narration.start('Checking this step', sanitizeNarrationText(vf.command, { max: 110 }));
+                const stepOutput = await (agent.verifyRunner ?? runCommand)(vf.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS)
+                  .finally(() => narration.stop());
                 const stepPassed = exitCodeOf(stepOutput) === 0;
-                console.log(toolResult(stepPassed ? `step check passed (${vf.command})` : stepOutput.split('\n').slice(-12).join('\n'), { ok: stepPassed }));
+                console.log(toolResult(stepPassed ? `step check passed (${sanitizeNarrationText(vf.command, { max: 140 })})` : stepOutput.split('\n').slice(-12).join('\n'), { ok: stepPassed }));
                 metrics.verification = stepPassed ? 'passed' : 'failed';
                 if (!stepPassed) {
                   messages.push({ role: 'user', content: failureMessage(vf.command, stepOutput, used + 1, 2, changed) });
@@ -2890,6 +3138,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (call.name === 'todo_write' && todoItems.length) {
         metrics.plan = planRecord(planSteps);
+        notePlanProgress();
         await saveTaskCheckpoint('interrupted');
         if (agent.checkpoint) await agent.checkpoint();
       }
@@ -3174,12 +3423,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       ? resumedCheckpoint : null;
     answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding, resumedTask);
   } catch (err) {
+    agent.narrationController?.stop();
     if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
     console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
     if (agent.metrics) agent.metrics.stopReason = 'internal_error';
     printTaskSummary();
     return null;
   }
+  agent.narrationController?.stop();
   const reason = agent.metrics?.stopReason;
   // A concluded run leaves nothing to resume, so the record is cleared
   // whether this run resumed one or started fresh. A fresh one-shot can
@@ -3236,6 +3487,7 @@ export const HELP = [
   ['/export [file]', 'export the session as Markdown'],
   ['/failover', 'show provider failover status'],
   ['/routing [on|off|status]', 'task-based model routing: strongest routes for heavy tasks, fastest for small ones'],
+  ['/quiet [on|off|status]', 'live narration: on hides what it is doing, off shows model waits, phases and elapsed time'],
   ['/verify [on|off|<cmd>]', 'auto-check changes with the project\u2019s tests'],
   ['/compact [instructions]', 'summarize older context now, optionally saying what matters'],
   ['!<cmd>', 'run a shell command and add its output to the conversation'],
@@ -3542,6 +3794,15 @@ async function main(workspaceOverride = null) {
   // One policy for the whole session: CLI --timeout, then env vars, then the
   // config file, then the phone-friendly defaults (lib/timeouts.mjs).
   const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null, args.providerWait);
+  // Live narration is on by default: Rocket asked to see what the CLI is
+  // doing while it works. --quiet, /quiet, config quiet/narration, or
+  // TERMUX_CODE_NARRATION=off turns it down. Status always goes to stderr,
+  // so JSON and stream-json stdout stay parseable.
+  let quietMode = !narrationEnabled({ quiet: args.quiet, config: cfg, env: process.env });
+  const narration = createNarration({
+    enabled: !quietMode,
+    heartbeatMs: Math.min(timeouts.heartbeatMs ?? 5_000, 5_000),
+  });
   const rewindSettings = checkpointSettings(cfg);
 
   // Per-tool permissions: saved rules from config, then --allow-tools /
@@ -3629,7 +3890,11 @@ async function main(workspaceOverride = null) {
     .catch(() => ({ servers: {}, meta: { errors: [], counts: { servers: 0 }, userFile: '', projectFile: '' } }));
   let mcpConfig = mcpLoaded.servers;
   let mcpMeta = mcpLoaded.meta;
-  const mcpServers = Object.keys(mcpConfig).length ? await connectAll(mcpConfig, { policy: timeouts }).catch(() => []) : [];
+  const mcpCount = Object.keys(mcpConfig).length;
+  if (mcpCount) narration.start('Connecting MCP servers', `${mcpCount} configured`);
+  const mcpServers = mcpCount
+    ? await connectAll(mcpConfig, { policy: timeouts }).catch(() => []).finally(() => narration.stop())
+    : [];
   // `let`, not `const`: /mcp add/remove/reload rebuilds these in place so
   // the next turn — and the sub-agent runner, which holds the same array
   // reference — sees the new servers without a restart.
@@ -3686,9 +3951,8 @@ async function main(workspaceOverride = null) {
     return runSubagent(prompt, context, resolved.def);
   };
 
-  const boot = spinner('Loading models');
-  let models = await loadCatalogue(cfg, freeOnly, allModels);
-  boot.stop();
+  narration.start('Loading models', 'checking provider catalogues');
+  let models = await loadCatalogue(cfg, freeOnly, allModels).finally(() => narration.stop());
   if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
 
   // A saved /model choice wins, but only while it is still uncensored: a
@@ -3933,7 +4197,9 @@ async function main(workspaceOverride = null) {
     return true;
   };
   let chatContinuity = [];
-  const prepareReasoning = async (text, transcript = messages) => {
+  const prepareReasoning = async (text, transcript = messages, { quiet = false } = {}) => {
+    if (!quiet) narration.start('Planning', 'checking the task and context');
+    try {
     chatContinuity = [];
     const hasConversation = transcript.some(message => message.role === 'assistant');
     if (shouldUseChatContinuity(text, { hasConversation })) {
@@ -3954,6 +4220,7 @@ async function main(workspaceOverride = null) {
       // after /new. Never add raw messages from another conversation.
       transcript[0] = { ...transcript[0], content: withMemory(transcript[0].content, await memoryNote(root)) };
       const cachedPanel = continued && policy.effort === 'deep' ? state.planningPanel : null;
+      if (!quiet && !cachedPanel && policy.effort === 'deep') narration.setDetail('planning panel checking the approach');
       const panel = cachedPanel || await adaptivePanel({
         prompt: objective, effort: policy.effort, models: freeInferenceModels(models, freeOnly), primary: model, tracker,
         advise: (m, query, signal) => {
@@ -3969,6 +4236,7 @@ async function main(workspaceOverride = null) {
       else if (panel.source === 'local') console.log(C.dim(`  [planning panel] no reviewer available · ${panel.checks.length} local checklist items`));
       // Security work gets a real health result before the model speaks, so a
       // "here's how to access it legally" menu can no longer stand in for it.
+      if (!quiet) narration.setDetail('checking whether recon applies');
       transcript[0] = {
         ...transcript[0],
         content: await withReconPreflight(
@@ -3994,12 +4262,15 @@ async function main(workspaceOverride = null) {
           // repeat is not news.
           (result, meta = {}) => {
             if (meta.cached) return;
-            console.log(C.dim(`  [recon] ${oneLine(result, 160)}`));
+            console.log(C.dim(`  [recon] ${sanitizeNarrationText(result, { max: 160 })}`));
           }
         ),
       };
     }
     return policy;
+    } finally {
+      if (!quiet) narration.stop();
+    }
   };
   refreshProjectContext();
 
@@ -4039,13 +4310,32 @@ async function main(workspaceOverride = null) {
    * catalogue when it fails or returns nothing. A down gateway falls back
    * to direct providers and can be tried again after its cooldown.
    */
-  const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure, toolScope) => {
+  const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure, toolScope, narrationOpts = null) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
     const primary = preferredModel || model;
     const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
     const effort = state.turnEffort;
+    const onProviderEvent = typeof narrationOpts?.onProviderEvent === 'function'
+      ? narrationOpts.onProviderEvent : null;
+    const emitProviderEvent = (event) => {
+      try { onProviderEvent?.(event); } catch { /* narration never breaks a provider call */ }
+    };
     const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
-    const chainOpts = { verbose: state.verbose, ...effortConfig(effort), signal, onRetry: printRetry, onFailure, routeTimeoutMs: timeouts.firstTokenMs, timeouts };
+    const retryFor = (candidate) => (info) => {
+      if (onProviderEvent) {
+        emitProviderEvent({ type: 'retry', ...info, provider: candidate?.provider, modelId: candidate?.id });
+      } else {
+        printRetry(info);
+      }
+    };
+    const chainOpts = {
+      verbose: state.verbose, ...effortConfig(effort), signal,
+      // Failover emits a retry event for narration; printing here too
+      // would say the same retry twice.
+      onRetry: onProviderEvent ? () => {} : printRetry,
+      onEvent: onProviderEvent || undefined,
+      onFailure, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
+    };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
     // while the seat is the default model, and only while the knob is on.
@@ -4061,7 +4351,9 @@ async function main(workspaceOverride = null) {
       ? { ...msg, content: withChatContinuity(msg.content, excerpts) + '\n\n' + effortInstruction(effort) }
       : msg);
     const gatewayCompletion = (candidate, context, policy = timeouts) =>
-      completeViaGateway(cfg.gateway, candidate, prepareMessages(context), cfg.gatewayToken, { policy, signal });
+      completeViaGateway(cfg.gateway, candidate, prepareMessages(context), cfg.gatewayToken, {
+        policy, signal, onRetry: retryFor(candidate),
+      });
     const gatewayTurn = () => runFailoverTurn(
       primary, chain, msgs, tracker, (candidate, context) => gatewayCompletion(candidate, context), sessionBadModels,
       { ...chainOpts, stopOnFailure: err => err?.gatewayTransport === true },
@@ -4078,8 +4370,8 @@ async function main(workspaceOverride = null) {
         tracker,
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
-          printRetry(info);
-        }, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
+          retryFor(m)(info);
+        }, onProviderStatus: extra?.onProviderStatus, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );
@@ -4093,7 +4385,8 @@ async function main(workspaceOverride = null) {
       if (!reason) throw err;
       if (reason === 'transport' && msgs === messages && state.reconnectLocalTask && reconActiveOverride !== true &&
           primary.auth !== 'horde' && primary.provider !== 'horde') {
-        console.log(C.dim('  [gateway] connection lost · retrying the pending request after a short wait'));
+        if (onProviderEvent) emitProviderEvent({ type: 'gateway-reconnect', provider: primary.provider, modelId: primary.id });
+        else console.log(C.dim('  [gateway] connection lost · retrying the pending request after a short wait'));
         await sleepAbortable(Math.min(5_000, timeouts.retryBaseMs * 2), signal, 'gateway reconnect');
         try {
           const reply = await gatewayCompletion(primary, msgs, { ...timeouts, connectMs: Math.min(timeouts.connectMs, 10_000) });
@@ -4111,26 +4404,36 @@ async function main(workspaceOverride = null) {
         ? 'token rejected. Use /gateway-token to update it'
         : reason === 'upstream-access' ? 'upstream providers denied access. Gateway paused for 5 minutes; check provider access on the gateway'
         : reason === 'transport' ? 'connection unavailable' : 'provider routes unavailable';
-      console.log(C.dim(`  [gateway] ${message} · falling back to keyless direct models\n`));
       const summary = providerFailureSummary(err.attempts);
-      if (summary) console.log(C.dim(`  [gateway] Failure categories: ${oneLine(summary, 140)}`));
+      if (onProviderEvent) emitProviderEvent({ type: 'gateway-fallback', message, summary });
+      else {
+        console.log(C.dim(`  [gateway] ${message} · falling back to keyless direct models\n`));
+        if (summary) console.log(C.dim(`  [gateway] Failure categories: ${oneLine(summary, 140)}`));
+      }
       return directTurn();
     }
   };
 
   const inToolScope = (names) => (name) => toolAllowed({ tools: names }, name);
   const mainToolScope = allowedToolsRun ? inToolScope(allowedToolsRun) : undefined;
-  const completeFor = async (msgs, preferredModel = null, toolScope = mainToolScope) => {
+  const completeFor = async (msgs, preferredModel = null, toolScope = mainToolScope, narrationOpts = null) => {
     const completedFailures = [];
     try {
       return await withProviderWaitLimit(
         (signal, outputStarted) => retryChainWalk(
           () => completeForUnderLimit(
-            msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure), toolScope,
+            msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure), toolScope, narrationOpts,
           ),
           {
             signal,
-            onRetry: ({ error, delayMs }) => console.log(C.dim(`  [provider] walk failed (${providerFailureSummary(error.attempts)}); retrying the chain in ${Math.round(delayMs / 1000)}s`)),
+            onRetry: ({ error, delayMs }) => {
+              const summary = providerFailureSummary(error.attempts);
+              if (typeof narrationOpts?.onProviderEvent === 'function') {
+                try { narrationOpts.onProviderEvent({ type: 'chain-retry', summary, delayMs }); } catch { /* narration only */ }
+              } else {
+                console.log(C.dim(`  [provider] walk failed (${summary}); retrying the chain in ${Math.round(delayMs / 1000)}s`));
+              }
+            },
           },
         ),
         { ms: timeouts.providerWaitMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
@@ -4219,7 +4522,7 @@ async function main(workspaceOverride = null) {
       sub,
       rl,
       root,
-      () => completeFor(sub, run.model, inToolScope(allowedTools)),
+      (opts) => completeFor(sub, run.model, inToolScope(allowedTools), opts),
       { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken },
       // No spawn: a sub-agent must not start another one, or a misbehaving
       // model can nest tasks until the step budget is the only limit.
@@ -4241,6 +4544,7 @@ async function main(workspaceOverride = null) {
         // it neither resumes it nor clears it, and it writes none of
         // its own into the parent's workspace.
         isSubagent: true,
+        narration: false,
         // Enforced in the turn loop before hooks/approvals/dispatch. A run
         // restriction is inherited: a sub-agent can narrow it further but
         // never escape it.
@@ -4309,7 +4613,7 @@ async function main(workspaceOverride = null) {
     if (!isFlowApproval(approval)) throw new Error('flowApproval() returned an invalid approval');
     console.log(C.dim(`  [autopilot] flow approval: ${approval.note}`));
     try {
-      const reasoning = await prepareReasoning(objective);
+      const reasoning = await prepareReasoning(objective, messages, { quiet: true });
       console.log(C.dim(`  [autopilot] goal: ${oneLine(objective, 160)}`));
       console.log(C.dim(`  [autopilot] budget ${formatDuration(budgetMs)} · TASK COMPLETE or BLOCKED ends it early`));
       const result = await runAutopilotLoop({
@@ -4348,6 +4652,8 @@ async function main(workspaceOverride = null) {
             usageLedger,
             autoContinue: false,
             suppressSummary: true,
+            autopilot: true,
+            narration: false,
             sessionId: session.meta.id ?? null,
             statelessOneShot: oneShot && !session.meta.id,
             oneShot: true,
@@ -4364,7 +4670,7 @@ async function main(workspaceOverride = null) {
           activeTurnSignal = ctl.signal;
           activeTurnAbort = ctl;
           try {
-            cycleAnswer = await turn(model, messages, rl, root, () => completeFor(messages), {
+            cycleAnswer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
               gateway: cfg.gateway,
               gatewayToken: cfg.gatewayToken,
             }, cycleAgent);
@@ -4515,10 +4821,10 @@ async function main(workspaceOverride = null) {
         }
       } else {
         reasoning = await prepareReasoning(prompt);
-        answer = await turn(model, messages, rl, root, () => completeFor(messages), {
+        answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -4842,19 +5148,19 @@ async function main(workspaceOverride = null) {
     if (input.startsWith('/ask ')) {
       const message = input.slice(5).trim();
       if (!message) continue;
-      const spin = spinner('Asking your agent');
+      narration.start('Asking your agent', 'waiting for Error Inbox');
       try {
         const reply = await sendToErrorInbox(message, {
           baseUrl: cfg.errorInboxUrl,
           apiKey: cfg.errorInboxKey,
         });
-        spin.stop();
+        narration.stop();
         console.log('\n' + toolHeader('error-inbox', 'agent'));
         // /ask goes to error-inbox's own agent, whose model is not ours to
         // pick — its reply is shown as-is.
         console.log(renderMarkdown(reply, width() - 2) + '\n');
       } catch (err) {
-        spin.stop();
+        narration.stop();
         console.log('\n' + box(wrap(err.message, width() - 6), { title: C.red('error'), colour: C.red }) + '\n');
       }
       continue;
@@ -5253,12 +5559,13 @@ async function main(workspaceOverride = null) {
       const instructions = input.slice('/compact'.length).trim();
       const budget = contextBudgetFor(model);
       await archiveContext();
-      const spinC = spinner('Compacting context');
+      narration.note('Compacting context');
+      narration.start('Compacting context', 'summarizing older messages');
       const res = await compactInPlace(messages, {
         summarize, force: true, ...budget, keepChars: budget.keepChars,
         keepTurns: budget.keepTurns, instructions, todos,
       }).catch(() => null);
-      spinC.stop();
+      narration.stop();
       console.log(C.dim(res
         ? `  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars)${instructions ? ` · focused on: ${instructions}` : ''}`
         : '  [context] nothing old enough to compact yet') + '\n');
@@ -5306,12 +5613,12 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/doctor') {
-      const spinD = spinner('Checking the setup');
+      narration.start('Checking the setup', 'node, git, keys, providers');
       const cat = catalogueModels(process.env, { includeStock: allModels });
       const keys = [...new Set(cat.filter((m) => m.envKey).map((m) => m.envKey))];
       const report = await doctorChecks({ root, env: process.env, keys })
         .catch((err) => ({ rows: [{ level: 'fail', label: `doctor could not run: ${explainError(err)}` }], ok: false }));
-      spinD.stop();
+      narration.stop();
       const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
       const rows = report.rows.map((r) => `${mark[r.level] || '·'} ${r.label}${r.hint ? '\n    ' + C.dim(r.hint) : ''}`);
       rows.push(`${C.green('✓')} permissions: ${permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny })}`);
@@ -5388,6 +5695,24 @@ async function main(workspaceOverride = null) {
       }
       const envOverride = typeof process.env.TERMUX_CODE_TASK_ROUTING === 'string' && process.env.TERMUX_CODE_TASK_ROUTING.trim() !== '';
       console.log(C.dim(`  task routing ${routingEnabled(cfg) ? 'on' : 'off'}${envOverride ? ` (env TERMUX_CODE_TASK_ROUTING=${process.env.TERMUX_CODE_TASK_ROUTING} overrides the saved setting)` : ''}${modelManuallyChosen ? '; the current /model pick still wins over routing' : '; applies while the seat is the default model'}`) + '\n');
+      continue;
+    }
+
+    if (input === '/quiet' || input.startsWith('/quiet ')) {
+      const arg = input.slice('/quiet'.length).trim().toLowerCase();
+      if (arg === 'on' || arg === 'off') {
+        quietMode = arg === 'on';
+        cfg.quiet = quietMode;
+        cfg.narration = !quietMode;
+        narration.setEnabled(!quietMode);
+        await saveConfig(cfg);
+      } else if (arg !== '' && arg !== 'status') {
+        console.log(C.dim('  usage: /quiet [on|off|status] — quiet on hides live narration; quiet off shows model waits, phase changes and elapsed time while it works.\n'));
+        continue;
+      }
+      const envNames = ['TERMUX_CODE_NARRATION', 'TERMUX_CODE_QUIET']
+        .filter((name) => typeof process.env[name] === 'string' && process.env[name].trim() !== '');
+      console.log(C.dim(`  quiet ${quietMode ? 'on: live narration hidden' : 'off: live narration shown while it works'}${envNames.length ? ` (env ${envNames.join(', ')} overrides the saved setting next launch)` : ''}`) + '\n');
       continue;
     }
 
@@ -5849,13 +6174,14 @@ async function main(workspaceOverride = null) {
 
     if (input === '/undo' || input.startsWith('/undo ')) {
       const id = input.slice('/undo'.length).trim();
-      const spinU = spinner('Restoring checkpoint');
+      narration.note('Restoring checkpoint');
+      narration.start('Restoring checkpoint');
       const out = await runTool(
         'checkpoint',
         { action: 'restore', ...(id ? { id } : {}) },
-        { root, approve: (d, dt) => approve(rl, d, dt) }
+        { root, approve: (d, dt) => approve(rl, d, dt, undefined, narration) }
       ).catch((err) => `Restore failed: ${err.message}`);
-      spinU.stop();
+      narration.stop();
       console.log('\n' + toolResult(out, { ok: /^Restored/.test(String(out)) }) + '\n');
       continue;
     }
@@ -6254,7 +6580,7 @@ async function main(workspaceOverride = null) {
     // gateway — a dead host or paused deployment must not end the turn
     // while the direct chain still works). A fresh session retries the
     // gateway.
-    const completeFn = () => completeFor(messages);
+    const completeFn = (opts) => completeFor(messages, null, mainToolScope, opts);
     // Skills: re-match against this turn's prompt and inline the bodies of
     // matches, so a small model that never reads SKILL.md still follows it.
     // withSkills replaces the earlier section, so this never duplicates.
@@ -6304,6 +6630,8 @@ async function main(workspaceOverride = null) {
       onContextCompacted,
       snapshotSteps: true,
       debugTools: args.debugTools === true,
+      narration: true,
+      narrationController: narration,
       timeouts,
       abortSignal: turnCtl.signal,
       onSlow: ({ elapsedMs, backgroundAfterMs }) => {

@@ -161,7 +161,7 @@ it('retries a fast question after a gateway attempt misses its header deadline',
     assert.equal(JSON.parse(out.stdout).answer, FINAL.text);
     assert.equal(stub.seen.length, 2);
     assert.deepEqual(stub.seen[0], stub.seen[1]);
-    assert.match(out.stderr, /retrying .*timed out/);
+    assert.match(out.stderr, /timed out; retrying in/);
   } finally {
     await new Promise(resolve => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });
@@ -1328,6 +1328,64 @@ describe('cost ledger in headless runs', () => {
       assert.equal(ledger[0].prompt_tokens, 123);
       assert.equal(ledger[0].completion_tokens, 45);
       assert.equal(ledger[0].source, 'provider');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('live narration in one-shot runs', () => {
+  it('narrates provider waits, phases, plan progress and long tools on stderr', async () => {
+    const replies = [
+      { toolCalls: [{ id: 'todo-1', name: 'todo_write', args: { items: [
+        { content: 'write the note', status: 'in_progress' },
+        { content: 'check the note', status: 'pending' },
+      ] } }] },
+      { toolCalls: [{ id: 'write-1', name: 'write_file', args: { path: 'note.txt', content: 'hello\n' } }] },
+      { toolCalls: [{ id: 'bash-1', name: 'bash', args: { command: 'sleep 2; test -f note.txt' } }] },
+      { toolCalls: [{ id: 'todo-2', name: 'todo_write', args: { items: [
+        { content: 'write the note', status: 'completed' },
+        { content: 'check the note', status: 'completed' },
+      ] } }] },
+      { text: 'Note written and checked.' },
+    ];
+    const stub = await stubGateway(replies, { chatDelayMs: (index) => (index === 0 ? 900 : 0) });
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(
+        ['--json', '--yes', '-p', 'Write note.txt, then check it exists.'],
+        ctx,
+        { TERMUX_CODE_HEARTBEAT_MS: '250' },
+      );
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(JSON.parse(out.stdout).answer, 'Note written and checked.', 'stdout stays parseable JSON');
+      assert.match(out.stderr, /\[wait\] Waiting on kilo\/lab\/dolphin-3-test · \d+s · route limit/);
+      assert.match(out.stderr, /\[work\] Plan: 0 of 2 done · now: write the note/);
+      assert.match(out.stderr, /\[work\] Writing note\.txt/);
+      assert.match(out.stderr, /\[work\] Running check: sleep 2; test -f note\.txt/);
+      assert.match(out.stderr, /\[wait\] Running check: sleep 2; test -f note\.txt · [12]s/);
+      assert.match(out.stderr, /\[work\] Plan: 2 of 2 done/);
+      assert.match(out.stderr, /summary/i, 'end-of-task summary still closes the run');
+      assert.equal(await fs.readFile(path.join(ctx.project, 'note.txt'), 'utf8'), 'hello\n');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('--quiet hides live narration and keeps stdout parseable', async () => {
+    const stub = await stubGateway([{ text: 'quiet answer' }], { chatDelayMs: 900 });
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(
+        ['--json', '--quiet', '-p', 'Say hello.'],
+        ctx,
+        { TERMUX_CODE_HEARTBEAT_MS: '250' },
+      );
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(JSON.parse(out.stdout).answer, 'quiet answer');
+      assert.doesNotMatch(out.stderr, /\[work\]|\[wait\]/);
     } finally {
       await new Promise((r) => stub.server.close(r));
       await fs.rm(ctx.home, { recursive: true, force: true });
