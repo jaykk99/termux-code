@@ -9,6 +9,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession, isNoWorkToolResult, hasImplementationChange } from '../bin/termux-code.mjs';
+import { createNarration } from '../lib/narration.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -1230,6 +1231,29 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('persists actual file-reading progress and announces a fallback model once', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-progress-'));
+    const shown = [];
+    try {
+      await writeFile(path.join(root, 'sample.txt'), 'hello\n');
+      const narrationController = createNarration({ stream: { write: text => shown.push(text) } });
+      const responseRoute = { provider: 'llm7', id: 'fallback' };
+      const msg = { role: 'assistant', content: '' };
+      const replies = [
+        { text: '', toolCalls: [{ name: 'read_file', args: { path: 'sample.txt' } }], assistantMessage: msg },
+        plainAnswer('The file says hello.'),
+      ];
+      const { out } = await captureLog(() => turn(
+        fakeModel, [{ role: 'user', content: 'Read sample.txt and tell me its contents.' }],
+        null, root, async () => ({ ...replies.shift(), responseRoute }), {},
+        { maxSteps: 4, autoContinue: false, verify: { enabled: false }, narrationController },
+      ));
+      assert.equal(out, 'The file says hello.');
+      assert.equal(shown.filter(line => line.includes('[work] Using llm7/fallback')).length, 1);
+      assert.ok(shown.some(line => line.includes('[work] Reading sample.txt')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('retries once when a coding turn ends with no file changed', async () => {
     // Two continuation nudges (existing) + one no-change retry, then the
     // plain no-implementation failure: the model gets a last chance to
@@ -1246,7 +1270,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(calls, 4, 'two continuations + one no-change retry + the final claim');
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'no_implementation_evidence');
-      assert.ok(lines.some((l) => l.includes('No file changed yet')));
+      assert.equal(lines.filter(l => l.includes('asking it to act')).length, 1);
+      assert.ok(!lines.some(l => l.includes('Continuing: task has unverified steps')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -1271,7 +1296,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         // A stubbed runner: the real write_file is approval-gated, and
         // the harness has no approval channel, so a real call would be
         // denied and the turn would end task_blocked instead.
-        {}, { maxSteps: 24, autoContinue: false, verify: { enabled: false }, metrics, toolRunner: async (name) => (name === 'write_file' ? 'Wrote 4 lines (265 characters) to TODO.md.' : 'ok') },
+        {}, { maxSteps: 24, autoContinue: false, verify: { enabled: false }, metrics, verbose: true, toolRunner: async (name) => (name === 'write_file' ? 'Wrote 4 lines (265 characters) to TODO.md.' : 'ok') },
       ));
       assert.equal(out, null, 'a plan is not an implementation');
       assert.equal(metrics.stopReason, 'no_implementation_evidence');
@@ -1753,6 +1778,18 @@ describe('runFailoverTurn()', () => {
     assert.equal(chain.length, 2);
     assert.match(chain[0], /kilo\/a failed .*kilo down.*trying the next route/);
     assert.match(chain[1], /answered by llm7\/b/);
+  });
+
+  it('leaves winner announcements to the turn when requested', async () => {
+    const chosen = M('a', 'kilo');
+    const other = M('b', 'llm7');
+    const { out, lines } = await captureLog(() =>
+      runFailoverTurn(chosen, [chosen, other], messages, null, async m => {
+        if (m.id === chosen.id) throw new Error('kilo down');
+        return replyFor(m);
+      }, new Set(), { reportWinnerInTurn: true }));
+    assert.equal(out.responseRoute.id, other.id);
+    assert.ok(!lines.some(l => l.includes('answered by')));
   });
 
   it('forwards route events so narration follows the walk', async () => {

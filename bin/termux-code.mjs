@@ -873,7 +873,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   // One line, and only when there is something to say: each failed route
   // already printed its own line above, so this only names the winner
   // when the chain moved off the chosen model.
-  if (opts.verbose || moved) {
+  if ((opts.verbose || moved) && !opts.reportWinnerInTurn) {
     const bits = [];
     if (moved) bits.push(`answered by ${sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 })}`);
     if (bits.length) console.log(C.dim(`  [chain] ${bits.join(', ')}`));
@@ -1073,6 +1073,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   });
   agent.narrationController = narration;
   let lastPlanNote = '';
+  let recoveryNoticeShown = false;
+  const noteRecovery = (detail) => {
+    if (agent.verbose) console.log(C.dim(`  [workflow] ${detail}`));
+    else if (!recoveryNoticeShown) {
+      recoveryNoticeShown = true;
+      console.log(C.dim('  [workflow] The model replied without doing the next step; asking it to act.'));
+    }
+  };
   const notePlanProgress = () => {
     const text = planProgressText(todoItems.length ? todoItems : planSteps);
     if (text && text !== lastPlanNote) {
@@ -1669,7 +1677,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Report the last route that returned a reply separately from the
       // model the user chose. A gateway may not identify its underlying worker.
-      if (reply?.responseRoute) metrics.lastResponseRoute = reply.responseRoute;
+      if (reply?.responseRoute) {
+        const route = reply.responseRoute;
+        const previous = metrics.lastResponseRoute || model;
+        if (route.id !== previous.id || route.provider !== previous.provider) {
+          narration.note(`Using ${sanitizeNarrationText(`${route.provider}/${route.id}`, { max: 90 })}`);
+        }
+        metrics.lastResponseRoute = route;
+      }
       // Provider-reported usage, for /cost. Rough on purpose: a gateway or a
       // text-only route may report none, and only real answers are counted.
       if (reply?.usage) {
@@ -1873,7 +1888,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       isStalledPreamble(reply.text)
     ) {
       stallNudges += 1;
-      console.log(C.dim(`  [workflow] Reply was an intention, not an action; asking for the next tool call (${stallNudges}/2).`));
+      noteRecovery(`Reply was an intention, not an action; asking for the next tool call (${stallNudges}/2).`);
       messages.push({ role: 'user', content: STALL_NUDGE });
       await saveTaskCheckpoint('stalled');
       if (agent.checkpoint) await agent.checkpoint();
@@ -2211,7 +2226,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       if (continuationInstruction(progress) && claimFinishNudge() && requestContinuation(progress, messages)) {
-        console.log(C.dim('  [workflow] Continuing: task has unverified steps.'));
+        noteRecovery('Continuing: task has unverified steps.');
         await saveTaskCheckpoint('unverified_steps');
         if (agent.checkpoint) await agent.checkpoint();
         if (localAdaptiveWork) stillWorking = true;
@@ -2281,7 +2296,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // nothing falls through to the plain failure below.
       if (progress.coding && !hasImplementationChange(changed) && !progress.blocked && noChangeRetries < 1 && claimFinishNudge()) {
         noChangeRetries += 1;
-        console.log(C.dim('  [workflow] No file changed yet; asking once more for the edit itself.'));
+        noteRecovery('No file changed yet; asking once more for the edit itself.');
         messages.push({ role: 'user', content: NO_CHANGE_NUDGE });
         stillWorking = true;
         continue;
@@ -2607,7 +2622,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const toolNarration = describeToolCall(call) + researchSuffix;
       const noteToolPhase = () => {
         if ([
-          'web_search', 'fetch_url', 'write_file', 'edit_file', 'multi_edit',
+          'list_dir', 'read_file', 'read_range', 'read_files', 'grep', 'glob',
+          'outline', 'project_map', 'repo_map', 'web_search', 'fetch_url',
+          'write_file', 'edit_file', 'multi_edit',
           'apply_patch', 'bash', 'run_tests', 'process', 'task',
           'recon_anything', 'browser',
         ].includes(call.name) || isGatewayTool(call.name) || parseQualified(call.name)) {
@@ -2621,7 +2638,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (call.name === 'task') narration.stop();
         else narration.start(toolNarration, planProgressText(todoItems.length ? todoItems : planSteps));
       };
-      narration.start(toolNarration, planProgressText(todoItems.length ? todoItems : planSteps));
       if (agent.debugTools) {
         const argKeys = Object.keys(call.args ?? {}).sort().join(',');
         console.log(C.grey(`  [tools] model=${sanitizeNarrationText(`${model.provider}/${model.id}`, { max: 90 })} tool=${sanitizeNarrationText(call.name, { max: 80 })} argKeys=${sanitizeNarrationText(argKeys, { max: 160 })}`));
@@ -3112,7 +3128,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // A rejected-arguments repair is not progress by itself: if the model
       // keeps sending unsupported arguments, the no-work streak must still
       // stop the turn. A corrected call that runs does reset it.
-      if (!heldResults.has(call) && !isNoWorkToolResult(result)) stepAllNoWork = false;
+      if (!heldResults.has(call) && !isNoWorkToolResult(result)) {
+        stepAllNoWork = false;
+        if (ok) recoveryNoticeShown = false;
+      }
       // Only a genuine tool error earns the retry nudge. A policy refusal
       // must not be framed as "try a different approach", which could read
       // as an invitation to route around it.
@@ -4383,7 +4402,7 @@ async function main(workspaceOverride = null) {
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, accessBlocks, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
+      onFailure, accessBlocks, reportWinnerInTurn: Boolean(onProviderEvent) && !state.verbose, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
     };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
