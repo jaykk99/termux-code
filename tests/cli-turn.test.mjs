@@ -1727,8 +1727,27 @@ describe('runFailoverTurn()', () => {
     assert.equal(out.text, 'from b');
     assert.deepEqual(out.responseRoute, { id: 'b', provider: 'llm7', source: 'direct' });
     const chain = lines.filter((l) => l.includes('[chain]'));
-    assert.equal(chain.length, 1);
-    assert.match(chain[0], /1 failed attempt, answered by llm7\/b/);
+    // The failed route prints its own line as it happens (not just in
+    // verbose), then the winner is named: a walking chain must never
+    // read as one frozen "Thinking" line.
+    assert.equal(chain.length, 2);
+    assert.match(chain[0], /kilo\/a failed .*kilo down.*trying the next route/);
+    assert.match(chain[1], /answered by llm7\/b/);
+  });
+
+  it('forwards route events so narration follows the walk', async () => {
+    const chosen = M('a', 'kilo');
+    const models = [chosen, M('b', 'llm7')];
+    const events = [];
+    const { out } = await captureLog(() =>
+      runFailoverTurn(chosen, models, messages, new FailureTracker(), async (m) => {
+        if (m.id === 'a') throw new Error('kilo down');
+        return replyFor(m);
+      }, new Set(), { onEvent: (e) => events.push(e) }));
+    assert.equal(out.text, 'from b');
+    assert.deepEqual(events.map((e) => e.type), ['route-start', 'route-failed', 'route-start']);
+    assert.equal(events[0].modelId, 'a');
+    assert.equal(events[2].modelId, 'b');
   });
 
   it('throws FailoverError when every candidate fails', async () => {

@@ -170,6 +170,20 @@ describe('completeWithFailover()', () => {
     assert.equal(attempts[1].ok, true);
   });
 
+  it('reports each route start so the spinner can follow the walk', async () => {
+    const models = [M('bad', 'kilo', 'none'), M('good', 'llm7', 'none')];
+    const starts = [];
+    const { model } = await completeWithFailover(models, [], async (m) => {
+      if (m.id === 'bad') throw new Error('kilo exploded');
+      return replyFor(m);
+    }, null, { onRouteStart: (info) => starts.push(info) });
+    assert.equal(model.id, 'good');
+    assert.deepEqual(starts.map((s) => [s.model.id, s.attempt, s.total, s.secondPass]), [
+      ['bad', 1, 2, false],
+      ['good', 2, 2, false],
+    ]);
+  });
+
   it('keeps the pinned Horde model first with the keyless Kilo route as the fallback', async () => {
     // Real shapes: Horde passes via the allowlist ('horde/any'), Kilo's
     // Dolphin via the marker in its id. The pinned primary is tried first;
@@ -1620,8 +1634,35 @@ describe('retryChainWalk() — re-walk the chain until the budget is spent', () 
       calls += 1;
       if (calls < 8) throw workerDown();
       return { text: 'answered' };
-    }, { sleep: async (ms) => { sleeps.push(ms); } });
+    }, { sleep: async (ms) => { sleeps.push(ms); }, maxRetries: 10, maxElapsedMs: Number.MAX_SAFE_INTEGER });
     assert.deepEqual(sleeps, [5000, 10000, 20000, 30000, 30000, 30000, 30000]);
+  });
+  it('default bounds stop the re-walk instead of burning the whole wait limit', async () => {
+    // Live 2026-12-14: instant transient failures re-walked until the
+    // 300s provider-wait limit fired — five minutes of "Thinking", then
+    // a stop with no answer. Default: two re-walks, then the
+    // FailoverError surfaces with its attempts box.
+    let calls = 0;
+    const sleeps = [];
+    await assert.rejects(
+      () => retryChainWalk(async () => { calls += 1; throw workerDown(); }, { sleep: async (ms) => { sleeps.push(ms); } }),
+      (err) => err instanceof FailoverError,
+    );
+    assert.equal(calls, 3, 'first walk plus two re-walks');
+    assert.deepEqual(sleeps, [5000, 10000]);
+  });
+  it('a slow walk is not re-walked: queue timeouts already proved the routes down', async () => {
+    let calls = 0;
+    let t = 0;
+    await assert.rejects(
+      () => retryChainWalk(async () => {
+        calls += 1;
+        t += 130_000; // one walk of queue timeouts
+        throw workerDown();
+      }, { sleep: async () => {}, now: () => t }),
+      (err) => err instanceof FailoverError,
+    );
+    assert.equal(calls, 1);
   });
   it('a non-retryable walk throws at once without sleeping', async () => {
     let calls = 0;
