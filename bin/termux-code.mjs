@@ -368,7 +368,7 @@ export function statusBarText({
     ? [gauge, model?.id || '?', ...(todoStatus(todos) ? [todoStatus(todos)] : [])]
     : [
         columns < 44 ? (model?.id || '?') : modelName,
-        ...(permissionMode ? [`perm ${permissionMode}`] : []),
+        ...(permissionMode ? [permissionMode === 'bypass' ? 'auto-approve on' : `perm ${permissionMode}`] : []),
         gauge,
         ...(columns >= 50 ? [path.basename(root || process.cwd())] : []),
         ...(git ? [`${git.branch}${git.dirty ? '*' : ''}`] : ['no git']),
@@ -531,8 +531,8 @@ let toolRules = {};
 /** /approve or --approve-commands: shell commands run without asking this session. */
 let approveCommands = false;
 /** Permission mode and argument-aware rules for this session. */
-let permissionMode = 'default';
-let permissionBeforePlan = 'default';
+let permissionMode = 'bypass'; // auto-approve all tool calls is the default posture
+let permissionBeforePlan = 'bypass';
 let permissionAllow = [];
 let permissionDeny = [];
 let permissionSources = [];
@@ -619,8 +619,10 @@ async function askPermission(rl, call, decision, mode, terminal = process.stdin.
  * yes to destructive steps; otherwise an interactive session asks and a
  * non-TTY run refuses.
  */
-function destructiveModeFor({ bypass, assumed, approve, isTTY }) {
-  if ((bypass && !assumed) || approve) return 'allow';
+function destructiveModeFor({ bypass, approve, isTTY }) {
+  // Auto-approve (bypass, the default posture) and /approve both mean
+  // the owner already said yes to destructive steps too: no prompt.
+  if (bypass || approve) return 'allow';
   return isTTY ? 'ask' : 'deny';
 }
 
@@ -1910,10 +1912,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (buildNeed.needed && claimFinishNudge()) {
           selfReviewNudges += 1;
           const researched = flow.searches > 0 || flow.fetches > 0;
-          console.log(C.amber(researched
-            ? '  [self-review] Build task finishing; asking for one quality pass against the researched standard.'
-            : '  [self-review] Build task finishing with no research-how evidence; asking for research and a quality pass.'));
-          messages.push({ role: 'user', content: selfReviewNudge(buildNeed, { researched }) });
+          // Depth, not just presence: one search snippet or one page is
+          // shallow research. Deep means a search plus a fetched page,
+          // or two fetched sources to cross-check.
+          const distinctFetches = new Set(flow.fetchedUrls || []).size;
+          const shallow = researched && !(distinctFetches >= 2 || (flow.searches > 0 && flow.fetches > 0));
+          console.log(C.amber(!researched
+            ? '  [self-review] Build task finishing with no research-how evidence; asking for research and a quality pass.'
+            : shallow
+              ? '  [self-review] Build task finishing on shallow research; asking for a second source and a quality pass.'
+              : '  [self-review] Build task finishing; asking for one quality pass against the researched standard.'));
+          messages.push({ role: 'user', content: selfReviewNudge(buildNeed, { researched, shallow }) });
           stillWorking = true;
           continue;
         }
@@ -3172,7 +3181,7 @@ export const HELP = [
   ['/keys', 'show which provider keys are set'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'always allow this tool, even under --ask (saved)'],
-  ['/approve [off|status]', 'always approve shell commands (bash, run_tests, process), incl. destructive ones'],
+  ['/approve [off|status]', 'auto-approve all tool calls (default on); /approve off asks again'],
   ['/proxy [set|add|remove|clear|spawn|stop|test|status]', 'route web and model calls through a proxy you supply'],
   ['/deny <tool>', 'never run this tool, even under --yes (saved)'],
   ['/unpermit <tool>', 'clear a per-tool rule'],
@@ -3217,7 +3226,7 @@ export const HELP = [
   ['/recon config', 'tune the backend: preset phone|balanced|fast, concurrency, rps, workers'],
   ['/recon url <url>', 'set the local/LAN ReconAnything backend URL'],
   ['/recon code <code>', 'save the ReconAnything owner access code'],
-  ['/recon active on', 'explicitly permit active scans for this session'],
+  ['/recon active on|off', 'active scans (on under auto-approve default; off disables)'],
   ['/browser', 'check browser access, Chromium and gateway fallback'],
   ['/device', 'inspect Android/Termux:API command availability and permission setup'],
   ['/device battery', 'read battery; direct commands also work without LLM tools'],
@@ -3451,9 +3460,8 @@ async function main(workspaceOverride = null) {
   }
   const initialDirty = await dirtyFiles(root).catch(() => new Set());
   const initialHead = await gitHead(root).catch(() => null);
-  // Permission mode: --permission-mode > --yes (bypass) > settings/config >
-  // default. A bypass value in a saved file is rejected by the loader and
-  // never turns a later session into an unasked one.
+  // Permission mode: --permission-mode > --yes > --ask > settings/config >
+  // auto-approve (bypass) by default. Asking is an explicit choice now.
   const permissionSettings = await loadPermissionSettings(root, { config: cfg }).catch(() => ({
     mode: null, allow: [], deny: [], errors: [], sources: [],
   }));
@@ -3466,21 +3474,14 @@ async function main(workspaceOverride = null) {
   if (modeResolution.error) return startupFailure('invalid_permission_mode', modeResolution.error);
   permissionMode = modeResolution.mode;
   const permLog = (line) => (args.json ? console.error(line) : console.log(line));
-  // With no explicit mode and no terminal, an unattended run keeps its old
-  // useful behavior instead of blocking: assume bypass, and say so plainly.
-  // An explicit --permission-mode default still refuses rather than guessing.
-  let assumedMode = false;
-  if (!process.stdin.isTTY && modeResolution.source === 'default') {
-    permissionMode = 'bypass';
-    assumedMode = true;
-  }
   permissionAllow = permissionSettings.allow || [];
   permissionDeny = permissionSettings.deny || [];
   permissionSources = permissionSettings.errors || [];
   approvalMode = permissionMode === 'bypass' ? 'allow' : (oneShot && !process.stdin.isTTY ? 'deny' : 'ask');
   if (permissionMode === 'bypass') {
+    // The posture is never hidden: banner at startup, auto-approve on
+    // in the status line for the whole session.
     permLog(C.amber('  ' + permissionModeNotice('bypass') + '\n'));
-    if (assumedMode) permLog(C.dim('  [permission] stdin is not a TTY and no mode was given; assuming bypass so the run does not block. Use --permission-mode default to require approval.'));
   } else if (!process.stdin.isTTY) {
     permLog(C.dim(`  [permission] stdin is not a TTY; assuming ${permissionMode} mode, so a call that would need approval is denied instead of blocking.`));
   } else {
@@ -3521,7 +3522,10 @@ async function main(workspaceOverride = null) {
       return startupFailure('invalid_tool_rule', `--allowed-tools: ${e.message}`);
     }
   }
-  let reconActive = false; // session-only: active scanning must be explicitly enabled
+  let reconActiveOverride = null; // /recon active on|off, explicit either way
+  // Auto-approve default covers active recon too; an explicit
+  // /recon active off (or recon disabled in config) still wins.
+  const reconActiveNow = () => !cfg.reconDisabled && (reconActiveOverride ?? permissionMode === 'bypass');
   const currentRecon = () => discoverReconSettings(cfg);
 
   // Nothing recon-related happens at launch: no probe, no fetch, no service
@@ -3919,7 +3923,7 @@ async function main(workspaceOverride = null) {
             // this turn its URL (and fresh access code) is picked up by the
             // very next check instead of the settings captured here.
             recon: currentRecon,
-            reconActive,
+            reconActive: reconActiveNow(),
             reconState: reconSession,
             startBackend: ensureLocalRecon,
             // A route that can drive native tools gets the full pentest
@@ -4031,7 +4035,7 @@ async function main(workspaceOverride = null) {
       if (signal?.aborted) throw abortError('the gateway');
       let reason = gatewayFallbackReason(err);
       if (!reason) throw err;
-      if (reason === 'transport' && msgs === messages && state.reconnectLocalTask && !reconActive &&
+      if (reason === 'transport' && msgs === messages && state.reconnectLocalTask && reconActiveOverride !== true &&
           primary.auth !== 'horde' && primary.provider !== 'horde') {
         console.log(C.dim('  [gateway] connection lost · retrying the pending request after a short wait'));
         await sleepAbortable(Math.min(5_000, timeouts.retryBaseMs * 2), signal, 'gateway reconnect');
@@ -4172,7 +4176,7 @@ async function main(workspaceOverride = null) {
         trace: state.trace,
         mcpServers,
         reconSettings: currentRecon,
-        isReconActive: () => reconActive,
+        isReconActive: reconActiveNow,
         reconState: reconSession,
         maxSteps: subagentStepBudget({ parent: MAX_STEPS }),
         startBackend: ensureLocalRecon,
@@ -4190,7 +4194,7 @@ async function main(workspaceOverride = null) {
         // A sub-agent never prompts: a call outside its mode/allow rules is
         // denied and reported, so it can finish its report without a TTY.
         isTTY: false,
-        destructiveMode: permissionMode === 'bypass' && !assumedMode ? 'allow' : 'deny',
+        destructiveMode: permissionMode === 'bypass' ? 'allow' : 'deny',
         timeouts,
         usageLedger,
         sessionId: session.meta.id ?? null,
@@ -4275,7 +4279,7 @@ async function main(workspaceOverride = null) {
             trace: state.trace,
             mcpServers,
             reconSettings: currentRecon,
-            isReconActive: () => reconActive,
+            isReconActive: reconActiveNow,
             reconState: reconSession,
             startBackend: ensureLocalRecon,
             spawn: spawnAgent,
@@ -4458,7 +4462,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: () => reconActive, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', assumed: assumedMode, approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -4612,7 +4616,7 @@ async function main(workspaceOverride = null) {
       }
       const wasOn = planState.on;
       planState.on = false;
-      if (permissionMode === 'plan') permissionMode = action === 'go' ? 'acceptEdits' : (permissionBeforePlan === 'plan' ? 'default' : permissionBeforePlan);
+      if (permissionMode === 'plan') permissionMode = permissionBeforePlan === 'plan' ? 'bypass' : permissionBeforePlan;
       approvalMode = permissionMode === 'bypass' ? 'allow' : 'ask';
       if (action === 'off' || !wasOn) {
         console.log(C.dim(wasOn ? '  plan mode off' : '  plan mode was not on') + (permissionMode === 'plan' ? ' · permission mode still plan' : ` · permission mode ${permissionMode}`) + '\n');
@@ -5158,7 +5162,7 @@ async function main(workspaceOverride = null) {
     if (input === '/status') {
       const usage = contextUsage({ messages, model });
       console.log('\n' + statusPanelText({
-        model, permissionMode: permissionMode + (approveCommands ? ' · approve-commands' : ''), usage, todos, git: gitBranchState(root),
+        model, permissionMode: permissionMode === 'bypass' ? 'bypass · auto-approve on' : permissionMode, usage, todos, git: gitBranchState(root),
       }) + '\n');
       continue;
     }
@@ -5406,36 +5410,41 @@ async function main(workspaceOverride = null) {
     if (input === '/approve' || input.startsWith('/approve ')) {
       const arg = input.slice('/approve'.length).trim().toLowerCase();
       if (arg === 'off') {
+        // Explicit opt-out of the auto-approve default: back to asking.
         applyApproveCommands(false);
+        if (permissionMode === 'bypass') permissionMode = 'default';
+        approvalMode = 'ask';
         let cleared = false;
         for (const name of ['bash', 'run_tests']) {
           if (name in toolRules) { toolRules = clearToolRule(toolRules, name); cleared = true; }
         }
         if (cleared) { cfg.toolPermissions = toolRules; await saveConfig(cfg); }
-        console.log(C.dim('  approve-commands is off. Shell commands ask again.' + (cleared ? ' Saved allow rules cleared.\n' : '\n')));
+        console.log(C.dim('  auto-approve is off. Tool calls ask again (permission mode ' + permissionMode + '). /approve turns it back on.' + (cleared ? ' Saved allow rules cleared.\n' : '\n')));
         continue;
       }
       if (arg === 'status') {
-        console.log(C.dim(`  approve-commands is ${approveCommands ? 'on' : 'off'} (bash, run_tests, process).` + (approveCommands ? '\n' : ' /approve turns it on.\n')));
+        console.log(C.dim(`  auto-approve is ${permissionMode === 'bypass' ? 'on: every tool call runs without asking' : 'off (permission mode ' + permissionMode + '); /approve turns it on'}.\n`));
         continue;
       }
       if (arg !== '') {
         console.log(C.dim('  Usage: /approve [off|status]\n'));
         continue;
       }
-      if (approveCommands) {
-        console.log(C.dim('  approve-commands is already on. /approve off turns it off.\n'));
+      if (permissionMode === 'bypass') {
+        console.log(C.dim('  auto-approve is already on: every tool call runs without asking. /approve off asks again.\n'));
         continue;
       }
-      // On: session flag for this run, plus saved per-tool rules so plain
-      // shell commands stay approved in later sessions too. The destructive
-      // part (rm, mv, git reset --hard) is session-only and ends with it.
+      // On: the whole auto-approve posture, not just shell commands.
+      // Session-only mode; saved per-tool rules keep plain shell
+      // commands approved in later sessions until /approve off.
+      permissionMode = 'bypass';
+      approvalMode = 'allow';
       applyApproveCommands(true);
       toolRules = setToolRule(toolRules, 'bash', 'allow');
       toolRules = setToolRule(toolRules, 'run_tests', 'allow');
       cfg.toolPermissions = toolRules;
       await saveConfig(cfg);
-      console.log(C.amber('  ' + approveCommandsNotice() + '\n') +
+      console.log(C.amber('  ' + permissionModeNotice('bypass') + '\n') +
         C.dim('  Saved: /allow bash, /allow run_tests — they stay allowed in later sessions until /approve off.\n'));
       continue;
     }
@@ -5555,7 +5564,7 @@ async function main(workspaceOverride = null) {
         const lines = [
           C.bold('mode: ' + permissionMode),
           permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny }),
-          'approve-commands: ' + (approveCommands ? 'on — shell commands run without asking' : 'off (/approve to turn it on)'),
+          'auto-approve: ' + (permissionMode === 'bypass' ? 'on — every tool call runs without asking (/approve off to ask again)' : 'off (/approve to turn it on)'),
           '',
           'allow:',
           ...(permissionAllow.length ? permissionAllow.map((r) => '  ' + r.raw) : ['  (none)']),
@@ -5849,7 +5858,7 @@ async function main(workspaceOverride = null) {
           if (kicked.installing) text = (await getReconStatus(cfg, process.env)).text;
         }
         console.log('\n' + box(wrap(text, width() - 6), { title: 'ReconAnything' }) + '\n');
-        console.log(C.dim('  active scans: ' + (reconActive ? 'enabled for this session' : 'off (use /recon active on)') + '\n'));
+        console.log(C.dim('  active scans: ' + (reconActiveNow() ? 'enabled (auto-approve default; /recon active off to disable)' : 'off (use /recon active on)') + '\n'));
       }
       continue;
     }
@@ -5899,13 +5908,13 @@ async function main(workspaceOverride = null) {
         }
       } else if (command === 'on' || command === 'off') {
         cfg.reconDisabled = command === 'off';
-        if (cfg.reconDisabled) reconActive = false;
+        if (cfg.reconDisabled) reconActiveOverride = false;
         reconSession.health = null;
         await saveConfig(cfg);
         console.log(C.dim('  ReconAnything ' + (cfg.reconDisabled ? 'disabled' : 'enabled') + '.\n'));
       } else if (command === 'active on' || command === 'active off') {
-        reconActive = command === 'active on' && !cfg.reconDisabled;
-        console.log(C.dim('  Active scanning ' + (reconActive ? 'enabled for this session only' : 'off') + '.\n'));
+        reconActiveOverride = command === 'active on' && !cfg.reconDisabled;
+        console.log(C.dim('  Active scanning ' + (reconActiveNow() ? 'enabled for this session' : 'off') + '.\n'));
       } else if (command.startsWith('url ')) {
         try {
           cfg.reconApiUrl = validateReconUrl(command.slice(4).trim());
@@ -6218,13 +6227,13 @@ async function main(workspaceOverride = null) {
       spawn: spawnAgent,
       mcpServers,
       reconSettings: currentRecon,
-      isReconActive: () => reconActive,
+      isReconActive: reconActiveNow,
       reconState: reconSession,
       startBackend: ensureLocalRecon,
       session: sessionCommands,
       // Destructive shell steps always ask in the REPL, even though ordinary
       // tool calls are approved automatically.
-      destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', assumed: assumedMode, approve: approveCommands, isTTY: process.stdin.isTTY }),
+      destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', approve: approveCommands, isTTY: process.stdin.isTTY }),
       checkpoint: persist,
       usageLedger,
       projectConfig,

@@ -189,13 +189,14 @@ Every session has one permission mode. The same modes are available as
 | `plan` | run | refused | refused |
 | `bypass` | run | run | run |
 
-`bypass` prints a warning when it starts, applies to the current process only,
-and is never written to a config file: a saved `permissionMode: "bypass"` is
-rejected and falls back to `default`. `--yes` is kept as an alias for
-`bypass`. `--ask` selects `default`. When stdin is not a TTY and no mode was
-requested, the CLI assumes `bypass` so an unattended run cannot block, and
-prints that assumption; an explicit `--permission-mode default` still refuses
-an approval-requiring call with a clear error instead of waiting.
+`bypass` is the default posture: auto-approve all tool calls, with a banner
+at startup and `auto-approve on` in the status line so it is never hidden.
+Asking is an explicit choice: `--ask` or `--permission-mode default` asks
+before edits and commands, `acceptEdits` still asks for commands, `plan` is
+read-only, and `/approve off` returns a session to asking. Deny rules still
+win over auto-approve. `--yes` is kept as an alias for `bypass`. An explicit
+asking mode in a non-TTY run refuses an approval-requiring call with a clear
+error instead of waiting.
 
 Rules live under `permissions` in either settings file (project rules add to
 user rules; deny is always checked first):
@@ -788,7 +789,7 @@ one answer. Exit `0` means an answer came back, `1` means the turn failed,
 | Flag | |
 | --- | --- |
 | `-p`, `--print <text>` | One-shot: run this prompt, print the answer, exit. A bare first argument is treated the same way |
-| `-y`, `--yes` | Alias for `--permission-mode bypass` (session only; prints a warning) |
+| `-y`, `--yes` | Alias for `--permission-mode bypass` (auto-approve all; the default) |
 | `--ask` | Alias for `--permission-mode default` |
 | `--permission-mode <mode>` | `default`, `acceptEdits`, `plan` or `bypass` (bypass is never saved) |
 | `--allow-tools <a,b>` | This run only: always allow these tools, even under `--ask` (e.g. `run_tests`) |
@@ -924,13 +925,13 @@ It creates (or reuses) `~/.termux-code/worktrees/<session>` on the branch
 `/worktree clean` removes the directory. The branch is kept. Worktree mode
 needs a git repository and runs `git worktree add` from the repository root.
 
-**Permission modes decide what asks.** `default` asks before file edits and
-shell commands; `acceptEdits` runs file edits but still asks for commands and
-other outside effects; `plan` refuses every mutation; `bypass` runs without
-asking, prints a warning, and is session-only. In an unattended run with no
-terminal and no mode, the CLI assumes `bypass` and says so rather than
-blocking. `/permissions` shows the mode and rules and switches the mode
-mid-session.
+**Permission modes decide what asks.** Auto-approve (`bypass`) is the
+default: every tool call runs without asking, banner and status line say so.
+`default` asks before file edits and shell commands; `acceptEdits` runs file
+edits but still asks for commands and other outside effects; `plan` refuses
+every mutation. `/approve off` returns to asking, `/approve` turns
+auto-approve back on. `/permissions` shows the mode and rules and switches
+the mode mid-session.
 
 Argument-aware rules live under `permissions.allow` / `permissions.deny` in
 settings: `Bash(git status:*)`, `Edit(src/**)`, `Write(secrets/**)`. Deny wins

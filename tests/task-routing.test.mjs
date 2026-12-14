@@ -60,8 +60,14 @@ describe('classifyTaskRoute()', () => {
     assert.equal(classifyTaskRoute('Summarize the multi-file refactor').routeClass, 'fast');
   });
 
-  it('routes ordinary feature work to balanced', () => {
-    assert.equal(classifyTaskRoute('Implement a dark mode toggle in the settings page').routeClass, 'balanced');
+  it('routes build, research and debug work to heavy; small work stays fast', () => {
+    // Build tasks research how first and build to a quality bar, so
+    // they belong on the strongest rungs (2026-12-14 smarter routing).
+    assert.equal(classifyTaskRoute('Implement a dark mode toggle in the settings page').routeClass, 'heavy');
+    assert.equal(classifyTaskRoute('Build a budget tracker').routeClass, 'heavy');
+    assert.equal(classifyTaskRoute('Research the best caching approach for this').routeClass, 'heavy');
+    assert.equal(classifyTaskRoute('Fix the bug where login fails').routeClass, 'heavy');
+    assert.equal(classifyTaskRoute('Fix the syntax error on line 12').routeClass, 'fast');
   });
 
   it('falls back to the effort classification when no pattern matches', () => {

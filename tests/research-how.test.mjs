@@ -28,7 +28,8 @@ describe('quality bar in the prompts', () => {
     assert.match(SYSTEM_PROMPT, /self-review/);
     assert.match(SYSTEM_PROMPT, /missing\s+file is never a reason to stop/);
     assert.match(TEXT_SYSTEM_PROMPT, /search how best done/);
-    assert.match(TEXT_SYSTEM_PROMPT, /build best version, self-review/);
+    assert.match(TEXT_SYSTEM_PROMPT, /build best version, test it, self-review/);
+    assert.match(TEXT_SYSTEM_PROMPT, /cross-check claims code depends on/);
     assert.match(TEXT_SYSTEM_PROMPT, /Missing file: create honest starter/);
     assert.match(QUALITY_RULE, /never fabricated records/);
   });
@@ -60,7 +61,8 @@ describe('buildTaskNeed', () => {
     const note = researchHowNote('Build a budget tracker');
     assert.match(note, /\[Research how first\]/);
     assert.match(note, /web_search for how it is done well/);
-    assert.match(note, /fetch_url one or two/);
+    assert.match(note, /fetch_url the actual best examples or docs pages/);
+    assert.match(note, /cross-check anything the code depends on against a second source/);
     assert.match(note, /todo_write/);
     assert.match(note, /insanely well, not minimally/);
     assert.match(note, /create it with sensible real content/);
