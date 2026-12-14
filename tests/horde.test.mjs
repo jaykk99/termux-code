@@ -572,6 +572,71 @@ describe('callHorde() via complete()', () => {
     assert.equal(polls.length, 1);
     assert.ok(polls[0].includes('/status/job-keep'), 'the same job id is polled');
   });
+
+  it('reports queue state for narration, without the job id', async () => {
+    let polls = 0;
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-narrated' });
+      polls += 1;
+      if (polls === 1) return jsonRes({ done: false, faulted: false, wait_time: 40, queue_position: 4, processing: 0, is_possible: true });
+      if (polls === 2) return jsonRes({ done: false, faulted: false, wait_time: 5, queue_position: 0, processing: 1, is_possible: true });
+      return jsonRes({ done: true, generations: [{ text: 'narrated answer' }] });
+    };
+    const statuses = [];
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], {
+      effort: 'balanced',
+      hordeQueueBudgetMs: 90_000,
+      onProviderStatus: (info) => statuses.push(info),
+    });
+    assert.equal(reply.text, 'narrated answer');
+    assert.ok(statuses.some((s) => s.status === 'checking-workers'));
+    assert.ok(statuses.some((s) => s.status === 'submitted'));
+    const queued = statuses.find((s) => s.status === 'queued');
+    assert.equal(queued.queuePosition, 4);
+    assert.equal(queued.waitSeconds, 40);
+    assert.equal(queued.earlyAbandon, false);
+    assert.ok(statuses.some((s) => s.status === 'processing' && s.processing === true));
+    assert.ok(!JSON.stringify(statuses).includes('job-narrated'), 'job id never reaches narration');
+  });
+
+  it('reports early abandon with the queue facts that caused it', async () => {
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-stuck-narrated' });
+      return jsonRes({ done: false, faulted: false, wait_time: 264, queue_position: 8, processing: 0, is_possible: true });
+    };
+    const statuses = [];
+    await assert.rejects(
+      () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], {
+        effort: 'balanced',
+        hordeQueueBudgetMs: 90_000,
+        onProviderStatus: (info) => statuses.push(info),
+      }),
+      (err) => err.queueTimeout === true,
+    );
+    const abandoned = statuses.find((s) => s.earlyAbandon === true);
+    assert.ok(abandoned, 'early abandon reported');
+    assert.equal(abandoned.queuePosition, 8);
+    assert.equal(abandoned.waitSeconds, 264);
+    assert.ok(!JSON.stringify(statuses).includes('job-stuck-narrated'));
+  });
+
+  it('reports resuming before polling a kept job', async () => {
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-new' });
+      return jsonRes({ done: true, generations: [{ text: 'resumed narrated' }] });
+    };
+    const statuses = [];
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], {
+      resumeHordeJobId: 'job-keep-narrated',
+      onProviderStatus: (info) => statuses.push(info),
+    });
+    assert.equal(reply.text, 'resumed narrated');
+    assert.ok(statuses.some((s) => s.status === 'resuming'));
+    assert.ok(!JSON.stringify(statuses).includes('job-keep-narrated'));
+  });
 });
 
 it('both compact provider requests preserve the appropriate check for each benchmark case', async () => {

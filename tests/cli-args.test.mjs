@@ -34,6 +34,7 @@ describe('parseArgs()', () => {
         ask: false,
         json: false,
         verbose: false,
+        quiet: false,
         session: null,
         resume: false,
         resumeId: null,
@@ -261,6 +262,20 @@ describe('--verbose', () => {
     const opts = parseArgs(['-v']);
     assert.equal(opts.version, true);
     assert.equal(opts.verbose, false);
+  });
+});
+
+describe('--quiet', () => {
+  it('is off by default, so live narration shows', () => {
+    assert.equal(parseArgs([]).quiet, false);
+  });
+
+  it('turns narration down for one run, by either spelling', () => {
+    assert.equal(parseArgs(['--quiet']).quiet, true);
+    assert.equal(parseArgs(['--no-narration']).quiet, true);
+    assert.equal(parseArgs(['-p', 'x', '--quiet']).quiet, true);
+    assert.match(USAGE, /--quiet/);
+    assert.match(USAGE, /TERMUX_CODE_NARRATION=off/);
   });
 });
 
