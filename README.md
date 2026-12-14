@@ -751,6 +751,10 @@ or `/sessions` to reopen a full chat.
 
 For app, website, and interface builds, planning can consult a small number of public examples through the existing web tools. It should use generic search terms, use public README pages or documentation as design references, and link to the sources it actually read. It does not need to clone or run a reference project. Say “offline” to skip reference research or “no questions” to skip design clarifications.
 
+### Smarter work loop
+
+Bug fixes reproduce first: the failing case runs and fails before any edit, then the same case proves the fix. A multi-file change or bug fix gets one reviewer-style critique pass against the original request before finishing, sharing the finish-nudge budget so it cannot loop; trivial changes skip it. When the same check fails identically with no edit between runs, the agent is told to switch strategy (diagnose from the error, research it, simplify, change tool or file) and the next attempt escalates to the strongest routes. Editing a module surfaces its covering test file when unread, so verification runs the tests that actually cover the change. Durable project facts learned the hard way (the test command that works, a convention, a gotcha) are saved with `remember` for the next session.
+
 If an unresolved decision would change the result, such as who a booking page is for, the agent can ask one question before editing. Answer in the same session to continue. JSON output labels this as `awaiting_input`, not verified implementation.
 
 ## Command line

@@ -89,6 +89,7 @@ import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
+import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision } from '../lib/natural-stop.mjs';
 import { isSearchSuccess } from '../lib/web.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
@@ -1063,9 +1064,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Layered under the integration note when both fire: docs and
   // keys first, quality bar in the same note, never two notes.
   const howNote = resumedResearch ? null : researchHowNote(originalRequest);
-  if (integrationNote) messages.push({ role: 'user', content: howNote ? `${integrationNote}\n${howNote}` : integrationNote });
-  else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst });
-  else if (howNote) messages.push({ role: 'user', content: howNote });
+  // Bug fix (Dec 14, smarter round two): reproduce before editing.
+  // Layered under whichever note already fired, never a second note.
+  const fixNote = resumedResearch ? null : bugFixNote(originalRequest);
+  const layered = [howNote, fixNote].filter(Boolean).join('\n');
+  if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
+  else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (fixNote ? `\n${fixNote}` : '') });
+  else if (layered) messages.push({ role: 'user', content: layered });
   let todoNudges = 0;
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
   // todo gate; past that the turn stops as incomplete instead of looping.
@@ -1277,6 +1282,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   let lastToolFailure = null;
   const seenReads = new Map();
+  // Files whose covering-test note already fired this turn.
+  const relatedTestNoted = new Set();
   const recentCalls = [];
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
@@ -1656,6 +1663,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // MAX_RETRY_NUDGES attempts per turn, escalating each time.
       if (agent.qualityGates && lastToolFailure && retryNudges < MAX_RETRY_NUDGES && !progress.blocked && claimFinishNudge()) {
         retryNudges += 1;
+        // Second unrecovered failure: escalate to the strongest
+        // rungs for the next attempt instead of the same rung.
+        if (retryNudges >= 2) agent.escalateRoute?.();
         const failure = lastToolFailure;
         lastToolFailure = null;
         console.log(C.amber(`  [quality] Last tool failed; asking for a different approach before finishing (attempt ${retryNudges}/${MAX_RETRY_NUDGES}).`));
@@ -1923,6 +1933,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               ? '  [self-review] Build task finishing on shallow research; asking for a second source and a quality pass.'
               : '  [self-review] Build task finishing; asking for one quality pass against the researched standard.'));
           messages.push({ role: 'user', content: selfReviewNudge(buildNeed, { researched, shallow }) });
+          stillWorking = true;
+          continue;
+        }
+      }
+      // Critique gate (Dec 14, smarter round two): the self-review
+      // above only covers build tasks. A multi-file change or a bug
+      // fix gets the same one bounded critique pass against the
+      // original ask, sharing the self-review cap and the finish
+      // budget so quality still cannot loop. Trivial single-file
+      // changes finish untouched (natural stop).
+      if (agent.qualityGates && changed.size && !progress.blocked &&
+          selfReviewNudges < MAX_SELF_REVIEW_NUDGES) {
+        const critique = critiqueNudge({
+          changed: [...changed],
+          bugFix: bugFixNeed(originalRequest).needed,
+          buildTask: buildTaskNeed(originalRequest).needed,
+        });
+        if (critique && claimFinishNudge()) {
+          selfReviewNudges += 1;
+          console.log(C.amber('  [critique] Non-trivial change finishing; asking for one reviewer-style critique pass.'));
+          messages.push({ role: 'user', content: critique });
           stillWorking = true;
           continue;
         }
@@ -2729,7 +2760,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (seenReads.has(rkey)) qualityNotes += alreadyReadNote(seenReads.get(rkey));
         else seenReads.set(rkey, spent);
       }
-      if (ok && agent.qualityGates && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) seenReads.clear();
+      if (ok && agent.qualityGates && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+        // Context packing: surface the test file covering the edited
+        // module when the model has not read it, once per file, so
+        // verification runs the tests that actually cover the change.
+        const editedPath = call.args?.path;
+        if (typeof editedPath === 'string' && !relatedTestNoted.has(editedPath)) {
+          const readPaths = [...seenReads.keys()].map((k) => k.split(':').slice(1, -2).join(':'));
+          const note = relatedTestNote(root, editedPath, { readPaths });
+          if (note) { qualityNotes += note; relatedTestNoted.add(editedPath); }
+        }
+        seenReads.clear();
+      }
       const onlyRead = agent.qualityGates && reply.toolCalls.length === 1 && ['read_file', 'read_files', 'read_range'].includes(call.name);
       singleReadStreak = onlyRead ? singleReadStreak + 1 : 0;
       // Repeated identical failing check: same command, same failure,
@@ -2950,8 +2992,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (failureDecision === 'nudge') {
       failureRepeatNudged = true;
-      console.log(C.amber(`  [verify] Same check failed identically ${failureRepeat.count} times with no edit between runs; asking for a change or the blocker.`));
-      messages.push({ role: 'user', content: '[Repeated failure] The same check has now failed identically several times with no edit between runs. Re-running it unchanged will not pass. Read the failure, change the code, then run it again. If you are blocked, say so plainly and stop.' });
+      // Floundering escalation: the next provider call prefers the
+      // strongest rungs instead of letting the same rung grind.
+      agent.escalateRoute?.();
+      console.log(C.amber(`  [verify] Same check failed identically ${failureRepeat.count} times with no edit between runs; asking for a strategy switch or the blocker.`));
+      messages.push({ role: 'user', content: strategySwitchNote(failureRepeat.count) });
       stillWorking = true;
       continue;
     }
@@ -3876,6 +3921,17 @@ async function main(workspaceOverride = null) {
     planningPanel: null,
     reconnectLocalTask: false,
   };
+  // Floundering escalation (Dec 14, smarter round two): when the
+  // loop sees repeated failure it asks for the strongest rungs on
+  // the next provider call. A manual --model / /model choice still
+  // wins at the call site; this only reorders the routed chain.
+  const escalateRoute = () => {
+    const next = escalatedRoute(state.turnRoute);
+    if (!next) return false;
+    state.turnRoute = next;
+    console.log(C.dim('  [route] Repeated failure; escalating to the strongest routes for the next attempt.'));
+    return true;
+  };
   let chatContinuity = [];
   const prepareReasoning = async (text, transcript = messages) => {
     chatContinuity = [];
@@ -4283,7 +4339,7 @@ async function main(workspaceOverride = null) {
             reconState: reconSession,
             startBackend: ensureLocalRecon,
             spawn: spawnAgent,
-            qualityGates: !args.scripted,
+            qualityGates: !args.scripted, escalateRoute,
             memoryState,
             permissionMode, permissionAllow: withApproveCommands(permissionAllow), permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
             destructiveMode: approval.destructive,
@@ -4462,7 +4518,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, () => completeFor(messages), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, planMode: () => planState.on, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: destructiveModeFor({ bypass: permissionMode === 'bypass', approve: approveCommands, isTTY: process.stdin.isTTY }),                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -6237,7 +6293,7 @@ async function main(workspaceOverride = null) {
       checkpoint: persist,
       usageLedger,
       projectConfig,
-      qualityGates: !args.scripted,
+      qualityGates: !args.scripted, escalateRoute,
       memoryState,
       permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
       onChanged: noteChanged,
