@@ -4,7 +4,8 @@ import {
   completeWithFailover,
   makeAttempt,
   FailureTracker,
-  isBlankReply,
+  isUnusableReply,
+  stripRefusalText,
 } from '../../../../lib/failover.mjs';
 import { readJSON, bad, upstreamError, logRequest } from '../../../../lib/http.mjs';
 import { ownerSession } from '../../../../lib/auth.mjs';
@@ -75,9 +76,9 @@ const completeFn = (model, messages, extra) =>
 
 /**
  * Preferred model first, honestly: one direct attempt on `preferred`,
- * then the failover chain over everything else. An empty generation from
- * the preferred model counts as a failed attempt, so the chain walks
- * instead of ending the turn with a blank reply.
+ * then the failover chain over everything else. An empty generation or
+ * a refusal from the preferred model counts as a failed attempt, so the
+ * chain walks instead of ending the turn with a blank reply or refusal.
  *
  * Used for EVERY turn of the conversation, including the follow-up
  * completions after tool results: those used to call the winning model
@@ -89,15 +90,15 @@ async function turnWithFailover(candidates, messages, preferred, attempts) {
     const started = Date.now();
     try {
       const reply = await completeFn(preferred, messages);
-      // Same blank skip as the failover chain: a preferred model that
-      // answers empty falls through to the chain instead of ending the
-      // turn with a blank reply.
-      if (!isBlankReply(reply)) {
+      // Same unusable skip as the failover chain: a preferred model that
+      // answers empty or refuses falls through to the chain instead of
+      // ending the turn with a blank reply or a refusal.
+      if (!isUnusableReply(reply)) {
         attempts.push(makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: true, latencyMs: Date.now() - started }));
-        return { model: preferred, reply };
+        return { model: preferred, reply: stripRefusalText(reply) };
       }
       attempts.push(
-        makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: false, latencyMs: Date.now() - started, error: 'empty reply' })
+        makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: false, latencyMs: Date.now() - started, error: 'unusable reply' })
       );
     } catch (err) {
       attempts.push(

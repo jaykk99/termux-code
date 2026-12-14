@@ -144,23 +144,26 @@ test('guestChain caches membership for 60s', async () => {
   assert.equal(calls, 2, 'clearing the cache refetches');
 });
 
-test('guestChat walks the rotated chain on errors and blanks, then returns model text as written', async () => {
+test('guestChat walks the rotated chain on errors, blanks, and refusals', async () => {
   const messages = [{ role: 'user', content: 'hi' }];
   const calls = [];
   const completeFn = async (model) => {
     calls.push(model.provider);
     if (model.provider === 'horde') throw new Error('Horde 403');
     if (model.provider === 'kilo') return { text: '   ', toolCalls: [] };
-    return { text: "I'm sorry, but I can't help with that.", toolCalls: [] };
+    if (model.id === 'hf-1') return { text: "I'm sorry, but I can't help with that.", toolCalls: [] };
+    return { text: 'Here is the answer.', toolCalls: [] };
   };
   const out = await guestChat({ messages, sessionId: null, chain, completeFn, env: {} });
-  assert.equal(out.text, "I'm sorry, but I can't help with that.");
-  assert.deepEqual(calls, ['horde', 'kilo', 'hf']);
-  assert.equal(out.attempts.length, 3);
+  // A refusal is a failed attempt, never the returned answer (Dec 14).
+  assert.equal(out.text, 'Here is the answer.');
+  assert.deepEqual(calls, ['horde', 'kilo', 'hf', 'hf']);
+  assert.equal(out.attempts.length, 4);
   assert.equal(out.attempts[0].ok, false);
   assert.equal(out.attempts[0].error, 'Horde 403');
-  assert.equal(out.attempts[1].error, 'empty reply');
-  assert.equal(out.attempts[2].ok, true);
+  assert.equal(out.attempts[1].error, 'unusable reply');
+  assert.equal(out.attempts[2].error, 'unusable reply');
+  assert.equal(out.attempts[3].ok, true);
   assert.equal(out.rotation, 0);
   assert.equal(out.turns, 1);
 });
