@@ -409,10 +409,12 @@ describe('callHorde() via complete()', () => {
     // moved from 2200 to 2400 for that one deliberate line. The
     // research-first line joined it the same day (guessing instead of
     // searching was the cause behind the simulation), moving the
-    // budget from 2400 to 2650 for that one deliberate line.
+    // budget from 2400 to 2650 for that one deliberate line. The
+    // smarter line (reproduce bugs first, switch strategy after two
+    // failures) joined Dec 14, moving it from 2650 to 2750.
     assert.match(submitted, /Real work only/);
     assert.match(submitted, /Research first on complex/);
-    assert.ok(submitted.length < 2650, `prompt is ${submitted.length} chars`);
+    assert.ok(submitted.length < 2750, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {
