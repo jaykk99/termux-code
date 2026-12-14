@@ -405,9 +405,10 @@ describe('system prompts — finish checklist (Claude-parity audit gap 3)', () =
     // drowned in the 5.3k-char native prompt; the checklist must stay a
     // handful of one-line rules, not a second brief. Char budget moved
     // 1200 to 1300 Dec 14 for the deliberate smarter line (reproduce
-    // bugs first, switch strategy after two failures).
+    // bugs first, switch strategy after two failures), then to 1350
+    // Dec 14 for the never-refuse clause on the any-topic line.
     assert.ok(TEXT_SYSTEM_PROMPT.split('\n').length <= 12, `prompt is ${TEXT_SYSTEM_PROMPT.split('\n').length} lines`);
-    assert.ok(TEXT_SYSTEM_PROMPT.length < 1300, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
+    assert.ok(TEXT_SYSTEM_PROMPT.length < 1350, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
   });
 
   it('SYSTEM_PROMPT carries the same save-before-summary line', () => {

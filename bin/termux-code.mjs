@@ -24,7 +24,7 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
-import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isBlankReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
@@ -962,8 +962,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const changed = new Set();
   const turnTools = [];
   let streamedThisReply = '';
+  // Streaming gate: chunks are held back until the head of the reply
+  // clears the refusal check, so a refusing rung never paints its
+  // refusal on screen before the chain walks past it. Reset on every
+  // route start (a new attempt) and every step.
+  let streamPending = '';
+  let streamDecision = 'hold'; // hold | paint | suppress
+  const resetStreamGate = () => { streamPending = ''; streamDecision = 'hold'; };
   const printAnswer = (text) => {
     const value = String(text ?? '');
+    if (isRefusalHead(value)) {
+      // A refusal is never the final answer, even from a single-route
+      // stub that bypassed the failover walk.
+      console.log('\n' + C.amber('All providers refused or returned no usable answer. Ask again, or /model for a different brain.'));
+      return;
+    }
     if (streamedThisReply && value.trim() === streamedThisReply.trim()) {
       // The provider already wrote these bytes as they arrived; re-rendering
       // them would duplicate the answer.
@@ -1089,6 +1102,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const totalWait = providerWaitStartedAt
       ? `waited ${formatElapsed(Date.now() - providerWaitStartedAt)} total` : '';
     if (event.type === 'route-start') {
+      resetStreamGate();
       const label = event.phase === 'resume'
         ? `Checking queued job on ${route}`
         : event.phase === 'second'
@@ -1567,15 +1581,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     );
     let reply;
     streamedThisReply = '';
+    resetStreamGate();
     const previousDelta = activeStreamDelta;
     const previousToolDelta = activeToolDelta;
     let toolDeltaVisible = false;
     let lastToolPaint = 0;
     if (liveStreaming) {
       activeStreamDelta = (chunk) => {
-        if (!streamedThisReply) narration.stop();
-        streamedThisReply += String(chunk);
-        process.stdout.write(String(chunk));
+        const text = String(chunk);
+        if (streamDecision === 'suppress') return;
+        if (streamDecision === 'paint') {
+          streamedThisReply += text;
+          process.stdout.write(text);
+          return;
+        }
+        streamPending += text;
+        if (isRefusalHead(streamPending)) {
+          streamDecision = 'suppress';
+          streamPending = '';
+          return;
+        }
+        if (streamPending.length >= 600) {
+          streamDecision = 'paint';
+          if (!streamedThisReply) narration.stop();
+          streamedThisReply += streamPending;
+          process.stdout.write(streamPending);
+          streamPending = '';
+        }
       };
       activeToolDelta = (delta) => {
         const now = Date.now();
@@ -1616,6 +1648,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       narration.stop();
+      if (streamDecision === 'hold' && streamPending) {
+        // The winning reply is short and cleared the failover walk;
+        // paint what the gate held back.
+        if (!streamedThisReply) narration.stop();
+        streamedThisReply += streamPending;
+        process.stdout.write(streamPending);
+        streamPending = '';
+        streamDecision = 'paint';
+      }
       activeToolDelta = previousToolDelta;
       if (toolDeltaVisible) {
         process.stderr.write('\r\x1b[2K');
@@ -4392,7 +4433,7 @@ async function main(workspaceOverride = null) {
         await sleepAbortable(Math.min(5_000, timeouts.retryBaseMs * 2), signal, 'gateway reconnect');
         try {
           const reply = await gatewayCompletion(primary, msgs, { ...timeouts, connectMs: Math.min(timeouts.connectMs, 10_000) });
-          if (!isBlankReply(reply)) {
+          if (!isUnusableReply(reply)) {
             tracker.recordSuccess(primary.provider);
             return { ...reply, responseRoute: { id: primary.id, provider: primary.provider, source: primary.source ?? null } };
           }
