@@ -30,7 +30,7 @@ describe('research rule in the prompts', () => {
     assert.match(SYSTEM_PROMPT, /Research before you guess/);
     assert.match(SYSTEM_PROMPT, /keyless\/public tier first/);
     assert.match(SYSTEM_PROMPT, /never invent a key/i);
-    assert.match(TEXT_SYSTEM_PROMPT, /Research first on complex\/external-API\/build tasks/);
+    assert.match(TEXT_SYSTEM_PROMPT, /Research first on complex\/API\/build tasks/);
     assert.match(TEXT_SYSTEM_PROMPT, /never guess endpoints/);
     assert.match(RESEARCH_RULE, /exact signup page/);
   });

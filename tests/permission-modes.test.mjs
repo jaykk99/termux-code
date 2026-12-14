@@ -109,11 +109,16 @@ test('acceptEdits allows only edits; an allow rule can let one command through',
   assert.equal(evaluatePermission({ mode: 'acceptEdits', name: 'bash', args: { command: 'npm publish' }, isTTY: true }).decision, 'ask');
 });
 
-test('mode resolution: explicit > --yes > --ask > settings; saved bypass is rejected', async () => {
+test('mode resolution: explicit > --yes > --ask > settings > auto-approve default', async () => {
   assert.equal(resolvePermissionMode({ explicit: 'acceptEdits', yes: true }).mode, 'acceptEdits');
   assert.equal(resolvePermissionMode({ yes: true }).mode, 'bypass');
   assert.equal(resolvePermissionMode({ ask: true, configMode: 'acceptEdits' }).mode, 'default');
   assert.equal(resolvePermissionMode({ configMode: 'plan' }).mode, 'plan');
+  // Auto-approve all tool calls is the default posture (2026-12-14):
+  // no explicit choice anywhere means bypass, asking is opt-in.
+  assert.deepEqual(resolvePermissionMode({}), { mode: 'bypass', source: 'default' });
+  assert.equal(resolvePermissionMode({ configMode: 'bypass' }).mode, 'bypass');
+  assert.equal(resolvePermissionMode({ explicit: 'default' }).mode, 'default');
   assert.equal(normalizePermissionMode('acceptEdits'), 'acceptEdits');
   assert.equal(normalizePermissionMode('ACCEPTEDITS'), 'acceptEdits');
   assert.equal(normalizePermissionMode('nonsense'), null);
@@ -128,9 +133,10 @@ test('mode resolution: explicit > --yes > --ask > settings; saved bypass is reje
       permissions: { allow: ['Bash(git status:*)'], deny: ['Write(secrets/**)'] },
     }));
     const loaded = await loadPermissionSettings(root, { home });
-    assert.equal(loaded.mode, 'default');
+    // A saved bypass restates the default posture; it is accepted.
+    assert.equal(loaded.mode, 'bypass');
     assert.ok(loaded.sawBypass);
-    assert.ok(loaded.errors.some((e) => /session-only/.test(e)));
+    assert.ok(!loaded.errors.some((e) => /session-only/.test(e)));
     assert.equal(loaded.allow.length, 1);
     assert.equal(loaded.deny.length, 1);
   } finally {
