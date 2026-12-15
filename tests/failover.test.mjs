@@ -1838,7 +1838,7 @@ describe('Horde IP-level access denial', () => {
   });
 });
 
-test('extended wait automatically recovers a read-only review beyond the standard retry cap', async () => {
+it('extended wait automatically recovers a read-only review beyond the standard retry cap', async () => {
   const options = localReviewRetryOptions({ tools: ['read_file'], mode: 'plan', explicitSeconds: 900, budgetMs: 900_000 });
   let calls = 0;
   const delays = [];
@@ -1850,7 +1850,7 @@ test('extended wait automatically recovers a read-only review beyond the standar
   assert.deepEqual(delays, [15_000, 30_000, 60_000]);
 });
 
-test('extended wait excludes shell, write, reconnaissance, access denials and quotas', async () => {
+it('extended wait excludes shell, write, reconnaissance, access denials and quotas', async () => {
   const opts = { tools: ['read_file'], mode: 'plan', explicitSeconds: 900, budgetMs: 900_000 };
   for (const config of [{ mode: 'bypass' }, { recon: true }, { tools: ['read_file', 'bash'] }, { tools: ['write_file'] }, { explicitSeconds: null }]) {
     assert.deepEqual(localReviewRetryOptions({ ...opts, ...config }), {});
