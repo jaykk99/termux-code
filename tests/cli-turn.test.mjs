@@ -1265,13 +1265,42 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const { out, lines } = await captureLog(() => turn(
         fakeModel, codingMessages(), null, root,
         async () => { calls++; return plainAnswer('Done. The remove command is implemented and tested.'); },
-        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics },
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics, sessionId: 'long-task' },
       ));
       assert.equal(calls, 4, 'two continuations + one no-change retry + the final claim');
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'no_implementation_evidence');
+      const saved = await readTaskCheckpoint(root, 'long-task');
+      assert.equal(saved?.prompt, codingMessages().at(-1).content);
+      assert.equal(saved?.stopReason, 'no_implementation_evidence');
+      assert.equal(saved?.changed, false);
+      assert.ok(lines.some(line => line.includes('Task checkpoint saved')));
       assert.equal(lines.filter(l => l.includes('asking it to act')).length, 1);
       assert.ok(!lines.some(l => l.includes('Continuing: task has unverified steps')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('saves inspection-only coding work as incomplete, not verified', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-inspection-checkpoint-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      await writeFile(path.join(root, 'todo.mjs'), 'export const items = [];\n');
+      const { out } = await captureLog(() => turn(
+        fakeModel, codingMessages(), null, root,
+        async () => (++calls === 1
+          ? { text: '', toolCalls: [{ name: 'read_file', args: { path: 'todo.mjs' } }],
+            assistantMessage: { role: 'assistant', content: '' } }
+          : plainAnswer('The remove command is implemented.')),
+        {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics, sessionId: 'inspection' },
+      ));
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'no_change_evidence');
+      const saved = await readTaskCheckpoint(root, 'inspection');
+      assert.equal(saved?.prompt, codingMessages().at(-1).content);
+      assert.equal(saved?.stopReason, 'no_change_evidence');
+      assert.equal(saved?.inspected, true);
+      assert.equal(saved?.changed, false);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

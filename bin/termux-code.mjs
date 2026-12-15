@@ -2338,6 +2338,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (progress.coding && !progress.changed && !progress.inspected && !progress.blocked) {
         console.log(C.red('  [workflow] No project inspection or implementation occurred; task is incomplete.'));
         metrics.stopReason = 'no_implementation_evidence';
+        if (!progress.recon) await reportTaskCheckpoint(metrics.stopReason);
         return null;
       }
       // A local implementation request with only inspection (or a denied edit,
@@ -2349,6 +2350,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(C.amber(progress.blocked
           ? '  [workflow] Task blocked; no successful implementation was observed.'
           : '  [workflow] No successful implementation was observed; inspection alone does not establish completion.'));
+        if (!progress.blocked) await reportTaskCheckpoint(metrics.stopReason);
         if (reply.text?.trim()) printAnswer(reply.text);
         return null;
       }
