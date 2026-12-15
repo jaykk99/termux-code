@@ -1009,7 +1009,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, hordePause: false, hordePauseRecovery: null });
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false });
+  delete metrics.hordePause;
+  delete metrics.hordePauseRecovery;
   const currentRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   const savedResearchFlow = resumedTask?.outputFile ? createStageFlow(resumedTask.prompt, {
     outputFile: resumedTask.outputFile,
@@ -1772,8 +1774,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (err instanceof FailoverError) {
         metrics.providerFailures = safeProviderFailureLines(err.attempts);
         metrics.providerAttemptDetails = safeProviderAttemptLines(err.attempts);
-        metrics.hordePause = isHordeIpBlockOnly(err) && !agent.verbose && !agent.oneShot &&
-          !agent.isSubagent && !agent.suppressSummary && !agent.autopilot;
+        if (isHordeIpBlockOnly(err) && !agent.verbose && !agent.oneShot &&
+            !agent.isSubagent && !agent.suppressSummary && !agent.autopilot) metrics.hordePause = true;
         const boxWidth = width();
         const lines = chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })
           .flatMap((line) => wrap(line, boxWidth - 4));
