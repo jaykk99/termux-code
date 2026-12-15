@@ -24,7 +24,7 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
-import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
@@ -1009,7 +1009,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false });
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, hordePause: false, hordePauseRecovery: null });
   const currentRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   const savedResearchFlow = resumedTask?.outputFile ? createStageFlow(resumedTask.prompt, {
     outputFile: resumedTask.outputFile,
@@ -1371,6 +1371,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (!root || agent.isSubagent) return;
     const savedTask = await saveTaskCheckpoint(reason);
+    if (metrics.hordePause) {
+      if (savedTask) metrics.hordePauseRecovery = 'Task saved. Say "continue" when a provider is available.';
+      else metrics.hordePauseRecovery = 'Could not save a task checkpoint.';
+      return;
+    }
     if (!savedTask) {
       // A stateless run with no progress writes nothing by design; a
       // failed write is best-effort and never breaks the turn.
@@ -1767,10 +1772,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (err instanceof FailoverError) {
         metrics.providerFailures = safeProviderFailureLines(err.attempts);
         metrics.providerAttemptDetails = safeProviderAttemptLines(err.attempts);
+        metrics.hordePause = isHordeIpBlockOnly(err) && !agent.verbose && !agent.oneShot &&
+          !agent.isSubagent && !agent.suppressSummary && !agent.autopilot;
         const boxWidth = width();
         const lines = chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })
           .flatMap((line) => wrap(line, boxWidth - 4));
-        console.log(
+        if (!metrics.hordePause) console.log(
           '\n' +
             box(lines.map((line, i) => (i > 1 ? C.dim(line) : line)), {
               title: C.red('no provider answered'),
@@ -1791,7 +1798,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log('  Offline receipt OCR and Excel export: ' + metrics.localAlternative);
       }
       metrics.stopReason = 'provider_error';
-      console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
+      if (!metrics.hordePause) console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
       await reportTaskCheckpoint('provider_error');
       // Also checkpoint on the first completion failure, before any tool
       // result exists. Keep the provider error as the original stop reason.

@@ -661,6 +661,33 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, {recursive:true, force:true}); }
   });
 
+  it('shows a single final pause for a Horde access block and keeps the checkpoint', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-horde-pause-'));
+    try {
+      for (const verbose of [false, true]) {
+        const sessionId = verbose ? 'detail' : 'compact';
+        const { out, lines } = await captureLog(() => turn(
+          fakeModel, codingMessages(), null, root,
+          async () => { throw new FailoverError('blocked', [
+            { provider: 'horde', modelId: 'a', ok: false, error: 'Horde 403 (TimeoutIP): blocked' },
+            { provider: 'horde', modelId: 'b', ok: false, skipped: true, error: 'skipped: provider IP access block' },
+          ]); },
+          {}, { sessionId, verbose, maxSteps: 4, autoContinue: false, verify: { enabled: false } },
+        ));
+        const text = lines.join(' ');
+        assert.equal(out, null);
+        assert.match(text, /paused work/);
+        assert.equal((await readTaskCheckpoint(root, sessionId))?.stopReason, 'provider_error');
+        if (verbose) assert.match(text, /no provider answered/);
+        else {
+          assert.doesNotMatch(text, /no provider answered|Task interrupted by provider failure/);
+          assert.match(text, /Horde blocked access/);
+          assert.match(text, /Task saved.*continue.*when a provider/);
+        }
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('does not tell the user to wait through a cooldown after a queue-only failure', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-queue-hint-'));
     try {
