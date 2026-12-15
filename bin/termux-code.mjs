@@ -26,6 +26,7 @@ import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, norma
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
+import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
@@ -4497,6 +4498,11 @@ async function main(workspaceOverride = null) {
           ),
           {
             signal,
+            ...localReviewRetryOptions({
+              tools: allowedToolsRun, mode: permissionMode, explicitSeconds: args.providerWait,
+              budgetMs: timeouts.providerWaitMs,
+              recon: Boolean(cfg.gateway) || msgs !== messages || createTaskProgress([...msgs].reverse().find(m => m.role === 'user')?.content).recon,
+            }),
             onRetry: ({ error, delayMs, retry, maxRetries }) => {
               const summary = providerFailureSummary(error.attempts);
               if (typeof narrationOpts?.onProviderEvent === 'function') {
