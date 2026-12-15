@@ -175,6 +175,20 @@ it does NOT change geolocation — traffic still leaves from here. To change
 location, give it a remote proxy URL in the location you want and route
 through that.
 
+### Longer waits for local read-only reviews
+
+For a local code review using direct providers (no configured gateway) that
+should wait through a brief outage without typing `continue`, launch:
+
+```sh
+termux-code --permission-mode plan --allowed-tools list_dir,read_file,read_range,grep --provider-wait 900
+```
+
+The same model step can retry temporary connection failures while the session
+stays open, bounded by the configured wait and a 15-minute retry window.
+This does not run edits or shell commands, extend a queue job, override an
+access or quota error, or restart the app after it exits. Ctrl+C still cancels.
+
 ## Permission modes and rules
 
 Every session has one permission mode. The same modes are available as
