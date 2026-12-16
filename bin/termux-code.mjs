@@ -3487,7 +3487,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const note = relatedTestNote(root, editedPath, { readPaths });
           if (note) { qualityNotes += note; relatedTestNoted.add(editedPath); }
         }
-        seenReads.clear();
+        // Invalidate only reads of the edited file. Clearing all
+        // reads on any write meant read-edit-read loops (live
+        // 2026-12-16 ca: store.mjs/test re-read dozens of times)
+        // never tripped the already-read note.
+        for (const k of [...seenReads.keys()]) {
+          if (!editedPath || k.split(':').slice(1, -2).join(':') === editedPath) seenReads.delete(k);
+        }
       }
       const onlyRead = agent.qualityGates && reply.toolCalls.length === 1 && ['read_file', 'read_files', 'read_range'].includes(call.name);
       singleReadStreak = onlyRead ? singleReadStreak + 1 : 0;
