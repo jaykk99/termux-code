@@ -1576,6 +1576,50 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('chat current-facts answer must cite a fetched URL, bounded; plain chat ungated', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-citations-'));
+    const messagesFor = (text) => [{ role: 'system', content: 'sys' }, { role: 'user', content: text }];
+    const options = (metrics = {}) => ({
+      maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics, qualityGates: true,
+    });
+    try {
+      // Uncited from memory: two citation nudges, then incomplete, no loop.
+      let calls = 0;
+      const metrics = {};
+      const uncited = await captureLog(() => turn(
+        fakeModel, messagesFor('What is the latest Node.js version?'), null, root,
+        async () => { calls++; return plainAnswer('The latest version is 99.'); },
+        {}, options(metrics),
+      ));
+      assert.equal(uncited.out, null);
+      assert.equal(metrics.stopReason, 'answer_uncited', uncited.lines.join('\n'));
+      assert.equal(calls, 3, 'initial answer plus two bounded nudges');
+      assert.ok(uncited.lines.some(line => line.includes('[citations]')));
+
+      // Fetch (redirecting to the final URL) then cite that final URL: passes.
+      const replies = [
+        { text: '', toolCalls: [{ name: 'fetch_url', args: { url: 'https://nodejs.org/download?utm_source=x' } }], assistantMessage: { role: 'assistant', content: '' } },
+        plainAnswer('The latest version is listed at https://nodejs.org/en/download.'),
+      ];
+      const cited = await captureLog(() => turn(
+        fakeModel, messagesFor('What is the latest Node.js version?'), null, root,
+        async () => replies.shift() ?? plainAnswer('Done.'),
+        {}, { ...options(), toolRunner: async () => 'HTTP 200 https://nodejs.org/en/download\nCurrent release downloads.' },
+      ));
+      assert.match(cited.out, /nodejs\.org\/en\/download/, cited.lines.join('\n'));
+
+      // Plain chat without current facts: no citation gate at all.
+      let plainCalls = 0;
+      const plain = await captureLog(() => turn(
+        fakeModel, messagesFor('Explain the event loop.'), null, root,
+        async () => { plainCalls++; return plainAnswer('It runs callbacks when the stack is empty.'); },
+        {}, options(),
+      ));
+      assert.equal(plain.out, 'It runs callbacks when the stack is empty.');
+      assert.equal(plainCalls, 1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('a sub-agent turn neither reads nor clears the parent checkpoint', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-subagent-'));
     try {

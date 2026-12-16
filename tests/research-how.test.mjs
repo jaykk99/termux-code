@@ -143,7 +143,7 @@ describe('turn() — research-how note and self-review gate', () => {
         verify: { enabled: false }, metrics,
         toolRunner: (name, args, ctx) => {
           if (name === 'web_search') return '1. Best budget trackers\n   https://example.org/trackers\n   Categories, charts, CSV export.';
-          if (name === 'fetch_url') return 'HTTP 200 https://example.org/trackers\nGood trackers: categories, monthly totals, export, empty state.';
+          if (name === 'fetch_url') return `HTTP 200 ${args.url}\nGood trackers: categories, monthly totals, export, empty state.`;
           return runTool(name, args, { ...ctx, approve: async () => true });
         },
       });
@@ -159,6 +159,9 @@ describe('turn() — research-how note and self-review gate', () => {
         [
           toolReply('web_search', { query: 'best budget tracker features how to build' }),
           toolReply('fetch_url', { url: 'https://example.org/trackers' }),
+          // Deep research = two independent domains; search + one page
+          // (or two pages on one domain) is shallow since 2026-12-16.
+          toolReply('fetch_url', { url: 'https://example.net/budgeting' }),
           toolReply('todo_write', { items: [
             { content: 'research how', status: 'completed' },
             { content: 'build tracker', status: 'in_progress' },
