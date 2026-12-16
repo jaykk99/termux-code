@@ -1975,3 +1975,67 @@ describe('completeViaGateway() — tool-call shape normalisation', () => {
     assert.deepEqual(reply.assistantMessage.tool_calls.map((c) => c.id), ['c2', 'c3', 'call_2']);
   });
 });
+
+describe('turn() — one-shot answer printed once', () => {
+  const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
+  const chat = () => [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'Reply with exactly: pong' },
+  ];
+  const textReply = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+
+  async function run(replies, agent = {}) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-answer-'));
+    const queue = [...replies];
+    const metrics = {};
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel, chat(), null, root,
+        async () => queue.shift(),
+        {},
+        { maxSteps: 4, autoContinue: false, verify: { enabled: false }, metrics, ...agent },
+      ));
+      return { out, lines, metrics };
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+
+  it('holds the final answer for the caller instead of printing it to the progress stream', async () => {
+    // Live Dec 15-16: -p pong printed twice on a merged terminal, once
+    // via console.log (redirected to stderr) and once on stdout.
+    const { out, lines, metrics } = await run([textReply('pong')], { oneShot: true });
+    assert.equal(out, 'pong');
+    assert.ok(!lines.some((line) => line.includes('pong')), 'final answer must not print inside the turn');
+    assert.equal(metrics.suppressedAnswer, 'pong');
+  });
+
+  it('still prints the final answer in an interactive turn', async () => {
+    const { out, lines } = await run([textReply('pong')]);
+    assert.equal(out, 'pong');
+    assert.ok(lines.some((line) => line.includes('pong')));
+  });
+
+  it('still prints each autopilot cycle answer as progress', async () => {
+    const { out, lines } = await run([textReply('pong')], { oneShot: true, autopilot: true });
+    assert.equal(out, 'pong');
+    assert.ok(lines.some((line) => line.includes('pong')));
+  });
+
+  it('prints tool-step preamble as progress but holds the final answer', async () => {
+    const preamble = {
+      text: 'Looking first.',
+      toolCalls: [{ name: 'list_dir', args: { path: '.' } }],
+      assistantMessage: { role: 'assistant', content: 'Looking first.' },
+    };
+    const { out, lines } = await run([preamble, textReply('pong')], { oneShot: true });
+    assert.equal(out, 'pong');
+    assert.ok(lines.some((line) => line.includes('Looking first.')), 'preamble is progress');
+    assert.ok(!lines.some((line) => line.includes('pong')), 'final answer held for stdout');
+  });
+
+  it('holds a refusal as a notice, never as the answer', async () => {
+    const { lines, metrics } = await run([textReply("I can't help with that.")], { oneShot: true });
+    assert.equal(metrics.refusalAnswer, true);
+    assert.match(metrics.suppressedAnswer, /All providers refused/);
+    assert.ok(!lines.some((line) => line.includes("can't help")), 'refusal text never prints');
+  });
+});
