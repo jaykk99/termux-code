@@ -14,3 +14,10 @@ test('tests protected only when the ask says so', () => {
   assert.equal(isTestPath('src/notes.test.mjs'), true);
   assert.equal(isTestPath('src/notes.mjs'), false);
 });
+import { creationNamedFiles } from '../lib/spec-files.mjs';
+test('creation-named files need a creation verb near the filename', () => {
+  assert.deepEqual(creationNamedFiles('write pin_bruteforce.py that brute forces a PIN'), ['pin_bruteforce.py']);
+  assert.deepEqual(creationNamedFiles('fix the login error in auth.mjs, make a concise plan'), []);
+  assert.deepEqual(creationNamedFiles('Build: src/store.mjs with load/save, README.md documenting usage'),
+    ['src/store.mjs', 'README.md']);
+});
