@@ -20,7 +20,7 @@ import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks, taskSummaryLines, taskSummaryTitle } from '../lib/task-summary.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -3223,8 +3223,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
           ? focusedNodeCheckStatus(command, result)
           : null;
+        // A focused check on the workspace's only test file IS the
+        // whole-project check when the model wrote that test file this
+        // turn (live 2026-12-16: a from-scratch build ran its sole,
+        // self-written test file three times, all passing, and still
+        // ended "unverified"). A pre-existing test file in a repair
+        // stays focused: passing it does not verify the rest.
+        const focusedTarget = /^node --test (?:\.\/)?(\S+)$/.exec(command)?.[1];
+        const wholeProject = focused && focusedTarget && changed.has(focusedTarget)
+          ? await focusedIsWholeProject(root, command)
+          : false;
         // Time limits and signal exits are not failing tests to repair.
-        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) };
+        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) && !wholeProject };
         if (projectCheck) recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
         else if (call.name === 'bash') { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
         else if (call.name === 'run_tests') { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
