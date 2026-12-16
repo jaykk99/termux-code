@@ -120,6 +120,25 @@ test('the same file read twice carries a you-have-already-seen-this note', async
   }
 });
 
+test('editing another file does not clear the already-read note', async () => {
+  const root = await tmp();
+  try {
+    const fs = await import('node:fs/promises');
+    await fs.writeFile(path.join(root, 'a.txt'), 'alpha\n');
+    await fs.writeFile(path.join(root, 'b.txt'), 'beta\n');
+    const { messages } = await drive(root, 'inspect the notes and update b', [
+      call('r1', 'read_file', { path: 'a.txt' }),
+      call('w1', 'write_file', { path: 'b.txt', content: 'beta2\n' }),
+      call('r2', 'read_file', { path: 'a.txt' }),
+      done('alpha'),
+    ]);
+    const reads = toolText(messages).filter((c) => c.includes('alpha'));
+    assert.match(reads[1], /already seen this file/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('three one-file reads trigger the parallel-reads nudge once', async () => {
   const root = await tmp();
   try {
