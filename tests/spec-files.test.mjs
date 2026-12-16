@@ -96,3 +96,9 @@ test('missing named file is a deficiency (index.mjs is not cli.mjs)', async () =
   assert.ok(sd(ask, ['src/store.mjs', 'src/index.mjs'], {}).some((d) => /cli\.mjs/.test(d)));
   assert.ok(!sd(ask, ['src/store.mjs', 'src/cli.mjs'], { 'src/cli.mjs': "'add' 'list' 'done' 'remove'" }).some((d) => /not written/.test(d)));
 });
+test('tasks.json runtime file is not a named deliverable; it() counts as test case', async () => {
+  const { creationNamedFiles: cnf, testCoverageShort: tcs } = await import('../lib/spec-files.mjs');
+  const ask = 'Build app: 1) src/store.mjs, 2) src/cli.mjs supporting: node src/cli.mjs add "t", list, done <id>, remove <id>, using tasks.json in the current directory, 3) src/store.test.mjs with tests covering add, complete, remove, id non-reuse, and save/load round-trip';
+  assert.ok(!cnf(ask).includes('tasks.json'));
+  assert.equal(tcs(ask, { 'src/store.test.mjs': "it('a',()=>{});it('b',()=>{});it('c',()=>{});it('d',()=>{});it('e',()=>{})" }), 0);
+});

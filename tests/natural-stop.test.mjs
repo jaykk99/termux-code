@@ -68,14 +68,14 @@ describe('natural-stop helpers', () => {
   });
 
   it('post-check streak nudges, finishes, escalates, then stops honestly', () => {
-    assert.equal(postCheckDecision({ streak: 2 }), null);
-    assert.equal(postCheckDecision({ streak: 3 }), 'nudge');
-    assert.equal(postCheckDecision({ streak: 4, nudged: true }), null);
-    assert.equal(postCheckDecision({ streak: 5, nudged: true }), 'finish');
+    assert.equal(postCheckDecision({ streak: 1 }), null);
+    assert.equal(postCheckDecision({ streak: 2 }), 'nudge');
+    assert.equal(postCheckDecision({ streak: 2, nudged: true }), null);
+    assert.equal(postCheckDecision({ streak: 3, nudged: true }), 'finish');
     // Open todo parts may not claim verified done.
-    assert.equal(postCheckDecision({ streak: 5, nudged: true, todosOpen: true }), null);
-    assert.equal(postCheckDecision({ streak: 6, nudged: true, todosOpen: true }), 'escalate');
-    assert.equal(postCheckDecision({ streak: 9, nudged: true, escalated: true, todosOpen: true }), 'stop');
+    assert.equal(postCheckDecision({ streak: 3, nudged: true, todosOpen: true }), null);
+    assert.equal(postCheckDecision({ streak: 4, nudged: true, todosOpen: true }), 'escalate');
+    assert.equal(postCheckDecision({ streak: 6, nudged: true, escalated: true, todosOpen: true }), 'stop');
   });
 
   it('research hard cap exempts report tasks, recon, and any writing', () => {
@@ -190,7 +190,7 @@ describe('natural stop in the turn loop', () => {
           toolRunner: realTools,
         },
       ));
-      assert.equal(calls, 6);
+      assert.equal(calls, 5);
       assert.equal(metrics.stopReason, 'verified_answer', 'not step_budget: the work already verified');
       assert.match(out ?? '', /project check passed/i);
     } finally { await rm(root, { recursive: true, force: true }); }
