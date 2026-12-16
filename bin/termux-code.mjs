@@ -72,7 +72,7 @@ import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation, continuationInstruction } from '../lib/task-progress.mjs';
 import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
-import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, isContinuationRequest, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
@@ -1051,7 +1051,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     citationRequired: resumedTask.citationRequired,
   }) : null;
   const resumedResearch = Boolean(savedResearchFlow && citationsRequired(savedResearchFlow));
-  const originalRequest = resumedResearch ? resumedTask.prompt : currentRequest;
+  // A bare "continue" carries no classification of its own. Only the
+  // citation-research path used to restore the stored request, so a
+  // resumed coding task classified from the word "continue": no coding
+  // gates, no output-file gate, no remaining-URL gate, and the next
+  // checkpoint save dropped the recorded output file for good (live
+  // shape 2026-12-16: poem.txt checkpoint, "continue", prose "Done.",
+  // one call, resume_unverified, outputFile null in the re-saved
+  // record). A continuation prompt inherits the stored task instead;
+  // a fresh substantive prompt keeps its own classification.
+  const resumedContinuation = Boolean(resumedTask?.prompt && isContinuationRequest(currentRequest));
+  const originalRequest = resumedResearch || resumedContinuation ? resumedTask.prompt : currentRequest;
   // When the CLI's recon pre-flight already ran a scan (the built-in plugins,
   // or a scan it started on a connected backend), the recon continuation must
   // not ask for it again: it sent "call recon_anything and start a scan" twice
@@ -1062,9 +1072,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Multi-stage flow (Claude Code 4 stages): one tracker per turn, fed from
   // tool results below. The artifact gate's outputFile is the deliverable.
   if (resumedResearch) progress.outputFile = savedResearchFlow.outputFile;
+  if (resumedContinuation) {
+    // The stored record outranks re-parsing its 240-char prompt: the
+    // filename or a remaining URL may have been truncated out of it.
+    // Evidence flags (inspected/changed/tested/outputWritten) are not
+    // inherited: they are re-observed this turn before any finish.
+    progress.coding = progress.coding || resumedTask.coding === true;
+    progress.outputFile = progress.outputFile || resumedTask.outputFile || null;
+    progress.urls = [...new Set([...progress.urls, ...(resumedTask.remainingUrls ?? [])])];
+  }
   // The checkpoint's file name is a requirement, not proof of a saved file
   // or successful fetch. Observe both again before accepting completion.
-  const flow = resumedResearch ? savedResearchFlow : createStageFlow(originalRequest, { outputFile: progress.outputFile });
+  const flow = resumedResearch ? savedResearchFlow : createStageFlow(originalRequest, {
+    outputFile: progress.outputFile,
+    citationRequired: resumedContinuation ? resumedTask.citationRequired === true : false,
+  });
   // When the deliverable is already saved and no citations are owed, a
   // model stuck on bad calls should finish instead of burning more steps:
   // live 2026-12-10 the research file was saved, then bad tool calls
@@ -1084,6 +1106,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // permissive behavior unless they pass a mode; the CLI always passes one.
   let todoItems = restoreTodos(agent.todos);
   if (todoItems.length) planSteps = todosToPlan(todoItems);
+  // The recorded plan was only displayed on resume, never restored, so
+  // open steps did not hold the finish or the provider-wait verified
+  // ending. Live todos outrank the checkpoint copy when both exist.
+  else if (resumedContinuation && resumedTask.plan?.length) {
+    planSteps = resumedTask.plan.map((s) => ({ text: s.text, done: s.done === true, ...(s.blocked ? { blocked: true } : {}) }));
+  }
   metrics.summaryPlan = planRecord(planSteps);
   const activePermissionMode = normalizePermissionMode(agent.permissionMode) || 'bypass';
   const activeAllow = Array.isArray(agent.permissionAllow) ? agent.permissionAllow : [];
@@ -1307,8 +1335,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Strip mode/skill notes the CLI appends to the user message so their
   // generic "implement … and verify" wording cannot fabricate a plan need.
   const requestText = turnText.split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
-  const multiStepRequest = requestNeedsTodos(requestText);
-  const referencePlan = agent.qualityGates && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding
+  const multiStepRequest = requestNeedsTodos(resumedContinuation ? originalRequest : requestText);
+  const referencePlan = agent.qualityGates && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding && !resumedContinuation
     ? designReferencePlan(requestText) : null;
   if (messages[0]?.role === 'system') {
     messages[0] = { ...messages[0], content: withDesignReferencePlan(messages[0].content, referencePlan) };
@@ -1319,19 +1347,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // simulated scripts happened). The integration note also states the API
   // key situation up front: keyless tier, env key present by name, or the
   // exact missing key and signup page. One combined note, not two.
-  const integrationNote = resumedResearch ? null : researchNote(originalRequest, process.env, agent.projectConfig);
+  // Start-of-task notes fired in the original turn; re-adding them on
+  // every "continue" would stack duplicates and re-trigger research
+  // the resumed task already did. Classification is inherited, the
+  // opening notes are not.
+  const integrationNote = resumedResearch || resumedContinuation ? null : researchNote(originalRequest, process.env, agent.projectConfig);
   const searchFirst = resumedResearch
     ? 'Re-fetch the public sources before finishing; the checkpoint does not verify any earlier fetches.'
-    : searchFirstGate(flow, originalRequest);
+    : resumedContinuation ? null : searchFirstGate(flow, originalRequest);
   // Research how (Dec 13): a non-trivial build task researches how
   // the best version is done before writing files, builds to that
   // standard, self-reviews, and creates files it does not have.
   // Layered under the integration note when both fire: docs and
   // keys first, quality bar in the same note, never two notes.
-  const howNote = resumedResearch ? null : researchHowNote(originalRequest);
+  const howNote = resumedResearch || resumedContinuation ? null : researchHowNote(originalRequest);
   // Bug fix (Dec 14, smarter round two): reproduce before editing.
   // Layered under whichever note already fired, never a second note.
-  const fixNote = resumedResearch ? null : bugFixNote(originalRequest);
+  const fixNote = resumedResearch || resumedContinuation ? null : bugFixNote(originalRequest);
   const layered = [howNote, fixNote].filter(Boolean).join('\n');
   if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (fixNote ? `\n${fixNote}` : '') });
@@ -1387,6 +1419,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         inspected: progress.inspected || resumedTask.inspected,
         changed: hasImplementationChange(changed) || resumedTask.changed,
         tested: progress.tested || resumedTask.tested,
+        // A resume prompt that names no file must not erase the
+        // recorded deliverable from the next checkpoint; once erased
+        // no later "continue" could ever name it again. A new file
+        // named this turn replaces it, with its own written state.
+        outputFile: progress.outputFile || resumedTask.outputFile || null,
+        // Written state is not carried: it is re-observed each turn,
+        // so a file deleted since the checkpoint is never reported
+        // as saved on the strength of an old record.
+        outputWritten: progress.outputWritten,
         urls: [...new Set([...progress.urls, ...resumedTask.remainingUrls])],
       } : progress;
       return await writeTaskCheckpoint(root, checkpointSnapshot(state, {

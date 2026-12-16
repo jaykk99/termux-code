@@ -12,6 +12,7 @@ import {
   checkpointRelates,
   checkpointSnapshot,
   clearTaskCheckpoint,
+  isContinuationRequest,
   readTaskCheckpoint,
   recoveryInstruction,
   recoveryNotice,
@@ -488,4 +489,83 @@ test('outputFile survives validate and stays inside the 8 KiB cap', () => {
   const snapshot = checkpointSnapshot(progress({ outputFile: 'x'.repeat(500) + '.md' }));
   assert.ok(snapshot.outputFile.length <= 200);
   assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < CHECKPOINT_LIMIT);
+});
+
+test('isContinuationRequest: bare and led continuations, not fresh tasks', () => {
+  for (const text of ['continue', 'please resume', 'try again', 'continue the remove command work', 'can you keep going with the parser fix']) {
+    assert.equal(isContinuationRequest(text), true, text);
+  }
+  for (const text of ['', 'Fix the parser', 'Explain the retry logic in fetch.mjs.', 'What time is it again?']) {
+    assert.equal(isContinuationRequest(text), false, text);
+  }
+});
+
+test('a "continue" resume inherits the output-file gate and keeps it in the checkpoint', async () => {
+  const { turn } = await import('../bin/termux-code.mjs');
+  const root = await workspace();
+  const model = { id: 'fake', provider: 'fake' };
+  await writeTaskCheckpoint(root, checkpointSnapshot(
+    progress({ outputFile: 'poem.txt', outputWritten: false, urls: [] }),
+    { prompt: 'Write a haiku about rain into poem.txt', stopReason: 'provider_error' },
+  ));
+
+  // Regression: only citation research restored the stored request, so
+  // this resume classified from "continue", ended resume_unverified
+  // after one prose reply, and re-saved the checkpoint with
+  // outputFile null, losing the deliverable for every later resume.
+  const metrics = {};
+  const messages = [{ role: 'user', content: 'continue' }];
+  let calls = 0;
+  const answer = await turn(model, messages, null, root, async () => {
+    calls += 1;
+    return { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } };
+  }, {}, { metrics });
+
+  assert.equal(answer, null);
+  assert.ok(calls > 1, 'the artifact gate asks for the save instead of ending on prose');
+  assert.equal(metrics.stopReason, 'output_file_unwritten');
+  assert.ok(messages.some((m) => String(m.content).includes('save poem.txt')));
+  const saved = await readTaskCheckpoint(root);
+  assert.equal(saved.outputFile, 'poem.txt', 'the re-saved checkpoint keeps the deliverable');
+  assert.equal(saved.citationRequired, false);
+});
+
+test('a "continue" resume that writes the recorded file keeps it recorded', async () => {
+  const { turn } = await import('../bin/termux-code.mjs');
+  const root = await workspace();
+  const model = { id: 'fake', provider: 'fake' };
+  await writeTaskCheckpoint(root, checkpointSnapshot(
+    progress({ outputFile: 'poem.txt', outputWritten: false, urls: [] }),
+    { prompt: 'Write a haiku about rain into poem.txt', stopReason: 'provider_error' },
+  ));
+
+  const metrics = {};
+  const messages = [{ role: 'user', content: 'continue' }];
+  let calls = 0;
+  const answer = await turn(model, messages, null, root, async () => {
+    calls += 1;
+    if (calls === 1) {
+      return {
+        text: '', assistantMessage: { role: 'assistant', content: '' },
+        toolCalls: [{ name: 'write_file', args: { path: 'poem.txt', content: 'rain on the roof\nsoftly, then gone\nmorning light\n' } }],
+      };
+    }
+    return { text: 'Saved poem.txt.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Saved poem.txt.' } };
+  }, {}, {
+    metrics,
+    toolRunner: async (_name, args) => {
+      await fs.writeFile(path.join(root, args.path), args.content);
+      return 'Wrote ' + args.path;
+    },
+  });
+
+  assert.equal(await fs.readFile(path.join(root, 'poem.txt'), 'utf8'), 'rain on the roof\nsoftly, then gone\nmorning light\n');
+  // Resumed coding still concludes only on a passing check, so this
+  // ends unverified; the deliverable and its written state survive in
+  // the record either way.
+  assert.equal(answer, null);
+  assert.equal(metrics.stopReason, 'resume_unverified');
+  const saved = await readTaskCheckpoint(root);
+  assert.equal(saved.outputFile, 'poem.txt');
+  assert.equal(saved.outputWritten, true);
 });
