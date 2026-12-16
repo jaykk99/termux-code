@@ -666,20 +666,28 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     try {
       for (const verbose of [false, true]) {
         const sessionId = verbose ? 'detail' : 'compact';
+        const metrics = {};
         const { out, lines } = await captureLog(() => turn(
           fakeModel, codingMessages(), null, root,
-          async () => { throw new FailoverError('blocked', [
-            { provider: 'horde', modelId: 'a', ok: false, error: 'Horde 403 (TimeoutIP): blocked' },
-            { provider: 'horde', modelId: 'b', ok: false, skipped: true, error: 'skipped: provider IP access block' },
-          ]); },
-          {}, { sessionId, verbose, maxSteps: 4, autoContinue: false, verify: { enabled: false } },
+          async () => {
+            const err = new FailoverError('blocked', [
+              { provider: 'horde', modelId: 'a', ok: false, error: 'Horde 403 (TimeoutIP): blocked' },
+              { provider: 'horde', modelId: 'b', ok: false, skipped: true, error: 'skipped: provider IP access block' },
+            ]);
+            if (verbose) err.providerAttemptDetails = ['1. kilo: service error (HTTP 502)', '2. horde: IP access block (HTTP 403)'];
+            throw err;
+          },
+          {}, { sessionId, verbose, metrics, maxSteps: 4, autoContinue: false, verify: { enabled: false } },
         ));
         const text = lines.join(' ');
         assert.equal(out, null);
         assert.match(text, /paused work/);
         assert.equal((await readTaskCheckpoint(root, sessionId))?.stopReason, 'provider_error');
-        if (verbose) assert.match(text, /no provider answered/);
-        else {
+        if (verbose) {
+          assert.match(text, /no provider answered/);
+          assert.deepEqual(metrics.providerAttemptDetails, ['1. kilo: service error (HTTP 502)', '2. horde: IP access block (HTTP 403)']);
+        } else {
+          assert.deepEqual(metrics.providerAttemptDetails, ['1. horde: IP access block (HTTP 403)']);
           assert.doesNotMatch(text, /no provider answered|Task interrupted by provider failure/);
           assert.match(text, /Horde blocked access/);
           assert.match(text, /Task saved.*continue.*when a provider/);

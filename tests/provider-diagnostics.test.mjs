@@ -118,3 +118,12 @@ test('Horde 400 context errors and 429 limits give distinct safe diagnoses', () 
     {provider:'horde', error:'Horde 429: do not echo'},
   ]), ['horde: queued job no longer exists (HTTP 404)', 'horde: quota/rate limit (HTTP 429)']);
 });
+
+test('shows the upstream Horde access status instead of the gateway wrapper status', () => {
+  const wrapped = { provider: 'horde', status: 502, error: '{"code":"UPSTREAM","message":"Horde 403 (TimeoutIP): private payload"}' };
+  const outage = { provider: 'horde', status: 502, error: 'HTTP 502: service unavailable' };
+  assert.deepEqual(safeProviderAttemptLines([wrapped, outage]), [
+    '1. horde: IP access block (HTTP 403)',
+    '2. horde: service error (HTTP 502)',
+  ]);
+});

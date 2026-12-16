@@ -1774,7 +1774,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (err instanceof FailoverError) {
         metrics.providerFailures = safeProviderFailureLines(err.attempts);
-        metrics.providerAttemptDetails = safeProviderAttemptLines(err.attempts);
+        metrics.providerAttemptDetails = err.providerAttemptDetails ?? safeProviderAttemptLines(err.attempts);
         if (isHordeIpBlockOnly(err) && !agent.verbose && !agent.oneShot &&
             !agent.isSubagent && !agent.suppressSummary && !agent.autopilot) metrics.hordePause = true;
         const boxWidth = width();
@@ -4532,6 +4532,10 @@ async function main(workspaceOverride = null) {
         err.providerFailures = safeProviderFailureLines(completedFailures);
         err.providerAttemptDetails = safeProviderAttemptLines(completedFailures);
         err.emptyRepliesOnly = /^empty reply: \d+$/.test(providerFailureSummary(completedFailures));
+      } else if (err instanceof FailoverError && completedFailures.length) {
+        // Keep the completed gateway and retry attempts for /verbose last.
+        // The final walk still determines the outcome and retry policy.
+        err.providerAttemptDetails = safeProviderAttemptLines(completedFailures);
       }
       throw err;
     }
