@@ -5451,7 +5451,10 @@ async function main(workspaceOverride = null) {
     if (input === '/model' || /^\/model\s/.test(input)) {
       // The picker must offer workers that are online now, not the
       // startup snapshot.
-      await refreshCatalogueIfStale();
+      if (isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) {
+        narration.start('Refreshing the model list', 'checking which workers are online now');
+        await refreshCatalogueIfStale().finally(() => narration.stop());
+      }
       const query = input.slice('/model'.length).trim();
       const matches = filterModelPicker(models, query);
       if (!matches.length) {
@@ -5488,7 +5491,10 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/models' || /^\/models\s/.test(input)) {
-      await refreshCatalogueIfStale();
+      if (isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) {
+        narration.start('Refreshing the model list', 'checking which workers are online now');
+        await refreshCatalogueIfStale().finally(() => narration.stop());
+      }
       const freeOnlyList = /\s--free\b/.test(input);
       const withStock = allModels || /\s--all\b/.test(input);
       let rows = catalogueModels(process.env, { includeStock: withStock });
