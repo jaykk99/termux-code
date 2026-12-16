@@ -102,3 +102,12 @@ test('tasks.json runtime file is not a named deliverable; it() counts as test ca
   assert.ok(!cnf(ask).includes('tasks.json'));
   assert.equal(tcs(ask, { 'src/store.test.mjs': "it('a',()=>{});it('b',()=>{});it('c',()=>{});it('d',()=>{});it('e',()=>{})" }), 0);
 });
+test('numeric id drift: uuid flagged only when incrementing ids pinned', async () => {
+  const { numericIdDrift: nid, specDeficiencies: sd, specAnchorNote: sa } = await import('../lib/spec-files.mjs');
+  const ask = 'Build src/cli.mjs supporting: node src/cli.mjs add "t", list, done <id>, remove <id>, ids are incrementing numbers that are never reused';
+  assert.equal(nid(ask, ["import { v4 as uuidv4 } from 'uuid';"]), true);
+  assert.equal(nid(ask, ['const id = store.nextId++;']), false);
+  assert.equal(nid('build a thing with uuid ids', ["from 'uuid'"]), false);
+  assert.ok(sd(ask, ['src/cli.mjs'], { 'src/cli.mjs': "'add' 'list' 'done' 'remove' uuidv4()" }).some((d) => /incrementing numbers/.test(d)));
+  assert.match(sa(ask), /nextId counter, no UUIDs/);
+});
