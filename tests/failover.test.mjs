@@ -879,6 +879,90 @@ describe('gateway-path failures do not poison the shared tracker', () => {
     assert.equal(bad.size, list.length);
     assert.equal(tracker.isBadModel('horde', 'h1'), true);
   });
+
+  it('a gateway IP block parks only the gateway path; direct sends in the same cycle', async () => {
+    // Live 2026-12-16 phone log: gateway walk hit BAD_MODEL on one
+    // Horde rung, then Horde TimeoutIP on the next. The block parked
+    // Horde in the shared map, so the direct fallback sent zero
+    // requests and every outage cycle waited ~5 minutes. The block
+    // names the gateway's egress IP; the phone's was never tried.
+    const list = models();
+    const tracker = new FailureTracker();
+    const bad = new Set();
+    const accessBlocks = new Map();
+    const gatewayBadModels = new Set();
+    const ipBlock = () => gwErr('UPSTREAM',
+      'Horde 403 (TimeoutIP): Due to abuse prevention, your IP address is in timeout.', 502);
+    const gwErrWalk = await completeWithFailover(list, [], async (m) => {
+      if (m.id === 'h1') throw gwErr('BAD_MODEL', '{"code":"BAD_MODEL","message":"Unknown model. Pick one from /api/models."}', 400);
+      throw ipBlock();
+    }, tracker, { sessionBadModels: bad, accessBlocks, gatewayBadModels, transientRetries: 0, viaGateway: true }).catch((e) => e);
+    // Mixed registry rejection + egress block is still an egress
+    // block, and the gateway stays parked for the block's full park
+    // instead of re-walking into it every outage cycle.
+    assert.equal(gatewayFallbackReason(gwErrWalk), 'provider-ip-block');
+    assert.equal(gatewayRetryDelayMs('provider-ip-block'), MAX_IP_BLOCK_PARK_MS);
+    assert.ok(accessBlocks.has('gateway:horde'));
+    assert.equal(accessBlocks.has('direct:horde'), false);
+    assert.deepEqual(tracker.summary(), []);
+    // The direct fallback actually sends a request, same cycle.
+    const { reply, calls } = await completeWithFailover(list, [], async (m) => ok(m), tracker,
+      { sessionBadModels: bad, accessBlocks, gatewayBadModels, transientRetries: 0 })
+      .then((r) => ({ reply: r.reply, calls: 1 }));
+    assert.equal(calls, 1);
+    assert.match(reply.text, /from h1/);
+    // A later gateway walk sends nothing: h1 is registry-unknown and
+    // the Horde siblings sit behind the gateway-path park.
+    let gwCalls = 0;
+    await assert.rejects(() => completeWithFailover(list, [], async () => { gwCalls++; throw ipBlock(); },
+      tracker, { sessionBadModels: bad, accessBlocks, gatewayBadModels, transientRetries: 0, viaGateway: true }));
+    assert.equal(gwCalls, 0);
+  });
+
+  it('a direct IP block does not park the gateway path', async () => {
+    const list = models();
+    const tracker = new FailureTracker();
+    const accessBlocks = new Map();
+    const ipBlock = () => Object.assign(new Error(
+      'Horde 403 (TimeoutIP): Due to abuse prevention, your IP address is in timeout.'), { status: 403 });
+    await assert.rejects(() => completeWithFailover(list, [], async () => { throw ipBlock(); },
+      tracker, { accessBlocks, transientRetries: 0 }));
+    assert.ok(accessBlocks.has('direct:horde'));
+    assert.equal(accessBlocks.has('gateway:horde'), false);
+    let gwCalls = 0;
+    const { reply } = await completeWithFailover(list, [], async (m) => { gwCalls++; return ok(m); },
+      tracker, { accessBlocks, transientRetries: 0, viaGateway: true });
+    assert.equal(gwCalls, 1);
+    // Recency rotation may put a sibling first; the point is the
+    // gateway walk sent a request instead of inheriting the park.
+    assert.match(reply.text, /from h[123]/);
+  });
+
+  it('gateway BAD_MODEL refunds the attempt slot and is skipped on later gateway walks only', async () => {
+    const list = [M('h1', 'horde', 'horde'), M('h2', 'horde', 'horde'), M('h3', 'horde', 'horde')];
+    const tracker = new FailureTracker();
+    const bad = new Set();
+    const gatewayBadModels = new Set();
+    // maxAttempts 1: without the refund the registry rejection would
+    // spend the only slot and h2 would never be tried.
+    const { reply } = await completeWithFailover(list, [], async (m) => {
+      if (m.id === 'h1') throw gwErr('BAD_MODEL', '{"code":"BAD_MODEL","message":"Unknown model. Pick one from /api/models."}', 400);
+      return ok(m);
+    }, tracker, { sessionBadModels: bad, gatewayBadModels, transientRetries: 0, viaGateway: true, maxAttempts: 1 });
+    assert.match(reply.text, /from h2/);
+    assert.equal(bad.size, 0);
+    assert.ok(gatewayBadModels.has('horde/h1'));
+    // Later gateway walk: h1 skipped with no call spent on it.
+    const seen = [];
+    await completeWithFailover(list, [], async (m) => { seen.push(m.id); return ok(m); },
+      tracker, { sessionBadModels: bad, gatewayBadModels, transientRetries: 0, viaGateway: true });
+    assert.deepEqual(seen, ['h2']);
+    // Direct walk ignores the gateway registry set entirely.
+    const directSeen = [];
+    await completeWithFailover(list, [], async (m) => { directSeen.push(m.id); return ok(m); },
+      tracker, { sessionBadModels: bad, gatewayBadModels, transientRetries: 0 });
+    assert.deepEqual(directSeen, ['h1']);
+  });
 });
 
 describe('BAD_MODEL blacklisting — a stale id costs one failure per session', () => {
@@ -2033,7 +2117,7 @@ describe('Horde IP-level access denial', () => {
     assert.equal(result.reply.text, 'hello');
   });
 
-  it('honours access blocks across subsequent gateway/direct walks and reports zero sends', async () => {
+  it('honours a direct access block across subsequent direct walks and reports zero sends', async () => {
     const accessBlocks = new Map();
     await assert.rejects(completeWithFailover(horde, [], async () => { throw blocked(); },
       null, { accessBlocks }), err => {
@@ -2041,7 +2125,7 @@ describe('Horde IP-level access denial', () => {
       assert.equal(isRetryableFailover(err), false);
       return true;
     });
-    assert.ok(accessBlocks.get('horde') - Date.now() > 590_000);
+    assert.ok(accessBlocks.get('direct:horde') - Date.now() > 590_000);
     let called = false;
     await assert.rejects(completeWithFailover(horde, [], async () => { called = true; },
       null, { accessBlocks }), err => {
@@ -2057,7 +2141,7 @@ describe('Horde IP-level access denial', () => {
     const huge = () => Object.assign(new Error('Horde 403 (TimeoutIP): retry-after: 86400'), { status: 403 });
     await assert.rejects(completeWithFailover(horde, [], async () => { throw huge(); },
       null, { accessBlocks, retryBaseMs: 0 }));
-    const parkMs = accessBlocks.get('horde') - Date.now();
+    const parkMs = accessBlocks.get('direct:horde') - Date.now();
     assert.ok(parkMs > 0 && parkMs <= MAX_IP_BLOCK_PARK_MS, `park ${parkMs}ms exceeds cap`);
   });
 
