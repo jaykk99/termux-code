@@ -60,7 +60,7 @@ import {
   permissionModeLine, isReadOnlyTool, isFileEditTool, normalizePermissionMode,
   withApproveCommands, withoutApproveCommands, approveCommandsNotice,
 } from '../lib/permission-modes.mjs';
-import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
+import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList } from '../lib/rewind.mjs';
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
@@ -1081,6 +1081,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const metrics = agent.metrics || (agent.metrics = {});
   Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false });
   delete metrics.hordePause;
+  delete metrics.verifiedWithOpenTodos;
   delete metrics.hordePauseRecovery;
   const currentRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   const savedResearchFlow = resumedTask?.outputFile ? createStageFlow(resumedTask.prompt, {
@@ -1149,7 +1150,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   else if (resumedContinuation && resumedTask.plan?.length) {
     planSteps = resumedTask.plan.map((s) => ({ text: s.text, done: s.done === true, ...(s.blocked ? { blocked: true } : {}) }));
   }
-  metrics.summaryPlan = planRecord(planSteps);
+  // The summary is this turn's work. An inherited list only belongs in
+  // it when this turn is about that work (coding or a resumed
+  // continuation); a plain chat after a finished task used to print
+  // the old plan as if it were this turn's. A todo_write this turn
+  // re-records the plan below.
+  let todoTouchedThisTurn = false;
+  agent._turnTodos = todoItems;
+  metrics.summaryPlan = (resumedContinuation || progress.coding) ? planRecord(planSteps) : [];
   const activePermissionMode = normalizePermissionMode(agent.permissionMode) || 'bypass';
   const activeAllow = Array.isArray(agent.permissionAllow) ? agent.permissionAllow : [];
   const activeDeny = Array.isArray(agent.permissionDeny) ? agent.permissionDeny : [];
@@ -1620,6 +1628,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let failureRepeat = null;
   let failureRepeatNudged = false;
   let wroteSinceFailure = false;
+  // The todo finish gate judges this turn's work, not a list inherited
+  // from an earlier task: a fresh plain-chat turn after a run that
+  // left items open used to die todos_open with no answer at all.
+  // Coding turns, resumed continuations and turns that wrote the list
+  // themselves are gated as before.
+  const openTodoGate = () => (todoTouchedThisTurn || progress.coding || resumedContinuation)
+    ? todoFinishGate(todoItems)
+    : null;
   // Honest verified conclusion for grind stops (step budget, repeated
   // failures, repeated call, wall-clock budget) that land after the
   // work already verified: the sibling of the Dec 12 provider-death
@@ -1627,7 +1643,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // that was checked, not every part of a complex task.
   const concludeVerifiedIfDone = async (why) => {
     if (!verifiedDone({ observedCheck, verification: metrics.verification, changedSize: changed.size, blocked: progress.blocked })) return null;
-    if (todoFinishGate(todoItems)) return null;
+    if (openTodoGate()) return null;
     const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
     metrics.verification = 'passed';
     metrics.stopReason = 'verified_answer';
@@ -1929,7 +1945,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // after the last edit (observedCheck resets on any later write)
         // is a completion signal only when the plan has no remaining
         // work and independently failed checks are not still open.
-        const unfinishedWork = Boolean(todoFinishGate(todoItems)) ||
+        const unfinishedWork = Boolean(openTodoGate()) ||
           planSteps.some(step => !step.done || step.blocked) || pendingProjectChecks.size > 0;
         if ((observedCheck === 'passed' || metrics.verification === 'passed') &&
             changed.size > 0 && !progress.blocked && !unfinishedWork) {
@@ -2337,7 +2353,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the model never ticked its todos (it wrote "completed" as text
       // inside the items) and the turn ended todos_open even though the
       // deliverable was verified.
-      const todoGate = todoFinishGate(todoItems);
+      const todoGate = openTodoGate();
       const verifiedFinish = observedCheck === 'passed' || metrics.verification === 'passed';
       // A passing check proves the part that was checked, not every
       // part of a complex task (Dec 12: "on my complex tasks they
@@ -2356,6 +2372,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           '. Finish each remaining part now, or tick it completed if the passing check already covers it, or mark it blocked with the concrete reason. A dropped part is not done. Then give the final answer again.' });
         stillWorking = true;
         continue;
+      }
+      if (todoGate && verifiedFinish) {
+        // The check outranks the bookkeeping and this finish may
+        // conclude verified below. Remember the unticked items so
+        // turn() can sync the session list at the verified
+        // conclusion instead of leaving them open to trap the next
+        // turn. If a later gate sends the model back and it ticks
+        // them, the sync sees no open items and does nothing.
+        metrics.verifiedWithOpenTodos = todoGate.open.length;
       }
       if (todoGate && !verifiedFinish) {
         if (todoNudges < 2 && claimFinishNudge()) {
@@ -3037,10 +3062,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               // call "All tasks completed successfully"), then died with
               // the todos still open. The board alone does not say so:
               // name the no-change explicitly and how completion works.
+              todoTouchedThisTurn = true;
               if (todoItems.length && JSON.stringify(parsed.items) === JSON.stringify(todoItems)) {
                 return `${renderTodos(todoItems)}\nNo change: this list is identical to the current one, so nothing was marked done. To complete a step, send the full list again with that item's status set to "completed".`;
               }
               todoItems = parsed.items;
+              todoTouchedThisTurn = true;
+              agent._turnTodos = todoItems;
               planSteps = todosToPlan(todoItems);
               metrics.summaryPlan = planRecord(planSteps);
               if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
@@ -3570,7 +3598,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       streak: postCheckStreak,
       nudged: doneNudged,
       escalated: doneEscalated,
-      todosOpen: Boolean(todoFinishGate(todoItems)),
+      todosOpen: Boolean(openTodoGate()),
     });
     if (postCheck === 'nudge') {
       doneNudged = true;
@@ -3581,7 +3609,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (postCheck === 'escalate') {
       doneEscalated = true;
-      const open = todoFinishGate(todoItems)?.open ?? [];
+      const open = openTodoGate()?.open ?? [];
       console.log(C.amber(`  [workflow] A check passed, but ${open.length} todo item(s) are still open and nothing is changing; asking about the remaining parts.`));
       messages.push({ role: 'user', content: '[Done?] A project check passed, but todo_write still has open item(s): ' +
         open.slice(0, 6).map((i) => `"${i.content}"`).join(', ') +
@@ -3594,7 +3622,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (summary) return summary;
     }
     if (postCheck === 'stop') {
-      const open = todoFinishGate(todoItems)?.open ?? [];
+      const open = openTodoGate()?.open ?? [];
       const note = `Turn incomplete: a check passed, but ${open.length} todo item(s) are still open and the last ${postCheckStreak} steps changed nothing.`;
       console.log(C.amber('  [todos] ' + note));
       metrics.stopReason = 'todos_open';
@@ -3778,6 +3806,22 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   }
   agent.narrationController?.stop();
   const reason = agent.metrics?.stopReason;
+  // A verified conclusion that outranked unticked todos syncs the
+  // session list now: the finished task's items must not stay open
+  // and trap the next turn's finish gate. The summary keeps the
+  // unticked record (named as not ticked), so a dropped part stays
+  // visible; only the session state moves.
+  if (reason === 'verified_answer' && agent.metrics?.verifiedWithOpenTodos &&
+      Array.isArray(agent._turnTodos) && agent._turnTodos.length) {
+    const open = agent._turnTodos.filter((i) => i.status === 'pending' || i.status === 'in_progress');
+    if (open.length) {
+      const synced = completeOpenTodos(agent._turnTodos);
+      agent._turnTodos = synced;
+      if (typeof agent.onTodos === 'function') agent.onTodos(synced);
+      console.log(C.dim(`  [todos] Check passed; marked ${open.length} unticked item(s) completed so the finished list does not trap the next turn.`));
+    }
+  }
+  delete agent._turnTodos;
   // A concluded run leaves nothing to resume, so the record is cleared
   // whether this run resumed one or started fresh. A fresh one-shot can
   // save a checkpoint mid-finish ('unverified_steps') and then conclude
