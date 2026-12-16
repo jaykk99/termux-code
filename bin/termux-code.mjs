@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { specFiles, testsProtected, isTestPath } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -2515,9 +2515,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // 2 of 5 files and stopping is partial coverage, not done.
       // Bounded like the artifact gate.
       if (progress.coding && !progress.blocked && root && changed.size) {
-        const named = specFiles(originalRequest);
-        const missing = named.length >= 2 && /\b(build|create|add|write|implement|make)\b/i.test(originalRequest)
-          ? named.filter((f) => !existsSync(path.join(root, f))) : [];
+        const named = creationNamedFiles(originalRequest);
+        const missing = named.filter((f) => !existsSync(path.join(root, f)));
         if (missing.length && specNudges < 2 && claimFinishNudge()) {
           specNudges += 1;
           console.log(C.amber(`  [spec] Named deliverable(s) still missing: ${missing.join(', ')}; asking for them before finishing.`));
