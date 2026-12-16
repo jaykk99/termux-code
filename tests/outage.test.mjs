@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createOutageSurvivor, outageEligibleTask, isOutageFailure } from '../lib/outage.mjs';
+import { createOutageSurvivor, outageEligibleTask, isOutageFailure, outageFailureKind } from '../lib/outage.mjs';
 import { FailoverError, FailureTracker, completeWithFailover, VENICE_GUEST_PARK_MS } from '../lib/failover.mjs';
 import { ProviderWaitLimitError, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
@@ -35,6 +35,17 @@ describe('outageEligibleTask()', () => {
   it('plain chat is not', () => {
     assert.equal(outageEligibleTask({}), false);
     assert.equal(outageEligibleTask(), false);
+    assert.equal(outageEligibleTask({ request: 'hi' }), false);
+    assert.equal(outageEligibleTask({ request: 'what is the capital of France?' }), false);
+  });
+  it('a substantive uncensored task request is, even with no coding evidence', () => {
+    // J, 2026-12-15: normal uncensored tasks instantly stopped with
+    // every model unavailable. Those prompts carry no artifact keyword
+    // for the coding classifier, so eligibility must see the request.
+    assert.equal(outageEligibleTask({ request: 'Write me a story about a pirate crew' }), true);
+    assert.equal(outageEligibleTask({ request: 'make a script that renames my photos' }), true);
+    assert.equal(outageEligibleTask({ request: 'can you write a poem about the sea at night' }), true);
+    assert.equal(outageEligibleTask({ request: 'the thing we talked about yesterday with the server' }), true);
   });
 });
 
@@ -48,6 +59,59 @@ describe('isOutageFailure()', () => {
     assert.equal(isOutageFailure(empty), false);
     assert.equal(isOutageFailure(new Error('boom')), false);
     assert.equal(isOutageFailure(null), false);
+  });
+
+  it('the instant all-unavailable shapes are outages (J, 2026-12-15)', () => {
+    // Every route parked: zero requests sent, plan empty, quota wait
+    // measured. This stopped in ~2ms before the fix.
+    const parked = new FailoverError('No models available for failover.', []);
+    parked.quotaWaitMs = 300_000;
+    assert.equal(outageFailureKind(parked), 'parked');
+    assert.equal(isOutageFailure(parked), true);
+    // Every route refused / returned nothing usable on an uncensored
+    // prompt: a re-walk lands on different workers.
+    const refused = new FailoverError('All providers refused or returned no usable answer (3 attempt(s)).', [
+      { ok: false, provider: 'horde', modelId: 'a', latencyMs: 900, error: 'unusable reply' },
+      { ok: false, provider: 'horde', modelId: 'b', latencyMs: 800, error: 'unusable reply after the delivery retry' },
+      { ok: false, provider: 'venice-guest', modelId: 'c', latencyMs: 700, error: 'unusable reply' },
+    ]);
+    assert.equal(outageFailureKind(refused), 'refused');
+    assert.equal(isOutageFailure(refused), true);
+    // Horde IP timeout with siblings skipped: the block lifts.
+    const ipBlock = new FailoverError('All 1 provider attempt(s) failed.', [
+      { ok: false, provider: 'horde', modelId: 'a', latencyMs: 300, error: 'Horde 403 (TimeoutIP): IP blocked', status: 403 },
+      { ok: false, skipped: true, provider: 'horde', modelId: 'b', latencyMs: 0, error: 'skipped: provider IP access block' },
+    ]);
+    ipBlock.retryWaitMs = 300_000;
+    assert.equal(outageFailureKind(ipBlock), 'ip-block');
+    assert.equal(isOutageFailure(ipBlock), true);
+    // Skipped-only IP block (a later turn inside the block window).
+    const skippedOnly = new FailoverError('All 0 provider attempt(s) failed.', [
+      { ok: false, skipped: true, provider: 'horde', modelId: 'a', latencyMs: 0, error: 'skipped: provider IP access block' },
+    ]);
+    assert.equal(outageFailureKind(skippedOnly), 'ip-block');
+    // Auth mixed with refusals still does not wait: credentials do
+    // not fix themselves, and the refusal half already walked.
+    const mixed = new FailoverError('All provider attempts failed.', [
+      { ok: false, provider: 'horde', modelId: 'a', latencyMs: 100, error: 'unusable reply' },
+      { ok: false, provider: 'kilo', modelId: 'x', latencyMs: 100, error: '401 unauthorized', status: 401 },
+    ]);
+    assert.equal(isOutageFailure(mixed), false);
+  });
+
+  it('the survivor waits out a park instead of instantly stopping', () => {
+    const s = createOutageSurvivor({ budgetMs: 1_800_000, now: () => 0 });
+    const parked = new FailoverError('No models available for failover.', []);
+    parked.quotaWaitMs = 300_000;
+    const d = s.decision(parked, { eligible: true });
+    assert.deepEqual([d.retry, d.delayMs, d.kind], [true, 300_000, 'parked']);
+    const ipBlock = new FailoverError('All 1 provider attempt(s) failed.', [
+      { ok: false, provider: 'horde', modelId: 'a', latencyMs: 300, error: 'Horde 403 (TimeoutIP): IP blocked', status: 403 },
+    ]);
+    ipBlock.retryWaitMs = 600_000;
+    const d2 = s.decision(ipBlock, { eligible: true });
+    assert.deepEqual([d2.retry, d2.delayMs, d2.kind], [true, 300_000, 'ip-block'],
+      'IP-block wait is honoured within the per-cycle delay cap');
   });
 });
 
@@ -183,6 +247,47 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       ));
       assert.equal(out, null);
       assert.equal(calls, 1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('an uncensored task survives instant parked and refusing walks (J, 2026-12-15)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-instant-'));
+    const sleeps = [];
+    let calls = 0;
+    const metrics = {};
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Write me a story about a pirate crew finding a map' }],
+        null, root,
+        async () => {
+          calls++;
+          if (calls === 1) {
+            const parked = new FailoverError('No models available for failover.', []);
+            parked.quotaWaitMs = 300_000;
+            throw parked;
+          }
+          if (calls === 2) {
+            throw new FailoverError('All providers refused or returned no usable answer (2 attempt(s)).', [
+              { ok: false, provider: 'horde', modelId: 'a', latencyMs: 900, error: 'unusable reply' },
+              { ok: false, provider: 'venice-guest', modelId: 'c', latencyMs: 700, error: 'unusable reply' },
+            ]);
+          }
+          return { text: 'The crew found the map at dawn.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'The crew found the map at dawn.' } };
+        },
+        {},
+        {
+          maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics,
+          timeouts: { providerWaitMs: 300_000, outageWaitMs: 1_800_000, heartbeatMs: 5_000 },
+          outageSleep: async (ms) => { sleeps.push(ms); },
+        },
+      ));
+      assert.equal(out, 'The crew found the map at dawn.', lines.join('\n'));
+      assert.equal(calls, 3);
+      assert.deepEqual(sleeps, [300_000, 60_000], 'park wait honoured, then growing backoff');
+      assert.equal(metrics.outageCycles, 2);
+      assert.ok(lines.some((l) => l.includes('Every route is parked or rate-limited')), lines.join('\n'));
+      assert.ok(lines.some((l) => l.includes('Every route refused or returned nothing usable')), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
