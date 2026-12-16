@@ -3212,7 +3212,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const configured = agent.verify?.command?.trim();
         const command = call.name === 'run_tests'
           ? (call.args.command === undefined ? defaultTestCommand : given)
-          : call.name === 'bash' && given === configured ? given : '';
+          : call.name === 'bash' && (given === configured || given === defaultTestCommand || /^node --test\b/.test(given)) ? given : '';
         const full = observedCheckStatus(command, result);
         const focused = !full && call.name === 'run_tests' && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
@@ -3322,7 +3322,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const command of repairedProjectChecks) pendingProjectChecks.set(command, 'stale');
         repairedProjectChecks.clear();
       }
-      if (projectCheck?.status === 'failed') {
+      if (projectCheck?.status === 'failed' && projectCheck.command) {
         pendingProjectChecks.set(projectCheck.command, 'failed');
         repairedProjectChecks.delete(projectCheck.command);
       }
