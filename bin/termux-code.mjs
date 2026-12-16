@@ -92,7 +92,7 @@ import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MA
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
-import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision } from '../lib/natural-stop.mjs';
+import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { isSearchSuccess } from '../lib/web.mjs';
 import { planModeBlock, parsePlanArg, PLAN_NOTE, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
@@ -1593,6 +1593,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let postCheckStreak = 0;
   let doneNudged = false;
   let doneEscalated = false;
+  // Tool steps since the last file write on a coding task. Varied
+  // exploration evades the identical-call loop detector and the
+  // research cap only counts web calls, so a drifting model could
+  // burn the whole budget writing nothing (lib/natural-stop.mjs).
+  let noWriteStreak = 0;
+  let noWriteNudged = false;
+  let noWriteEscalated = false;
   // One finish-nudge budget across every finish gate: each gate is
   // bounded alone, but stacked they chained into ~17 extra provider
   // calls on a single finish. When the budget is spent, the gate
@@ -3594,6 +3601,50 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await reportTaskCheckpoint('todos_open');
       if (agent.checkpoint) await agent.checkpoint();
       return null;
+    }
+
+    // No-write thrash: many tool steps, no file written. A write (tool
+    // or shell, seen via the changed set growing) resets the streak;
+    // nudge once, escalate the route once, then conclude incomplete
+    // with the checkpoint kept instead of grinding to the budget.
+    if (stepWrote || changed.size > changedBefore) {
+      noWriteStreak = 0;
+      noWriteNudged = false;
+      noWriteEscalated = false;
+    } else noWriteStreak += 1;
+    const noWrite = agent.qualityGates ? noWriteDecision({
+      streak: noWriteStreak,
+      nudged: noWriteNudged,
+      escalated: noWriteEscalated,
+      coding: progress.coding,
+      recon: progress.recon,
+      outputFile: progress.outputFile,
+      blocked: progress.blocked,
+    }) : null;
+    if (noWrite === 'stop') {
+      const verified = await concludeVerifiedIfDone('instead of stopping on a no-write streak');
+      if (verified) return verified;
+      const note = `Turn incomplete: ${noWriteStreak} steps since the last file write, so the deliverable never landed. Stopping so the task can be resumed from the checkpoint.`;
+      console.log(C.amber('  [workflow] ' + note));
+      metrics.stopReason = 'steps_without_writing';
+      await reportTaskCheckpoint('steps_without_writing');
+      if (agent.checkpoint) await agent.checkpoint();
+      return null;
+    }
+    if (noWrite === 'escalate') {
+      noWriteEscalated = true;
+      agent.escalateRoute?.();
+      console.log(C.amber(`  [workflow] ${noWriteStreak} steps since the last file write; escalating the route and demanding the edit.`));
+      messages.push({ role: 'user', content: noWriteNote({ streak: noWriteStreak, escalated: true, changedSize: changed.size }) + artifactDoneNote() });
+      stillWorking = true;
+      continue;
+    }
+    if (noWrite === 'nudge') {
+      noWriteNudged = true;
+      console.log(C.amber(`  [workflow] ${noWriteStreak} steps since the last file write; asking for the edit instead of more exploring.`));
+      messages.push({ role: 'user', content: noWriteNote({ streak: noWriteStreak, changedSize: changed.size }) + artifactDoneNote() });
+      stillWorking = true;
+      continue;
     }
       stillWorking = true;
     }
