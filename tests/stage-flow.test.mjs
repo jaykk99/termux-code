@@ -415,3 +415,11 @@ test('autopilot additions did not change existing exports', () => {
   assert.equal(parseDuration('30m'), 1_800_000);
   assert.equal(formatDuration(90_000), '1m 30s');
 });
+
+test('output-file readback satisfies verify without a test command', () => {
+  const flow = createStageFlow('write version to version.txt and verify', { outputFile: 'version.txt' });
+  recordStageEvidence(flow, { kind: 'changed', value: 'version.txt' });
+  assert.notEqual(finishStageGate(flow), null);
+  recordStageEvidence(flow, { kind: 'inspected', value: 'version.txt' });
+  assert.equal(finishStageGate(flow), null);
+});
