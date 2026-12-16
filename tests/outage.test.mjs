@@ -127,8 +127,8 @@ describe('isOutageFailure()', () => {
     ]);
     ipBlock.retryWaitMs = 600_000;
     const d2 = s.decision(ipBlock, { eligible: true });
-    assert.deepEqual([d2.retry, d2.delayMs, d2.kind], [true, 300_000, 'ip-block'],
-      'IP-block wait is honoured within the per-cycle delay cap');
+    assert.deepEqual([d2.retry, d2.delayMs, d2.kind], [true, 600_000, 'ip-block'],
+      'measured IP-block park bypasses the delay cap, one wait not two burned cycles');
   });
 });
 
@@ -333,5 +333,24 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       assert.equal(metrics.stopReason, 'provider_error');
       assert.ok(lines.some((l) => l.includes('Task checkpoint saved')), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('known park + zero-request cycles (audit item 5a)', () => {
+  it('measured park longer than delay cap is waited out in one wait', () => {
+    const s = createOutageSurvivor({ budgetMs: 30 * 60_000 });
+    const err = timeoutWalk(); err.retryWaitMs = 12 * 60_000;
+    const d = s.decision(err, { eligible: true });
+    assert.equal(d.retry, true);
+    assert.equal(d.delayMs, 12 * 60_000);
+  });
+  it('zero-request parked walk does not consume a cycle', () => {
+    const s = createOutageSurvivor({ budgetMs: 30 * 60_000 });
+    const err = timeoutWalk(); err.zeroRequests = true; err.retryWaitMs = 60_000;
+    const d1 = s.decision(err, { eligible: true });
+    const d2 = s.decision(err, { eligible: true });
+    assert.equal(d1.cycle, 0); assert.equal(d2.cycle, 0);
+    const d3 = s.decision(timeoutWalk(), { eligible: true });
+    assert.equal(d3.cycle, 1);
   });
 });
