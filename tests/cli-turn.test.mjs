@@ -1171,7 +1171,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       // Live 2026-12-10: the T7 run passed its tests, then re-read files
       // six times until the 1500s budget died. The turn now nudges once,
       // then finishes as verified.
-      assert.equal(calls, 7);
+      assert.equal(calls, 5); // tightened Dec 16: nudge at 2, finish at 3
       assert.match(out ?? '', /project check passed/i);
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.equal(metrics.verification, 'passed');
