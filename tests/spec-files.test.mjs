@@ -1,0 +1,16 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { specFiles, missingSpecFiles, testsProtected, isTestPath } from '../lib/spec-files.mjs';
+test('extracts named deliverables once', () => {
+  assert.deepEqual(specFiles('build src/store.mjs, src/cli.mjs, README.md, run node src/cli.mjs add'),
+    ['src/store.mjs', 'src/cli.mjs', 'README.md']);
+});
+test('missing spec files are the ones that do not exist', () => {
+  assert.deepEqual(missingSpecFiles('make a.mjs and b.mjs', (p) => p === 'a.mjs'), ['b.mjs']);
+});
+test('tests protected only when the ask says so', () => {
+  assert.equal(testsProtected('Do not edit inventory.test.mjs or weaken any test'), true);
+  assert.equal(testsProtected('add new tests in src/notes.test.mjs'), false);
+  assert.equal(isTestPath('src/notes.test.mjs'), true);
+  assert.equal(isTestPath('src/notes.mjs'), false);
+});

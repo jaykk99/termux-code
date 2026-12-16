@@ -28,6 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
+import { specFiles, testsProtected, isTestPath } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -1422,6 +1423,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
   // todo gate; past that the turn stops as incomplete instead of looping.
   let outputNudges = 0;
+  let specNudges = 0;
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
@@ -2490,6 +2492,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
+      // Spec-file gate: a complex ask names its deliverables; doing
+      // 2 of 5 files and stopping is partial coverage, not done.
+      // Bounded like the artifact gate.
+      if (progress.coding && !progress.blocked && root) {
+        const missing = specFiles(originalRequest).filter((f) => !existsSync(path.join(root, f)));
+        if (missing.length && specNudges < 2 && claimFinishNudge()) {
+          specNudges += 1;
+          console.log(C.amber(`  [spec] Named deliverable(s) still missing: ${missing.join(', ')}; asking for them before finishing.`));
+          messages.push({ role: 'user', content: `[Spec] The task named these files and they do not exist yet: ${missing.join(', ')}. Create them with real content, run the checks, then summarize. Do not end with only a summary.` });
+          stillWorking = true;
+          continue;
+        }
+      }
       // Citation gate: the artifact gate above only proves the file exists.
       // A research task must also cite the URLs it actually fetched in the
       // saved file. Live 2026-12-10: research.md saved with real content
@@ -2773,6 +2788,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             call.name = 'bash';
             call.args = { command: shellCommand };
           }
+        }
+        if (testsProtected(originalRequest) &&
+            ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
+            isTestPath(call.args?.path ?? call.args?.file ?? '')) {
+          heldResults.set(call, 'TESTS_PROTECTED: the task said do not edit the tests. Nothing ran. Fix the implementation instead, then rerun the tests.');
+          console.log(C.amber(`  [spec] Blocked ${call.name} on a protected test file.`));
+          continue;
         }
         const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
           (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
