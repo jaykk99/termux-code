@@ -223,6 +223,12 @@ test('SAVE_AS parsing covers every phrasing variant', () => {
     ['save the findings to docs/guide.md', 'docs/guide.md'],
     ['Save it as ./research.md in this folder.', 'research.md'],
     ['Please save it as "report.md".', 'report.md'],
+    // Live 2026-12-15: into/in and create-<file> phrasings named no
+    // output file, so no completion gate fired on a nothing-done run.
+    ['Run node --version. Then write the exact version string it printed into version.txt', 'version.txt'],
+    ['put the results in results.json', 'results.json'],
+    ['Create slugify.mjs exporting a slugify function', 'slugify.mjs'],
+    ['create a notes.txt with the summary', 'notes.txt'],
   ];
   for (const [prompt, expected] of cases) {
     assert.equal(parseOutputFile(prompt), expected, prompt);

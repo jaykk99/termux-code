@@ -300,6 +300,18 @@ describe('isUnusableReply()', () => {
     assert.equal(isUnusableReply(reply('')), true);
     assert.equal(isUnusableReply(null), true);
   });
+  it('flags placeholder-only replies: a status line is not an answer', () => {
+    // Live 2026-12-15: a command task ended exit 0 on the reply
+    // "Working...\nThinking..." with nothing run and no file written.
+    for (const text of ['Working...', 'Thinking...', 'Working...\nThinking...', 'please wait', 'One moment…', 'let me think'])
+      assert.equal(isUnusableReply(reply(text)), true, text);
+    for (const text of [
+      'Working on it: the version is v22.1.0 and version.txt is written.',
+      'Thinking about it, the answer is 42 because the queue drains first.',
+    ]) assert.equal(isUnusableReply(reply(text)), false, text);
+    assert.equal(isUnusableReply(reply('Working...', [{ id: '1', name: 'bash', args: {} }])), false,
+      'a placeholder with tool calls is work in progress');
+  });
 });
 
 describe('completeWithFailover() — empty generations', () => {
@@ -1232,6 +1244,47 @@ describe('Horde queue timeout — family skip and job resume', () => {
     assert.deepEqual(seen, [busy.id, flap.id, idle.id]);
     assert.equal(model.id, idle.id);
     assert.equal(attempts.filter((a) => a.skipped).length, 0);
+  });
+
+  it('does not skip Horde siblings when the first attempt itself flaps after contact', async () => {
+    // Live 2026-12-15: the first Horde attempt queued, a worker picked
+    // it up, then the poll socket hung up. That was read as "the shared
+    // API route is unreachable" and the whole Horde family was skipped
+    // for the step, every step. An error tagged hordeReachedApi (the
+    // client throws it only after a successful submit), or an HTTP
+    // answer from Horde, proves contact: siblings stay in play.
+    const first = hordeM('koboldcpp/Qwen3.5-35B-A3B-heretic-v2');
+    const sibling = hordeM('Qwen/Qwen4-35B-A3B');
+    const seen = [];
+    const { model, attempts } = await completeWithFailover([first, sibling], [], async (m) => {
+      seen.push(m.id);
+      if (m.id === first.id) {
+        const err = new Error('socket hang up');
+        err.hordeReachedApi = true;
+        throw err;
+      }
+      return replyFor(m);
+    }, null, { pinFirst: first, maxRetryDelayMs: 0, transientRetries: 0 });
+    assert.deepEqual(seen, [first.id, sibling.id]);
+    assert.equal(model.id, sibling.id);
+    assert.equal(attempts.filter((a) => a.skipped).length, 0);
+    // Same for an HTTP answer proving contact before a network flap.
+    const seen2 = [];
+    const noWorker = hordeM('koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M');
+    const flap = hordeM('koboldcpp/mini-magnum-12b-v1.1');
+    const idle = hordeM('Qwen/Qwen4-35B-A3B');
+    const out2 = await completeWithFailover([noWorker, flap, idle], [], async (m) => {
+      seen2.push(m.id);
+      if (m.id === noWorker.id) {
+        const err = new Error('Horde 403 (NoEligibleWorker): No online worker can serve this request.');
+        err.status = 403;
+        throw err;
+      }
+      if (m.id === flap.id) throw new Error('socket hang up');
+      return replyFor(m);
+    }, null, { pinFirst: noWorker, maxRetryDelayMs: 0, transientRetries: 0 });
+    assert.deepEqual(seen2, [noWorker.id, flap.id, idle.id]);
+    assert.equal(out2.model.id, idle.id);
   });
 
   it('caps Horde queue timeouts per walk so a stale idle snapshot cannot burn the chain', async () => {
