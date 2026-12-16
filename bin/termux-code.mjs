@@ -1696,6 +1696,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 outputFile: progress.outputFile,
                 planOpen: todoItems.some((t) => t.status !== 'completed') || planSteps.some((s) => !s.done),
                 resumed: Boolean(resumedTask),
+                request: originalRequest,
               }),
               verifiedDone: (observedCheck === 'passed' || metrics.verification === 'passed') &&
                 changed.size > 0 && !progress.blocked,
@@ -1709,8 +1710,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
             }
             const waitText = formatElapsed(decision.delayMs);
-            console.log(C.amber(`  [provider] Every route timed out or is down. Task checkpoint saved; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
-            narration.note(`All providers down; task saved, retrying in ${waitText}`);
+            // Say which all-down shape it was: J's instant stop read as
+            // "every model wasn't available" with no hint that routes
+            // were parked, IP-blocked, or refusing — or that waiting
+            // clears it. The wait and the re-walk are the same either
+            // way; the words must match what actually happened.
+            const outageWhat = decision.kind === 'parked'
+              ? 'Every route is parked or rate-limited right now, so no request was sent'
+              : decision.kind === 'ip-block'
+                ? 'Horde blocked this connection for a bit and the other routes are unavailable'
+                : decision.kind === 'refused'
+                  ? 'Every route refused or returned nothing usable'
+                  : 'Every route timed out or is down';
+            console.log(C.amber(`  [provider] ${outageWhat}. Task checkpoint saved; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
+            narration.note(`All providers unavailable; task saved, retrying in ${waitText}`);
             await outageSleep(decision.delayMs);
             if (budgetSpent()) throw err;
             resetProviderNarration();
