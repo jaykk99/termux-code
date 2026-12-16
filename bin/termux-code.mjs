@@ -2334,8 +2334,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // saved file. Live 2026-12-10: research.md saved with real content
       // but zero citation URLs, and the run ended interrupted — the file
       // looked done while the task was not. Bounded like the artifact
-      // gate: two nudges, then the turn stops as incomplete.
-      if (progress.outputFile && progress.outputWritten && citationsRequired(flow) && !progress.blocked) {
+      // gate: two nudges, then the turn stops as incomplete. Document
+      // files only: a named code file (create price.js, live 2026-12-15)
+      // is a deliverable the artifact gate covers, but demanding a
+      // Sources section in source code stopped a finished task as
+      // incomplete.
+      if (progress.outputFile && progress.outputWritten && citationsRequired(flow) && !progress.blocked &&
+          /\.(?:md|markdown|txt|rst|adoc|html?)$/i.test(progress.outputFile)) {
         const check = await checkOutputCitations(root, progress.outputFile, flow);
         if (!check?.ok) {
           if (citationNudges < 2 && claimFinishNudge()) {
