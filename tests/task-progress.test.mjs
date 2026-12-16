@@ -186,6 +186,26 @@ test('recoverable tool errors do not latch blocked; only true denials do', () =>
 test('create-a-named-file is coding; inspection tools all count', () => {
   assert.equal(createTaskProgress('Create autopilot.txt with hello').coding, true);
   assert.equal(createTaskProgress('Write a poem about the sea').coding, false);
+  // Edit/action phrasings against a named file are coding too: they
+  // classified non-coding, so a prose-only "Done" ended as success.
+  for (const prompt of [
+    'Fix the typo in README.md',
+    'Update config.json port to 3000',
+    'Delete old.txt',
+    'Rename a.js to b.js',
+    'Remove the unused import from app.mjs',
+    'Change the title in index.html',
+  ]) assert.equal(createTaskProgress(prompt).coding, true, prompt);
+  // Questions and negations about the same actions stay prose-answerable.
+  for (const prompt of [
+    'How do I delete old.txt?',
+    'Explain how to update config.json',
+    'What does app.mjs do?',
+    'do not delete old.txt',
+  ]) assert.equal(createTaskProgress(prompt).coding, false, prompt);
+  // And the gate actually fires for a prose-only finish.
+  const del = createTaskProgress('Delete old.txt');
+  assert.ok(continuationInstruction(del));
   for (const tool of ['repo_map', 'glob', 'outline', 'read_range']) {
     const state = createTaskProgress('Fix the parser module');
     observeTaskTool(state, tool, {}, 'ok');

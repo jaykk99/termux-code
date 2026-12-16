@@ -28,6 +28,8 @@ import {
   makeAttempt,
   renderError,
   FAILURES_TO_TRIP,
+  MAX_IP_BLOCK_PARK_MS,
+  sessionBadModelHas,
 } from '../lib/failover.mjs';
 
 // Fixtures are uncensored-lineage by default (label marker): the plan is
@@ -797,6 +799,43 @@ describe('BAD_MODEL blacklisting — a stale id costs one failure per session', 
     assert.equal(isBadModelError(new Error('404 Not Found')), false);
     assert.equal(isBadModelError(new Error('file not found: config.json')), false);
     assert.equal(isBadModelError(new Error('fetch failed')), false);
+    // Transient congestion phrasing is an outage, not a dead id:
+    // reading it as BAD_MODEL blacklisted every rung in a bad stretch.
+    assert.equal(isBadModelError(new Error('503 model is not available right now, try again')), false);
+    assert.equal(isBadModelError(new Error('model unavailable, retry later')), false);
+  });
+
+  it('blacklist expires after one cooldown instead of locking the rung out for the session', async () => {
+    let t = 0;
+    const tr = new FailureTracker({ now: () => t, cooldownMs: 1000 });
+    tr.recordBadModel('kilo', 'stale');
+    assert.equal(tr.isBadModel('kilo', 'stale'), true);
+    assert.deepEqual(tr.badModelList(), ['kilo/stale']);
+    t = 1001;
+    assert.equal(tr.isBadModel('kilo', 'stale'), false);
+    assert.deepEqual(tr.badModelList(), []);
+    // Session store: Map entries expire, legacy Set entries do not.
+    const store = new Map([['kilo/stale', Date.now() - 1]]);
+    assert.equal(sessionBadModelHas(store, 'kilo/stale'), false);
+    assert.equal(store.size, 0);
+    assert.equal(sessionBadModelHas(new Set(['kilo/stale']), 'kilo/stale'), true);
+  });
+
+  it('a transient unavailable walk does not empty the chain for the next walk', async () => {
+    const tr = new FailureTracker();
+    const sessionBadModels = new Map();
+    const models = [M('x-uncensored', 'kilo', 'none'), M('y-uncensored', 'llm7', 'none')];
+    await assert.rejects(completeWithFailover(models, [], async () => {
+      throw new Error('503 model is not available right now, try again');
+    }, tr, { sessionBadModels, retryBaseMs: 0 }));
+    assert.equal(sessionBadModels.size, 0);
+    let calls = 0;
+    const second = await completeWithFailover(models, [], async (m) => {
+      calls += 1;
+      return replyFor(m);
+    }, tr, { sessionBadModels });
+    assert.ok(calls >= 1);
+    assert.ok(second.reply.text);
   });
 
   it('is not transient — an unknown model never earns a same-model retry', () => {
@@ -1918,6 +1957,15 @@ describe('Horde IP-level access denial', () => {
     assert.equal(called, false);
   });
 
+  it('caps a huge IP-block retry-after instead of parking Horde for a day', async () => {
+    const accessBlocks = new Map();
+    const huge = () => Object.assign(new Error('Horde 403 (TimeoutIP): retry-after: 86400'), { status: 403 });
+    await assert.rejects(completeWithFailover(horde, [], async () => { throw huge(); },
+      null, { accessBlocks, retryBaseMs: 0 }));
+    const parkMs = accessBlocks.get('horde') - Date.now();
+    assert.ok(parkMs > 0 && parkMs <= MAX_IP_BLOCK_PARK_MS, `park ${parkMs}ms exceeds cap`);
+  });
+
   it('does not treat a plain 403 as an IP block', async () => {
     const calls = [];
     const result = await completeWithFailover(horde, [], async model => {
@@ -1953,4 +2001,42 @@ it('extended wait excludes shell, write, reconnaissance, access denials and quot
       ...localReviewRetryOptions(opts), sleep: async () => assert.fail('must not retry'),
     }), err => err === reject);
   }
+});
+
+describe('mixed parked + dead-leg walk still measures the park wait', () => {
+  it('carries quotaWaitMs when unparked routes dead-end and parked routes reopen soon', async () => {
+    const tr = new FailureTracker();
+    tr.recordQuota('horde', { retryAfterSeconds: 60 });
+    tr.parkProvider('venice-guest', 900_000);
+    const models = [
+      M('horde-one', 'horde', 'horde', true),
+      M('kilo-one', 'kilo', 'none'),
+      { ...M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none'), label: 'venice uncensored' },
+    ];
+    await assert.rejects(
+      completeWithFailover(models, [], async () => { throw new Error('401 unauthorized'); }, tr, { retryBaseMs: 0 }),
+      (err) => {
+        assert.ok(err.quotaWaitMs > 0 && err.quotaWaitMs <= 60_000, `quotaWaitMs=${err.quotaWaitMs}`);
+        return true;
+      },
+    );
+  });
+
+  it('does not manufacture a wait when an unparked route was never tried', async () => {
+    const tr = new FailureTracker();
+    tr.recordQuota('horde', { retryAfterSeconds: 60 });
+    const models = [
+      M('horde-one', 'horde', 'horde', true),
+      M('kilo-one', 'kilo', 'none'),
+      M('llm7-one', 'llm7', 'none'),
+      M('poll-one', 'pollinations', 'none'),
+    ];
+    await assert.rejects(
+      completeWithFailover(models, [], async () => { throw new Error('401 unauthorized'); }, tr, { retryBaseMs: 0, maxAttempts: 1 }),
+      (err) => {
+        assert.equal(err.quotaWaitMs, undefined);
+        return true;
+      },
+    );
+  });
 });

@@ -4155,11 +4155,15 @@ async function main(workspaceOverride = null) {
     }
   };
   const tracker = new FailureTracker();
-  // Models a provider rejected as unknown (BAD_MODEL) this session.
-  // completeWithFailover adds to this set on each rejection and skips
-  // its entries without spending a call, so one stale model id costs
-  // exactly one fast failure per session instead of one per turn.
-  const sessionBadModels = new Set();
+  // Models a provider rejected as unknown (BAD_MODEL) this session,
+  // keyed "provider/id" -> blacklist expiry. completeWithFailover adds
+  // to this map on each rejection and skips unexpired entries without
+  // spending a call, so one stale model id costs one fast failure per
+  // cooldown instead of one per turn — and never locks a rung out for
+  // the whole session over one rejection.
+  const sessionBadModels = new Map();
+  const liveBadModels = () => [...sessionBadModels.entries()]
+    .filter(([, until]) => until > Date.now()).map(([key]) => key);
   // One-shot runs are ephemeral unless --session names a saved one: a
   // script that runs fifty prompts must not fill the session list.
   let session;
@@ -4320,7 +4324,7 @@ async function main(workspaceOverride = null) {
       const all = await store.list();
       return { current: session.meta.id || null, count: all.length, sessions: all.slice(0, 20) };
     },
-    failover: () => ({ failures: tracker.summary(), blacklistedModels: [...sessionBadModels] }),
+    failover: () => ({ failures: tracker.summary(), blacklistedModels: liveBadModels() }),
   };
 
   /**
@@ -5651,11 +5655,11 @@ async function main(workspaceOverride = null) {
 
     if (input === '/failover') {
       const summary = tracker.summary();
-      if (!summary.length && sessionBadModels.size === 0) {
+      if (!summary.length && liveBadModels().length === 0) {
         console.log(C.dim('  No provider failures recorded this run. Failover is on.\n'));
       } else {
-        if (sessionBadModels.size) {
-          console.log(C.dim(`  Blacklisted this session (provider said unknown model): ${[...sessionBadModels].join(', ')}\n`));
+        if (liveBadModels().length) {
+          console.log(C.dim(`  Blacklisted for now (provider said unknown model): ${liveBadModels().join(', ')}\n`));
         }
         if (summary.length) {
           console.log(
