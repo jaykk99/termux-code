@@ -1807,10 +1807,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // could say so, and the run exited 1 as "paused work" with a
         // correct, verified deliverable on disk. A passing check recorded
         // after the last edit (observedCheck resets on any later write)
-        // is the completion signal; conclude from observed facts, the
-        // same summary the post-check read streak builds.
+        // is a completion signal only when the plan has no remaining
+        // work and independently failed checks are not still open.
+        const unfinishedWork = Boolean(todoFinishGate(todoItems)) ||
+          planSteps.some(step => !step.done || step.blocked) || pendingProjectChecks.size > 0;
         if ((observedCheck === 'passed' || metrics.verification === 'passed') &&
-            changed.size > 0 && !progress.blocked) {
+            changed.size > 0 && !progress.blocked && !unfinishedWork) {
           const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
           metrics.verification = 'passed';
           metrics.stopReason = 'verified_answer';

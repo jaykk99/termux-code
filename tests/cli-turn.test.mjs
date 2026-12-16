@@ -1612,6 +1612,46 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
   ] });
   const toolRunner = (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true });
 
+  it('distinguishes a passing milestone from a completed task at the provider wait limit', async () => {
+    const { ProviderWaitLimitError } = await import('../lib/timeouts.mjs');
+    for (const open of [true, false]) {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'tc-timeout-milestone-'));
+      const items = [
+        { content: 'Implement the formatter', status: 'completed' },
+        { content: 'Document usage', status: open ? 'pending' : 'completed' },
+      ];
+      const command = 'npm test';
+      const sessionId = 'formatter';
+      const metrics = {};
+      try {
+        await writeFile(path.join(root, 'package.json'), '{"scripts":{"test":"node --test formatter.test.mjs"}}');
+        await writeFile(path.join(root, 'formatter.test.mjs'),
+          "import assert from 'node:assert/strict'; import { format } from './formatter.mjs'; assert.equal(format(' x '), 'x');");
+        const replies = [
+          call('todo_write', { items }),
+          call('write_file', { path: 'formatter.mjs', content: 'export const format = value => value.trim();' }),
+          call('bash', { command }),
+        ];
+        const messages = [{role:'user', content:'Implement the formatter and document usage.'}];
+        const { out } = await captureLog(() => turn(fakeModel, messages, null, root, async () => {
+          if (replies.length) return replies.shift();
+          throw new ProviderWaitLimitError(1000);
+        }, {}, { maxSteps: 8, sessionId, metrics, verify: {enabled: false, command}, toolRunner }));
+        assert.equal(metrics.observedCheck, 'passed');
+        if (open) {
+          assert.equal(out, null);
+          assert.equal(metrics.stopReason, 'provider_wait_limit');
+          const saved = await readTaskCheckpoint(root, sessionId);
+          assert.equal(saved?.stopReason, 'provider_wait_limit');
+          assert.ok(saved.plan.some(s => s.text === 'Document usage' && !s.done));
+        } else {
+          assert.match(out, /project check passed/);
+          assert.equal(metrics.stopReason, 'verified_answer');
+        }
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+
   it('auto-verifies a coding finish with the syntax pre-check when no project command exists', async () => {
     // The T7/T9 workspaces had no package.json, so no verify command
     // existed and a finish without a check ended unverified even though
