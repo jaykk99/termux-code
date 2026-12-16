@@ -1430,7 +1430,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let specNudges = 0;
   let literalNudges = 0;
   let driftNudges = 0;
-  let stemDriftNudged = false;
+  let stemDriftNudges = 0;
+  let lastStemNudgeStep = -99;
+  let specFinishNudges = 0;
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
@@ -3823,8 +3825,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the exact gaps (bounded), then honest incomplete. Without
       // this the streak just grows into a misleading todos_open stop.
       const deficiencies = await currentSpecDeficiencies();
-      if (deficiencies.length && driftNudges < 2) {
-        driftNudges += 1;
+      if (deficiencies.length && specFinishNudges < 2) {
+        specFinishNudges += 1;
         messages.push({ role: 'user', content: `[Spec] A check passed, but these spec gaps are still open: ${deficiencies.join('; ')}. Fix exactly these, run the checks again, then summarize.` });
         stillWorking = true;
         continue;
@@ -3851,12 +3853,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Early stem drift: weather.sh written when weather.mjs was
     // named. Nudge the step it appears, not at finish 26 steps
     // later (live 2026-12-16 cd-integration, every run).
-    if (!stemDriftNudged && changed.size) {
+    if (changed.size && stemDriftNudges < 3 && spent - lastStemNudgeStep >= 6) {
       const stems = stemDrift(originalRequest, [...changed]);
-      if (stems.length) {
-        stemDriftNudged = true;
-        console.log(C.amber(`  [spec] Same-stem drift file ${stems.join(', ')}; re-anchoring to the exact named deliverable now.`));
-        messages.push({ role: 'user', content: `[Spec] You wrote ${stems.join(', ')}, but the task named exact deliverable files. Stop working on the variant, write the exact named file(s) with the exact asked-for values, and delete the variant. Do not spend more steps on it.` });
+      // Only while the exact named file is still missing: a leftover
+      // variant beside a finished deliverable is cleanup, not drift.
+      const namedMissing = creationNamedFiles(originalRequest)
+        .some((f) => root && !existsSync(path.join(root, f)));
+      if (stems.length && namedMissing) {
+        stemDriftNudges += 1;
+        lastStemNudgeStep = spent;
+        if (stemDriftNudges >= 2) agent.escalateRoute?.();
+        console.log(C.amber(`  [spec] Same-stem drift file ${stems.join(', ')}; re-anchoring to the exact named deliverable now (nudge ${stemDriftNudges}/3).`));
+        messages.push({ role: 'user', content: `[Spec] You wrote ${stems.join(', ')}, but the task named exact deliverable files and they still do not exist. Stop working on the variant NOW. Your next tool call must write the exact named file(s) with the exact asked-for values, then delete the variant. Do not read, run, or edit the variant again.` });
         stillWorking = true;
         continue;
       }
