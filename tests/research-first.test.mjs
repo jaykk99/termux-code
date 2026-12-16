@@ -200,6 +200,25 @@ describe('turn() — research-first finish gate', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('holds third fetch of same research target, args varied', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-research-repeat-'));
+    const metrics = {};
+    try {
+      const { messages } = await runTurn(root,
+        'Write weather.mjs fetching current temperature from Open-Meteo for Winnipeg (49.8951, -97.1384), print source URL',
+        [
+          toolReply('fetch_url', { url: 'https://docs.coingecko.com/reference/simple-price' }),
+          toolReply('fetch_url', { url: 'https://docs.coingecko.com/reference/simple-price?x=1' }),
+          toolReply('fetch_url', { url: 'http://docs.coingecko.com/reference/simple-price/' }),
+          toolReply('write_file', { path: 'weather.mjs', content: 'console.log("https://api.open-meteo.com/v1/forecast?latitude=49.8951&longitude=-97.1384&current=temperature_2m,weather_code");\n' }),
+          plainAnswer('Done.'),
+          plainAnswer('Done.'),
+        ], metrics);
+      const held = messages.filter((m) => String(m.content).includes('RESEARCH_REPEAT'));
+      assert.ok(held.length >= 1, 'third same-target fetch held');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('stops incomplete when a placeholder key never goes away', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-research-key-'));
     const metrics = {};
