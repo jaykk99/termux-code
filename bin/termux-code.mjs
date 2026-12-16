@@ -3316,18 +3316,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           ? (call.args.command === undefined ? defaultTestCommand : given)
           : call.name === 'bash' && (given === configured || given === defaultTestCommand || /^node --test\b/.test(given)) ? given : '';
         const full = observedCheckStatus(command, result);
-        const focused = !full && call.name === 'run_tests' && !agent.isReconActive?.() &&
+        const focused = !full && (call.name === 'run_tests' || call.name === 'bash') && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
           ? focusedNodeCheckStatus(command, result)
           : null;
         // A focused check on the workspace's only test file IS the
-        // whole-project check when the model wrote that test file this
-        // turn (live 2026-12-16: a from-scratch build ran its sole,
-        // self-written test file three times, all passing, and still
-        // ended "unverified"). A pre-existing test file in a repair
-        // stays focused: passing it does not verify the rest.
+        // whole-project check (live 2026-12-16: from-scratch build ran
+        // its sole test file three times passing, ended unverified;
+        // cb-debug repair ran sole inventory.test.mjs via bash, 4/4,
+        // ended false incomplete). Sole file means no rest to verify,
+        // whoever wrote it, whichever tool ran it.
         const focusedTarget = /^node --test (?:\.\/)?(\S+)$/.exec(command)?.[1];
-        const wholeProject = focused && focusedTarget && changed.has(focusedTarget)
+        // Only when the project check itself is node --test: with
+        // verification disabled or a broader configured check, a
+        // focused pass stays focused (pinned cli-turn contract).
+        const checkIsNodeTest = agent.verify?.enabled &&
+          /^node --test\b/.test(configured || defaultTestCommand || '');
+        const wholeProject = focused && focusedTarget && checkIsNodeTest
           ? await focusedIsWholeProject(root, command)
           : false;
         // Time limits and signal exits are not failing tests to repair.
