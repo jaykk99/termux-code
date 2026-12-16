@@ -1572,6 +1572,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const pendingProjectChecks = new Map();
   const repairedProjectChecks = new Set();
   let projectRepairPrompted = false;
+  let finishCheckRerun = false;
   // Consecutive steps that never did any work (unknown tool, unavailable
   // sub-agent, malformed call, decline). A model debugging real failures
   // still gets room; a loop of refusals is warned once, then stopped.
@@ -2171,6 +2172,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         messages.push({ role: 'user', content: retryDifferentApproach(failure, { changed: [...changed], read: [...seenReads.keys()].slice(0, 8), attempt: retryNudges }) });
         stillWorking = true;
         continue;
+      }
+      if (pendingProjectChecks.size && !finishCheckRerun && !progress.blocked &&
+          activePermissionMode === 'bypass' && root) {
+        // The check already ran through the tool gate once; the fix
+        // may have landed after its last run (live 2026-12-16: tests
+        // green on disk, turn ended incomplete on a stale failure).
+        // Rerun the exact pending commands once here instead of
+        // spending a provider round trip asking the model to.
+        finishCheckRerun = true;
+        for (const command of [...pendingProjectChecks.keys()]) {
+          console.log(C.dim(`  [verify] Rerunning ${command} to check the final state.`));
+          const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
+          if (exitCodeOf(output) === 0) {
+            pendingProjectChecks.delete(command);
+            recordSummaryCheck(metrics.summaryChecks, command, 'passed');
+          }
+        }
+        if (!pendingProjectChecks.size) metrics.verification = 'passed';
       }
       if (pendingProjectChecks.size) {
         const remaining = [...pendingProjectChecks.keys()].join(`, `);
