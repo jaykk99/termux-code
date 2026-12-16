@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   recordSummaryFile,
   recordSummaryCheck,
+  staleSummaryChecks,
   taskSummaryLines,
   taskSummaryTitle,
 } from '../lib/task-summary.mjs';
@@ -109,4 +110,24 @@ test('long file lists are capped for a phone terminal', () => {
     summaryFiles: files,
   });
   assert.match(lines.join('\n'), /Edited: f0\.js, f1\.js, f2\.js, f3\.js, f4\.js, f5\.js \(\+3 more\)/);
+});
+
+test('a later edit marks passed summary checks stale, failures stay failed', () => {
+  const checks = [];
+  recordSummaryCheck(checks, 'npm test', 'passed');
+  recordSummaryCheck(checks, 'npm run lint', 'failed');
+  staleSummaryChecks(checks);
+  assert.deepEqual(checks, [
+    { command: 'npm test', status: 'stale' },
+    { command: 'npm run lint', status: 'failed' },
+  ]);
+  const lines = taskSummaryLines({
+    stopReason: 'unverified_steps',
+    verification: 'stale',
+    summaryFiles: [{ path: 'a.js', action: 'edited', detail: '' }],
+    summaryChecks: checks,
+    summaryPlan: [],
+  });
+  assert.ok(lines.some((l) => /npm test needs rerun/.test(l)), lines.join(' | '));
+  assert.ok(!lines.some((l) => /npm test passed/.test(l)), lines.join(' | '));
 });

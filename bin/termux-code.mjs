@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
-import { recordSummaryFile, recordSummaryCheck, taskSummaryLines, taskSummaryTitle } from '../lib/task-summary.mjs';
+import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks, taskSummaryLines, taskSummaryTitle } from '../lib/task-summary.mjs';
 import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
@@ -28,7 +28,7 @@ import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverErr
 import { repairToolName } from '../lib/text-tools.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
-import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
+import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
@@ -2650,17 +2650,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // keeps the sequential path. Results stay in the model's order.
     const runnableCalls = reply.toolCalls.filter((call) => !heldResults.has(call));
     let prefetched = null;
-    if (parallelReadCalls(runnableCalls) && !summarizeHooks(hooks).length && !agent.allowedTools) {
+    // Prefetch runs a tool before the sequential loop reaches it, so only
+    // calls every gate already clears may run ahead: permission allow
+    // (ask and deny stay sequential, where the gate runs first), no
+    // excluded path, no blocked command, no plan-mode block, no
+    // malformed-args error. Hooks and an allowed-tools list keep the
+    // whole batch sequential, as before.
+    const prefetchCalls = (!summarizeHooks(hooks).length && !agent.allowedTools)
+      ? selectPrefetchCalls(runnableCalls, (call) =>
+          call.args && typeof call.args === 'object' &&
+          typeof call.args._error !== 'string' &&
+          !excludedPathReason(agent.projectConfig, call) &&
+          !commandBlockReason(agent.projectConfig, call) &&
+          !(agent.planMode?.() && planModeBlock(call.name)) &&
+          evaluatePermission({
+            mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
+            toolRules, name: call.name, args: call.args, isTTY,
+          }).decision === 'allow')
+      : [];
+    if (prefetchCalls.length) {
       const started = Date.now();
-      narration.note(`Reading ${runnableCalls.length} things together`);
-      narration.start(`Reading ${runnableCalls.length} things together`, 'read-only calls');
+      narration.note(`Reading ${prefetchCalls.length} things together`);
+      narration.start(`Reading ${prefetchCalls.length} things together`, 'read-only calls');
       try {
-        prefetched = await runReadsTogether(runnableCalls, (call) =>
+        prefetched = await runReadsTogether(prefetchCalls, (call) =>
           (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false }));
       } finally {
         narration.stop();
       }
-      console.log(C.dim(`  [parallel] ${reply.toolCalls.length} read-only calls finished in ${Date.now() - started}ms`));
+      console.log(C.dim(`  [parallel] ${prefetchCalls.length} read-only calls finished in ${Date.now() - started}ms`));
     }
 
     // Rollback point for this step: snapshot only the files this batch will
@@ -2768,8 +2786,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // exact minimal call to send back. Nothing touched the workspace.
           result = heldResults.get(call);
           ok = false;
-        } else if (prefetched?.has(call)) {
-          result = prefetched.get(call);
         } else if (call.args && typeof call.args._error === 'string') {
           // The gateway refused oversized arguments; say why, don't run.
           result = call.args._error;
@@ -2829,6 +2845,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = `Permission denied: ${call.name} was not approved. Nothing ran. ${lever}`;
           ok = false;
           policyRefusal = true;
+        } else if (prefetched?.has(call)) {
+          // Consumed only after every gate above passed, matching the
+          // prefetch selection: a gated call never ran ahead of its gate.
+          result = prefetched.get(call);
         } else if (isGatewayTool(call.name)) {
           // Composio tools run server-side through the gateway, where the
           // Composio key lives — never on the phone, which holds no key.
@@ -3060,6 +3080,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           /(^|[\s;&|])(?:sed\s+-i|tee|mv|rm|cp|chmod|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?/.test(shellText);
         if (wroteFiles(call.name, result) || shellWrite) {
           observedCheck = null;
+          // The recorded verification pass covered the pre-edit bytes.
+          // Clear it with the observed check, or verifiedDone and the
+          // summary keep claiming "check passed after the last edit"
+          // for edits no check ever saw.
+          if (metrics.verification === 'passed') metrics.verification = 'stale';
+          staleSummaryChecks(metrics.summaryChecks);
         } else {
           const next = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
           if (next) observedCheck = next;
