@@ -328,3 +328,25 @@ describe('notify buttons and settings toggles', () => {
     assert.equal(validatePhoneControl({ action: 'settings', setting: 'rotation_lock' }).action, 'settings');
   });
 });
+
+describe('phone privacy + ambiguity (2026-12-16 audit)', () => {
+  it('password field text is redacted in parseUiTree', async () => {
+    const { parseUiTree } = await import('../lib/phone-control.mjs');
+    const xml = '<node text="hunter2" content-desc="pw" password="true" bounds="[0,0][100,50]" clickable="true"/>';
+    const nodes = parseUiTree(xml);
+    assert.equal(nodes[0].text, '(password field)');
+    assert.equal(JSON.stringify(nodes).includes('hunter2'), false);
+  });
+  it('duplicate labels are ambiguous, single is not', async () => {
+    const { ambiguousNodesByText } = await import('../lib/phone-control.mjs');
+    const mk = (x) => ({ text: 'Send', desc: '', clickable: true, center: [x, 10] });
+    assert.equal(ambiguousNodesByText([mk(10), mk(200)], 'Send').length, 2);
+    assert.equal(ambiguousNodesByText([mk(10)], 'Send').length, 0);
+  });
+  it('key validation rejects coerced junk', async () => {
+    const { validatePhoneControl } = await import('../lib/phone-control.mjs');
+    assert.ok(validatePhoneControl({ action: 'key', key: true }).error);
+    assert.ok(validatePhoneControl({ action: 'key', key: '' }).error);
+    assert.equal(validatePhoneControl({ action: 'key', key: 'back' }).error, undefined);
+  });
+});
