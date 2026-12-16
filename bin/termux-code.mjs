@@ -883,7 +883,8 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}) — ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
   }
   const { model: winner, reply } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
-    pinFirst: routed ? undefined : model,
+    pinFirst: opts.manualModel ? model : undefined,
+    seatFirst: routed || opts.manualModel ? undefined : model,
     routeClass: routed ? opts.routeClass : undefined,
     sessionBadModels,
     maxAttempts: opts.maxAttempts,

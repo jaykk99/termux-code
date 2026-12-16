@@ -727,6 +727,22 @@ describe('pinFirst', () => {
   });
 });
 
+describe('seatFirst vs stickiness (audit item 3a)', () => {
+  it('warm rung outranks non-manual seat; seat wins with no warm rung', async () => {
+    const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
+    const tr = new FailureTracker();
+    tr.recordSuccess('llm7', 'b', 'direct');
+    const calls = [];
+    await completeWithFailover(models, [], async (m) => { calls.push(m.id); return { text: 'ok', toolCalls: [] }; },
+      tr, { seatFirst: { id: 'a', provider: 'kilo' } });
+    assert.deepEqual(calls, ['b']);
+    const calls2 = [];
+    await completeWithFailover(models, [], async (m) => { calls2.push(m.id); return { text: 'ok', toolCalls: [] }; },
+      null, { seatFirst: { id: 'b', provider: 'llm7' } });
+    assert.deepEqual(calls2, ['b']);
+  });
+});
+
 describe('buildFailoverPlan() — one attempt per route', () => {
   it('collapses the same provider/id arriving from several sources', () => {
     const direct = { ...M('lab/dolphin-3:free', 'kilo', 'none', true), source: 'direct' };
