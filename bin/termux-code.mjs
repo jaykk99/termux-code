@@ -1636,13 +1636,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const openTodoGate = () => (todoTouchedThisTurn || progress.coding || resumedContinuation)
     ? todoFinishGate(todoItems)
     : null;
+  // One verified-done judgement for every shortcut ending (grind
+  // stops, provider outage, provider wait limit): a passing check
+  // plus changed files is not done while the named output file is
+  // unwritten, plan steps are open, or failed project checks are
+  // still pending. Each shortcut used to re-derive a weaker version
+  // inline, so the weakest one decided what "Done" meant.
+  const verifiedDoneNow = () => verifiedDone({
+    observedCheck,
+    verification: metrics.verification,
+    changedSize: changed.size,
+    blocked: progress.blocked,
+    outputFile: progress.outputFile,
+    outputWritten: progress.outputWritten,
+    planOpen: planSteps.some((step) => !step.done || step.blocked),
+    pendingChecks: pendingProjectChecks.size,
+  });
   // Honest verified conclusion for grind stops (step budget, repeated
   // failures, repeated call, wall-clock budget) that land after the
   // work already verified: the sibling of the Dec 12 provider-death
   // fix. Open todo parts block it: a passing check proves the part
   // that was checked, not every part of a complex task.
   const concludeVerifiedIfDone = async (why) => {
-    if (!verifiedDone({ observedCheck, verification: metrics.verification, changedSize: changed.size, blocked: progress.blocked })) return null;
+    if (!verifiedDoneNow()) return null;
     if (openTodoGate()) return null;
     const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
     metrics.verification = 'passed';
@@ -1834,8 +1850,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 resumed: Boolean(resumedTask),
                 request: originalRequest,
               }),
-              verifiedDone: (observedCheck === 'passed' || metrics.verification === 'passed') &&
-                changed.size > 0 && !progress.blocked,
+              verifiedDone: verifiedDoneNow() && !openTodoGate(),
               deadlineMs,
             });
             if (!decision.retry) throw err;
@@ -1945,10 +1960,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // after the last edit (observedCheck resets on any later write)
         // is a completion signal only when the plan has no remaining
         // work and independently failed checks are not still open.
-        const unfinishedWork = Boolean(openTodoGate()) ||
-          planSteps.some(step => !step.done || step.blocked) || pendingProjectChecks.size > 0;
-        if ((observedCheck === 'passed' || metrics.verification === 'passed') &&
-            changed.size > 0 && !progress.blocked && !unfinishedWork) {
+        if (verifiedDoneNow() && !openTodoGate()) {
           const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
           metrics.verification = 'passed';
           metrics.stopReason = 'verified_answer';
