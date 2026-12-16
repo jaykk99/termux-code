@@ -482,3 +482,16 @@ describe('no-write thrash guard (overnight 2026-12-16)', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
+
+it('spec gates keep reserved nudges after the shared budget is spent', () => {
+  const budget = createFinishNudgeBudget(2);
+  assert.equal(budget.claim(), true);
+  assert.equal(budget.claim(), true);
+  assert.equal(budget.claim(), false);
+  // Correctness gates still fire: 4 reserved, then hard stop.
+  for (let i = 0; i < 4; i++) assert.equal(budget.claimSpec(), true);
+  assert.equal(budget.claimSpec(), false);
+  const fresh = createFinishNudgeBudget(2);
+  assert.equal(fresh.claimSpec(), true);
+  assert.equal(fresh.used, 1);
+});

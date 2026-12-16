@@ -1621,6 +1621,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // that wanted to nudge concludes with its own stop reason instead.
   const finishBudget = createFinishNudgeBudget();
   let finishBudgetNoteUsed = false;
+  const claimSpecNudge = () => finishBudget.claimSpec();
   const claimFinishNudge = () => {
     if (finishBudget.claim()) return true;
     if (!finishBudgetNoteUsed) {
@@ -2521,7 +2522,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (progress.coding && !progress.blocked && root && changed.size) {
         const named = creationNamedFiles(originalRequest);
         const missing = named.filter((f) => !existsSync(path.join(root, f)));
-        if (missing.length && specNudges < 2 && claimFinishNudge()) {
+        if (missing.length && specNudges < 2 && claimSpecNudge()) {
           specNudges += 1;
           console.log(C.amber(`  [spec] Named deliverable(s) still missing: ${missing.join(', ')}; asking for them before finishing.`));
           messages.push({ role: 'user', content: `[Spec] The task named these files and they do not exist yet: ${missing.join(', ')}. Create them with real content, run the checks, then summarize. Do not end with only a summary.` });
@@ -2541,7 +2542,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             try { contents.push(await fs.readFile(path.join(root, f), 'utf8')); } catch { /* deleted/binary */ }
           }
           const missingLiterals = missingSpecLiterals(originalRequest, contents);
-          if (missingLiterals.length && claimFinishNudge()) {
+          if (missingLiterals.length && claimSpecNudge()) {
             literalNudges += 1;
             console.log(C.amber(`  [spec] Asked-for value(s) not in the deliverable: ${missingLiterals.join(', ')}; asking for them before finishing.`));
             messages.push({ role: 'user', content: `[Spec] The task pinned these exact values and they do not appear in what you wrote: ${missingLiterals.join(', ')}. Example values from docs or tutorials are not a substitute. Put the asked-for values in the code, run it again to confirm, then summarize.` });
@@ -2561,7 +2562,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         const drift = frameworkDrift(originalRequest, [...changed], contentsByFile);
         const sourceMissing = printedSourceMissing(originalRequest, Object.values(contentsByFile));
-        if ((drift.length || sourceMissing) && claimFinishNudge()) {
+        if ((drift.length || sourceMissing) && claimSpecNudge()) {
           driftNudges += 1;
           const parts = [];
           if (drift.length) parts.push(`[Spec] The task pinned node:test, but you added framework config that was never asked for: ${drift.join(', ')}. Delete the jest/babel config and dependencies, write tests with node:test, and run node --test. Do not install packages the task did not name.`);
