@@ -1948,10 +1948,13 @@ describe('completeViaGateway() — tool-call shape normalisation', () => {
       assistantMessage: { role: 'assistant', content: '' },
     });
     const reply = await completeViaGateway('https://gw.example.com', model, messages, null);
+    // The malformed call gets a synthesized id so the no-work result the
+    // loop appends for it pairs instead of orphaning.
     assert.deepEqual(reply.toolCalls, [
       { id: 'c2', name: 'read_file', args: { path: 'b.txt' } },
       { id: 'c3', name: '', args: {} },
-      { id: '', name: '', args: {} },
+      { id: 'call_2', name: '', args: {} },
     ]);
+    assert.deepEqual(reply.assistantMessage.tool_calls.map((c) => c.id), ['c2', 'c3', 'call_2']);
   });
 });

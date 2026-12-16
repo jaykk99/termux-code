@@ -805,6 +805,37 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   // crashes on call.args.path. Normalise at the boundary, same as the local
   // completion path does.
   data.toolCalls = data.toolCalls.map(normalizeToolCall);
+  // Linkage repair: a gateway reply whose calls carry no id, or whose
+  // assistantMessage carries no tool_calls, orphans every tool result the
+  // loop appends next — strict providers then 400 the follow-up, and
+  // history cleaning drops the result so the model never sees it. Adopt
+  // the assistantMessage ids when they line up, synthesize ids otherwise,
+  // and rebuild tool_calls from the calls when the linkage is missing.
+  if (data.toolCalls.length && !data.textProtocol && !data.toolCalls.some((c) => c.textProtocol)) {
+    const linked = Array.isArray(data.assistantMessage.tool_calls) ? data.assistantMessage.tool_calls : [];
+    if (linked.length === data.toolCalls.length && linked.every((c) => typeof c?.id === 'string' && c.id)) {
+      data.toolCalls.forEach((c, i) => { if (!c.id) c.id = linked[i].id; });
+    }
+    const used = new Set(data.toolCalls.map((c) => c.id).filter(Boolean));
+    data.toolCalls.forEach((c, i) => {
+      if (c.id && data.toolCalls.findIndex((o) => o.id === c.id) === i) return;
+      let id = `call_${i}`;
+      while (used.has(id)) id += '_';
+      c.id = id;
+      used.add(id);
+    });
+    if (!Array.isArray(data.assistantMessage.content)) {
+      const ids = data.toolCalls.map((c) => c.id);
+      const linkedIds = linked.map((c) => c?.id);
+      if (JSON.stringify(ids) !== JSON.stringify(linkedIds)) {
+        data.assistantMessage.tool_calls = data.toolCalls.map((c) => ({
+          id: c.id,
+          type: 'function',
+          function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) },
+        }));
+      }
+    }
+  }
   // A text-protocol model served through the gateway returns its call as
   // `<tool_call>{…}</tool_call>` text with no native calls. The direct path
   // parses that in complete(); the gateway path never did, so a Horde/HF

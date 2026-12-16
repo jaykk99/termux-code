@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanMessages, cleanToolCalls, trimForGateway } from '../lib/history.mjs';
+import { cleanMessages, cleanToolCalls, repairToolPairing, trimForGateway } from '../lib/history.mjs';
 
 test('cleanMessages drops null, undefined, and non-object entries', () => {
   const out = cleanMessages([
@@ -17,15 +17,79 @@ test('cleanMessages drops null, undefined, and non-object entries', () => {
   ]);
 });
 
-test('cleanMessages drops bad roles and bad content, keeps tool fields', () => {
+test('cleanMessages drops bad roles and bad content, keeps answered tool fields', () => {
   const out = cleanMessages([
     { role: 'bogus', content: 'x' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }] },
     { role: 'tool', content: 'ok', tool_call_id: 'c1', name: 'read' },
     { role: 'user', content: 123 },
   ]);
   assert.deepEqual(out, [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }] },
     { role: 'tool', content: 'ok', tool_call_id: 'c1', name: 'read' },
   ]);
+});
+
+const call = (id) => ({ id, type: 'function', function: { name: 'bash', arguments: '{}' } });
+
+test('repairToolPairing prunes calls a mid-batch interruption left unanswered', () => {
+  const out = repairToolPairing([
+    { role: 'user', content: 'fix it' },
+    { role: 'assistant', content: null, tool_calls: [call('c1'), call('c2')] },
+    { role: 'tool', tool_call_id: 'c1', name: 'bash', content: 'ok' },
+    { role: 'user', content: 'continue' },
+  ]);
+  assert.deepEqual(out[1].tool_calls.map((c) => c.id), ['c1']);
+  assert.equal(out.length, 4);
+});
+
+test('repairToolPairing drops a dangling batch at end of history, keeps its text', () => {
+  const bare = repairToolPairing([
+    { role: 'user', content: 'fix it' },
+    { role: 'assistant', content: null, tool_calls: [call('c1')] },
+  ]);
+  assert.deepEqual(bare, [{ role: 'user', content: 'fix it' }]);
+  const withText = repairToolPairing([
+    { role: 'assistant', content: 'running it', tool_calls: [call('c1')] },
+    { role: 'user', content: 'continue' },
+  ]);
+  assert.deepEqual(withText[0], { role: 'assistant', content: 'running it' });
+});
+
+test('repairToolPairing drops orphan and duplicate tool results', () => {
+  const out = repairToolPairing([
+    { role: 'tool', tool_call_id: 'ghost', content: 'x' },
+    { role: 'assistant', content: null, tool_calls: [call('c1')] },
+    { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+    { role: 'tool', tool_call_id: 'c1', content: 'again' },
+    { role: 'assistant', content: 'done' },
+  ]);
+  assert.deepEqual(out.map((m) => m.role), ['assistant', 'tool', 'assistant']);
+  assert.equal(out[1].content, 'ok');
+});
+
+test('repairToolPairing handles Anthropic tool_use/tool_result blocks', () => {
+  const out = repairToolPairing([
+    { role: 'assistant', content: [{ type: 'text', text: 'hi' }, { type: 'tool_use', id: 't1', name: 'bash', input: {} }, { type: 'tool_use', id: 't2', name: 'bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'ghost', content: 'x' }] },
+    { role: 'user', content: 'continue' },
+  ]);
+  assert.deepEqual(out[0].content.map((b) => b.type), ['text', 'tool_use']);
+  assert.equal(out[0].content[1].id, 't1');
+  assert.equal(out.length, 3);
+});
+
+test('repairToolPairing leaves a valid history untouched in shape', () => {
+  const msgs = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: null, tool_calls: [call('c1'), call('c2')] },
+    { role: 'tool', tool_call_id: 'c2', content: 'b' },
+    { role: 'tool', tool_call_id: 'c1', content: 'a' },
+    { role: 'assistant', content: 'done' },
+  ];
+  assert.deepEqual(repairToolPairing(msgs), msgs);
 });
 
 test('cleanMessages keeps a poisoned session usable', () => {

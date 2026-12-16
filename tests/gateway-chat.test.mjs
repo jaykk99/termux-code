@@ -37,6 +37,26 @@ test('gateway chat reply keeps native Anthropic blocks, tool_use included', () =
   assert.deepEqual(r.assistantMessage.content, blocks);
 });
 
+test('gateway chat reply synthesizes an id for a call that arrived without one', () => {
+  const r = clampReply({ text: '', toolCalls: [{ name: 'list_dir', args: { path: '.' } }] });
+  assert.ok(r.toolCalls[0].id);
+  assert.equal(r.assistantMessage.tool_calls[0].id, r.toolCalls[0].id);
+});
+
+test('gateway sanitize repairs dangling calls and orphan results', () => {
+  const out = sanitizeMessages([
+    { role: 'assistant', content: null, tool_calls: [
+      { id: 'c1', type: 'function', function: { name: 'bash', arguments: '{}' } },
+      { id: 'c2', type: 'function', function: { name: 'bash', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'c1', name: 'bash', content: 'out' },
+    { role: 'tool', tool_call_id: 'ghost', name: 'bash', content: 'orphan' },
+    { role: 'user', content: 'continue' },
+  ]);
+  assert.deepEqual(out[0].tool_calls.map((c) => c.id), ['c1']);
+  assert.equal(out.filter((m) => m.role === 'tool').length, 1);
+});
+
 test('gateway sanitize keeps well-formed tool_calls and drops malformed ones', () => {
   const out = sanitizeMessages([
     { role: 'assistant', content: null, tool_calls: [
