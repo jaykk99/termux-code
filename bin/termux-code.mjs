@@ -27,6 +27,7 @@ import { listModels, directModels, capabilities, catalogueModels } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
+import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand } from '../lib/errors.mjs';
@@ -1519,6 +1520,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     return summary;
   };
   let lastToolFailure = null;
+  // Provider-outage survival (lib/outage.mjs): a task turn whose every
+  // route times out checkpoints and re-walks with backoff instead of
+  // ending, bounded by the outage budget. Only a resolved timeouts
+  // policy arms it — production always passes one; direct turn()
+  // callers without one keep the old fast ending. Sub-agents get a
+  // shorter leash so a side quest cannot stack waits on the parent.
+  const outageBudgetMs = agent.outageWaitMs ?? agent.timeouts?.outageWaitMs ?? 0;
+  const outage = createOutageSurvivor({
+    budgetMs: agent.isSubagent ? Math.min(outageBudgetMs, 300_000) : outageBudgetMs,
+    now,
+  });
+  const outageSleep = agent.outageSleep ?? ((ms) => sleepAbortable(ms, agent.abortSignal, 'provider outage wait'));
   const seenReads = new Map();
   // Files whose covering-test note already fired this turn.
   const relatedTestNoted = new Set();
@@ -1643,7 +1656,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       };
     }
     try {
-      metrics.completionCalls++;
       const completionStarted = Date.now();
       // A formatting correction is request-scoped: repeated invalid payloads
       // and repair messages should not become history or fuel compaction.
@@ -1661,7 +1673,50 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const promptEstimate = contextTokens(messages) + (correction ? estimateTokens(correction.content) : 0);
       if (correction) messages.push(correction);
       try {
-        reply = await completeFn({ onProviderEvent, narration });
+        // Outage survival: a full provider wipeout on a task turn is
+        // waited out in place — checkpoint, backoff, re-walk the same
+        // step with the same context — instead of ending the task and
+        // waiting for Rocket to say "continue". Bounded by the outage
+        // budget/cycle cap and the turn deadline; plain chat and
+        // failures waiting cannot fix throw straight to the handler
+        // below, exactly as before.
+        for (;;) {
+          metrics.completionCalls++;
+          try {
+            reply = await completeFn({ onProviderEvent, narration });
+            outage.noteSuccess();
+            break;
+          } catch (err) {
+            if (budgetSpent()) throw err;
+            const decision = outage.decision(err, {
+              eligible: outageEligibleTask({
+                toolResults: metrics.toolResults,
+                changedSize: changed.size,
+                coding: progress.coding,
+                outputFile: progress.outputFile,
+                planOpen: todoItems.some((t) => t.status !== 'completed') || planSteps.some((s) => !s.done),
+                resumed: Boolean(resumedTask),
+              }),
+              verifiedDone: (observedCheck === 'passed' || metrics.verification === 'passed') &&
+                changed.size > 0 && !progress.blocked,
+              deadlineMs,
+            });
+            if (!decision.retry) throw err;
+            metrics.outageCycles = decision.cycle;
+            await saveTaskCheckpoint('provider_outage');
+            if (agent.checkpoint) {
+              try { await agent.checkpoint(); }
+              catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+            }
+            const waitText = formatElapsed(decision.delayMs);
+            console.log(C.amber(`  [provider] Every route timed out or is down. Task checkpoint saved; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
+            narration.note(`All providers down; task saved, retrying in ${waitText}`);
+            await outageSleep(decision.delayMs);
+            if (budgetSpent()) throw err;
+            resetProviderNarration();
+            narration.start(`Working · retrying after provider outage (cycle ${decision.cycle}/${decision.maxCycles})`, '');
+          }
+        }
       } finally {
         if (correction) {
           const correctionIndex = messages.lastIndexOf(correction);
@@ -3209,10 +3264,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.checkpoint) await agent.checkpoint();
       // Also leave the task checkpoint behind during the run (not only at a
       // stop path): a SIGKILL then still leaves the prompt and plan for the
-      // next process to resume. Only a plan is saved this way, and
-      // saveTaskCheckpoint itself gates stateless runs on real progress,
-      // so ordinary one-shot runs do not litter a workspace they only read.
-      if (planSteps.length && !agent.isSubagent) {
+      // next process to resume. Any real tool progress qualifies, not
+      // only a plan — a no-plan task killed mid-run used to leave
+      // nothing. saveTaskCheckpoint itself gates stateless runs on real
+      // progress, so ordinary one-shot runs do not litter a workspace
+      // they only read.
+      if ((planSteps.length || metrics.toolResults > 0) && !agent.isSubagent) {
         await saveTaskCheckpoint('interrupted');
       }
       if (call.name === 'todo_write' && todoItems.length) {
@@ -3872,7 +3929,7 @@ async function main(workspaceOverride = null) {
   }
   // One policy for the whole session: CLI --timeout, then env vars, then the
   // config file, then the phone-friendly defaults (lib/timeouts.mjs).
-  const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null, args.providerWait);
+  const timeouts = resolveTimeouts(process.env, cfg.timeouts, args.timeout ?? null, args.providerWait, args.outageWait);
   // Live narration is on by default: Rocket asked to see what the CLI is
   // doing while it works. --quiet, /quiet, config quiet/narration, or
   // TERMUX_CODE_NARRATION=off turns it down. Status always goes to stderr,

@@ -46,7 +46,7 @@ describe('parseArgs()', () => {
         noWorktree: false,
         worktree: false,
         maxSteps: null,
-        timeout: null, providerWait: null,
+        timeout: null, providerWait: null, outageWait: null,
         autopilot: false,
         forMs: null,
         commit: false,

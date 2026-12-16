@@ -1,0 +1,215 @@
+/**
+ * Provider-outage survival (lib/outage.mjs + the turn loop): a task
+ * whose every model times out mid-run checkpoints, waits with backoff
+ * and re-walks instead of ending. Plain chat keeps the fast ending.
+ * Run: node --test tests/outage.test.mjs
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createOutageSurvivor, outageEligibleTask, isOutageFailure } from '../lib/outage.mjs';
+import { FailoverError, FailureTracker, completeWithFailover, VENICE_GUEST_PARK_MS } from '../lib/failover.mjs';
+import { ProviderWaitLimitError, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
+import { parseArgs } from '../lib/cli-args.mjs';
+import { turn } from '../bin/termux-code.mjs';
+
+const timeoutWalk = () => new FailoverError('All provider attempts failed.', [
+  { ok: false, provider: 'horde', modelId: 'qwen', latencyMs: 180_000, error: 'Horde queue timeout after 180s' },
+  { ok: false, provider: 'venice-guest', modelId: 'deepseek', latencyMs: 60_000, error: 'request timed out' },
+]);
+const authWalk = () => new FailoverError('All provider attempts failed.', [
+  { ok: false, provider: 'kilo', modelId: 'x', latencyMs: 100, error: '401 unauthorized', status: 401 },
+]);
+
+describe('outageEligibleTask()', () => {
+  it('a task with progress or a coding/research request is eligible', () => {
+    assert.equal(outageEligibleTask({ toolResults: 1 }), true);
+    assert.equal(outageEligibleTask({ changedSize: 1 }), true);
+    assert.equal(outageEligibleTask({ coding: true }), true);
+    assert.equal(outageEligibleTask({ outputFile: 'research.md' }), true);
+    assert.equal(outageEligibleTask({ planOpen: true }), true);
+    assert.equal(outageEligibleTask({ resumed: true }), true);
+  });
+  it('plain chat is not', () => {
+    assert.equal(outageEligibleTask({}), false);
+    assert.equal(outageEligibleTask(), false);
+  });
+});
+
+describe('isOutageFailure()', () => {
+  it('timeouts and wait-limit stops are outages; auth and empty-only are not', () => {
+    assert.equal(isOutageFailure(timeoutWalk()), true);
+    assert.equal(isOutageFailure(new ProviderWaitLimitError(300_000)), true);
+    assert.equal(isOutageFailure(authWalk()), false);
+    const empty = new ProviderWaitLimitError(300_000);
+    empty.emptyRepliesOnly = true;
+    assert.equal(isOutageFailure(empty), false);
+    assert.equal(isOutageFailure(new Error('boom')), false);
+    assert.equal(isOutageFailure(null), false);
+  });
+});
+
+describe('createOutageSurvivor()', () => {
+  it('retries with growing backoff, then stops at the budget', () => {
+    let t = 0;
+    const s = createOutageSurvivor({ budgetMs: 200_000, baseDelayMs: 30_000, maxDelayMs: 300_000, now: () => t });
+    const d1 = s.decision(timeoutWalk(), { eligible: true });
+    assert.deepEqual([d1.retry, d1.delayMs, d1.cycle], [true, 30_000, 1]);
+    t += 30_000 + 180_000; // slept, then the re-walk itself timed out
+    const d2 = s.decision(timeoutWalk(), { eligible: true });
+    assert.equal(d2.retry, false);
+    assert.equal(d2.reason, 'outage budget spent');
+  });
+
+  it('caps cycles and honours a quota park within the delay cap', () => {
+    const s = createOutageSurvivor({ budgetMs: 10_000_000, maxCycles: 2, baseDelayMs: 1_000, maxDelayMs: 5_000, now: () => 0 });
+    const err = timeoutWalk();
+    err.quotaWaitMs = 4_000;
+    assert.equal(s.decision(err, { eligible: true }).delayMs, 4_000);
+    assert.equal(s.decision(timeoutWalk(), { eligible: true }).retry, true);
+    const stop = s.decision(timeoutWalk(), { eligible: true });
+    assert.equal(stop.retry, false);
+    assert.equal(stop.reason, 'outage cycle cap reached');
+  });
+
+  it('never retries plain chat, verified work, disabled budget, or past the turn deadline', () => {
+    const s = createOutageSurvivor({ budgetMs: 600_000, now: () => 0 });
+    assert.equal(s.decision(timeoutWalk(), { eligible: false }).retry, false);
+    assert.equal(s.decision(timeoutWalk(), { eligible: true, verifiedDone: true }).retry, false);
+    assert.equal(s.decision(timeoutWalk(), { eligible: true, deadlineMs: 10_000 }).retry, false);
+    const off = createOutageSurvivor({ budgetMs: 0, now: () => 0 });
+    assert.equal(off.decision(timeoutWalk(), { eligible: true }).retry, false);
+  });
+
+  it('a success resets the outage clock for the next separate outage', () => {
+    let t = 0;
+    const s = createOutageSurvivor({ budgetMs: 100_000, baseDelayMs: 30_000, now: () => t });
+    assert.equal(s.decision(timeoutWalk(), { eligible: true }).cycle, 1);
+    s.noteSuccess();
+    t += 500_000;
+    const d = s.decision(timeoutWalk(), { eligible: true });
+    assert.deepEqual([d.retry, d.cycle, d.delayMs], [true, 1, 30_000]);
+  });
+});
+
+describe('outage budget wiring', () => {
+  it('defaults to 30 minutes; CLI/env/config can set it; 0 disables', () => {
+    assert.equal(TIMEOUT_DEFAULTS.outageWaitMs, 1_800_000);
+    assert.equal(resolveTimeouts({}, {}).outageWaitMs, 1_800_000);
+    assert.equal(resolveTimeouts({}, {}, null, null, 0).outageWaitMs, 0);
+    assert.equal(resolveTimeouts({ TERMUX_CODE_OUTAGE_WAIT_MS: '0' }, {}).outageWaitMs, 0);
+    assert.equal(resolveTimeouts({}, { outage_wait_ms: 60_000 }).outageWaitMs, 60_000);
+    assert.equal(parseArgs(['--outage-wait', '0', 'hi']).outageWait, 0);
+    assert.equal(parseArgs(['--outage-wait', '900', 'hi']).outageWait, 900);
+    assert.match(parseArgs(['--outage-wait', '99999', 'hi']).error, /--outage-wait/);
+  });
+});
+
+describe('venice-guest cap guard', () => {
+  const venice = { id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest', auth: 'none', free: true, label: 'DeepSeek uncensored' };
+  it('one failed attempt parks the route; later walks skip it', async () => {
+    const tracker = new FailureTracker();
+    let calls = 0;
+    const completeFn = async () => { calls++; throw new Error('request timed out'); };
+    await assert.rejects(completeWithFailover([venice], [], completeFn, tracker, {}), FailoverError);
+    assert.equal(calls, 1, 'no transient retry on venice-guest');
+    assert.ok(tracker.quotaRemainingMs('venice-guest') > VENICE_GUEST_PARK_MS - 5_000);
+    await assert.rejects(completeWithFailover([venice], [], completeFn, tracker, {}), FailoverError);
+    assert.equal(calls, 1, 'parked route is not re-asked during outage cycles');
+  });
+});
+
+describe('turn loop outage survival (stubbed wipeout)', () => {
+  const model = { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'Fake uncensored' };
+  async function captureLog(fn) {
+    const lines = [];
+    const realLog = console.log;
+    console.log = (...args) => lines.push(args.join(' '));
+    try { return { out: await fn(), lines }; } finally { console.log = realLog; }
+  }
+
+  it('a coding task survives two full wipeouts and finishes when a provider returns', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-'));
+    const sleeps = [];
+    let calls = 0;
+    const metrics = {};
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Create the file hello.txt with the word hi' }],
+        null, root,
+        async () => {
+          calls++;
+          if (calls <= 2) throw timeoutWalk();
+          if (calls === 3) {
+            return { text: '', toolCalls: [{ name: 'write_file', args: { path: 'hello.txt', content: 'hi\n' } }], assistantMessage: { role: 'assistant', content: '' } };
+          }
+          return { text: 'Done, hello.txt created.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done, hello.txt created.' } };
+        },
+        {},
+        {
+          maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics,
+          timeouts: { providerWaitMs: 300_000, outageWaitMs: 1_800_000, heartbeatMs: 5_000 },
+          outageSleep: async (ms) => { sleeps.push(ms); },
+          toolRunner: undefined,
+        },
+      ));
+      assert.equal(out, 'Done, hello.txt created.', lines.join('\n'));
+      assert.equal(calls, 4);
+      assert.deepEqual(sleeps, [30_000, 60_000]);
+      assert.equal(metrics.outageCycles, 2);
+      assert.match(await readFile(path.join(root, 'hello.txt'), 'utf8'), /hi/);
+      assert.ok(lines.some((l) => l.includes('Every route timed out or is down. Task checkpoint saved')));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('plain chat still ends fast on a wipeout', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-chat-'));
+    let calls = 0;
+    try {
+      const { out } = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'what is the capital of France?' }],
+        null, root,
+        async () => { calls++; throw timeoutWalk(); },
+        {},
+        {
+          maxSteps: 8, autoContinue: false, verify: { enabled: false },
+          timeouts: { providerWaitMs: 300_000, outageWaitMs: 1_800_000, heartbeatMs: 5_000 },
+          outageSleep: async () => { throw new Error('chat must not outage-sleep'); },
+        },
+      ));
+      assert.equal(out, null);
+      assert.equal(calls, 1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('a task stops honestly when the outage budget is spent', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-spent-'));
+    let calls = 0;
+    let t = 0;
+    const metrics = {};
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Create the file hello.txt with the word hi' }],
+        null, root,
+        async () => { calls++; throw timeoutWalk(); },
+        {},
+        {
+          maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics,
+          now: () => t,
+          timeouts: { providerWaitMs: 300_000, outageWaitMs: 90_000, heartbeatMs: 5_000 },
+          // Sleep plus the next walk's own timeout burn the budget.
+          outageSleep: async (ms) => { t += ms + 180_000; },
+        },
+      ));
+      assert.equal(out, null);
+      assert.equal(calls, 2, 'one outage cycle, then the budget stops it');
+      assert.equal(metrics.stopReason, 'provider_error');
+      assert.ok(lines.some((l) => l.includes('Task checkpoint saved')), lines.join('\n'));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});

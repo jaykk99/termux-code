@@ -217,7 +217,9 @@ it('stops at the provider wait limit after a real edit and keeps the named check
   ], { chatDelayMs: index => index === 0 ? 0 : 7000 });
   const ctx = await sandbox(stub.url);
   try {
-    const out = await runCli(['--ask', '--json', '--provider-wait', '5', '--session', 'wait-limit',
+    // --outage-wait 0: this test pins the wait-limit ending itself;
+    // outage survival (default on for tasks) would wait and re-walk.
+    const out = await runCli(['--ask', '--json', '--provider-wait', '5', '--outage-wait', '0', '--session', 'wait-limit',
       '--allowed-tools', 'write_file', '--allow-tools', 'write_file', '-p', 'Add a remove command to the todo CLI'], ctx);
     const result = JSON.parse(out.stdout);
     assert.equal(out.code, 1, out.stderr);
