@@ -213,11 +213,14 @@ describe('completeViaGateway()', () => {
       : jsonRes({ text: 'working route' });
     const reply = await runFailoverTurn(first, [first, sibling, next], messages, null,
       (m, context) => completeViaGateway('https://gw.example.com', m, context, 'test-token'), new Set(),
-      { transientRetries: 2, retryBaseMs: 0, accessBlocks, onEvent: event => events.push(event) });
+      { transientRetries: 2, retryBaseMs: 0, accessBlocks, viaGateway: true, onEvent: event => events.push(event) });
     assert.equal(reply.text, 'working route');
     assert.deepEqual(seen.map(x => JSON.parse(x.options.body).model.id), [first.id, next.id]);
     assert.equal(events.filter(event => event.type === 'route-failed').length, 1);
-    assert.ok(accessBlocks.has('horde'));
+    // The block names the gateway's egress IP, so only the gateway
+    // path is parked; the direct walk keeps its own eligibility.
+    assert.ok(accessBlocks.has('gateway:horde'));
+    assert.equal(accessBlocks.has('direct:horde'), false);
   });
 
   it('tags gateway-path errors so they cannot park providers for the direct walk', async () => {

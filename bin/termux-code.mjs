@@ -899,13 +899,16 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     onEvent: opts.onEvent,
     stopOnFailure: opts.stopOnFailure,
     accessBlocks: opts.accessBlocks,
+    gatewayBadModels: opts.gatewayBadModels,
     viaGateway: opts.viaGateway,
     onAttempt: (a) => {
       if (a.ok || a.skipped) return;
       failures.push(a);
       opts.onFailure?.(a);
       if (isHordeIpBlock(a.error)) {
-        if (!opts.onEvent) console.log(C.amber('  [provider] Horde blocked access; skipping other Horde models.'));
+        if (!opts.onEvent) console.log(C.amber(opts.viaGateway
+          ? '  [provider] Horde blocked the gateway connection; direct routes still get tried.'
+          : '  [provider] Horde blocked access; skipping other Horde models.'));
       } else if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
         console.log(C.amber(`  [quota] ${sanitizeNarrationText(a.provider, { max: 40 })} is out of quota or rate-limited; skipping that provider for now.`));
       } else {
@@ -4643,6 +4646,10 @@ async function main(workspaceOverride = null) {
    * to direct providers and can be tried again after its cooldown.
    */
   const accessBlocks = new Map();
+  // Routes the gateway registry does not know, learned from its
+  // BAD_MODEL answers; gateway walks skip them, direct walks ignore
+  // the set. Session-scoped, like accessBlocks.
+  const gatewayBadModels = new Set();
   const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure, toolScope, narrationOpts = null) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
     const primary = preferredModel || model;
@@ -4667,7 +4674,7 @@ async function main(workspaceOverride = null) {
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, accessBlocks, reportWinnerInTurn: Boolean(onProviderEvent) && !state.verbose, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
+      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent) && !state.verbose, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
     };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
