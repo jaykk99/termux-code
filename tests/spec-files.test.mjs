@@ -42,3 +42,18 @@ test('printed source URL must be printed, not just in code', () => {
   assert.equal(printedSourceMissing(ask, ['console.log(`Source: ${url}`);']), false);
   assert.equal(printedSourceMissing('write weather.mjs', ['console.log(temp);']), false);
 });
+import { specCommands, missingSpecCommands, namedTestAreas, testCoverageShort } from '../lib/spec-files.mjs';
+test('spec commands must exist under their exact names', () => {
+  const ask = 'src/cli.mjs as the entry point supporting: node src/cli.mjs add "title", list, done <id>, remove <id>, using tasks.json';
+  assert.deepEqual(specCommands(ask), ['add', 'list', 'done', 'remove']);
+  assert.deepEqual(missingSpecCommands(ask, ["case 'add': case 'list': case 'done': case 'rm':"]), ['remove']);
+  assert.deepEqual(missingSpecCommands(ask, ["['add','list','done','remove']"]), []);
+  assert.deepEqual(specCommands('write a script'), []);
+});
+test('named test areas need at least that many test cases', () => {
+  const ask = 'src/store.test.mjs with node:test tests covering add, complete, remove, id non-reuse, and save/load round-trip';
+  assert.equal(namedTestAreas(ask), 5);
+  assert.equal(testCoverageShort(ask, { 'src/store.test.mjs': "test('only', () => {});" }), 4);
+  assert.equal(testCoverageShort(ask, { 'src/store.test.mjs': 'test(a);test(b);test(c);test(d);test(e);' }), 0);
+  assert.equal(testCoverageShort('add tests', { 'x.test.mjs': '' }), 0);
+});

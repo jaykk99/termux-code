@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -2562,11 +2562,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         const drift = frameworkDrift(originalRequest, [...changed], contentsByFile);
         const sourceMissing = printedSourceMissing(originalRequest, Object.values(contentsByFile));
-        if ((drift.length || sourceMissing) && claimSpecNudge()) {
+        const missingCommands = missingSpecCommands(originalRequest, Object.values(contentsByFile));
+        const coverageShort = testCoverageShort(originalRequest, contentsByFile);
+        if ((drift.length || sourceMissing || missingCommands.length || coverageShort) && claimSpecNudge()) {
           driftNudges += 1;
           const parts = [];
           if (drift.length) parts.push(`[Spec] The task pinned node:test, but you added framework config that was never asked for: ${drift.join(', ')}. Delete the jest/babel config and dependencies, write tests with node:test, and run node --test. Do not install packages the task did not name.`);
           if (sourceMissing) parts.push('[Spec] The task asked the script to print the source URL it called. A URL sitting in the code is not printed output. Add the print, run the script, and confirm the URL appears in its output.');
+          if (missingCommands.length) parts.push(`[Spec] The task named these CLI commands and they are not implemented under those exact names: ${missingCommands.join(', ')}. Synonyms like rm for remove do not count. Implement the named commands, run them end to end, then summarize.`);
+          if (coverageShort) parts.push(`[Spec] The task named more test areas than you have test cases (${coverageShort} short). Add a test case per named area, run node --test, then summarize.`);
           console.log(C.amber(`  [spec] Drift detected${drift.length ? `: ${drift.join(', ')}` : ''}${sourceMissing ? '; source URL not printed' : ''}; re-anchoring to the spec.`));
           messages.push({ role: 'user', content: parts.join('\n') });
           stillWorking = true;
