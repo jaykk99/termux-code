@@ -1,10 +1,13 @@
 # Android device capabilities
 
-Termux Code includes a `device` agent tool with **21 concrete Android actions**.
-This is actual Termux:API command execution on the phone, not simulated access
-or a remote cloud model magically taking over Android. Use `/device` to see
-which commands are currently installed; it does **not** claim Android
-permissions have been granted.
+Three phone tools: `device` (full Termux:API surface + intent actions),
+`phone` (own number, send SMS, email draft), and `phone_control` (see and
+tap inside other apps via Shizuku + rish, self-ADB fallback; tree-first:
+`ui_tree` labels with tap centers, then `tap_text` by label, `screenshot`
+only when the tree is thin). This is actual on-phone execution, not
+simulated access. Run `/doctor` for setup state (Termux:API app + package,
+storage, Shizuku/rish, adb, chromium) with the exact fix for each missing
+piece; `/device` lists installed commands without claiming permissions.
 
 ## One-time setup
 
@@ -24,21 +27,41 @@ permissions have been granted.
    you for on-phone permission. For multi-step workflows, ask the agent to use
    the `device` tool. Horde workers may ignore the text protocol.
 
+## One-time setup: Shizuku + rish (phone_control)
+
+No root, no computer (Android 11+ wireless debugging):
+
+1. Install Shizuku (Play Store or F-Droid), open it, allow notifications.
+2. Settings > About phone > tap Build number 7 times (Samsung: Software
+   information > Build number).
+3. Connect to Wi-Fi. Developer options > Wireless debugging on.
+4. Shizuku > "Start via Wireless debugging" > Pairing.
+5. Developer options > Wireless debugging > Pair device with pairing code;
+   type the 6-digit code into Shizuku's notification.
+6. Shizuku > Start. Then "Use Shizuku in terminal apps" > Export files >
+   save into `Download/shizuku`.
+7. In Termux: `cp ~/storage/downloads/shizuku/rish ~/storage/downloads/shizuku/rish_shizuku.dex ~/ && sed -i 's/PKG/com.termux/' ~/rish && chmod 700 ~/rish && chmod 400 ~/rish_shizuku.dex`
+8. Test: `~/rish -c id` (tap "Allow all the time"); output starts
+   `uid=2000(shell)`. After reboot: Shizuku > Start again.
+
+Fallback: `pkg install android-tools` + self-ADB pairing
+(`adb pair <ip>:<pairing-port>`, `adb connect <ip>:<connect-port>`);
+ports change on reboot/Wi-Fi change. Same commands either way, only the
+prefix swaps (`rish -c` vs `adb shell`).
+
 ## Exposed actions
 
 | Action | Result |
 | --- | --- |
-| `status` | Which Termux:API commands are installed; permission warning |
-| `battery`, `wifi_info`, `wifi_scan` | Battery and network diagnostics |
-| `camera_info`, `camera_photo` | List cameras or capture a JPEG in current workspace |
-| `sensor_list` | List device sensors |
-| `volume_get`, `volume_set` | Read or adjust audio streams |
-| `clipboard_read`, `clipboard_write` | Read or update clipboard |
-| `location` | Read user-approved current location |
-| `contacts`, `notifications`, `sms_read` | Return at most 20 records |
-| `notify`, `speak`, `vibrate`, `torch` | Local notification, speech, vibration and flashlight |
-| `open_url` | Open an HTTP(S) page in an Android browser |
-| `call` | Request a carrier phone call with explicit confirmation |
+| `status` | Installed commands + setup fix; permissions not claimed |
+| `battery`, `camera_info`, `sensor_list`, `sensor_read`, `volume_get`, `audio_info`, `tts_engines`, `infrared_frequencies`, `usb_list`, `saf_dirs`, `job_pending`, `keystore_list`, `mic_info` | Read-only device state |
+| `clipboard_read/write`, `contacts`, `contact_search`, `notifications`, `sms_read`, `call_log`, `saf_ls/stat/read` | Approval-gated reads (max 20 list items) |
+| `location`, `wifi_info`, `wifi_scan`, `cellinfo` | Behind location opt-in gate + approval |
+| `notify`, `notification_remove`, `notification_channel_create/delete`, `toast`, `speak`, `vibrate`, `torch`, `brightness`, `volume_set`, `wifi_enable`, `wallpaper`, `wake_lock/unlock` | Device output/settings |
+| `camera_photo`, `mic_record/stop`, `speech_to_text`, `dialog`, `fingerprint`, `storage_get`, `saf_managedir`, `nfc_read/write`, `usb_request` | Owner-present capture/prompts |
+| `download`, `media_player`, `media_scan`, `share_text/file`, `open_file`, `job_schedule`, `keystore_generate`, `infrared_transmit`, `call` | System services |
+| `open_url` (http/https/tel/sms/mailto/geo/market/navigation), `dial`, `sms_compose`, `email_compose`, `maps_show/navigate`, `open_app`, `set_alarm`, `set_timer`, `calendar_event` | Intent actions; alarm/timer/calendar/open_app use raw `am` (unverified from app UID, reliable via phone_control) |
+| phone_control: `status`, `ui_tree`, `tap_text`, `tap_xy`, `swipe`, `type`, `key`, `open_app`, `list_apps`, `current_app`, `wait_for_text`, `screenshot`, `set_alarm`, `set_timer`, `calendar_event`, `dial` | See/tap other apps, tree-first |
 
 The existing `phone` tool continues to offer SMS sending, telephony number
 lookup and opening email drafts (not automatic email account creation).
@@ -51,11 +74,12 @@ current workspace, and existing files are not overwritten.
 
 ## What this does NOT grant
 
-- Android does not give Termux blanket access to other apps' private files,
-  accounts, bank apps, hidden screens or other users' messages.
-- It does not install Termux:API or silently grant its permissions.
-- It does not provide root, bypass Android permissions, automatically enable
-  Accessibility Service or remotely control arbitrary app interfaces.
+- Other apps' private data stays private; shell identity is not root.
+- Banking/password FLAG_SECURE screens screenshot black; biometrics and
+  the lock screen need the owner. No credential harvesting, no bypassing
+  banking/payment protections, no CAPTCHA defeating.
+- It does not install Termux:API/Shizuku or silently grant permissions;
+  /doctor and the installer print the exact steps instead.
 - On devices with Android's background restrictions, a command can be present
   but fail or hang; the integration times it out and reports the failure.
 - Changing the LLM does not change Android permissions. A model without

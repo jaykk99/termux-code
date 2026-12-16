@@ -26,18 +26,41 @@ entries are checked. Exit status: 0 for supported Node, 1 for older Node,
 
 ## Android device control (Termux:API)
 
-The agent now offers a `device` tool with **21 Android actions** for battery,
-Wi-Fi, cameras, sensors, clipboard, contacts, notifications, location, SMS
-reading, flashlight, volume, speech, vibration and approved phone calls.
-Run `/device` for installation diagnostics. Direct commands such as
-`/device battery`, `/device location`, `/device torch on` and
-`/device photo snapshot.jpg` also work when the selected language model
-cannot issue tool calls. Sensitive actions require on-phone approval.
+The agent offers three phone tools:
+
+- `device` — the full Termux:API surface: battery, Wi-Fi, cameras, sensors
+  (list + read), clipboard, contacts, notifications (list/remove/channels),
+  location, SMS/call-log reading, flashlight, brightness, volume, speech,
+  speech-to-text, microphone recording, vibration, toast, dialog (ask the
+  owner on-screen), fingerprint confirm, downloads, media player/scan,
+  share sheet, file picker, SAF folders, job scheduler, keystore
+  (list/generate), NFC, USB, infrared, wallpaper, wake-lock, and intent
+  actions: open_url (http/https/tel/sms/mailto/geo/market/navigation),
+  dial, SMS/email compose drafts, maps show/navigate, open file/app,
+  alarm, timer, calendar event editor.
+- `phone` — own number, send SMS, email draft.
+- `phone_control` — see and tap inside other apps (Messenger, Facebook,
+  Instagram, Marketplace, Settings) through Shizuku + rish shell identity,
+  self-ADB fallback. Tree-first: `ui_tree` lists visible labels with tap
+  centers, `tap_text` taps by label, `screenshot` is the fallback for
+  canvas/image screens. Also swipe, type, keys, open_app, wait_for_text.
+
+Run `/doctor` for phone setup state: Termux:API app + package, shared
+storage, Shizuku/rish, adb, chromium — every missing piece carries the
+exact install/tap fix. Run `/device` for command diagnostics. Direct
+commands such as `/device battery`, `/device torch on`,
+`/device brightness 128` and `/device photo snapshot.jpg` also work when
+the model cannot issue tool calls. Sensitive actions require on-phone
+approval (auto-approve default and deny rules still apply as configured).
 
 **Requires both** the compatible Termux:API Android app and
 `pkg install termux-api`, plus the corresponding Android permissions.
-This integration cannot grant root, bypass Android's app sandbox or control
-arbitrary apps' private interfaces. See [Android device setup](docs/ANDROID-DEVICE.md).
+`phone_control` additionally needs Shizuku paired once via wireless
+debugging and rish exported to Termux (`/doctor` prints the steps).
+Hard walls stay: banking/password FLAG_SECURE screens capture black,
+biometrics and the lock screen need the owner, other apps' private data
+stays private, no credential harvesting or CAPTCHA defeating.
+See [Android device setup](docs/ANDROID-DEVICE.md).
 
 ## What this is, and what it isn't
 

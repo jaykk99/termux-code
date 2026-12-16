@@ -279,7 +279,8 @@ describe('Horde / completion-style helpers', () => {
     assert.doesNotMatch(brief, /Chromium|lib\/browser\.mjs/);
     // Cap raised 1200 -> 1250 when the proxy tool landed (2026-12-10): the
     // brief grows one line per tool and the proxy entry is already minimal.
-    assert.ok(brief.length < 1250, `brief is ${brief.length} chars`);
+    // 1250 -> 1350 when phone_control landed (2026-12-16), same reason.
+    assert.ok(brief.length < 1350, `brief is ${brief.length} chars`);
   });
 
   it('the protocol prompt lists the editing tools', () => {
