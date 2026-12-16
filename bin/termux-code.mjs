@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, numericIdDrift } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -2914,6 +2914,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           heldResults.set(call, 'TESTS_PROTECTED: the task said do not edit the tests. Nothing ran. Fix the implementation instead, then rerun the tests.');
           console.log(C.amber(`  [spec] Blocked ${call.name} on a protected test file.`));
           continue;
+        }
+        // Stem-variant write block: weather.sh while weather.mjs is
+        // named and missing never lands, so drift costs zero steps
+        // instead of ~26 (cd-integration every run 2026-12-16).
+        if (['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const target = call.args?.path ?? call.args?.file ?? '';
+          const named = stemVariantBlock(originalRequest, target,
+            (f) => root && existsSync(path.join(root, f)));
+          if (named) {
+            heldResults.set(call, `SPEC_FILE: the task named ${named} exactly; ${target} is a same-stem variant and was not written. Write ${named} instead, with the exact asked-for values.`);
+            console.log(C.amber(`  [spec] Blocked ${call.name} on stem variant ${target}; named file is ${named}.`));
+            continue;
+          }
         }
         const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
           (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));

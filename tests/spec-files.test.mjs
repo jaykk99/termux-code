@@ -111,3 +111,19 @@ test('numeric id drift: uuid flagged only when incrementing ids pinned', async (
   assert.ok(sd(ask, ['src/cli.mjs'], { 'src/cli.mjs': "'add' 'list' 'done' 'remove' uuidv4()" }).some((d) => /incrementing numbers/.test(d)));
   assert.match(sa(ask), /nextId counter, no UUIDs/);
 });
+test('stemVariantBlock refuses variant write while named file missing', async () => {
+  const { stemVariantBlock: svb } = await import('../lib/spec-files.mjs');
+  const ask = 'write weather.mjs fetching current temperature for Winnipeg (49.8951, -97.1384)';
+  assert.equal(svb(ask, 'weather.sh', () => false), 'weather.mjs');
+  assert.equal(svb(ask, 'weather.py'), 'weather.mjs');
+  assert.equal(svb(ask, 'weather.mjs', () => false), null);
+  assert.equal(svb(ask, 'weather.sh', () => true), null);
+  assert.equal(svb(ask, 'helper.mjs', () => false), null);
+  assert.equal(svb('hello', 'weather.sh', () => false), null);
+});
+test('test coverage deficiency names areas and exact shortfall', async () => {
+  const { specDeficiencies: sd } = await import('../lib/spec-files.mjs');
+  const ask = 'Build src/store.mjs and src/store.test.mjs with tests covering add, complete, remove, id non-reuse, and save/load round-trip';
+  const d = sd(ask, ['src/store.mjs', 'src/store.test.mjs'], { 'src/store.test.mjs': "test('add',()=>{})" });
+  assert.ok(d.some((x) => /short by 4/.test(x) && /id non-reuse/.test(x) && /save\/load/.test(x)));
+});
