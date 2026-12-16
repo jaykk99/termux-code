@@ -151,12 +151,45 @@ test('error text embedded in local reads does not block a repair', () => {
   }
 });
 
-test('actual read dispatch errors still block automated continuation', () => {
-  for (const tool of ['read_file', 'read_files']) {
+test('recoverable tool errors do not latch blocked; only true denials do', () => {
+  // One bash Error: mid-debug, a failed edit, or a read dispatch
+  // error used to latch blocked forever and disarm every finish
+  // gate. Those are recoverable work, not denials.
+  for (const [tool, args, response] of [
+    ['read_file', {}, 'Error: Could not read requested file.'],
+    ['bash', { command: 'node app.js' }, 'exit 1\nError: Cannot find module ./app.js'],
+    ['edit_file', { path: 'a.js' }, 'old_string not found in a.js. Nothing was written.'],
+    ['bash', { command: 'node x.js' }, 'Unknown tool "x". Available: bash.'],
+  ]) {
     const state = createTaskProgress('Fix the parser module');
-    observeTaskTool(state, tool, {}, 'Error: Could not read requested file.');
-    assert.equal(state.blocked, true);
-    assert.equal(continuationInstruction(state), null);
+    observeTaskTool(state, tool, args, response);
+    assert.equal(state.blocked, false, `${tool} error must not latch blocked`);
+  }
+  for (const response of [
+    'Declined by the user. Ask what they would prefer instead.',
+    'Permission denied by rule bash(rm *): bash is on the deny list. Nothing ran.',
+    '[hook ./guard.sh blocked: no edits on main]',
+  ]) {
+    const state = createTaskProgress('Fix the parser module');
+    observeTaskTool(state, 'bash', { command: 'touch x' }, response);
+    assert.equal(state.blocked, true, response);
+  }
+  // A decline followed by successful work re-arms the gates.
+  const state = createTaskProgress('Fix the parser module');
+  observeTaskTool(state, 'bash', { command: 'touch x' }, 'declined (shell): cannot prompt.');
+  assert.equal(state.blocked, true);
+  observeTaskTool(state, 'write_file', { path: 'a.js' }, 'Wrote 3 lines to a.js.');
+  assert.equal(state.blocked, false);
+  assert.equal(state.changed, true);
+});
+
+test('create-a-named-file is coding; inspection tools all count', () => {
+  assert.equal(createTaskProgress('Create autopilot.txt with hello').coding, true);
+  assert.equal(createTaskProgress('Write a poem about the sea').coding, false);
+  for (const tool of ['repo_map', 'glob', 'outline', 'read_range']) {
+    const state = createTaskProgress('Fix the parser module');
+    observeTaskTool(state, tool, {}, 'ok');
+    assert.equal(state.inspected, true, tool);
   }
 });
 
