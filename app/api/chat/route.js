@@ -2,7 +2,7 @@ import { complete } from '../../../lib/agent.mjs';
 import { resolveModel } from '../../../lib/models.mjs';
 import { readJSON, bad, upstreamError, logRequest } from '../../../lib/http.mjs';
 import { gatewayAccess } from '../../../lib/auth.mjs';
-import { cleanToolCalls } from '../../../lib/history.mjs';
+import { cleanToolCalls, repairToolPairing } from '../../../lib/history.mjs';
 import { composioToolsForOpenAI, composioToolsForAnthropic } from '../../../lib/server-tools.mjs';
 
 export const runtime = 'nodejs';
@@ -73,7 +73,9 @@ export function sanitizeMessages(messages) {
     }
     return out;
   });
-  return clean;
+  // Unanswered calls / orphan results from an interrupted turn would
+  // 400 at the upstream provider; repair pairing instead of forwarding.
+  return repairToolPairing(clean);
 }
 
 /**
@@ -106,8 +108,10 @@ export function clampReply(reply) {
   const text = typeof reply.text === 'string' && reply.text.length > MAX_REPLY_CHARS
     ? reply.text.slice(0, MAX_REPLY_CHARS) + '\n\n… [output truncated at ' + MAX_REPLY_CHARS + ' chars]'
     : reply.text;
-  const toolCalls = (reply.toolCalls || []).slice(0, MAX_TOOL_CALLS).map((c) => ({
-    id: String(c.id ?? '').slice(0, 200),
+  const toolCalls = (reply.toolCalls || []).slice(0, MAX_TOOL_CALLS).map((c, i) => ({
+    // An empty id orphans the result the phone appends next; synthesize
+    // one so the linkage rebuilt below actually pairs.
+    id: String(c.id ?? '').slice(0, 200) || `call_${i}`,
     name: String(c.name ?? '').slice(0, 100),
     args: safeArgs(c.args),
     ...(c.textProtocol ? { textProtocol: true } : {}),
