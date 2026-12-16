@@ -3539,27 +3539,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages.push({ role: 'user', content: TRUNCATED_NUDGE });
     }
 
-    // Loop detector: the same call with the same arguments three steps running
-    // is not progress. Warn once; if it keeps happening, stop instead of
-    // burning the rest of the budget.
+    // Loop detector: the same call batch repeated with no file change
+    // since is not progress, even with prose-only steps interleaved
+    // (live 2026-12-16: the identical invented-tool batch at step 1
+    // and step 4, prose in between, never tripped the old
+    // three-in-a-row check). Second occurrence warns and escalates
+    // the route — a weak rung repeating itself needs a stronger one,
+    // not another identical ask; third stops instead of burning the
+    // rest of the budget.
     const sig = reply.toolCalls.map((c) => `${c.name}:${JSON.stringify(c.args ?? {})}`).join('|');
     // Polling a long-running scan with the same status call is legitimate.
     const polling = reply.toolCalls.some((c) => c.name === 'recon_anything');
-    recentCalls.push(polling ? `poll:${recentCalls.length}` : sig);
-    if (recentCalls.length >= 3 && recentCalls.slice(-3).every((s) => s === sig)) {
-      if (!loopWarned) {
-        loopWarned = true;
-        console.log(C.amber('  [workflow] Same tool call three times in a row; telling the model to change approach.'));
-        messages.push({ role: 'user', content: LOOP_NUDGE + artifactDoneNote() });
-        recentCalls.length = 0;
-      } else {
-        const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
-        if (verified) return verified;
-        console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
-        metrics.stopReason = 'repeated_tool_call';
-        await reportTaskCheckpoint('repeated_tool_call');
-        return null;
-      }
+    const repeatCount = sig && !polling
+      ? recentCalls.slice(-6).filter((r) => r.sig === sig && r.changedSize === changed.size).length + 1
+      : 0;
+    recentCalls.push({ sig: polling ? `poll:${recentCalls.length}` : sig, changedSize: changed.size });
+    if (repeatCount >= 3) {
+      const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
+      if (verified) return verified;
+      console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
+      metrics.stopReason = 'repeated_tool_call';
+      await reportTaskCheckpoint('repeated_tool_call');
+      return null;
+    }
+    if (repeatCount === 2) {
+      loopWarned = true;
+      agent.escalateRoute?.();
+      console.log(C.amber('  [workflow] Same tool call batch repeated with nothing changed; escalating the route and telling the model to change approach.'));
+      messages.push({ role: 'user', content: LOOP_NUDGE + artifactDoneNote() });
     }
 
     // Research hard cap: notes at 6 and 10 research turns, then an
