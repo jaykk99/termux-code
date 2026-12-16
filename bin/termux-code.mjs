@@ -1019,12 +1019,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let streamPending = '';
   let streamDecision = 'hold'; // hold | paint | suppress
   const resetStreamGate = () => { streamPending = ''; streamDecision = 'hold'; };
-  const printAnswer = (text) => {
+  const printAnswer = (text, { intermediate = false } = {}) => {
     const value = String(text ?? '');
+    // One-shot runs print the returned answer once, on stdout (or in the
+    // JSON/stream-json result); console.log is redirected to stderr
+    // there, so printing the final answer here too showed it twice on a
+    // merged terminal (live pong runs, Dec 15-16). Hold it back and let
+    // the caller emit it; a failed ending that returns null still gets
+    // its explanation on stderr from the caller. Autopilot cycles keep
+    // printing: each cycle's answer is progress, not the final result.
+    const holdForCaller = !intermediate && agent.oneShot === true && agent.autopilot !== true;
     if (isRefusalHead(value)) {
       // A refusal is never the final answer, even from a single-route
       // stub that bypassed the failover walk.
-      console.log('\n' + C.amber('All providers refused or returned no usable answer. Ask again, or /model for a different brain.'));
+      const notice = 'All providers refused or returned no usable answer. Ask again, or /model for a different brain.';
+      if (holdForCaller) {
+        const held = (agent.metrics ||= {});
+        held.suppressedAnswer = notice;
+        held.refusalAnswer = true;
+        return;
+      }
+      console.log('\n' + C.amber(notice));
+      return;
+    }
+    if (holdForCaller) {
+      (agent.metrics ||= {}).suppressedAnswer = value;
       return;
     }
     if (streamedThisReply && value.trim() === streamedThisReply.trim()) {
@@ -1977,7 +1996,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (reply.toolCalls.length) {
       if (streamedThisReply) process.stdout.write('\n');
       console.log(C.dim('  [model] Proposed next action (not a verified result)'));
-      if (reply.text && !streamedThisReply) printAnswer(reply.text);
+      if (reply.text && !streamedThisReply) printAnswer(reply.text, { intermediate: true });
     } else if (!reply.text && !reply.toolCalls.length) {
       // A blank turn used to end the message with nothing on screen at all.
       console.log('\n' + C.dim('(empty reply — the model returned nothing; ask again, or /model for a different brain)'));
@@ -5116,7 +5135,14 @@ async function main(workspaceOverride = null) {
     }
     await persist();
     const outcome = autopilot ? null : turnOutcome(metrics);
-    const ok = typeof answer === 'string' && process.exitCode !== 130;
+    // A refusal that reached the finish gates is not an answer: the turn
+    // held it back (metrics.refusalAnswer) instead of printing it, and
+    // it must not ride out on stdout as a successful result either.
+    const ok = typeof answer === 'string' && process.exitCode !== 130 && !metrics.refusalAnswer;
+    // A failed ending that returned null held its explanation back from
+    // the progress stream; show it once here (stderr in one-shot mode,
+    // so stdout stays the answer/events only).
+    if (!ok && metrics.suppressedAnswer) console.log('\n' + metrics.suppressedAnswer);
     const ledger = usageLedger.snapshot();
     const costUsd = ledger.turns ? ledger.cost_usd : estimateCostUsd(model, metrics.usage);
     const durationMs = Date.now() - startedAt;
