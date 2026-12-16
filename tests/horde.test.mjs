@@ -418,9 +418,11 @@ describe('callHorde() via complete()', () => {
     // failures) joined Dec 14, moving it from 2650 to 2750. The
     // phone_control tool line joined Dec 16 (see/tap other apps is a
     // headline capability the model must know exists), 2750 to 2900.
+    // Batch-independent-calls example joined Dec 16 (one tool then
+    // wait multiplied queue round trips), 2900 to 3050.
     assert.match(submitted, /Real work only/);
     assert.match(submitted, /Research first on complex/);
-    assert.ok(submitted.length < 2900, `prompt is ${submitted.length} chars`);
+    assert.ok(submitted.length < 3050, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {
