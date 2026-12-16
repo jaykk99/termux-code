@@ -24,6 +24,7 @@ import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMess
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
+import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
@@ -1292,6 +1293,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (event.type === 'second-pass') {
       narration.note(`First pass done; trying ${event.count} route${event.count === 1 ? '' : 's'} again${event.resumeCount ? ', including the queued Horde job' : ''}`);
+      return;
+    }
+    if (event.type === 'catalogue-refresh') {
+      narration.start('Refreshing the model list', 'checking which workers are online now');
       return;
     }
     if (event.type === 'chain-retry') {
@@ -4240,6 +4245,7 @@ async function main(workspaceOverride = null) {
 
   narration.start('Loading models', 'checking provider catalogues');
   let models = await loadCatalogue(cfg, freeOnly, allModels).finally(() => narration.stop());
+  let catalogueLoadedAt = Date.now();
   if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
 
   // A saved /model choice wins, but only while it is still uncensored: a
@@ -4274,6 +4280,41 @@ async function main(workspaceOverride = null) {
       close: () => rl.close(),
     });
   }
+
+  // The catalogue is a snapshot: Horde eta/workers move in minutes, so
+  // a session open all evening must not walk the startup list forever.
+  // Refresh it once it is older than the TTL (before a turn, before
+  // /model(s), at each provider step, and between outage re-walks).
+  // The merge never shrinks the chain on a flaky fetch and never
+  // moves a manual pin; see lib/catalogue-refresh.mjs.
+  let catalogueRefreshInFlight = null;
+  const refreshCatalogueIfStale = async () => {
+    if (!isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) return false;
+    if (catalogueRefreshInFlight) return catalogueRefreshInFlight;
+    catalogueRefreshInFlight = (async () => {
+      try {
+        const fresh = await loadCatalogue(cfg, freeOnly, allModels);
+        const merged = mergeCatalogueRefresh({
+          current: models, fresh, seat: model,
+          manual: modelManuallyChosen, pickDefault: defaultModel,
+        });
+        if (merged.refreshed) {
+          models = merged.models;
+          model = merged.seat;
+        }
+        return merged.refreshed;
+      } catch {
+        return false;
+      } finally {
+        // Even a failed or empty refresh counts as an attempt: with
+        // the network down, retrying the fetch on every turn would
+        // tax every turn for the same answer.
+        catalogueLoadedAt = Date.now();
+        catalogueRefreshInFlight = null;
+      }
+    })();
+    return catalogueRefreshInFlight;
+  };
 
   const store = new SessionStore(SESSIONS_DIR, { workspace: root });
   const printRelated = async (topic, currentId, showEmpty = false) => {
@@ -4711,6 +4752,15 @@ async function main(workspaceOverride = null) {
   const mainToolScope = allowedToolsRun ? inToolScope(allowedToolsRun) : undefined;
   const completeFor = async (msgs, preferredModel = null, toolScope = mainToolScope, narrationOpts = null) => {
     const completedFailures = [];
+    // A long turn or autopilot run outlives the startup catalogue:
+    // refresh a stale snapshot before this step walks it. Fresh
+    // snapshots cost one timestamp check and no fetch.
+    if (isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) {
+      if (typeof narrationOpts?.onProviderEvent === 'function') {
+        try { narrationOpts.onProviderEvent({ type: 'catalogue-refresh' }); } catch { /* narration only */ }
+      }
+      await refreshCatalogueIfStale();
+    }
     try {
       return await withProviderWaitLimit(
         (signal, outputStarted) => retryChainWalk(
@@ -4732,6 +4782,10 @@ async function main(workspaceOverride = null) {
                 console.log(C.dim(`  [provider] every route failed (${summary}); walking the chain again in ${Math.round(delayMs / 1000)}s (re-walk ${retry}/${maxRetries})`));
               }
             },
+            // Workers come back and queues drain while a walk waits:
+            // the re-walk reads a refreshed catalogue when the
+            // snapshot has gone stale, not the identical stale chain.
+            beforeRetry: async () => { await refreshCatalogueIfStale(); },
           },
         ),
         { ms: timeouts.providerWaitMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
@@ -5395,6 +5449,9 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/model' || /^\/model\s/.test(input)) {
+      // The picker must offer workers that are online now, not the
+      // startup snapshot.
+      await refreshCatalogueIfStale();
       const query = input.slice('/model'.length).trim();
       const matches = filterModelPicker(models, query);
       if (!matches.length) {
@@ -5431,6 +5488,7 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/models' || /^\/models\s/.test(input)) {
+      await refreshCatalogueIfStale();
       const freeOnlyList = /\s--free\b/.test(input);
       const withStock = allModels || /\s--all\b/.test(input);
       let rows = catalogueModels(process.env, { includeStock: withStock });
@@ -5611,7 +5669,18 @@ async function main(workspaceOverride = null) {
       cfg.keys = { ...(cfg.keys || {}), [name]: value };
       await saveConfig(cfg);
       process.env[name] = value;
-      models = await loadCatalogue(cfg, freeOnly, allModels);
+      // Same merge as a stale refresh: re-seat on the fresh entry and
+      // never drop a manual pin just because a key was added.
+      const merged = mergeCatalogueRefresh({
+        current: models,
+        fresh: await loadCatalogue(cfg, freeOnly, allModels),
+        seat: model, manual: modelManuallyChosen, pickDefault: defaultModel,
+      });
+      if (merged.refreshed) {
+        models = merged.models;
+        model = merged.seat;
+      }
+      catalogueLoadedAt = Date.now();
       console.log(
         C.dim(`  ${name} set for this session and saved. ${models.length} model(s) available now — /models, then /model.\n`)
       );
@@ -6866,6 +6935,12 @@ async function main(workspaceOverride = null) {
     // Show a breadcrumb, not old messages, on the first substantive prompt.
     if (!messages.some(m => m.role === 'user')) {
       await printRelated(input, session.meta.id);
+    }
+    // Refresh a stale catalogue before planning/routing reads it, so
+    // this turn walks workers that are online now.
+    if (isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) {
+      narration.start('Refreshing the model list', 'checking which workers are online now');
+      await refreshCatalogueIfStale().finally(() => narration.stop());
     }
     const reasoning = await prepareReasoning(input);
     console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
