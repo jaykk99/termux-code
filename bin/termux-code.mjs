@@ -737,6 +737,10 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
     });
   } catch (err) {
     if (signal?.aborted) throw abortError('the gateway');
+    // viaGateway marks the evidence as gateway-path so the failover
+    // walk does not park the provider in the shared tracker for a
+    // failure that never reached it (isGatewayPathError).
+    err.viaGateway = true;
     if (isNetworkError(err)) err.gatewayTransport = true;
     throw err;
   }
@@ -751,6 +755,7 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   } catch (err) {
     if (signal?.aborted) throw abortError('the gateway');
     if (isNetworkError(err)) {
+      err.viaGateway = true;
       err.gatewayTransport = true;
       throw err;
     }
@@ -767,11 +772,19 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
         'Gateway rejected the token (NO_KEY). Sign in on the site landing page and copy the fresh Termux command, then try again.'
       );
       err.terminal = true;
+      err.viaGateway = true;
+      err.code = 'NO_KEY';
       throw err;
     }
     const err = new Error(data.error ? renderError(data.error) : `Gateway returned HTTP ${res.status}.`);
     err.status = res.status;
+    err.viaGateway = true;
     if (code) err.code = code;
+    // No structured error at all means the gateway host itself
+    // answered (paused deployment, proxy 503, HTML error page): the
+    // provider behind it was never tried, and every candidate would
+    // get the same answer.
+    else if (!data.error) err.gatewayHost = true;
     // A gateway can wrap an upstream access denial in HTTP 502. The outer
     // status is not evidence that sending the same route again can help.
     if (providerFailureKind(err.message) === 'auth/access') err.retryable = false;
@@ -885,6 +898,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     onEvent: opts.onEvent,
     stopOnFailure: opts.stopOnFailure,
     accessBlocks: opts.accessBlocks,
+    viaGateway: opts.viaGateway,
     onAttempt: (a) => {
       if (a.ok || a.skipped) return;
       failures.push(a);
@@ -4615,7 +4629,7 @@ async function main(workspaceOverride = null) {
       });
     const gatewayTurn = () => runFailoverTurn(
       primary, chain, msgs, tracker, (candidate, context) => gatewayCompletion(candidate, context), sessionBadModels,
-      { ...chainOpts, stopOnFailure: err => err?.gatewayTransport === true },
+      { ...chainOpts, viaGateway: true, stopOnFailure: err => err?.gatewayTransport === true },
     );
     // Direct calls get MCP schemas in the provider's wire format.
     const directTurn = () => {

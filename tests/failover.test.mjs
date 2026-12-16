@@ -18,6 +18,8 @@ import {
   routeWaitMs,
   gatewayFallbackReason,
   gatewayRetryDelayMs,
+  isGatewayPathError,
+  isSharedGatewayError,
   isTransientError,
   isBadModelError,
   isBlankReply,
@@ -783,6 +785,99 @@ describe('gatewayFallbackReason()', () => {
     const err = new Error('x');
     err.terminal = false;
     assert.equal(gatewayFallbackReason(err), null);
+  });
+});
+
+describe('gateway-path failures do not poison the shared tracker', () => {
+  // The gateway walk and the direct fallback walk share one tracker
+  // and one session bad-model store. A failure that only proves the
+  // gateway path broke (its registry, its egress limit, its host)
+  // must not park providers the direct walk has not tried yet —
+  // that manufactured a zero-request "No models available" stop.
+  const models = () => [M('h1', 'horde', 'horde'), M('h2', 'horde', 'horde'), M('h3', 'horde', 'horde'), M('v1', 'venice-guest', 'none')];
+  const gwErr = (code, message, status, extra = {}) => Object.assign(new Error(message), { code, status, viaGateway: true, ...extra });
+  const ok = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
+  const directWalk = async (list, tracker, bad) => {
+    let calls = 0;
+    const { reply } = await completeWithFailover(list, [], async (m) => { calls++; return ok(m); }, tracker,
+      { sessionBadModels: bad, transientRetries: 0 });
+    return { reply, calls };
+  };
+
+  it('classifies gateway-path shapes, and only with the viaGateway tag', () => {
+    assert.equal(isGatewayPathError(gwErr('BAD_MODEL', 'Unknown model', 400)), true);
+    assert.equal(isGatewayPathError(gwErr('RATE_LIMIT', 'Upstream 429', 429)), true);
+    assert.equal(isGatewayPathError(gwErr('UPSTREAM', 'Provider returned HTTP 403', 502)), false);
+    assert.equal(isGatewayPathError(Object.assign(new Error('Unknown model'), { code: 'BAD_MODEL' })), false);
+    assert.equal(isSharedGatewayError(gwErr('BAD_MESSAGES', 'too many', 400)), true);
+    assert.equal(isSharedGatewayError(gwErr('BAD_MODEL', 'Unknown model', 400)), false);
+  });
+
+  it('gateway BAD_MODEL for every candidate leaves the direct walk fully eligible', async () => {
+    const list = models();
+    const tracker = new FailureTracker();
+    const bad = new Set();
+    await assert.rejects(() => completeWithFailover(list, [], async () => {
+      throw gwErr('BAD_MODEL', '{"code":"BAD_MODEL","message":"Unknown model. Pick one from /api/models."}', 400);
+    }, tracker, { sessionBadModels: bad, transientRetries: 0, viaGateway: true }));
+    assert.equal(bad.size, 0);
+    assert.deepEqual(tracker.summary(), []);
+    const { reply, calls } = await directWalk(list, tracker, bad);
+    assert.equal(calls, 1);
+    assert.match(reply.text, /from h1/);
+  });
+
+  it('gateway RATE_LIMIT skips siblings in that walk but parks nothing for direct', async () => {
+    const list = models();
+    const tracker = new FailureTracker();
+    const bad = new Set();
+    let gwCalls = 0;
+    await assert.rejects(() => completeWithFailover(list, [], async () => {
+      gwCalls++;
+      throw gwErr('RATE_LIMIT', 'Upstream 429 rate limit; retry-after: 60', 429, { retryAfterSeconds: 60 });
+    }, tracker, { sessionBadModels: bad, transientRetries: 0, viaGateway: true }));
+    assert.equal(gwCalls, 2); // one horde, one venice-guest; siblings skipped locally
+    assert.equal(tracker.isQuotaBlocked('horde'), false);
+    assert.equal(tracker.quotaRemainingMs('venice-guest'), 0);
+    const { calls } = await directWalk(list, tracker, bad);
+    assert.equal(calls, 1);
+  });
+
+  it('a dead gateway host stops after one candidate and still earns the direct walk', async () => {
+    const list = models();
+    const tracker = new FailureTracker();
+    const bad = new Set();
+    let gwCalls = 0;
+    const err = await completeWithFailover(list, [], async () => {
+      gwCalls++;
+      throw gwErr(undefined, 'Gateway returned HTTP 503.', 503, { gatewayHost: true });
+    }, tracker, { sessionBadModels: bad, transientRetries: 0, viaGateway: true }).catch((e) => e);
+    assert.equal(gwCalls, 1);
+    assert.equal(gatewayFallbackReason(err), 'failover');
+    assert.deepEqual(tracker.summary(), []);
+    const { calls } = await directWalk(list, tracker, bad);
+    assert.equal(calls, 1);
+  });
+
+  it('gateway transport on venice-guest does not park its unspent cap', async () => {
+    const list = [M('v1', 'venice-guest', 'none'), M('h1', 'horde', 'horde')];
+    const tracker = new FailureTracker();
+    await assert.rejects(() => completeWithFailover(list, [], async () => {
+      throw gwErr(undefined, 'fetch failed', undefined, { gatewayTransport: true });
+    }, tracker, { transientRetries: 0, viaGateway: true, stopOnFailure: (e) => e?.gatewayTransport === true }));
+    assert.equal(tracker.quotaRemainingMs('venice-guest'), 0);
+    assert.equal(tracker.modelFailedRecently('venice-guest', 'v1'), false);
+  });
+
+  it('UPSTREAM-coded provider evidence still records normally', async () => {
+    const list = models();
+    const tracker = new FailureTracker();
+    const bad = new Set();
+    await assert.rejects(() => completeWithFailover(list, [], async () => {
+      throw gwErr('UPSTREAM', '{"code":"BAD_MODEL","message":"Unknown model"}', 502);
+    }, tracker, { sessionBadModels: bad, transientRetries: 0, viaGateway: true }));
+    assert.equal(bad.size, list.length);
+    assert.equal(tracker.isBadModel('horde', 'h1'), true);
   });
 });
 
