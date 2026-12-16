@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, numericIdDrift } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -1672,9 +1672,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // work already verified: the sibling of the Dec 12 provider-death
   // fix. Open todo parts block it: a passing check proves the part
   // that was checked, not every part of a complex task.
+  // Spec deficiencies right now, from the files as they stand.
+  const currentSpecDeficiencies = async () => {
+    if (!root || !changed.size) return [];
+    const contentsByFile = {};
+    for (const f of changed) {
+      try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
+    }
+    return specDeficiencies(originalRequest, [...changed], contentsByFile);
+  };
   const concludeVerifiedIfDone = async (why) => {
     if (!verifiedDoneNow()) return null;
     if (openTodoGate()) return null;
+    // A passing check is not spec coverage: live 2026-12-16 ca-build
+    // finished verified here with UUID ids and complete-instead-of-
+    // done, bypassing every finish spec gate. Open deficiencies mean
+    // not done; callers stop incomplete or nudge instead.
+    const deficiencies = await currentSpecDeficiencies();
+    if (deficiencies.length) {
+      console.log(C.amber(`  [spec] Check passed but spec gaps remain (${deficiencies.join('; ')}); not concluding verified.`));
+      return null;
+    }
     const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
     metrics.verification = 'passed';
     metrics.stopReason = 'verified_answer';
@@ -2569,10 +2587,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const sourceMissing = printedSourceMissing(originalRequest, Object.values(contentsByFile));
         const missingCommands = missingSpecCommands(originalRequest, Object.values(contentsByFile));
         const coverageShort = testCoverageShort(originalRequest, contentsByFile);
-        if ((drift.length || sourceMissing || missingCommands.length || coverageShort) && driftNudges >= 2) {
-          // Two re-anchor nudges ignored: honest incomplete stop,
-          // never exit-0 false success (live 2026-12-16 cd: gate
-          // fired twice, source URL still unprinted, finished 0).
+        const idDrift = numericIdDrift(originalRequest, Object.values(contentsByFile));
+        const anyDrift = drift.length || sourceMissing || missingCommands.length || coverageShort || idDrift;
+        if (anyDrift && (driftNudges >= 2 || !finishBudget.canClaimSpec())) {
+          // Two re-anchor nudges ignored, or the nudge budget is spent
+          // so no re-anchor can fire: honest incomplete stop, never
+          // exit-0 false success (live 2026-12-16 cd: gate fired
+          // twice, source URL still unprinted, finished 0; ca rerun-m
+          // budget starvation fell through to success).
           const note = 'Turn incomplete: spec drift unresolved after two re-anchor nudges.';
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           console.log(C.amber('  [spec] ' + note));
@@ -2581,13 +2603,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (agent.checkpoint) await agent.checkpoint();
           return null;
         }
-        if ((drift.length || sourceMissing || missingCommands.length || coverageShort) && claimSpecNudge()) {
+        if (anyDrift && claimSpecNudge()) {
           driftNudges += 1;
           const parts = [];
           if (drift.length) parts.push(`[Spec] The task pinned node:test, but you added framework config that was never asked for: ${drift.join(', ')}. Delete the jest/babel config and dependencies, write tests with node:test, and run node --test. Do not install packages the task did not name.`);
           if (sourceMissing) parts.push('[Spec] The task asked the script to print the source URL it called. A URL sitting in the code is not printed output. Add the print, run the script, and confirm the URL appears in its output.');
           if (missingCommands.length) parts.push(`[Spec] The task named these CLI commands and they are not implemented under those exact names: ${missingCommands.join(', ')}. Synonyms like rm for remove do not count. Implement the named commands, run them end to end, then summarize.`);
           if (coverageShort) parts.push(`[Spec] The task named more test areas than you have test cases (${coverageShort} short). Add a test case per named area, run node --test, then summarize.`);
+          if (idDrift) parts.push('[Spec] The task pinned incrementing numeric ids that are never reused, but the code generates UUIDs. Remove the uuid dependency, keep a persisted nextId counter, and run the CLI end to end (add, done, remove, add: the new id must be the next number, not a reused one).');
           console.log(C.amber(`  [spec] Drift detected${drift.length ? `: ${drift.join(', ')}` : ''}${sourceMissing ? '; source URL not printed' : ''}; re-anchoring to the spec.`));
           messages.push({ role: 'user', content: parts.join('\n') });
           stillWorking = true;
@@ -3796,6 +3819,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (postCheck === 'finish') {
       const summary = await concludeVerifiedIfDone('instead of repeating finished work');
       if (summary) return summary;
+      // Verified conclusion refused on open spec gaps: re-anchor with
+      // the exact gaps (bounded), then honest incomplete. Without
+      // this the streak just grows into a misleading todos_open stop.
+      const deficiencies = await currentSpecDeficiencies();
+      if (deficiencies.length && driftNudges < 2) {
+        driftNudges += 1;
+        messages.push({ role: 'user', content: `[Spec] A check passed, but these spec gaps are still open: ${deficiencies.join('; ')}. Fix exactly these, run the checks again, then summarize.` });
+        stillWorking = true;
+        continue;
+      }
+      if (deficiencies.length) {
+        const note = 'Turn incomplete: spec drift unresolved after two re-anchor nudges.';
+        console.log(C.amber('  [spec] ' + note));
+        metrics.stopReason = 'spec_drift_unresolved';
+        await reportTaskCheckpoint('spec_drift_unresolved');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
     }
     if (postCheck === 'stop') {
       const open = openTodoGate()?.open ?? [];
