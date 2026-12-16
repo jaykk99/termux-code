@@ -20,7 +20,7 @@ import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks, taskSummaryLines, taskSummaryTitle } from '../lib/task-summary.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
+import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -1424,6 +1424,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // todo gate; past that the turn stops as incomplete instead of looping.
   let outputNudges = 0;
   let specNudges = 0;
+  let literalNudges = 0;
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
@@ -2527,6 +2528,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           continue;
         }
       }
+      // Spec-literal gate: the ask pins distinctive values (coordinates,
+      // high-precision decimals); copying the docs' example values and
+      // finishing is off-spec even when the code runs. Live 2026-12-16
+      // cd-integration shipped Berlin coords for a Winnipeg ask, exit 0.
+      if (progress.coding && !progress.blocked && root && changed.size && literalNudges < 2) {
+        const literals = specLiterals(originalRequest);
+        if (literals.length) {
+          const contents = [];
+          for (const f of changed) {
+            try { contents.push(await fs.readFile(path.join(root, f), 'utf8')); } catch { /* deleted/binary */ }
+          }
+          const missingLiterals = missingSpecLiterals(originalRequest, contents);
+          if (missingLiterals.length && claimFinishNudge()) {
+            literalNudges += 1;
+            console.log(C.amber(`  [spec] Asked-for value(s) not in the deliverable: ${missingLiterals.join(', ')}; asking for them before finishing.`));
+            messages.push({ role: 'user', content: `[Spec] The task pinned these exact values and they do not appear in what you wrote: ${missingLiterals.join(', ')}. Example values from docs or tutorials are not a substitute. Put the asked-for values in the code, run it again to confirm, then summarize.` });
+            stillWorking = true;
+            continue;
+          }
+        }
+      }
       // Citation gate: the artifact gate above only proves the file exists.
       // A research task must also cite the URLs it actually fetched in the
       // saved file. Live 2026-12-10: research.md saved with real content
@@ -3223,8 +3245,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
           ? focusedNodeCheckStatus(command, result)
           : null;
+        // A focused check on the workspace's only test file IS the
+        // whole-project check when the model wrote that test file this
+        // turn (live 2026-12-16: a from-scratch build ran its sole,
+        // self-written test file three times, all passing, and still
+        // ended "unverified"). A pre-existing test file in a repair
+        // stays focused: passing it does not verify the rest.
+        const focusedTarget = /^node --test (?:\.\/)?(\S+)$/.exec(command)?.[1];
+        const wholeProject = focused && focusedTarget && changed.has(focusedTarget)
+          ? await focusedIsWholeProject(root, command)
+          : false;
         // Time limits and signal exits are not failing tests to repair.
-        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) };
+        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) && !wholeProject };
         if (projectCheck) recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
         else if (call.name === 'bash') { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
         else if (call.name === 'run_tests') { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }

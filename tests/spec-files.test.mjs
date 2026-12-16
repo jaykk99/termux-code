@@ -21,3 +21,10 @@ test('creation-named files need a creation verb near the filename', () => {
   assert.deepEqual(creationNamedFiles('Build: src/store.mjs with load/save, README.md documenting usage'),
     ['src/store.mjs', 'README.md']);
 });
+import { specLiterals, missingSpecLiterals } from '../lib/spec-files.mjs';
+test('spec literals pin high-precision decimals, not prices or versions', () => {
+  assert.deepEqual(specLiterals('Winnipeg (latitude 49.8951, longitude -97.1384), $1.75/ft, Node 22.1'), ['49.8951', '-97.1384']);
+  assert.deepEqual(specLiterals('no pinned values here'), []);
+  assert.deepEqual(missingSpecLiterals('lat 49.8951 lon -97.1384', ['const LAT = 52.52;']), ['49.8951', '-97.1384']);
+  assert.deepEqual(missingSpecLiterals('lat 49.8951 lon -97.1384', ['fetch(`?latitude=49.8951&longitude=-97.1384`)']), []);
+});

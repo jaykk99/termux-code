@@ -24,6 +24,7 @@ import {
   testRunnerSummaryStatus,
   nodeTestSummaryStatus,
   focusedNodeCheckStatus,
+  focusedIsWholeProject,
   isTestFilePath,
 } from '../lib/verify.mjs';
 
@@ -438,6 +439,22 @@ test('focused Node checks require a local test path and evidence that tests ran'
   }
   assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', 'exit 1\nCould not find math.test.mjs'), null);
   assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', pass.replace('# tests 1', '# tests 0')), null);
+});
+
+test('focused check is whole-project only when it is the sole test file', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'tc-focused-whole-'));
+  try {
+    await mkdir(path.join(root, 'src'));
+    await writeFile(path.join(root, 'src/store.mjs'), 'export const x = 1;');
+    await writeFile(path.join(root, 'src/store.test.mjs'), 'import { test } from "node:test"; test("x", () => {});');
+    assert.equal(await focusedIsWholeProject(root, 'node --test src/store.test.mjs'), true);
+    assert.equal(await focusedIsWholeProject(root, 'node --test ./src/store.test.mjs'), true);
+    await writeFile(path.join(root, 'src/other.test.mjs'), 'import { test } from "node:test"; test("y", () => {});');
+    assert.equal(await focusedIsWholeProject(root, 'node --test src/store.test.mjs'), false);
+    assert.equal(await focusedIsWholeProject(root, 'node --test'), false);
+    assert.equal(await focusedIsWholeProject(root, 'npm test'), false);
+    assert.equal(await focusedIsWholeProject(null, 'node --test src/store.test.mjs'), false);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 describe('verifyWrittenFile — read a write back off disk', () => {
