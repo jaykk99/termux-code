@@ -74,7 +74,8 @@ import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation, continuationInstruction } from '../lib/task-progress.mjs';
 import { resolveSafe } from '../lib/safe-path.mjs';
-import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText } from '../lib/stage-flow.mjs';
+import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText } from '../lib/stage-flow.mjs';
+import { citationNudge, distinctDomains, finalUrlFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, isContinuationRequest, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
@@ -1002,16 +1003,6 @@ async function checkOutputCitations(root, outputFile, flow) {
   } finally {
     if (handle) await handle.close().catch(() => {});
   }
-}
-
-/** What the model is told when the saved file cites none of its sources. */
-function citationNudge(check) {
-  const lines = [
-    '[Citations] The saved file does not cite the sources it used. Add a Sources section listing the URLs you fetched, then summarize.',
-  ];
-  if (check.missing.length) lines.push('URLs to cite: ' + check.missing.slice(0, 3).join(', '));
-  else lines.push('No source was fetched yet: use fetch_url on the sources first, then cite their URLs in the file.');
-  return lines.join('\n');
 }
 
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
@@ -2303,7 +2294,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const findings = await scanChangedFilesForResearch(root, [...changed]);
           const fakeKeys = findings.filter((f) => f.kind !== 'integration');
           const researched = (flow.searches > 0 && flow.fetches > 0) ||
-            flow.fetchedUrls.some((u) => /docs|developer|api/i.test(u));
+            flow.fetchedUrls.some((u) => isDocsUrl(u));
           const guessed = findings.some((f) => f.kind === 'integration') && !researched &&
             observedCheck !== 'passed' && metrics.verification !== 'passed';
           if (fakeKeys.length || guessed) {
@@ -2479,11 +2470,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (buildNeed.needed && claimFinishNudge()) {
           selfReviewNudges += 1;
           const researched = flow.searches > 0 || flow.fetches > 0;
-          // Depth, not just presence: one search snippet or one page is
-          // shallow research. Deep means a search plus a fetched page,
-          // or two fetched sources to cross-check.
-          const distinctFetches = new Set(flow.fetchedUrls || []).size;
-          const shallow = researched && !(distinctFetches >= 2 || (flow.searches > 0 && flow.fetches > 0));
+          // Depth, not just presence: one search snippet, one page, or
+          // two pages on one domain (utm variants canonicalize to one
+          // URL) is shallow research. Deep means fetched sources on
+          // at least two independent registrable domains to cross-check.
+          const distinctFetchDomains = distinctDomains(flow.fetchedUrls || []).length;
+          const shallow = researched && distinctFetchDomains < 2;
           console.log(C.amber(!researched
             ? '  [self-review] Build task finishing with no research-how evidence; asking for research and a quality pass.'
             : shallow
@@ -2640,7 +2632,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (!check?.ok) {
           if (citationNudges < 2 && claimFinishNudge()) {
             citationNudges += 1;
-            console.log(C.amber(`  [citations] ${progress.outputFile} cites none of the fetched sources; asking for citations before finishing.`));
+            console.log(C.amber(`  [citations] ${progress.outputFile} does not cite enough independent fetched domains; asking for citations before finishing.`));
             messages.push({ role: 'user', content: check
               ? citationNudge(check)
               : '[Citations] The saved report could not be read in the workspace. Check the requested file and its citations before finishing.' });
@@ -2656,6 +2648,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           return null;
         }
         if (check) for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
+      }
+      // Chat citation gate: a current-facts question answered in chat
+      // (no output file, no code changed) must cite at least one URL
+      // actually fetched this turn, not answer from memory. Bounded
+      // like the file gate: two nudges claimed from the shared
+      // finish-nudge budget, then the turn stops incomplete instead
+      // of looping or blessing an uncited current-facts answer.
+      // Plain chat without current facts, coding turns, recon, and
+      // clarifying questions are never gated here.
+      if (agent.qualityGates && !progress.outputFile && !progress.coding &&
+          !changed.size && !progress.blocked && !progress.recon &&
+          chatCitationsRequired(flow) && reply.text?.trim() &&
+          !/\?\s*$/.test(reply.text.trim())) {
+        const check = chatCitationsInText(flow, reply.text);
+        if (!check.ok) {
+          if (citationNudges < 2 && claimFinishNudge()) {
+            citationNudges += 1;
+            console.log(C.amber('  [citations] Current-facts answer cites no fetched source; asking for a citation before finishing.'));
+            messages.push({ role: 'user', content: citationNudge(check, { target: 'answer' }) });
+            stillWorking = true;
+            continue;
+          }
+          const note = 'Turn incomplete: the current-facts answer does not cite a fetched source.';
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.amber('  [citations] ' + note));
+          metrics.stopReason = 'answer_uncited';
+          await reportTaskCheckpoint('answer_uncited');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
+        for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
       }
       // Stage gate removed here (Dec 10): the understand-stage hard stop
       // broke pinned finish-path contracts (unverified-changes report,
@@ -3368,7 +3391,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         else if (call.name === 'fetch_url' &&
             /^HTTP 2\d{2} https?:\/\/[^\r\n]+\r?\n\s*\S/.test(String(result ?? '')) &&
             !String(result ?? '').split('\n', 1)[0].includes(' returned no readable text:')) {
-          recordStageEvidence(flow, { kind: 'fetched', value: String(call.args?.url ?? '') });
+          // Evidence is the canonical final URL the fetch landed on
+          // (post-redirect, from the result header), not the requested
+          // URL: a redirecting source must be citable as read.
+          recordStageEvidence(flow, { kind: 'fetched', value: finalUrlFromFetchResult(result, call.args?.url) });
         }
         else if (['read_file', 'read_files', 'read_range', 'grep', 'glob', 'outline', 'project_map', 'list_dir', 'recon_anything'].includes(call.name)) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args?.path || call.args?.pattern || call.args?.query || call.args?.url || call.name) });
         else if (['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
