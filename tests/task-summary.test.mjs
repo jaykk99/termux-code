@@ -131,3 +131,23 @@ test('a later edit marks passed summary checks stale, failures stay failed', () 
   assert.ok(lines.some((l) => /npm test needs rerun/.test(l)), lines.join(' | '));
   assert.ok(!lines.some((l) => /npm test passed/.test(l)), lines.join(' | '));
 });
+
+test('verified finish with unticked plan items names them as not ticked, not still open', () => {
+  // Live 2026-12-15/16: a run whose tests passed printed "Done" over
+  // "Plan: 0/3 done · still open", contradicting itself. The unticked
+  // items stay named (a dropped part must stay visible) but the label
+  // says the check passed and the model never updated its list.
+  const lines = taskSummaryLines({
+    stopReason: 'verified_answer',
+    verification: 'passed',
+    summaryFiles: [{ path: 'api.test.js', action: 'created', detail: '' }],
+    summaryChecks: [{ command: 'node api.test.js', status: 'passed' }],
+    summaryPlan: [
+      { text: 'Create api.test.js', done: false },
+      { text: 'Run the tests', done: false },
+    ],
+  });
+  const text = lines.join('\n');
+  assert.match(text, /Plan: 0\/2 done · not ticked \(check passed\): Create api\.test\.js; Run the tests/);
+  assert.doesNotMatch(text, /still open/);
+});

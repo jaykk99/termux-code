@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import {
   validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan,
-  todoFinishGate, todoFinishNudge, todoWriteError, requestNeedsTodos, TODO_FIRST_NUDGE,
+  todoFinishGate, todoFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos, TODO_FIRST_NUDGE,
 } from '../lib/todo.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { runTool } from '../lib/tools.mjs';
@@ -239,4 +239,75 @@ test('a multi-step turn that never records todos is refused', async () => {
   // No tool result yet, so the evidence gate wins; add a real tool action first.
   assert.equal(output, null);
   assert.ok(messages.length >= 2);
+});
+
+test('completeOpenTodos completes open items and leaves blocked blocked', () => {
+  assert.deepEqual(completeOpenTodos([
+    { content: 'a', status: 'pending' },
+    { content: 'b', status: 'in_progress' },
+    { content: 'c', status: 'blocked' },
+    { content: 'd', status: 'completed' },
+  ]), [
+    { content: 'a', status: 'completed' },
+    { content: 'b', status: 'completed' },
+    { content: 'c', status: 'blocked' },
+    { content: 'd', status: 'completed' },
+  ]);
+});
+
+// Live shape 2026-12-16: a verified run whose model never ticked its
+// todos left them pending in the session, the summary contradicted
+// itself ("Done" over "Plan: 0/2 done · still open"), and the next
+// plain-chat turn died todos_open with no answer. The verified
+// conclusion syncs the session list; an inherited list neither gates
+// nor summarises a fresh plain-chat turn.
+test('verified finish syncs unticked todos; inherited list does not trap plain chat', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-todo-sync-'));
+  const metrics = {};
+  const onTodosCalls = [];
+  const call = (name, args = {}) => ({
+    text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
+  });
+  const replies = [
+    call('todo_write', { items: [
+      { content: 'Create api.test.js', status: 'pending' },
+      { content: 'Run the tests', status: 'pending' },
+    ] }),
+    call('write_file', { path: 'api.test.js', content: "console.log('All tests passed!');\n" }),
+    call('bash', { command: 'node api.test.js' }),
+    answer('Done.'),
+  ];
+  const log = console.log;
+  console.log = () => {};
+  try {
+    const out = await turn({ id: 'm', provider: 'mock', auth: 'none' },
+      [{ role: 'system', content: 's' }, { role: 'user', content: 'Create api.test.js and run it' }],
+      null, root, async () => replies.shift() ?? answer('Stopped.'), {}, {
+        maxSteps: 6, autoContinue: false, metrics, verify: { enabled: false },
+        onTodos: (next) => onTodosCalls.push(JSON.parse(JSON.stringify(next))),
+        toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+      });
+    assert.equal(out, 'Done.');
+    assert.equal(metrics.stopReason, 'verified_answer');
+    assert.deepEqual(onTodosCalls.at(-1), [
+      { content: 'Create api.test.js', status: 'completed' },
+      { content: 'Run the tests', status: 'completed' },
+    ]);
+
+    // The stale-list trap itself: open items inherited from an earlier
+    // task must not gate or summarise a fresh plain-chat turn.
+    const chatMetrics = {};
+    const chatOut = await turn({ id: 'm', provider: 'mock', auth: 'none' },
+      [{ role: 'system', content: 's' }, { role: 'user', content: 'what is 2+2?' }],
+      null, root, async () => answer('4'), {}, {
+        maxSteps: 3, autoContinue: false, metrics: chatMetrics, verify: { enabled: false },
+        todos: items,
+      });
+    assert.equal(chatOut, '4');
+    assert.equal(chatMetrics.stopReason, 'model_answer');
+    assert.deepEqual(chatMetrics.summaryPlan, []);
+  } finally {
+    console.log = log;
+    await rm(root, { recursive: true, force: true });
+  }
 });
