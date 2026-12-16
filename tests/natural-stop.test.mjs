@@ -310,3 +310,79 @@ describe('natural stop in the turn loop', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
+
+describe('gates and stale verification (overnight 2026-12-15)', () => {
+  it('an excluded read in a parallel batch never reaches the tool runner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-prefetch-gate-'));
+    const metrics = {};
+    const ran = [];
+    try {
+      const batch = {
+        text: '',
+        toolCalls: [
+          { name: 'read_file', args: { path: 'a.txt' } },
+          { name: 'read_file', args: { path: 'secrets/key.txt' } },
+          { name: 'read_file', args: { path: 'b.txt' } },
+        ],
+        assistantMessage: { role: 'assistant', content: '' },
+      };
+      const replies = [batch, plainAnswer('Read what was allowed.')];
+      const messages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'Read a.txt, secrets/key.txt and b.txt and summarize them' },
+      ];
+      await captureLog(() => turn(
+        fakeModel, messages, null, root,
+        async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
+          maxSteps: 10, autoContinue: false, metrics, verify: { enabled: false },
+          projectConfig: { excluded_paths: ['secrets'] },
+          toolRunner: async (name, args) => { ran.push(args.path); return `contents of ${args.path}`; },
+        },
+      ));
+      assert.deepEqual(ran.sort(), ['a.txt', 'b.txt'],
+        'the excluded read was gated, not prefetched');
+      assert.ok(messages.some((m) => /excluded by/.test(String(m.content ?? ''))),
+        'the model was told why the excluded read did not run');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('an edit after a passing check ends unverified, not verified', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-stale-verify-'));
+    const metrics = {};
+    try {
+      await writeFile(path.join(root, 'package.json'), JSON.stringify({
+        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+      }));
+      const replies = [
+        call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
+        call('run_tests'),
+        // Edit after the pass: the pass covered the old bytes only.
+        call('write_file', { path: 'todo.js', content: 'export const remove = () => false;' }),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+        plainAnswer('Done.'),
+      ];
+      await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI in todo.js' }],
+        null, root,
+        async () => replies.shift() ?? plainAnswer('Done.'), {}, {
+          maxSteps: 30, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: realTools,
+        },
+      ));
+      assert.notEqual(metrics.stopReason, 'verified_answer',
+        'a pre-edit pass must not verify post-edit bytes');
+      assert.notEqual(metrics.verification, 'passed');
+      assert.ok((metrics.summaryChecks ?? []).every((c) => c.status !== 'passed'),
+        `summary checks must not claim the stale pass: ${JSON.stringify(metrics.summaryChecks)}`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});

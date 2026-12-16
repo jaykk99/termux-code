@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { PARALLEL_READ_TOOLS, parallelReadCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
+import { PARALLEL_READ_TOOLS, parallelReadCalls, runReadsTogether, selectPrefetchCalls } from '../lib/parallel-tools.mjs';
 
 const call = (name, args = {}) => ({ name, args });
 const reply = (text) => new Promise((r) => setTimeout(() => r(text), 60));
@@ -33,5 +33,21 @@ describe('parallel read-only tools', () => {
     // One failed read keeps its own result and explains itself in plain words.
     assert.match(results.get(calls[1]), /^Error: File not found \(ENOENT\): missing/);
     assert.match(results.get(calls[1]), /Next: /);
+  });
+
+  it('prefetch selection drops gated calls instead of running them ahead of their gate', () => {
+    const ok1 = call('read_file', { path: 'a.txt' });
+    const gated = call('read_file', { path: 'secrets/key.txt' });
+    const ok2 = call('grep', { pattern: 'x' });
+    const clear = (c) => !String(c.args.path ?? '').startsWith('secrets/');
+    // The gated call stays sequential; the clear pair still prefetches.
+    assert.deepEqual(selectPrefetchCalls([ok1, gated, ok2], clear), [ok1, ok2]);
+    // One clear call is not worth prefetching: whole batch sequential.
+    assert.deepEqual(selectPrefetchCalls([ok1, gated], clear), []);
+    // A gate that throws clears nothing.
+    assert.deepEqual(selectPrefetchCalls([ok1, ok2], () => { throw new Error('gate'); }), []);
+    // Non-read batches never prefetch, whatever the gate says.
+    assert.deepEqual(selectPrefetchCalls([ok1, call('write_file', { path: 'b' })], () => true), []);
+    assert.deepEqual(selectPrefetchCalls([ok1, ok2], null), []);
   });
 });
