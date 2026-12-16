@@ -2496,7 +2496,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // 2 of 5 files and stopping is partial coverage, not done.
       // Bounded like the artifact gate.
       if (progress.coding && !progress.blocked && root && changed.size) {
-        const missing = specFiles(originalRequest).filter((f) => !existsSync(path.join(root, f)));
+        const named = specFiles(originalRequest);
+        const missing = named.length >= 2 && /\b(build|create|add|write|implement|make)\b/i.test(originalRequest)
+          ? named.filter((f) => !existsSync(path.join(root, f))) : [];
         if (missing.length && specNudges < 2 && claimFinishNudge()) {
           specNudges += 1;
           console.log(C.amber(`  [spec] Named deliverable(s) still missing: ${missing.join(', ')}; asking for them before finishing.`));
