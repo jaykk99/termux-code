@@ -2590,7 +2590,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const missingCommands = missingSpecCommands(originalRequest, Object.values(contentsByFile));
         const coverageShort = testCoverageShort(originalRequest, contentsByFile);
         const idDrift = numericIdDrift(originalRequest, Object.values(contentsByFile));
-        const anyDrift = drift.length || sourceMissing || missingCommands.length || coverageShort || idDrift;
+        // Full deficiency list, not a subset: live cd rerun-o finished
+        // exit 0 hourly-only because current-values was in
+        // specDeficiencies but not in this gate's checklist.
+        const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile);
+        const anyDrift = deficiencies.length;
         if (anyDrift && (driftNudges >= 2 || !finishBudget.canClaimSpec())) {
           // Two re-anchor nudges ignored, or the nudge budget is spent
           // so no re-anchor can fire: honest incomplete stop, never
@@ -2613,6 +2617,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (missingCommands.length) parts.push(`[Spec] The task named these CLI commands and they are not implemented under those exact names: ${missingCommands.join(', ')}. Synonyms like rm for remove do not count. Implement the named commands, run them end to end, then summarize.`);
           if (coverageShort) parts.push(`[Spec] The task named more test areas than you have test cases (${coverageShort} short). Add a test case per named area, run node --test, then summarize.`);
           if (idDrift) parts.push('[Spec] The task pinned incrementing numeric ids that are never reused, but the code generates UUIDs. Remove the uuid dependency, keep a persisted nextId counter, and run the CLI end to end (add, done, remove, add: the new id must be the next number, not a reused one).');
+          parts.push(`[Spec] Open spec gaps, fix every one before finishing: ${deficiencies.join('; ')}.`);
           console.log(C.amber(`  [spec] Drift detected${drift.length ? `: ${drift.join(', ')}` : ''}${sourceMissing ? '; source URL not printed' : ''}; re-anchoring to the spec.`));
           messages.push({ role: 'user', content: parts.join('\n') });
           stillWorking = true;
