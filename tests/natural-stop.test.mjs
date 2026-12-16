@@ -56,6 +56,17 @@ describe('natural-stop helpers', () => {
     assert.equal(verifiedDone({}), false);
   });
 
+  it('verifiedDone refuses unfinished work behind a passing check', () => {
+    const done = { observedCheck: 'passed', changedSize: 1 };
+    // A named output file never written is not done, however green
+    // the check on the other part is.
+    assert.equal(verifiedDone({ ...done, outputFile: 'report.md', outputWritten: false }), false);
+    assert.equal(verifiedDone({ ...done, outputFile: 'report.md', outputWritten: true }), true);
+    assert.equal(verifiedDone({ ...done, planOpen: true }), false);
+    assert.equal(verifiedDone({ ...done, pendingChecks: 1 }), false);
+    assert.equal(verifiedDone({ ...done, pendingChecks: 0 }), true);
+  });
+
   it('post-check streak nudges, finishes, escalates, then stops honestly', () => {
     assert.equal(postCheckDecision({ streak: 2 }), null);
     assert.equal(postCheckDecision({ streak: 3 }), 'nudge');
@@ -182,6 +193,41 @@ describe('natural stop in the turn loop', () => {
       assert.equal(calls, 6);
       assert.equal(metrics.stopReason, 'verified_answer', 'not step_budget: the work already verified');
       assert.match(out ?? '', /project check passed/i);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('does not conclude verified while the named output file is unwritten', async () => {
+    // Same shape as the budget test above, but the request also asked
+    // for report.md and it was never written: the passing check proves
+    // the code part only, so the budget stop stays an honest pause
+    // with the checkpoint kept instead of a Done that clears it.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-natural-output-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      await writeFile(path.join(root, 'package.json'), JSON.stringify({
+        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+      }));
+      const replies = [
+        call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
+        call('run_tests'),
+        call('read_file', { path: 'todo.js' }),
+        call('list_dir', { path: '.' }),
+        call('read_file', { path: 'todo.js' }),
+        call('grep', { pattern: 'remove', path: '.' }),
+      ];
+      const { out } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI and save the summary as report.md' }],
+        null, root,
+        async () => { calls++; return replies.shift() ?? plainAnswer('Stopped.'); }, {}, {
+          maxSteps: 6, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: realTools,
+        },
+      ));
+      assert.equal(calls, 6);
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'step_budget', 'not verified_answer: report.md was never saved');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
