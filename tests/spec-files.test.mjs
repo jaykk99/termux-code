@@ -83,3 +83,16 @@ test('specAnchorNote pins files, literals, commands, areas, printed source', () 
   assert.match(caNote, /add, list, done, remove/); assert.match(caNote, /At least 5 test/);
   assert.equal(specAnchorNote('hello there'), null);
 });
+test('current weather gate: hourly-only code is deficient, anchor pins current', async () => {
+  const { specDeficiencies: sd, specAnchorNote: sa } = await import('../lib/spec-files.mjs');
+  const ask = 'write weather.mjs fetching current temperature and weather code for Winnipeg (latitude 49.8951, longitude -97.1384), prints source URL it called';
+  assert.ok(sd(ask, ['weather.mjs'], { 'weather.mjs': 'fetch(url+"hourly=temperature_2m"); console.log(url, 49.8951, -97.1384)' }).some((d) => /current/.test(d)));
+  assert.ok(!sd(ask, ['weather.mjs'], { 'weather.mjs': 'fetch(url+"current=temperature_2m,weather_code"); console.log(url, 49.8951, -97.1384)' }).some((d) => /current temperature/.test(d)));
+  assert.match(sa(ask), /CURRENT values/);
+});
+test('missing named file is a deficiency (index.mjs is not cli.mjs)', async () => {
+  const { specDeficiencies: sd } = await import('../lib/spec-files.mjs');
+  const ask = 'Build app: 1) src/store.mjs, 2) src/cli.mjs supporting: node src/cli.mjs add "t", list, done <id>, remove <id>';
+  assert.ok(sd(ask, ['src/store.mjs', 'src/index.mjs'], {}).some((d) => /cli\.mjs/.test(d)));
+  assert.ok(!sd(ask, ['src/store.mjs', 'src/cli.mjs'], { 'src/cli.mjs': "'add' 'list' 'done' 'remove'" }).some((d) => /not written/.test(d)));
+});
