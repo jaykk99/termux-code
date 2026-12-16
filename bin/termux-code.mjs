@@ -27,6 +27,7 @@ import { listModels, directModels, capabilities, catalogueModels } from '../lib/
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
+import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -1585,6 +1586,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Quality controls for real multi-step work. Only active when the caller
   // (the CLI/bench, not the scripted benchmark harnesses) asks for them.
   let planGateUsed = false;
+  let pendingPlanNote = '';
   let retryNudges = 0;
   let verifyNudged = false;
   let parallelNoteUsed = false;
@@ -2759,6 +2761,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.dim(`  [tools] ${call.name} read as ${fixedName}.`));
           call.name = fixedName;
         }
+        // A plain shell command emitted as a tool name (mkdir, touch,
+        // node — live 2026-12-16 an 8B rung burned two whole batches
+        // on invented tools and wrote nothing) is read as the bash
+        // call it plainly is, before validation and every gate, so
+        // approval, deny rules and plan mode judge it as bash.
+        if (!fixedName) {
+          const shellCommand = shellCommandForToolCall(call.name, call.args);
+          if (shellCommand) {
+            console.log(C.dim(`  [tools] ${call.name} read as bash: ${shellCommand}`));
+            call.name = 'bash';
+            call.args = { command: shellCommand };
+          }
+        }
         const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
           (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
         if (verdict.ok) {
@@ -2781,22 +2796,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
     // Plan first: a multi-step implementation that writes before recording a
-    // plan gets one explicit correction. Without this a real model often
-    // dives into the first file and loses the rest of the request. The gate
-    // fires once, so a model that ignores it still runs (no livelock).
+    // plan gets one explicit correction. It used to DROP the batch and
+    // demand the plan first — live 2026-12-16 that threw away the first
+    // mutating batch of a task whose steps each cost minutes of provider
+    // queue, and weak models often never re-sent the write. The batch
+    // runs now; the nudge rides on its first result, so the plan is
+    // asked for without confiscating progress. Fires once per turn.
     if (agent.qualityGates && !agent.isSubagent && !planGateUsed &&
         needsPlanFirst({ enabled: true, coding: progress.coding, step: spent, planSteps, toolCalls: reply.toolCalls })) {
       planGateUsed = true;
-      console.log(C.dim('  [quality] No plan recorded yet; asking for one before the first change.'));
-      messages.push({ role: 'user', content: PLAN_FIRST_NUDGE });
-      // The calls were dropped, so every one needs a tool result. Providers
-      // reject an assistant tool_calls message left unanswered; a synthetic
-      // "not run" result keeps the transcript valid and still costs a step.
-      for (const call of reply.toolCalls) {
-        appendToolResult(messages, model, call, 'Not run: record a plan with the todo tool before making changes, then send these calls again.');
-      }
-      stillWorking = true;
-      continue;
+      pendingPlanNote = `\n[Plan] ${PLAN_FIRST_NUDGE} The change above already ran; record the plan now and keep working it.`;
+      console.log(C.dim('  [quality] No plan recorded yet; letting the change run and asking for a plan with its result.'));
     }
 
     // Track whether this step did any work at all: every call a no-work
@@ -3337,6 +3347,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Notes the model can act on, derived from observed state only.
       let qualityNotes = '';
+      if (pendingPlanNote) { qualityNotes += pendingPlanNote; pendingPlanNote = ''; }
       const rkey = agent.qualityGates ? readKey(call) : null;
       if (rkey && ok) {
         if (seenReads.has(rkey)) qualityNotes += alreadyReadNote(seenReads.get(rkey));
@@ -3528,27 +3539,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages.push({ role: 'user', content: TRUNCATED_NUDGE });
     }
 
-    // Loop detector: the same call with the same arguments three steps running
-    // is not progress. Warn once; if it keeps happening, stop instead of
-    // burning the rest of the budget.
+    // Loop detector: the same call batch repeated with no file change
+    // since is not progress, even with prose-only steps interleaved
+    // (live 2026-12-16: the identical invented-tool batch at step 1
+    // and step 4, prose in between, never tripped the old
+    // three-in-a-row check). Second occurrence warns and escalates
+    // the route — a weak rung repeating itself needs a stronger one,
+    // not another identical ask; third stops instead of burning the
+    // rest of the budget.
     const sig = reply.toolCalls.map((c) => `${c.name}:${JSON.stringify(c.args ?? {})}`).join('|');
     // Polling a long-running scan with the same status call is legitimate.
     const polling = reply.toolCalls.some((c) => c.name === 'recon_anything');
-    recentCalls.push(polling ? `poll:${recentCalls.length}` : sig);
-    if (recentCalls.length >= 3 && recentCalls.slice(-3).every((s) => s === sig)) {
-      if (!loopWarned) {
-        loopWarned = true;
-        console.log(C.amber('  [workflow] Same tool call three times in a row; telling the model to change approach.'));
-        messages.push({ role: 'user', content: LOOP_NUDGE + artifactDoneNote() });
-        recentCalls.length = 0;
-      } else {
-        const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
-        if (verified) return verified;
-        console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
-        metrics.stopReason = 'repeated_tool_call';
-        await reportTaskCheckpoint('repeated_tool_call');
-        return null;
-      }
+    // Only no-work batches count: a repeated read or check is owned
+    // by the post-check, repeated-failure and no-write guards, which
+    // have better endings (verified finish) than a loop stop.
+    const repeatCount = sig && !polling && stepAllNoWork
+      ? recentCalls.slice(-6).filter((r) => r.sig === sig && r.changedSize === changed.size).length + 1
+      : 0;
+    if (stepAllNoWork) recentCalls.push({ sig: polling ? `poll:${recentCalls.length}` : sig, changedSize: changed.size });
+    if (repeatCount >= 3) {
+      const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
+      if (verified) return verified;
+      console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
+      metrics.stopReason = 'repeated_tool_call';
+      await reportTaskCheckpoint('repeated_tool_call');
+      return null;
+    }
+    if (repeatCount === 2) {
+      loopWarned = true;
+      agent.escalateRoute?.();
+      console.log(C.amber('  [workflow] Same tool call batch repeated with nothing changed; escalating the route and telling the model to change approach.'));
+      messages.push({ role: 'user', content: LOOP_NUDGE + artifactDoneNote() });
     }
 
     // Research hard cap: notes at 6 and 10 research turns, then an

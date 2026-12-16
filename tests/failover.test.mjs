@@ -2219,3 +2219,58 @@ describe('mixed parked + dead-leg walk still measures the park wait', () => {
     );
   });
 });
+
+describe('completion hunt 2026-12-16: stickiness and dead-rung parking', () => {
+  it('the rung that answered the last step goes first on the next walk', async () => {
+    const tr = new FailureTracker();
+    const models = [
+      M('koboldcpp/Qwen3.5-35B-A3B-heretic-v2', 'horde', 'horde', true),
+      M('koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M', 'horde', 'horde', true),
+      M('kilo-one', 'kilo', 'none'),
+    ];
+    const tried = [];
+    const reply = { text: 'done', toolCalls: [] };
+    // First walk: top rung fails, Cydonia answers.
+    await completeWithFailover(models, [], async (m) => {
+      tried.push(m.id);
+      if (m.id.includes('Qwen3.5')) throw new Error('503 unavailable');
+      return reply;
+    }, tr, { retryBaseMs: 0, routeClass: 'heavy' });
+    assert.ok(tried[0].includes('Qwen3.5'));
+    // Second walk (next model step): warm Cydonia first, no re-walk.
+    tried.length = 0;
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return reply; }, tr, { retryBaseMs: 0, routeClass: 'heavy' });
+    assert.ok(tried[0].includes('Cydonia'), `expected warm rung first, got ${tried[0]}`);
+    assert.equal(tried.length, 1);
+  });
+
+  it('a weak rung does not stick over stronger routes on heavy work', async () => {
+    const tr = new FailureTracker();
+    tr.recordSuccess('horde', 'koboldcpp/L3-8B-Stheno-v3.2');
+    const models = [
+      M('koboldcpp/Qwen3.5-35B-A3B-heretic-v2', 'horde', 'horde', true),
+      M('koboldcpp/L3-8B-Stheno-v3.2', 'horde', 'horde', true),
+    ];
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return { text: 'ok', toolCalls: [] }; }, tr, { retryBaseMs: 0, routeClass: 'heavy' });
+    assert.ok(tried[0].includes('Qwen3.5'), `expected strong rung first, got ${tried[0]}`);
+  });
+
+  it('a NoEligibleWorker rung is parked and demoted, never excluded', async () => {
+    const tr = new FailureTracker();
+    const models = [
+      M('koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M', 'horde', 'horde', true),
+      M('koboldcpp/Qwen3.5-35B-A3B-heretic-v2', 'horde', 'horde', true),
+    ];
+    const err = new Error('Horde 403 (NoEligibleWorker): No online worker can serve this request.');
+    err.status = 403; err.rc = 'NoEligibleWorker';
+    await completeWithFailover(models, [], async (m) => {
+      if (m.id.includes('Cydonia')) throw err;
+      return { text: 'ok', toolCalls: [] };
+    }, tr, { retryBaseMs: 0 });
+    assert.equal(tr.modelParked('horde', 'koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M'), true);
+    const plan = buildFailoverPlan(models, tr);
+    assert.equal(plan.length, 2, 'parked rung demoted, not dropped');
+    assert.ok(plan[0].id.includes('Qwen3.5'));
+  });
+});

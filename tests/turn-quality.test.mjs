@@ -49,7 +49,7 @@ async function drive(root, prompt, replies) {
 
 const toolText = (messages) => messages.filter((m) => m.role === 'tool').map((m) => String(m.content));
 
-test('a coding turn cannot make its first change before recording a todo plan', async () => {
+test('a first change without a todo plan runs and carries the plan nudge', async () => {
   const root = await tmp();
   try {
     const { answer, messages } = await drive(root, 'create a script file app.js that fixes the parser', [
@@ -61,9 +61,8 @@ test('a coding turn cannot make its first change before recording a todo plan', 
     ]);
     assert.equal(answer, 'done final');
     const contents = toolText(messages);
-    assert.ok(contents.some((c) => /Before changing anything/.test(c)) === false, 'the nudge is a user message, not a tool result');
-    assert.ok(messages.some((m) => m.role === 'user' && /Before changing anything/.test(String(m.content))), 'the planning instruction was sent');
-    assert.equal(await readFile(path.join(root, 'app.js'), 'utf8'), 'console.log(2);\n', 'the first ungated write never ran');
+    assert.ok(contents.some((c) => /\[Plan\] Before changing anything/.test(c)), 'the nudge rides on the write result');
+    assert.equal(await readFile(path.join(root, 'app.js'), 'utf8'), 'console.log(2);\n', 'writes run; the gate no longer confiscates the first change');
     assert.ok(messages.some((m) => m.role === 'user' && /no verification has passed/.test(String(m.content))), 'artifact finish required a check');
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -159,7 +158,7 @@ test('a single huge write is refused before disk; a chunked write then succeeds'
   }
 });
 
-test('the plan gate answers every dropped call so the transcript stays provider-valid', async () => {
+test('the plan gate lets the first write run and rides the nudge on its result', async () => {
   const root = await tmp();
   try {
     const { messages } = await drive(root, 'create a script file app.js that fixes the parser', [
@@ -170,7 +169,10 @@ test('the plan gate answers every dropped call so the transcript stays provider-
       done('done final'),
     ]);
     const notRun = toolText(messages).filter((c) => /^Not run: record a plan/.test(c));
-    assert.equal(notRun.length, 1, 'the dropped call has a tool result');
+    assert.equal(notRun.length, 0, 'no call is confiscated by the plan gate');
+    assert.ok(toolText(messages).some((c) => /\[Plan\] Before changing anything/.test(c)),
+      'the plan nudge rides on the write result');
+    assert.equal(await readFile(path.join(root, 'app.js'), 'utf8'), 'console.log(2);\n');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -190,7 +192,8 @@ test('a write after earlier reads still needs a plan', async () => {
       done('done final'),
     ]);
     assert.equal(await readFile(path.join(root, 'app.js'), 'utf8'), 'console.log(2);\n');
-    assert.ok(messages.some((m) => m.role === 'user' && /Before changing anything/.test(String(m.content))));
+    assert.ok(toolText(messages).some((c) => /\[Plan\] Before changing anything/.test(c)),
+      'plan nudge delivered with the write result, write not dropped');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
