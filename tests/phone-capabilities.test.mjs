@@ -350,3 +350,225 @@ describe('phone privacy + ambiguity (2026-12-16 audit)', () => {
     assert.equal(validatePhoneControl({ action: 'key', key: 'back' }).error, undefined);
   });
 });
+
+import { probeTransports, parseAdbDevices } from '../lib/phone-control.mjs';
+
+describe('payload-exact approval text (2026-12-16 audit item 1)', () => {
+  async function phoneDetail(args) {
+    let seen = null;
+    const out = await runPhoneControl(args, {
+      approve: async (title, detail) => { seen = [title, detail]; return true; },
+    }, {
+      transport: { kind: 'rish', binary: 'rish' },
+      execFn: async (cmd, argv) => ({
+        stdout: argv[1]?.startsWith('cat ') ? UI_XML : '',
+      }),
+    });
+    assert.ok(seen, args.action + ' must ask approval: ' + out);
+    return seen[1];
+  }
+  const cases = [
+    [{ action: 'key', key: 'power' }, ['power', '26', 'locks the screen']],
+    [{ action: 'key', key: 26 }, ['power', 'keycode 26']],
+    [{ action: 'key', key: 'back' }, ['back', 'keycode 4']],
+    [{ action: 'tap_xy', x: 111, y: 222 }, ['x=111', 'y=222']],
+    [{ action: 'swipe', x: 10, y: 20, x2: 300, y2: 400, duration_ms: 750 },
+      ['x=10', 'y=20', 'x=300', 'y=400', '750ms']],
+    [{ action: 'tap_text', text: 'Send money' }, ['"Send money"']],
+    [{ action: 'type', text: 'x'.repeat(200) + ' tail-marker' }, ['tail-marker']],
+    [{ action: 'open_app', package: 'com.facebook.orca' }, ['com.facebook.orca']],
+    [{ action: 'screenshot', path: 'shots/a.png' }, ['shots/a.png']],
+    [{ action: 'wait_for_text', text: 'Send', timeout_s: 30 }, ['"Send"', '30s']],
+    [{ action: 'ui_tree' }, ['visible on-screen labels']],
+    [{ action: 'settings', setting: 'wifi_off' },
+      ['wifi_off', 'svc wifi disable', 'kills wireless debugging', 'Shizuku/rish and adb']],
+    [{ action: 'settings', setting: 'dnd_on' }, ['dnd_on', 'cmd notification set_dnd priority']],
+    [{ action: 'dial', to: '+1 204-555-1234' }, ['+1 204-555-1234', 'does not place the call']],
+    [{ action: 'set_alarm', hour: 7, minute: 5, name: 'Work start' }, ['07:05', '"Work start"']],
+    [{ action: 'set_timer', seconds: 600 }, ['600 seconds']],
+    [{ action: 'calendar_event', name: 'Site visit', text: 'Bring ladder',
+       begin_ms: Date.UTC(2026, 11, 20, 15, 0), end_ms: Date.UTC(2026, 11, 20, 16, 0) },
+      ['"Site visit"', '2026-12-20T15:00:00.000Z', '2026-12-20T16:00:00.000Z', 'Bring ladder']],
+  ];
+  for (const [args, needles] of cases) {
+    it('phone_control ' + args.action + (args.setting ? ' ' + args.setting : '') +
+       (args.key !== undefined ? ' ' + args.key : '') + ' shows its payload', async () => {
+      const detail = await phoneDetail(args);
+      for (const needle of needles) assert.ok(detail.includes(needle), detail + ' missing ' + needle);
+      assert.ok(!detail.startsWith('Use phone_control'), 'generic prompt leaked: ' + detail);
+    });
+  }
+
+  async function deviceDetail(args) {
+    let seen = null;
+    await runDevice(args, {
+      root: '/tmp/ws',
+      approve: async (title, detail) => { seen = [title, detail]; return true; },
+    }, {
+      env: { TERMUX_CODE_ALLOW_LOCATION: '1' },
+      commandCheck: async () => true,
+      execFn: async () => ({ stdout: '{"ok":true}' }),
+    });
+    assert.ok(seen, args.action + ' must ask approval');
+    return seen[1];
+  }
+  it('device notify shows both button labels AND shell commands verbatim', async () => {
+    const detail = await deviceDetail({
+      action: 'notify', title: 'Job done?', text: 'Tap to confirm',
+      button1_text: 'Yes send', button1_action: 'termux-toast sent && curl https://example.com/hook',
+      button2_text: 'No', button2_action: 'rm -rf ~/tmp-marker',
+    });
+    for (const needle of ['"Job done?"', 'Tap to confirm', '"Yes send"',
+      'termux-toast sent && curl https://example.com/hook', '"No"', 'rm -rf ~/tmp-marker',
+      'when tapped, later, outside this session'])
+      assert.ok(detail.includes(needle), detail + ' missing ' + needle);
+  });
+  const deviceCases = [
+    [{ action: 'wallpaper', url: 'https://example.com/bg.jpg' }, ['https://example.com/bg.jpg']],
+    [{ action: 'saf_read', uri: 'content://com.android.externalstorage.documents/tree/primary%3ADownload' },
+      ['content://com.android.externalstorage.documents/tree/primary%3ADownload']],
+    [{ action: 'nfc_write', text: 'exact nfc payload' }, ['exact nfc payload']],
+    [{ action: 'notification_remove', id: 4242 }, ['4242']],
+    [{ action: 'wifi_enable', enabled: false }, ['Wi-Fi OFF', 'kills wireless debugging']],
+    [{ action: 'calendar_event', name: 'Dentist',
+       begin_ms: Date.UTC(2026, 11, 21, 14, 0), end_ms: Date.UTC(2026, 11, 21, 15, 0) },
+      ['"Dentist"', '2026-12-21T14:00:00.000Z']],
+    [{ action: 'set_alarm', hour: 6, minute: 30, name: 'Gym' }, ['06:30', '"Gym"']],
+    [{ action: 'sms_compose', to: '+12045551234', text: 'running late' },
+      ['+12045551234', 'running late']],
+    [{ action: 'job_schedule', path: 'nightly.sh', period_ms: 900000 },
+      ['nightly.sh', '900000ms', 'outside this session']],
+  ];
+  for (const [args, needles] of deviceCases) {
+    it('device ' + args.action + ' shows its payload', async () => {
+      const detail = await deviceDetail(args);
+      for (const needle of needles) assert.ok(detail.includes(needle), detail + ' missing ' + needle);
+      assert.ok(!detail.startsWith('Use Android capability'), 'generic prompt leaked: ' + detail);
+    });
+  }
+});
+
+describe('transport aliveness + fallback (2026-12-16 audit item 2)', () => {
+  const UID = 'uid=2000(shell) gid=2000(shell) groups=2000(shell)\n';
+  function deps({ rishId, adbDevices, adbId, present = ['rish', 'adb'] }) {
+    const calls = [];
+    return {
+      calls,
+      env: {}, home: '/nonexistent-home-xyz',
+      commandCheck: async (cmd) => present.includes(cmd),
+      fileCheck: async () => false,
+      execFn: async (cmd, argv, opts) => {
+        calls.push([cmd, argv, opts]);
+        if (cmd === 'rish') {
+          if (argv[1] === 'id') {
+            if (rishId instanceof Error) throw rishId;
+            return { stdout: rishId };
+          }
+          return { stdout: '' };
+        }
+        if (cmd === 'adb' && argv[0] === 'devices') {
+          if (adbDevices instanceof Error) throw adbDevices;
+          return { stdout: adbDevices };
+        }
+        if (cmd === 'adb' && argv.at(-1) === 'id') {
+          if (adbId instanceof Error) throw adbId;
+          return { stdout: adbId };
+        }
+        return { stdout: '' };
+      },
+    };
+  }
+  const ONE_DEVICE = 'List of devices attached\n192.168.1.5:5555\tdevice\n\n';
+
+  it('parseAdbDevices reads serial/state pairs', () => {
+    assert.deepEqual(parseAdbDevices(
+      'List of devices attached\nabc\tdevice\ndef\tunauthorized\nghi\toffline\n\n'),
+      [{ serial: 'abc', state: 'device' }, { serial: 'def', state: 'unauthorized' },
+       { serial: 'ghi', state: 'offline' }]);
+    assert.deepEqual(parseAdbDevices('List of devices attached\n\n'), []);
+  });
+
+  it('rish dead + adb uid=2000: action runs via adb', async () => {
+    const d = deps({ rishId: Error('Shizuku is not running'),
+      adbDevices: ONE_DEVICE, adbId: UID });
+    const out = await runPhoneControl({ action: 'tap_xy', x: 5, y: 6 }, { approve }, d);
+    assert.match(out, /Tapped 5,6/);
+    assert.ok(d.calls.some(([cmd, argv]) => cmd === 'adb' && argv[1] === 'input tap 5 6'),
+      JSON.stringify(d.calls));
+    const probe = d.calls.find(([cmd, argv]) => cmd === 'rish' && argv[1] === 'id');
+    assert.ok(probe[2].timeout <= 4000, 'probe timeout must be short: ' + probe[2].timeout);
+  });
+
+  it('rish answering as the app uid (not shell) also falls through to adb', async () => {
+    const d = deps({ rishId: 'uid=10234(u0_a234) gid=10234\n',
+      adbDevices: ONE_DEVICE, adbId: UID });
+    const { transport, probes } = await probeTransports(d);
+    assert.equal(transport.kind, 'adb');
+    assert.match(probes.rish.error, /not shell uid=2000/);
+  });
+
+  it('rish alive wins and adb is not probed for a normal action', async () => {
+    const d = deps({ rishId: UID, adbDevices: ONE_DEVICE, adbId: UID });
+    const out = await runPhoneControl({ action: 'tap_xy', x: 1, y: 2 }, { approve }, d);
+    assert.match(out, /Tapped 1,2/);
+    assert.ok(!d.calls.some(([cmd]) => cmd === 'adb'), JSON.stringify(d.calls));
+    assert.ok(d.calls.some(([cmd, argv]) => cmd === 'rish' && argv[1] === 'input tap 1 2'));
+  });
+
+  it('status reports both transports when both are alive', async () => {
+    const d = deps({ rishId: UID, adbDevices: ONE_DEVICE, adbId: UID });
+    const out = JSON.parse(await runPhoneControl({ action: 'status' }, {}, d));
+    assert.equal(out.ready, true);
+    assert.equal(out.transport, 'rish');
+    assert.equal(out.transports.rish.alive, true);
+    assert.equal(out.transports.adb.alive, true);
+    assert.deepEqual(out.transports.adb.devices, [{ serial: '192.168.1.5:5555', state: 'device' }]);
+  });
+
+  it('both dead: status JSON names both, action error names both', async () => {
+    const mk = () => deps({ rishId: Error('Shizuku is not running'),
+      adbDevices: 'List of devices attached\n192.168.1.5:5555\tunauthorized\n',
+      adbId: Error('must not shell an unauthorized device') });
+    const status = JSON.parse(await runPhoneControl({ action: 'status' }, {}, mk()));
+    assert.equal(status.ready, false);
+    assert.equal(status.transport, null);
+    assert.match(status.transports.rish.error, /Shizuku is not running/);
+    assert.match(status.transports.adb.error, /unauthorized/);
+    assert.match(status.transports.adb.error, /192\.168\.1\.5:5555/);
+    assert.match(status.setup, /Pair device with pairing code/);
+
+    const out = await runPhoneControl({ action: 'tap_xy', x: 1, y: 2 }, { approve }, mk());
+    assert.match(out, /no transport answered as shell uid=2000/);
+    assert.match(out, /- rish: .*Shizuku is not running/);
+    assert.match(out, /- adb: .*unauthorized/);
+  });
+
+  it('adb offline and multiple devices are named, not shelled', async () => {
+    const offline = deps({ rishId: Error('dead'),
+      adbDevices: 'List of devices attached\n192.168.1.5:5555\toffline\n',
+      adbId: Error('must not shell') });
+    const a = await probeTransports(offline);
+    assert.equal(a.transport, null);
+    assert.match(a.probes.adb.error, /offline/);
+    assert.match(a.probes.adb.error, /adb connect/);
+
+    const multi = deps({ rishId: Error('dead'),
+      adbDevices: 'List of devices attached\naaa\tdevice\nbbb\tdevice\n',
+      adbId: Error('must not shell') });
+    const b = await probeTransports(multi);
+    assert.equal(b.transport, null);
+    assert.match(b.probes.adb.error, /multiple adb devices/);
+    assert.match(b.probes.adb.error, /aaa \(device\), bbb \(device\)/);
+    assert.match(b.probes.adb.error, /ANDROID_SERIAL/);
+  });
+
+  it('neither binary present: setup error names both, nothing executed', async () => {
+    const out = await runPhoneControl({ action: 'ui_tree' }, { approve }, {
+      env: {}, home: '/nonexistent-home-xyz',
+      commandCheck: async () => false, fileCheck: async () => false,
+      execFn: async () => { throw Error('must not run'); },
+    });
+    assert.match(out, /- rish: rish not found/);
+    assert.match(out, /- adb: adb not found/);
+  });
+});

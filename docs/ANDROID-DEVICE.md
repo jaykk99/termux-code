@@ -23,8 +23,9 @@ piece; `/device` lists installed commands without claiming permissions.
 5. Run `termux-code`, then `/device` for a command availability report.
    You can use direct commands such as `/device battery`, `/device location`,
    `/device torch on`, `/device photo snapshot.jpg`, or `/device open https://example.com`
-   even if the model cannot issue a tool call. Sensitive commands still prompt
-   you for on-phone permission. For multi-step workflows, ask the agent to use
+   even if the model cannot issue a tool call. Approval prompts are not the
+   default: auto-approve is on unless you pick ask/plan mode (see below).
+   For multi-step workflows, ask the agent to use
    the `device` tool. Horde workers may ignore the text protocol.
 
 ## One-time setup: Shizuku + rish (phone_control)
@@ -47,7 +48,12 @@ No root, no computer (Android 11+ wireless debugging):
 Fallback: `pkg install android-tools` + self-ADB pairing
 (`adb pair <ip>:<pairing-port>`, `adb connect <ip>:<connect-port>`);
 ports change on reboot/Wi-Fi change. Same commands either way, only the
-prefix swaps (`rish -c` vs `adb shell`).
+prefix swaps (`rish -c` vs `adb shell`). Presence is not health: each
+candidate transport is probed with `id` and must answer as shell
+`uid=2000` before use, rish preferred, so a dead Shizuku (every reboot)
+falls through to a working adb instead of blocking it. `phone_control`
+`status` reports both transports, and the adb side names unauthorized,
+offline, or multiple devices from `adb devices`.
 
 ## Exposed actions
 
@@ -61,14 +67,21 @@ prefix swaps (`rish -c` vs `adb shell`).
 | `camera_photo`, `mic_record/stop`, `speech_to_text`, `dialog`, `fingerprint`, `storage_get`, `saf_managedir`, `nfc_read/write`, `usb_request` | Owner-present capture/prompts |
 | `download`, `media_player`, `media_scan`, `share_text/file`, `open_file`, `job_schedule`, `keystore_generate`, `infrared_transmit`, `call` | System services |
 | `open_url` (http/https/tel/sms/mailto/geo/market/navigation), `dial`, `sms_compose`, `email_compose`, `maps_show/navigate`, `open_app`, `set_alarm`, `set_timer`, `calendar_event` | Intent actions; alarm/timer/calendar/open_app use raw `am` (unverified from app UID, reliable via phone_control) |
-| phone_control: `status`, `ui_tree`, `tap_text`, `tap_xy`, `swipe`, `type`, `key`, `open_app`, `list_apps`, `current_app`, `wait_for_text`, `screenshot`, `set_alarm`, `set_timer`, `calendar_event`, `dial` | See/tap other apps, tree-first |
+| phone_control: `status`, `ui_tree`, `tap_text`, `tap_xy`, `swipe`, `type`, `key`, `open_app`, `list_apps`, `current_app`, `wait_for_text`, `screenshot`, `set_alarm`, `set_timer`, `calendar_event`, `dial`, `settings` (allowlisted toggles: dnd_on/off, rotation_lock/unlock, stay_awake_on/off, wifi_on/off) | See/tap other apps, tree-first |
 
 The existing `phone` tool continues to offer SMS sending, telephony number
 lookup and opening email drafts (not automatic email account creation).
 
-Every private read, call, camera photo, clipboard modification, and device
-setting change requires an explicit approval prompt **on the phone**. Commands
-use fixed executable names and argument arrays rather than a generated shell
+Approvals: auto-approve is the default posture, so sensitive actions do
+**not** prompt in a normal session. In ask/plan mode (or a session that
+cannot ask), private reads, calls, camera photos, clipboard changes,
+device setting changes, taps/keys, and notification buttons gate on an
+explicit approval prompt, and that prompt shows the exact payload: tap/swipe
+coordinates, key name and code, dial number, alarm/calendar title and time,
+the setting and its consequence (wifi_off kills wireless debugging, so
+Shizuku/adb control drops), and for `notify` both button labels and their
+shell commands verbatim, since those run on tap, later, outside the session.
+Device commands use fixed executable names and argument arrays rather than a generated shell
 string. Camera photos must be named with a simple `.jpg` file inside the
 current workspace, and existing files are not overwritten.
 
