@@ -1654,6 +1654,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     blocked: progress.blocked,
     outputFile: progress.outputFile,
     outputWritten: progress.outputWritten,
+    outputReadback: Boolean(progress.outputFile &&
+      flow.evidence.inspected.some((v) => String(v).includes(progress.outputFile))),
     planOpen: planSteps.some((step) => !step.done || step.blocked),
     pendingChecks: pendingProjectChecks.size,
   });
@@ -2904,7 +2906,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const changedBefore = changed.size;
     // Was a check already passing when this step started? The step
     // that makes it pass is progress, not post-check grinding.
-    const checkPassedBeforeStep = observedCheck === 'passed' || metrics.verification === 'passed';
+    const outputVerifiedBeforeStep = Boolean(progress.outputFile && progress.outputWritten &&
+      flow.evidence.inspected.some((v) => String(v).includes(progress.outputFile)));
+    const checkPassedBeforeStep = observedCheck === 'passed' || metrics.verification === 'passed' ||
+      outputVerifiedBeforeStep;
     let stepWrote = false;
     let stepAllNoWork = reply.toolCalls.length > 0;
     for (const call of reply.toolCalls) {
