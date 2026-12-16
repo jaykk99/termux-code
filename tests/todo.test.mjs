@@ -311,3 +311,19 @@ test('verified finish syncs unticked todos; inherited list does not trap plain c
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('numbered done markers normalise to completed', () => {
+  // Live 2026-12-16: "1. [x] Fetch ..." items, all done-marked, died
+  // todos_open because the marker was not at position zero.
+  const marked = validateTodos([
+    { content: '1. [x] Fetch the release info', status: 'pending' },
+    { content: '2) ✓ Parse it', status: 'pending' },
+    '3. [x] Write answer.md',
+  ]);
+  assert.deepEqual(marked.items, [
+    { content: 'Fetch the release info', status: 'completed' },
+    { content: 'Parse it', status: 'completed' },
+    { content: 'Write answer.md', status: 'completed' },
+  ]);
+  assert.equal(todoFinishGate(marked.items), null);
+});

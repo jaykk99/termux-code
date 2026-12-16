@@ -374,6 +374,8 @@ describe('todo and remember', () => {
       assert.match(await runTool('todo', { action: 'add', text: 'run tests' }, c), /1\/3 done/);
       assert.match(await runTool('todo', { action: 'read' }, c), /3\. run tests/);
       assert.match(await runTool('todo', { action: 'done', index: 9 }, c), /between 1 and 3/);
+      // Done-marked text is honoured on write, numbering included.
+      assert.match(await runTool('todo', { action: 'write', items: ['1. [x] fetch', '2. [ ] write'] }, c), /1\/2 done[\s\S]*\[x\] 1\. fetch/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

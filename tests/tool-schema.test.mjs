@@ -124,6 +124,16 @@ describe('validateToolArgs', () => {
     assert.match(got.errors[0], /action must be one of "read", "write", "add", "done", "clear"/);
   });
 
+  it('maps unambiguous enum synonyms instead of rejecting them', () => {
+    // Live 2026-12-16: todo action "complete" burned a correction round-trip.
+    const got = validateToolArgs('todo', { action: 'complete', index: 1 });
+    assert.equal(got.ok, true);
+    assert.equal(got.value.action, 'done');
+    const listed = validateToolArgs('todo', { action: 'list' });
+    assert.equal(listed.ok, true);
+    assert.equal(listed.value.action, 'read');
+  });
+
   it('suggests the closest enum value for a near-miss', () => {
     const got = validateToolArgs('todo', { action: 'writ' });
     assert.equal(got.ok, false);
