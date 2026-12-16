@@ -220,6 +220,23 @@ describe('completeViaGateway()', () => {
     assert.ok(accessBlocks.has('horde'));
   });
 
+  it('tags gateway-path errors so they cannot park providers for the direct walk', async () => {
+    // Host-level answer, no structured error: the gateway itself
+    // answered, the provider was never tried.
+    responder = () => jsonRes({}, { ok: false, status: 503 });
+    await assert.rejects(
+      () => completeViaGateway('https://gw.example.com', model, messages, null),
+      (err) => err.viaGateway === true && err.gatewayHost === true,
+    );
+    // Structured gateway-registry rejection: tagged with its code,
+    // not a host failure.
+    responder = () => jsonRes({ error: { code: 'BAD_MODEL', message: 'Unknown model. Pick one from /api/models.' } }, { ok: false, status: 400 });
+    await assert.rejects(
+      () => completeViaGateway('https://gw.example.com', model, messages, null),
+      (err) => err.viaGateway === true && err.code === 'BAD_MODEL' && err.gatewayHost === undefined,
+    );
+  });
+
   it('throws a plain error (not terminal) for other gateway failures', async () => {
     responder = () => jsonRes({ error: 'upstream exploded' }, { ok: false, status: 502 });
     await assert.rejects(
