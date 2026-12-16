@@ -264,3 +264,16 @@ describe('suggestToolFix — one-line "try X instead" for common tool failures',
     assert.equal(suggestToolFix({ name: 'bash', args: { command: 'rg foo' }, result: 'sh: 1: rg: not found' }), '');
   });
 });
+
+describe('isToolErrorResult', () => { it('returned error strings fail, contents mentioning errors pass', async () => {
+  const { isToolErrorResult } = await import('../lib/errors.mjs');
+  assert.equal(isToolErrorResult('read_file: File not found: x.mjs'), true);
+  assert.equal(isToolErrorResult('Unknown tool: foo. Nothing ran.'), true);
+  assert.equal(isToolErrorResult('web_search failed on every backend'), true);
+  assert.equal(isToolErrorResult('src/a.mjs: does not exist. Nothing was written.'), true);
+  assert.equal(isToolErrorResult('Error: tool arguments must be a JSON object.'), true);
+  assert.equal(isToolErrorResult('const msg = "Error: not found";'), false);
+  assert.equal(isToolErrorResult('Wrote 12 lines to src/a.mjs'), false);
+  assert.equal(isToolErrorResult('exit 0\nall good'), false);
+});
+});

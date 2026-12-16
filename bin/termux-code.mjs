@@ -33,7 +33,7 @@ import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
-import { explainError, explainCommand } from '../lib/errors.mjs';
+import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
@@ -3572,7 +3572,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
       if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result });
-      console.log(toolResult(result, { ok: ok && !/Syntax check failed|JSON syntax error|WARNING:/.test(String(result)) }));
+      // Returned error strings are failures, not successes: they must
+      // keep the retry-nudge slot and tint as errors.
+      if (ok && isToolErrorResult(result)) ok = false;
+      console.log(toolResult(result, { ok: ok && !/WARNING:/.test(String(result)) }));
       if (call.name === 'task') narration.note(`Side task finished in ${formatElapsed(Date.now() - toolStarted)}`);
       // A rejected-arguments repair is not progress by itself: if the model
       // keeps sending unsupported arguments, the no-work streak must still
