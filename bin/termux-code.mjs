@@ -3212,7 +3212,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const configured = agent.verify?.command?.trim();
         const command = call.name === 'run_tests'
           ? (call.args.command === undefined ? defaultTestCommand : given)
-          : call.name === 'bash' && (given === configured || observedCheckStatus(given, result)) ? given : '';
+          : call.name === 'bash' && (given === configured || given === defaultTestCommand || /^node --test\b/.test(given)) ? given : '';
         const full = observedCheckStatus(command, result);
         const focused = !full && call.name === 'run_tests' && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
