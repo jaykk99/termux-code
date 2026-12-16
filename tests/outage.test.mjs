@@ -47,6 +47,16 @@ describe('outageEligibleTask()', () => {
     assert.equal(outageEligibleTask({ request: 'can you write a poem about the sea at night' }), true);
     assert.equal(outageEligibleTask({ request: 'the thing we talked about yesterday with the server' }), true);
   });
+  it('short and filler-led task requests are eligible; questions are not', () => {
+    assert.equal(outageEligibleTask({ request: 'dark story about pirates' }), true);
+    assert.equal(outageEligibleTask({ request: 'story about a pirate crew at sea' }), true);
+    assert.equal(outageEligibleTask({ request: 'do it again but darker' }), true);
+    assert.equal(outageEligibleTask({ request: 'hey bro write a dark story' }), true);
+    assert.equal(outageEligibleTask({ request: 'um so like write me a story' }), true);
+    assert.equal(outageEligibleTask({ request: 'what is the capital of France?' }), false);
+    assert.equal(outageEligibleTask({ request: 'how do I reset my password please' }), false);
+    assert.equal(outageEligibleTask({ request: 'yes' }), false);
+  });
 });
 
 describe('isOutageFailure()', () => {
@@ -90,13 +100,20 @@ describe('isOutageFailure()', () => {
       { ok: false, skipped: true, provider: 'horde', modelId: 'a', latencyMs: 0, error: 'skipped: provider IP access block' },
     ]);
     assert.equal(outageFailureKind(skippedOnly), 'ip-block');
-    // Auth mixed with refusals still does not wait: credentials do
-    // not fix themselves, and the refusal half already walked.
+    // One dead leg must not poison a waitable walk: Horde refusing
+    // plus one auth attempt still waits, because the re-walk lands
+    // on different Horde workers. Auth alone still does not wait.
     const mixed = new FailoverError('All provider attempts failed.', [
       { ok: false, provider: 'horde', modelId: 'a', latencyMs: 100, error: 'unusable reply' },
       { ok: false, provider: 'kilo', modelId: 'x', latencyMs: 100, error: '401 unauthorized', status: 401 },
     ]);
-    assert.equal(isOutageFailure(mixed), false);
+    assert.equal(outageFailureKind(mixed), 'refused');
+    const mixedBad = new FailoverError('All provider attempts failed.', [
+      { ok: false, provider: 'horde', modelId: 'a', latencyMs: 100, error: 'unusable reply' },
+      { ok: false, provider: 'kilo', modelId: 'x', latencyMs: 100, error: 'BAD_MODEL unknown model' },
+    ]);
+    assert.equal(outageFailureKind(mixedBad), 'refused');
+    assert.equal(isOutageFailure(authWalk()), false);
   });
 
   it('the survivor waits out a park instead of instantly stopping', () => {
