@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -3740,10 +3740,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       escalated: doneEscalated,
       todosOpen: Boolean(openTodoGate()),
     });
+    let specNote = '';
+    if (postCheck === 'nudge' || postCheck === 'escalate') {
+      // Spec deficiencies ride along: a model that never claims
+      // finish otherwise dies todos_open with spec gates unfired.
+      const contentsByFile = {};
+      if (root) for (const f of changed) {
+        try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
+      }
+      const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile);
+      specNote = deficiencies.length
+        ? ` Spec gaps still open: ${deficiencies.join('; ')}. Fix these before finishing.`
+        : '';
+    }
     if (postCheck === 'nudge') {
       doneNudged = true;
       console.log(C.amber(`  [workflow] A check passed, but the last ${postCheckStreak} steps changed nothing; asking for the final summary.`));
-      messages.push({ role: 'user', content: DONE_NUDGE });
+      messages.push({ role: 'user', content: DONE_NUDGE + specNote });
       stillWorking = true;
       continue;
     }
@@ -3753,7 +3766,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.amber(`  [workflow] A check passed, but ${open.length} todo item(s) are still open and nothing is changing; asking about the remaining parts.`));
       messages.push({ role: 'user', content: '[Done?] A project check passed, but todo_write still has open item(s): ' +
         open.slice(0, 6).map((i) => `"${i.content}"`).join(', ') +
-        '. Finish each remaining part now, or tick it completed if the passing check already covers it, or mark it blocked with the concrete reason. Steps that change nothing will end the turn incomplete.' });
+        '. Finish each remaining part now, or tick it completed if the passing check already covers it, or mark it blocked with the concrete reason. Steps that change nothing will end the turn incomplete.' + specNote });
       stillWorking = true;
       continue;
     }

@@ -57,3 +57,11 @@ test('named test areas need at least that many test cases', () => {
   assert.equal(testCoverageShort(ask, { 'src/store.test.mjs': 'test(a);test(b);test(c);test(d);test(e);' }), 0);
   assert.equal(testCoverageShort('add tests', { 'x.test.mjs': '' }), 0);
 });
+import { specDeficiencies } from '../lib/spec-files.mjs';
+test('spec deficiencies combine for mid-loop nudges', () => {
+  const ask = 'write weather.mjs fetching Winnipeg (latitude 49.8951, longitude -97.1384), prints them, plus the source URL it called';
+  const out = specDeficiencies(ask, ['weather.mjs'], { 'weather.mjs': "const apiUrl='https://x?latitude=49.89'; console.log(temp);" });
+  assert.equal(out.length, 2);
+  assert.match(out.join(' '), /49\.8951/);
+  assert.match(out.join(' '), /source URL/);
+});
