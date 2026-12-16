@@ -273,10 +273,15 @@ twice, and never after a walk that already took two minutes, so a dead
 provider set reports plainly instead of thinking until the limit. This limit is separate from `--timeout` (provider
 request and stream idle settings) and doesn't include time spent running
 local commands or tests. Once actual streamed output arrives, the existing
-stream-idle timeout applies instead. A stalled task returns to the prompt
-and saves a checkpoint where supported; type `continue` in the same session
-when you're ready. Ctrl+C cancels a running turn instead of reporting a
-time-budget expiry.
+stream-idle timeout applies instead. A task turn does not die when every
+model times out: it saves a checkpoint, waits with growing backoff
+(30s, 60s, 120s, up to 5 minutes) and walks the chain again, for up to
+30 minutes total (`--outage-wait <seconds>` changes it, `0` disables it).
+Plain chat still ends fast, and failures waiting cannot fix (auth, empty
+replies) still report at once. If the outage outlasts the budget, the task
+returns to the prompt with its checkpoint saved; type `continue` in the
+same session when you're ready. Ctrl+C cancels a running turn instead of
+reporting a time-budget expiry.
 
 ## Skills and hooks
 
