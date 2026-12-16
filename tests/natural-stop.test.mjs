@@ -22,6 +22,8 @@ import {
   failureSignature,
   nextFailureRepeat,
   repeatedFailureDecision,
+  noWriteDecision,
+  noWriteNote,
 } from '../lib/natural-stop.mjs';
 
 const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
@@ -383,6 +385,54 @@ describe('gates and stale verification (overnight 2026-12-15)', () => {
       assert.notEqual(metrics.verification, 'passed');
       assert.ok((metrics.summaryChecks ?? []).every((c) => c.status !== 'passed'),
         `summary checks must not claim the stale pass: ${JSON.stringify(metrics.summaryChecks)}`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('no-write thrash guard (overnight 2026-12-16)', () => {
+  it('nudges, escalates, then stops; exemptions hold', () => {
+    assert.equal(noWriteDecision({ streak: 11, coding: true }), null);
+    assert.equal(noWriteDecision({ streak: 12, coding: true }), 'nudge');
+    assert.equal(noWriteDecision({ streak: 17, coding: true, nudged: true }), null);
+    assert.equal(noWriteDecision({ streak: 18, coding: true, nudged: true }), 'escalate');
+    assert.equal(noWriteDecision({ streak: 25, coding: true, nudged: true, escalated: true }), null);
+    assert.equal(noWriteDecision({ streak: 26, coding: true, nudged: true, escalated: true }), 'stop');
+    assert.equal(noWriteDecision({ streak: 40, coding: false }), null);
+    assert.equal(noWriteDecision({ streak: 40, coding: true, recon: true }), null);
+    assert.equal(noWriteDecision({ streak: 40, coding: true, outputFile: 'report.md' }), null);
+    assert.equal(noWriteDecision({ streak: 40, coding: true, blocked: true }), null);
+    assert.match(noWriteNote({ streak: 12 }), /Nothing has been written yet/);
+    assert.match(noWriteNote({ streak: 18, escalated: true, changedSize: 2 }), /changed files earlier/);
+  });
+
+  it('stops varied exploration that never writes, well before the budget', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-natural-nowrite-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      await writeFile(path.join(root, 'todo.js'), 'export const list = () => [];\n');
+      const { out, lines } = await captureLog(() => turn(
+        fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI in todo.js' }],
+        null, root,
+        async () => {
+          calls++;
+          // Varied calls: the identical-call loop detector cannot see this.
+          return calls % 3 === 0
+            ? call('grep', { pattern: `remove${calls}`, path: '.' })
+            : calls % 3 === 1
+              ? call('read_file', { path: 'todo.js' })
+              : call('list_dir', { path: '.' });
+        }, {}, {
+          maxSteps: 40, autoContinue: false, metrics, verify: { enabled: false }, qualityGates: true,
+          toolRunner: realTools,
+        },
+      ));
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'steps_without_writing');
+      assert.equal(calls, 26, 'stopped at the no-write cap, not the 40-step budget');
+      assert.ok(lines.some((line) => line.includes('asking for the edit instead of more exploring')));
+      assert.ok(lines.some((line) => line.includes('escalating the route and demanding the edit')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
