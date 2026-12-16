@@ -2555,7 +2555,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // and a source URL that must be printed, not just present in
       // code. Re-anchor to the spec instead of thrashing on config
       // nobody asked for. Bounded like the other spec gates.
-      if (progress.coding && !progress.blocked && root && changed.size && driftNudges < 2) {
+      if (progress.coding && !progress.blocked && root && changed.size) {
         const contentsByFile = {};
         for (const f of changed) {
           try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
@@ -2564,6 +2564,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const sourceMissing = printedSourceMissing(originalRequest, Object.values(contentsByFile));
         const missingCommands = missingSpecCommands(originalRequest, Object.values(contentsByFile));
         const coverageShort = testCoverageShort(originalRequest, contentsByFile);
+        if ((drift.length || sourceMissing || missingCommands.length || coverageShort) && driftNudges >= 2) {
+          // Two re-anchor nudges ignored: honest incomplete stop,
+          // never exit-0 false success (live 2026-12-16 cd: gate
+          // fired twice, source URL still unprinted, finished 0).
+          const note = 'Turn incomplete: spec drift unresolved after two re-anchor nudges.';
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.amber('  [spec] ' + note));
+          metrics.stopReason = 'spec_drift_unresolved';
+          await reportTaskCheckpoint('spec_drift_unresolved');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
         if ((drift.length || sourceMissing || missingCommands.length || coverageShort) && claimSpecNudge()) {
           driftNudges += 1;
           const parts = [];
