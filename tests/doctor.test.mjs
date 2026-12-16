@@ -89,6 +89,21 @@ describe('doctorChecks — provider reachability only with a key', () => {
     assert.ok(report.rows.some((r) => r.level === 'warn' && r.label.includes('HTTP 503')));
   });
 
+  it('reports the provider pool in plain words', async (t) => {
+    const dir = await home(t);
+    const report = await doctorChecks({
+      root: dir, home: dir, env: {}, keys: [], run: gitOk,
+      hordeModels: async () => [{ workers: 3 }, { workers: 2 }],
+    });
+    assert.ok(report.rows.some((r) => r.level === 'ok' && r.label.includes('AI Horde alive: 2 uncensored models, 5 workers')));
+    assert.ok(report.rows.some((r) => r.label.includes('venice-guest not probed')));
+    const dead = await doctorChecks({
+      root: dir, home: dir, env: {}, keys: [], run: gitOk,
+      hordeModels: async () => { throw new Error('down'); },
+    });
+    assert.ok(dead.rows.some((r) => r.level === 'warn' && r.label.includes('AI Horde not reachable')));
+  });
+
   it('summarises the rows', async (t) => {
     const dir = await home(t);
     const report = await doctorChecks({ root: dir, home: dir, env: {}, keys: [], run: gitOk });

@@ -1,0 +1,79 @@
+# Provider pool: how it works, how to edit it
+
+One chain of free, keyless, uncensored routes. A task step walks the chain
+until a route answers with usable content. J should see narration and an
+answer, or an honest waiting state — never a raw error dump or a dead stop
+while a route might recover.
+
+## Routes, in order
+1. AI Horde (main leg): anonymous, uncensored allowlist only (`lib/uncensored.mjs`).
+   Live catalogue from `https://aihorde.net/api/v2/status/models?type=text`,
+   refreshed with TTL; a flaky fetch never shrinks the chain. Queue-aware:
+   idle rungs first, early-abandon queues nobody picks up, resume polling a
+   submitted job instead of resubmitting. A generating job gets its deadline
+   extended once; poll socket hang-ups retry the same job.
+2. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
+3. venice-guest (last resort only): Cloudflare Worker, DeepSeek V4.1 Flash
+   Uncensored, ~8 requests/day shared cap, ~1 min/reply. Never first, never
+   burned by tests or doctor probes.
+
+Task routing (`lib/task-routing.mjs`) orders within the pool: heavy tasks
+strongest first, fast tasks smallest first, manual `--model` pin wins.
+Warm-rung stickiness: the route that just answered goes first next step
+(same path only; weak rungs do not stick over stronger ones on heavy tasks).
+
+## Error taxonomy: every class is handled inside the pool
+| Class | Handling |
+|---|---|
+| Queue timeout / unpicked | Early abandon by eta/position, resume job later, next rung |
+| Socket hang-up / network flap | Poll retry same job; family skip only on proven dead route |
+| IP block (TimeoutIP) | Park that path only (`gateway:horde` vs `direct:horde`), 15 min cap |
+| Quota / 429 | Park route, honour retry-after, cap 5 min (venice 15 min) |
+| BAD_MODEL | Session-skip that route on that path, refund attempt slot |
+| NoEligibleWorker / KudosUpfront | Park rung 3 min; KudosUpfront shrinks max_length and resubmits once |
+| Refusal / empty / placeholder | Failed attempt, chain walks on, never shown as final |
+| Truncated / malformed tool call | Repair ladder, then next model |
+| 5xx / transient | Retry with backoff, then next rung |
+| All routes down | Outage cycles: checkpoint, wait for soonest reopening, re-walk (30 min budget) |
+
+Health: `FailureTracker` in `lib/failover.mjs` — per-route failures,
+cooldown 10 min after 3 trips, parks with expiry, last-success memory.
+All state is in-memory per session; restarting clears parks.
+
+## Add a model or provider
+Model on an existing provider: one entry in the registry in
+`lib/models.mjs` (id, label, provider). It must pass the uncensored
+allowlist in `lib/uncensored.mjs` or it is filtered out of the chain.
+New provider: add a `PROVIDERS` entry in `lib/models.mjs` (url, envKey if
+keyed) and a call path in `lib/agent.mjs` `complete()` returning
+`{ text, toolCalls, assistantMessage }`. OpenAI-compatible endpoints need
+no custom shape work. Then add fault-injection tests (below).
+
+## Test offline with mock routes
+`completeWithFailover(models, messages, completeFn, tracker, opts)` takes
+the completion function as an argument, so tests script failures with no
+network. Pattern from `tests/failover.test.mjs`:
+
+```js
+const models = [
+  { id: 'a', provider: 'horde', label: 'A uncensored' },
+  { id: 'b', provider: 'horde', label: 'B uncensored' },
+];
+const { reply } = await completeWithFailover(models, [], async (m) => {
+  if (m.id === 'a') throw new Error('socket hang up');
+  return { text: 'ok', toolCalls: [], assistantMessage: { role: 'assistant', content: 'ok' } };
+});
+```
+
+Labels need an uncensored marker or allowlist entry, or the plan filters
+the fixture out. Run: `node --test tests/failover.test.mjs`.
+
+## Doctor
+`/doctor` probes the pool: Horde alive/dead with model+worker counts,
+venice-guest deliberately unprobed to save its cap, exact fix lines.
+
+## Env overrides
+`VENICE_GUEST_ENDPOINT` (Worker URL; dead-local `http://127.0.0.1:9` in
+tests), `AIHORDE_API_KEY` (optional, raises Horde priority),
+`TERMUX_CODE_OUTAGE_WAIT_MS` (0 disables outage waiting),
+`TERMUX_MAX_TOKENS` (reply ceiling).
