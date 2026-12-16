@@ -415,10 +415,12 @@ describe('callHorde() via complete()', () => {
     // searching was the cause behind the simulation), moving the
     // budget from 2400 to 2650 for that one deliberate line. The
     // smarter line (reproduce bugs first, switch strategy after two
-    // failures) joined Dec 14, moving it from 2650 to 2750.
+    // failures) joined Dec 14, moving it from 2650 to 2750. The
+    // phone_control tool line joined Dec 16 (see/tap other apps is a
+    // headline capability the model must know exists), 2750 to 2900.
     assert.match(submitted, /Real work only/);
     assert.match(submitted, /Research first on complex/);
-    assert.ok(submitted.length < 2750, `prompt is ${submitted.length} chars`);
+    assert.ok(submitted.length < 2900, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {
