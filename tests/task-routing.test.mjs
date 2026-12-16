@@ -236,8 +236,10 @@ describe('completeWithFailover() with a route class', () => {
     assert.deepEqual(routed, [strongKeyed.id]);
   });
 
-  it('a preferred route being down falls through to the next route', async () => {
+  it('a preferred route being down falls through once weak deferral is spent', async () => {
     const tried = [];
+    const tracker = new FailureTracker();
+    tracker.heavyWeakDeferrals = 2; // strong rungs already retried twice
     const { model, attempts } = await completeWithFailover(
       [smallKeyless, strongKeyed], msg,
       async (m) => {
@@ -245,7 +247,7 @@ describe('completeWithFailover() with a route class', () => {
         if (m.id === strongKeyed.id) throw new Error('503 upstream down');
         return replyFor(m);
       },
-      null, { routeClass: 'heavy' },
+      tracker, { routeClass: 'heavy' },
     );
     assert.deepEqual(tried, [strongKeyed.id, strongKeyed.id, smallKeyless.id]);
     // A 503 is transient, so the route gets its one in-route retry before
@@ -300,5 +302,49 @@ describe('runFailoverTurn() with routing', () => {
       { routeClass: 'heavy', routeReason: 'keyword "refactor"', manualModel: true },
     );
     assert.deepEqual(tried, [smallKeyless.id]);
+  });
+});
+
+describe('heavy weak-rung deferral', () => {
+  const strong = M('Qwen/Qwen4-35B-A3B', 'horde', 'horde', { free: true });
+  const weak = M('koboldcpp/L3-8B-Stheno-v3.2', 'kilo', 'none', { free: true });
+  const miniMagnum = M('mini-magnum-12B-uncensored', 'horde', 'horde', { free: true });
+
+  it('caps known weak lineages at tier 1 whatever the family name', () => {
+    assert.equal(modelTier(miniMagnum), 1);
+    assert.equal(modelTier(M('koboldcpp/Rocinante-X-12B', 'horde', 'horde')), 1);
+    assert.equal(modelTier(M('Magnum-72B-uncensored', 'horde', 'horde')), 3);
+  });
+
+  it('holds weak rungs out of the first two failed heavy walks, then lets them answer', async () => {
+    const tracker = new FailureTracker();
+    const tried = [];
+    const completeFn = async (model) => {
+      tried.push(model.id);
+      if (model.id === strong.id) throw new Error('socket hang up');
+      return { text: 'weak answer', toolCalls: [] };
+    };
+    for (let walk = 0; walk < 2; walk++) {
+      await assert.rejects(
+        completeWithFailover([strong, weak], msg, completeFn, tracker, { routeClass: 'heavy' }),
+        (err) => err.weakRungsDeferred === true,
+      );
+    }
+    assert.ok(!tried.includes(weak.id), 'weak rung never tried while deferred');
+    const result = await completeWithFailover([strong, weak], msg, completeFn, tracker, { routeClass: 'heavy' });
+    assert.equal(result.model.id, weak.id);
+  });
+
+  it('a strong success resets deferral; balanced walks never defer', async () => {
+    const tracker = new FailureTracker();
+    tracker.heavyWeakDeferrals = 2;
+    tracker.recordSuccess('horde', strong.id, 'direct', 2);
+    assert.equal(tracker.heavyWeakDeferrals, 0);
+    const completeFn = async (model) => {
+      if (model.id === strong.id) throw new Error('socket hang up');
+      return { text: 'weak answer', toolCalls: [] };
+    };
+    const result = await completeWithFailover([strong, weak], msg, completeFn, new FailureTracker(), { routeClass: 'balanced' });
+    assert.equal(result.model.id, weak.id);
   });
 });

@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -1425,6 +1425,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let outputNudges = 0;
   let specNudges = 0;
   let literalNudges = 0;
+  let driftNudges = 0;
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
@@ -2547,6 +2548,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
+        }
+      }
+      // Drift gate: framework drift (jest/babel on a node:test ask)
+      // and a source URL that must be printed, not just present in
+      // code. Re-anchor to the spec instead of thrashing on config
+      // nobody asked for. Bounded like the other spec gates.
+      if (progress.coding && !progress.blocked && root && changed.size && driftNudges < 2) {
+        const contentsByFile = {};
+        for (const f of changed) {
+          try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
+        }
+        const drift = frameworkDrift(originalRequest, [...changed], contentsByFile);
+        const sourceMissing = printedSourceMissing(originalRequest, Object.values(contentsByFile));
+        if ((drift.length || sourceMissing) && claimFinishNudge()) {
+          driftNudges += 1;
+          const parts = [];
+          if (drift.length) parts.push(`[Spec] The task pinned node:test, but you added framework config that was never asked for: ${drift.join(', ')}. Delete the jest/babel config and dependencies, write tests with node:test, and run node --test. Do not install packages the task did not name.`);
+          if (sourceMissing) parts.push('[Spec] The task asked the script to print the source URL it called. A URL sitting in the code is not printed output. Add the print, run the script, and confirm the URL appears in its output.');
+          console.log(C.amber(`  [spec] Drift detected${drift.length ? `: ${drift.join(', ')}` : ''}${sourceMissing ? '; source URL not printed' : ''}; re-anchoring to the spec.`));
+          messages.push({ role: 'user', content: parts.join('\n') });
+          stillWorking = true;
+          continue;
         }
       }
       // Citation gate: the artifact gate above only proves the file exists.

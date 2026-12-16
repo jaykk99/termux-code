@@ -28,3 +28,17 @@ test('spec literals pin high-precision decimals, not prices or versions', () => 
   assert.deepEqual(missingSpecLiterals('lat 49.8951 lon -97.1384', ['const LAT = 52.52;']), ['49.8951', '-97.1384']);
   assert.deepEqual(missingSpecLiterals('lat 49.8951 lon -97.1384', ['fetch(`?latitude=49.8951&longitude=-97.1384`)']), []);
 });
+import { frameworkDrift, printedSourceMissing } from '../lib/spec-files.mjs';
+test('framework drift: jest/babel on a node:test ask, silent otherwise', () => {
+  const ask = 'src/store.test.mjs with node:test tests. Run node --test.';
+  assert.deepEqual(frameworkDrift(ask, ['jest.config.mjs', 'babel.config.cjs', 'src/store.mjs']), ['jest.config.mjs', 'babel.config.cjs']);
+  assert.deepEqual(frameworkDrift(ask, ['package.json'], { 'package.json': '{"devDependencies":{"jest":"^29"}}' }), ['package.json']);
+  assert.deepEqual(frameworkDrift('set up jest tests', ['jest.config.mjs']), []);
+  assert.deepEqual(frameworkDrift(ask, ['src/store.test.mjs']), []);
+});
+test('printed source URL must be printed, not just in code', () => {
+  const ask = 'prints them, plus the source URL it called';
+  assert.equal(printedSourceMissing(ask, ['const url = "https://api.example.com"; console.log(temp);']), true);
+  assert.equal(printedSourceMissing(ask, ['console.log(`Source: ${url}`);']), false);
+  assert.equal(printedSourceMissing('write weather.mjs', ['console.log(temp);']), false);
+});
