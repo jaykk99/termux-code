@@ -65,3 +65,21 @@ test('spec deficiencies combine for mid-loop nudges', () => {
   assert.match(out.join(' '), /49\.8951/);
   assert.match(out.join(' '), /source URL/);
 });
+
+import { stemDrift, specAnchorNote } from '../lib/spec-files.mjs';
+test('stemDrift flags weather.sh when weather.mjs named, not tasks.json', () => {
+  const ask = 'write weather.mjs that prints Winnipeg weather';
+  assert.deepEqual(stemDrift(ask, ['weather.sh']), ['weather.sh']);
+  assert.deepEqual(stemDrift(ask, ['weather.mjs']), []);
+  assert.deepEqual(stemDrift('build src/cli.mjs using tasks.json', ['tasks.json', 'src/cli.mjs']), []);
+});
+test('specAnchorNote pins files, literals, commands, areas, printed source', () => {
+  const cd = 'write weather.mjs for Winnipeg (latitude 49.8951, longitude -97.1384), prints them plus the source URL it called';
+  const note = specAnchorNote(cd);
+  assert.match(note, /weather\.mjs/); assert.match(note, /49\.8951/);
+  assert.match(note, /print the source URL/); assert.match(note, /batch independent/);
+  const ca = 'Build app: 1) src/store.mjs, 2) src/cli.mjs supporting: node src/cli.mjs add "title", list, done <id>, remove <id>, using tasks.json, 3) src/store.test.mjs with tests covering add, complete, remove, id non-reuse, and save/load round-trip';
+  const caNote = specAnchorNote(ca);
+  assert.match(caNote, /add, list, done, remove/); assert.match(caNote, /At least 5 test/);
+  assert.equal(specAnchorNote('hello there'), null);
+});

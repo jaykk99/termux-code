@@ -28,7 +28,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -1415,9 +1415,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Bug fix (Dec 14, smarter round two): reproduce before editing.
   // Layered under whichever note already fired, never a second note.
   const fixNote = resumedResearch || resumedContinuation ? null : bugFixNote(originalRequest);
-  const layered = [howNote, fixNote].filter(Boolean).join('\n');
+  // Spec anchor (Dec 16): exact files/values/commands pinned before
+  // step 1, layered into the same single note. Finish gates remain
+  // the backstop; this stops drift starting at all.
+  const anchorNote = resumedResearch || resumedContinuation ? null : specAnchorNote(originalRequest);
+  const layered = [anchorNote, howNote, fixNote].filter(Boolean).join('\n');
   if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
-  else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (fixNote ? `\n${fixNote}` : '') });
+  else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
   else if (layered) messages.push({ role: 'user', content: layered });
   let todoNudges = 0;
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
@@ -1426,6 +1430,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let specNudges = 0;
   let literalNudges = 0;
   let driftNudges = 0;
+  let stemDriftNudged = false;
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
@@ -3794,6 +3799,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await reportTaskCheckpoint('todos_open');
       if (agent.checkpoint) await agent.checkpoint();
       return null;
+    }
+
+    // Early stem drift: weather.sh written when weather.mjs was
+    // named. Nudge the step it appears, not at finish 26 steps
+    // later (live 2026-12-16 cd-integration, every run).
+    if (!stemDriftNudged && changed.size) {
+      const stems = stemDrift(originalRequest, [...changed]);
+      if (stems.length) {
+        stemDriftNudged = true;
+        console.log(C.amber(`  [spec] Same-stem drift file ${stems.join(', ')}; re-anchoring to the exact named deliverable now.`));
+        messages.push({ role: 'user', content: `[Spec] You wrote ${stems.join(', ')}, but the task named exact deliverable files. Stop working on the variant, write the exact named file(s) with the exact asked-for values, and delete the variant. Do not spend more steps on it.` });
+        stillWorking = true;
+        continue;
+      }
     }
 
     // No-write thrash: many tool steps, no file written. A write (tool
