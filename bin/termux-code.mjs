@@ -3550,10 +3550,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const sig = reply.toolCalls.map((c) => `${c.name}:${JSON.stringify(c.args ?? {})}`).join('|');
     // Polling a long-running scan with the same status call is legitimate.
     const polling = reply.toolCalls.some((c) => c.name === 'recon_anything');
-    const repeatCount = sig && !polling
+    // Only no-work batches count: a repeated read or check is owned
+    // by the post-check, repeated-failure and no-write guards, which
+    // have better endings (verified finish) than a loop stop.
+    const repeatCount = sig && !polling && stepAllNoWork
       ? recentCalls.slice(-6).filter((r) => r.sig === sig && r.changedSize === changed.size).length + 1
       : 0;
-    recentCalls.push({ sig: polling ? `poll:${recentCalls.length}` : sig, changedSize: changed.size });
+    if (stepAllNoWork) recentCalls.push({ sig: polling ? `poll:${recentCalls.length}` : sig, changedSize: changed.size });
     if (repeatCount >= 3) {
       const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
       if (verified) return verified;
