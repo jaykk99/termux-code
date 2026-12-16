@@ -240,7 +240,7 @@ describe('callHorde() via complete()', () => {
     json: async () => (typeof body === 'string' ? {} : body),
   });
 
-  it('surfaces a gated restricted submit instead of retrying unrestricted (403 KudosUpfront)', async () => {
+  it('shrinks once on KudosUpfront, keeps the model restriction, then surfaces (403)', async () => {
     const submits = [];
     responder = async (url, options) => {
       if (url.includes('/status/models')) {
@@ -256,8 +256,12 @@ describe('callHorde() via complete()', () => {
       () => complete(hordeModel, [{ role: 'user', content: 'say hi' }], {}),
       /Horde 403 \(KudosUpfront\): This request requires upfront kudos/,
     );
-    assert.equal(submits.length, 1);
+    // One shrink-and-resubmit at the anonymous cap, never unrestricted.
+    assert.equal(submits.length, 2);
+    assert.equal(submits[0].params.max_length, 1024);
+    assert.equal(submits[1].params.max_length, 512);
     assert.deepEqual(submits[0].models, ['koboldcpp/L3-8B-Stheno-v3.2-GGUF']);
+    assert.deepEqual(submits[1].models, ['koboldcpp/L3-8B-Stheno-v3.2-GGUF']);
   });
 
   it('surfaces Horde\'s own rc and message when every submit rung fails', async () => {

@@ -27,6 +27,7 @@ import { listModels, directModels, capabilities, catalogueModels } from '../lib/
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
+import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -1585,6 +1586,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Quality controls for real multi-step work. Only active when the caller
   // (the CLI/bench, not the scripted benchmark harnesses) asks for them.
   let planGateUsed = false;
+  let pendingPlanNote = '';
   let retryNudges = 0;
   let verifyNudged = false;
   let parallelNoteUsed = false;
@@ -2759,6 +2761,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.dim(`  [tools] ${call.name} read as ${fixedName}.`));
           call.name = fixedName;
         }
+        // A plain shell command emitted as a tool name (mkdir, touch,
+        // node — live 2026-12-16 an 8B rung burned two whole batches
+        // on invented tools and wrote nothing) is read as the bash
+        // call it plainly is, before validation and every gate, so
+        // approval, deny rules and plan mode judge it as bash.
+        if (!fixedName) {
+          const shellCommand = shellCommandForToolCall(call.name, call.args);
+          if (shellCommand) {
+            console.log(C.dim(`  [tools] ${call.name} read as bash: ${shellCommand}`));
+            call.name = 'bash';
+            call.args = { command: shellCommand };
+          }
+        }
         const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
           (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
         if (verdict.ok) {
@@ -2781,22 +2796,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
     // Plan first: a multi-step implementation that writes before recording a
-    // plan gets one explicit correction. Without this a real model often
-    // dives into the first file and loses the rest of the request. The gate
-    // fires once, so a model that ignores it still runs (no livelock).
+    // plan gets one explicit correction. It used to DROP the batch and
+    // demand the plan first — live 2026-12-16 that threw away the first
+    // mutating batch of a task whose steps each cost minutes of provider
+    // queue, and weak models often never re-sent the write. The batch
+    // runs now; the nudge rides on its first result, so the plan is
+    // asked for without confiscating progress. Fires once per turn.
     if (agent.qualityGates && !agent.isSubagent && !planGateUsed &&
         needsPlanFirst({ enabled: true, coding: progress.coding, step: spent, planSteps, toolCalls: reply.toolCalls })) {
       planGateUsed = true;
-      console.log(C.dim('  [quality] No plan recorded yet; asking for one before the first change.'));
-      messages.push({ role: 'user', content: PLAN_FIRST_NUDGE });
-      // The calls were dropped, so every one needs a tool result. Providers
-      // reject an assistant tool_calls message left unanswered; a synthetic
-      // "not run" result keeps the transcript valid and still costs a step.
-      for (const call of reply.toolCalls) {
-        appendToolResult(messages, model, call, 'Not run: record a plan with the todo tool before making changes, then send these calls again.');
-      }
-      stillWorking = true;
-      continue;
+      pendingPlanNote = `\n[Plan] ${PLAN_FIRST_NUDGE} The change above already ran; record the plan now and keep working it.`;
+      console.log(C.dim('  [quality] No plan recorded yet; letting the change run and asking for a plan with its result.'));
     }
 
     // Track whether this step did any work at all: every call a no-work
@@ -3337,6 +3347,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Notes the model can act on, derived from observed state only.
       let qualityNotes = '';
+      if (pendingPlanNote) { qualityNotes += pendingPlanNote; pendingPlanNote = ''; }
       const rkey = agent.qualityGates ? readKey(call) : null;
       if (rkey && ok) {
         if (seenReads.has(rkey)) qualityNotes += alreadyReadNote(seenReads.get(rkey));
