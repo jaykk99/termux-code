@@ -2495,7 +2495,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Spec-file gate: a complex ask names its deliverables; doing
       // 2 of 5 files and stopping is partial coverage, not done.
       // Bounded like the artifact gate.
-      if (progress.coding && !progress.blocked && root) {
+      if (progress.coding && !progress.blocked && root && changed.size) {
         const missing = specFiles(originalRequest).filter((f) => !existsSync(path.join(root, f)));
         if (missing.length && specNudges < 2 && claimFinishNudge()) {
           specNudges += 1;
