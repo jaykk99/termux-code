@@ -1681,7 +1681,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     for (const f of changed) {
       try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
     }
-    return specDeficiencies(originalRequest, [...changed], contentsByFile);
+    return specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
   };
   const concludeVerifiedIfDone = async (why) => {
     if (!verifiedDoneNow()) return null;
@@ -2593,7 +2593,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Full deficiency list, not a subset: live cd rerun-o finished
         // exit 0 hourly-only because current-values was in
         // specDeficiencies but not in this gate's checklist.
-        const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile);
+        const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
         const anyDrift = deficiencies.length;
         if (anyDrift && (driftNudges >= 2 || !finishBudget.canClaimSpec())) {
           // Two re-anchor nudges ignored, or the nudge budget is spent
@@ -3801,7 +3801,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (root) for (const f of changed) {
         try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
       }
-      const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile);
+      const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
       specNote = deficiencies.length
         ? ` Spec gaps still open: ${deficiencies.join('; ')}. Fix these before finishing.`
         : '';
