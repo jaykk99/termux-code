@@ -256,7 +256,7 @@ describe('completeWithFailover()', () => {
   });
 
   it('respects maxAttempts', async () => {
-    const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none'), M('c', 'horde', 'horde')];
+    const models = [M('a', 'kilo', 'none'), M('b', 'kilo', 'none'), M('c', 'kilo', 'none')];
     let calls = 0;
     try {
       await completeWithFailover(models, [], async () => (calls++, Promise.reject(new Error('down'))), null, { maxAttempts: 2 });
@@ -265,6 +265,45 @@ describe('completeWithFailover()', () => {
       assert.equal(calls, 2);
       assert.equal(err.attempts.length, 2);
     }
+  });
+
+  it('attempt budget cannot starve every other provider (J, 2026-12-15)', async () => {
+    // Six Horde rungs rank ahead of venice-guest; with a fast budget
+    // of 4 the walk used to refuse on the same four rungs and never
+    // reach venice at all, on every re-walk.
+    const horde = (n) => M(`rung-${n}`, 'horde', 'horde');
+    const models = [horde(1), horde(2), horde(3), horde(4), horde(5), horde(6),
+      M('deepseek-uncensored', 'venice-guest', 'venice-guest')];
+    const calls = [];
+    const out = await completeWithFailover(models, [], async (m) => {
+      calls.push(`${m.provider}/${m.id}`);
+      return m.provider === 'venice-guest'
+        ? { text: 'the answer', toolCalls: [] }
+        : { text: "I can't help with that.", toolCalls: [] };
+    }, new FailureTracker(), { maxAttempts: 4, emptyRetry: true });
+    assert.equal(out.model.provider, 'venice-guest');
+    assert.ok(calls.includes('venice-guest/deepseek-uncensored'));
+  });
+
+  it('a re-walk rotates to rungs that have not just failed', async () => {
+    const horde = (n) => M(`rung-${n}`, 'horde', 'horde');
+    const models = [horde(1), horde(2), horde(3), horde(4), horde(5), horde(6)];
+    const tracker = new FailureTracker();
+    const walk = async () => {
+      const tried = [];
+      await completeWithFailover(models, [], async (m) => {
+        tried.push(m.id);
+        return { text: "I can't help with that.", toolCalls: [] };
+      }, tracker, { maxAttempts: 4 }).catch(() => {});
+      return tried;
+    };
+    const first = await walk();
+    const second = await walk();
+    assert.deepEqual(first, ['rung-1', 'rung-2', 'rung-3', 'rung-4']);
+    assert.ok(second.includes('rung-5') && second.includes('rung-6'),
+      `second walk must reach fresh rungs, got ${second}`);
+    // Refusals are per-model quality: they must not cool the provider.
+    assert.equal(tracker.isCoolingDown('horde'), false);
   });
 
   it('calls onAttempt for live TUI updates', async () => {
