@@ -117,4 +117,33 @@ elif [ ! -f "$CONFIG" ]; then
   fi
 fi
 
+# --- phone capabilities ------------------------------------------------------
+# The CLI alone cannot touch Android features. Report exactly what is
+# missing with the exact fix; never fail the install over an optional
+# phone piece, and never install packages without saying so.
+if command -v termux-battery-status >/dev/null 2>&1; then
+  say "termux-api package found (device/phone tools can run)."
+else
+  warn "termux-api package missing: device/phone tools will not work yet."
+  warn "Fix 1: install the Termux:API app from the SAME source as Termux (F-Droid or Play, they must match), open it once."
+  warn "Fix 2: run: pkg install -y termux-api"
+  warn "Then grant permissions: Android Settings > Apps > Termux:API > Permissions."
+fi
+if [ -d "$HOME_DIR/storage" ]; then
+  say "Shared storage linked (~/storage)."
+else
+  warn "Shared storage not linked. Fix: run termux-setup-storage and tap Allow."
+fi
+if command -v rish >/dev/null 2>&1 || [ -x "$HOME_DIR/rish" ]; then
+  say "rish found (phone_control can see/tap other apps once Shizuku is started)."
+else
+  warn "Shizuku/rish not set up: phone_control (see/tap other apps) is unavailable."
+  warn "Fix: install Shizuku, pair via Wireless debugging, tap Start, export rish"
+  warn "  (Shizuku > Use Shizuku in terminal apps > Export files), then run /doctor"
+  warn "  inside termux-code for the exact step-by-step."
+fi
+command -v adb >/dev/null 2>&1 || warn "Optional fallback: pkg install -y android-tools (self-ADB instead of Shizuku)."
+command -v chromium >/dev/null 2>&1 || warn "Optional: pkg install -y chromium (lets the browser tool click/type)."
+
 say "Installed. cd into a project and run: termux-code"
+say "Run /doctor inside it to check phone setup with exact fix lines."
