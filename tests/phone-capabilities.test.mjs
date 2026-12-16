@@ -310,3 +310,21 @@ describe('stubbed device layer end-to-end (fake binaries on PATH)', () => {
     assert.match(log, /tapped:input tap 920 2160/);
   });
 });
+
+import { buildSettingsCommand, validatePhoneControl, PHONE_SETTINGS } from '../lib/phone-control.mjs';
+describe('notify buttons and settings toggles', () => {
+  it('notify buttons map to termux-notification argv, pairs enforced', () => {
+    const cmd = commandForDevice({ action: 'notify', title: 'Job', text: 'Done?', button1_text: 'Yes', button1_action: 'termux-toast ok' }, '/tmp/ws');
+    assert.deepEqual(cmd, ['termux-notification', ['-t', 'Job', '-c', 'Done?', '--button1-text', 'Yes', '--button1-action', 'termux-toast ok']]);
+    assert.match(validateDeviceAction({ action: 'notify', title: 'Job', text: 'x', button1_text: 'Yes' }).error, /both/);
+    assert.match(validateDeviceAction({ action: 'notify', title: 'Job', text: 'x', button1_text: 'Yes', button1_action: 'a\nb' }).error, /single-line/);
+  });
+  it('settings toggles are a fixed allowlist', () => {
+    assert.equal(buildSettingsCommand('dnd_on'), 'cmd notification set_dnd priority');
+    assert.equal(buildSettingsCommand('wifi_off'), 'svc wifi disable');
+    assert.equal(buildSettingsCommand('airplane_mode_on'), null);
+    assert.equal(Object.keys(PHONE_SETTINGS).length, 8);
+    assert.match(validatePhoneControl({ action: 'settings', setting: 'rm_rf' }).error, /one of/);
+    assert.equal(validatePhoneControl({ action: 'settings', setting: 'rotation_lock' }).action, 'settings');
+  });
+});
