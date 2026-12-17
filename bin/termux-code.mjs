@@ -52,6 +52,7 @@ import {
 import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
 import { createLineEditor } from '../lib/line-editor.mjs';
+import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT } from '../lib/message-queue.mjs';
 import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
@@ -556,12 +557,12 @@ function sessionHeadline(session) {
 
 /* ---------- prompts ---------- */
 
-function ask(rl, question) {
+function ask(rl, question, options = {}) {
   return new Promise((resolve) => {
     // Ctrl-D / EOF on piped stdin: resolve null so the loop exits cleanly
     // instead of throwing ERR_USE_AFTER_CLOSE.
     if (rl.closed) return resolve(null);
-    rl.question(question, (answer) => resolve(answer));
+    rl.question(question, (answer) => resolve(answer), options);
   });
 }
 
@@ -4757,12 +4758,13 @@ export const HELP = [
   ['/device', 'inspect Android/Termux:API command availability and permission setup'],
   ['/device battery', 'read battery; direct commands also work without LLM tools'],
   ['/device torch on|off', 'toggle flashlight with on-phone confirmation'],
+  ['/queue [clear|remove-last|send]', 'messages typed while a task runs: see them, drop the last/all, or release a ctrl-c-held queue'],
   ['/exit', 'quit'],
 ];
 
 /** /help groups: every HELP entry lands in exactly one group (tested). */
 export const HELP_GROUPS = [
-  ['Start', ['/plan', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
+  ['Start', ['/plan', '/queue', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
   ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
@@ -5215,12 +5217,31 @@ async function main(workspaceOverride = null) {
   // sees the buffered lines (live 2026-12-02: piped "/init" + "/exit" were
   // lost during the ~4s "Loading models" spinner). Attaching here queues
   // them in readline until the first question() asks.
+  // Messages typed while a task runs queue here and send, in order, when
+  // it finishes (lib/message-queue.mjs). queueCaptureActive is true only
+  // while a turn/autopilot run owns the screen; typed lines outside it
+  // (readline path) buffer in pendingTypedLines for the next prompt.
+  const messageQueue = new MessageQueue();
+  let queueCaptureActive = false;
+  let queueInterruptRequested = false;
+  let queueHintShown = false;
+  const pendingTypedLines = [];
   const terminalEditor = !oneShot && process.stdin.isTTY === true && process.stdout.isTTY === true;
   const rl = oneShot
     ? quietIo()
     : terminalEditor
-      ? createLineEditor({ root, history: [] })
+      ? createLineEditor({ root, history: [], gateStreams: [process.stdout, process.stderr] })
       : readline.createInterface({ input: process.stdin, output: process.stdout });
+  if (!oneShot && !terminalEditor) {
+    // readline emits a 'line' for every line typed while no question is
+    // pending (a permission question still gets its own answer directly).
+    // During a task that is exactly a queued message; at other times it is
+    // type-ahead for the next prompt, which used to be silently lost.
+    rl.on('line', (line) => {
+      if (queueCaptureActive) handleQueuedText(line);
+      else if (!process.stdin.isTTY) pendingTypedLines.push(line);
+    });
+  }
   if (!oneShot) await loadHistory(rl);
 
   const projectConfig = await loadProjectConfig(root);
@@ -5818,22 +5839,103 @@ async function main(workspaceOverride = null) {
   let activeTurnSignal = null;
   let activeTurnAbort = null;
 
-  // Ctrl-C stops the running turn, not the session: the abort controller is
-  // wired into every model call, and the REPL prompt comes back. At an idle
-  // prompt it closes the CLI as before.
-  process.on('SIGINT', () => {
+  /* ---------- message queue while a task runs ---------- */
+
+  function queuePromptLabel() {
+    const count = messageQueue.size ? `queue(${messageQueue.size}) ` : 'queue ';
+    return `${C.dim(count)}${C.amber('❯')} `;
+  }
+
+  function updateQueuePrompt() {
+    if (terminalEditor) rl.setQueuePrompt?.(queuePromptLabel());
+  }
+
+  function printQueueLines(lines) {
+    for (const line of lines) console.log(C.dim(`  [queue] ${line}`));
+  }
+
+  /**
+   * One message typed while a task runs. /queue controls act at once;
+   * everything else queues exactly as typed and is only interpreted when
+   * it sends as the next prompt, in order.
+   */
+  function handleQueuedText(text) {
+    const command = parseQueueCommand(text);
+    if (command) {
+      printQueueLines(applyQueueCommand(messageQueue, command, { running: true }));
+      updateQueuePrompt();
+      return;
+    }
+    if (!String(text ?? '').trim()) return;
+    if (messageQueue.push(text) === null) {
+      console.log(C.amber(`  [queue] queue is full (${QUEUE_LIMIT}); message not queued. /queue clear drops the queued ones.`));
+      return;
+    }
+    console.log(C.dim(`  [queue] ${queuedLine(messageQueue, text, { running: true })}`));
+    updateQueuePrompt();
+  }
+
+  function startQueueCapture() {
+    if (oneShot || queueCaptureActive) return false;
+    queueCaptureActive = true;
+    queueInterruptRequested = false;
+    if (terminalEditor) {
+      rl.startQueueCapture({
+        onSubmit: handleQueuedText,
+        onInterrupt: () => interruptActiveTurn(),
+        prompt: queuePromptLabel(),
+      });
+    }
+    if (!queueHintShown) {
+      queueHintShown = true;
+      console.log(C.dim('  [queue] type a message + Enter while it works and it sends after this task · /queue to see · ctrl-c stops the task and holds the queue'));
+    }
+    return true;
+  }
+
+  function stopQueueCapture() {
+    if (!queueCaptureActive) return;
+    queueCaptureActive = false;
+    queueInterruptRequested = false;
+    if (terminalEditor) rl.stopQueueCapture();
+  }
+
+  /**
+   * Ctrl-C stops the running turn, not the session: the abort controller is
+   * wired into every model call, and the REPL prompt comes back. Queued
+   * messages are kept but held — they do not auto-send after an interrupt;
+   * /queue send releases them, /queue clear drops them. Returns false when
+   * nothing is running, so the caller can close the CLI as before.
+   */
+  function interruptActiveTurn() {
+    if (!activeTurnAbort && !queueCaptureActive) return false;
+    queueInterruptRequested = true;
     if (activeTurnAbort) {
       try { activeTurnAbort.abort(); } catch { /* already aborted */ }
-      if (oneShotActive) {
-        // A print run has no session prompt to return to. The abort signal
-        // kills the running child process group; exit 130 is the stable
-        // contract a shell script can test.
-        if (!process.exitCode) process.exitCode = 130;
-        console.error(C.amber('  [interrupt] stopped; exit 130.'));
-      } else {
-        console.log(C.amber('\n  [interrupt] stopping this turn; session kept.'));
-      }
-      return;
+    }
+    if (oneShotActive) {
+      // A print run has no session prompt to return to. The abort signal
+      // kills the running child process group; exit 130 is the stable
+      // contract a shell script can test.
+      if (!process.exitCode) process.exitCode = 130;
+      console.error(C.amber('  [interrupt] stopped; exit 130.'));
+      return true;
+    }
+    messageQueue.held = true;
+    console.log(C.amber('\n  [interrupt] stopping this turn; session kept.'));
+    if (messageQueue.size) {
+      printQueueLines(formatQueueLines(messageQueue, { running: true }));
+    } else {
+      console.log(C.dim('  [queue] anything you queue now is held until /queue send.'));
+    }
+    updateQueuePrompt();
+    return true;
+  }
+
+  process.on('SIGINT', () => {
+    if (interruptActiveTurn()) return;
+    if (messageQueue.size) {
+      console.log(C.amber(`  [queue] dropping ${messageQueue.size} queued message(s) on exit.`));
     }
     if (rl?.close) rl.close();
   });
@@ -6056,7 +6158,7 @@ async function main(workspaceOverride = null) {
     if (session.meta.id || session.messages.some((m) => m.role !== 'system')) {
       console.log('  ' + sessionHeadline(session));
     }
-    console.log(C.dim('  /help commands · /sessions old chats · ctrl-c quit\n'));
+    console.log(C.dim('  /help commands · /sessions old chats · type while it works to queue the next message · ctrl-c quit\n'));
     if (!args.noUpdateCheck && !isUntrackable()) {
       const update = await checkForUpdate({
         disabled: false,
@@ -6301,12 +6403,17 @@ async function main(workspaceOverride = null) {
     const userSkillNote = await skillsUserNote(root, objective);
     messages.push({ role: 'user', content: objective + userSkillNote });
     await persist();
-    const run = await runAutopilot(objective, budgetMs);
-    await persist();
-    if (!args.noCommit && typeof run.lastAnswer === 'string' && (run.complete || run.reason === 'budget')) {
-      await tryCommit(objective);
+    startQueueCapture();
+    try {
+      const run = await runAutopilot(objective, budgetMs);
+      await persist();
+      if (!args.noCommit && typeof run.lastAnswer === 'string' && (run.complete || run.reason === 'budget')) {
+        await tryCommit(objective);
+      }
+      return run;
+    } finally {
+      stopQueueCapture();
     }
-    return run;
   };
 
   // One prompt, no REPL. Exit 0 only when the turn actually produced an
@@ -6530,7 +6637,9 @@ async function main(workspaceOverride = null) {
     return;
   }
 
+  let heldQueueNotice = '';
   for (;;) {
+    if (messageQueue.held && !messageQueue.size) messageQueue.held = false;
     if (!args.json && process.stdin.isTTY) {
       const usage = contextUsage({ messages, model });
       console.log(C.dim('  ' + statusBarText({
@@ -6538,9 +6647,54 @@ async function main(workspaceOverride = null) {
         columns: process.stdout.columns || 80,
       })));
     }
-    const raw = await ask(rl, `${C.amber('❯')} `);
-    if (raw === null) break; // stdin closed (Ctrl-D / piped EOF)
+    // A queued message sends as the next prompt, through exactly the same
+    // dispatch as one typed at this prompt — but only after the previous
+    // task's summary/report has printed (turn() prints it before returning,
+    // and capture stops in its finally). A held queue (ctrl-c) waits here.
+    let raw = null;
+    if (messageQueue.size && !messageQueue.held) {
+      raw = messageQueue.next();
+      heldQueueNotice = '';
+      console.log(C.dim(`  [queue] sending queued message (${messageQueue.size} left): ${queuePreview(raw)}`));
+    } else {
+      if (messageQueue.held && messageQueue.size) {
+        const notice = messageQueue.list().join('\u0000');
+        if (notice !== heldQueueNotice) {
+          heldQueueNotice = notice;
+          printQueueLines(formatQueueLines(messageQueue));
+        }
+      }
+      raw = pendingTypedLines.length
+        ? pendingTypedLines.shift()
+        : await ask(rl, `${C.amber('❯')} `, { restoreDraft: true });
+    }
+    if (raw === null) {
+      if (messageQueue.size) {
+        console.log(C.amber(`  [queue] dropping ${messageQueue.size} queued message(s) on exit.`));
+      }
+      break; // stdin closed (Ctrl-D / piped EOF)
+    }
     let input = raw.trim();
+    // /queue controls work at the idle prompt too, held queue or not.
+    const queueCommand = parseQueueCommand(input);
+    if (queueCommand) {
+      printQueueLines(applyQueueCommand(messageQueue, queueCommand));
+      continue;
+    }
+    if (!input) continue;
+    if (messageQueue.held && messageQueue.size && !input.startsWith('/')) {
+      // A fresh message while the queue is held goes behind the held
+      // messages and releases the whole line in order — queue order is
+      // never jumped. /queue clear first if the held ones should go.
+      if (messageQueue.push(raw) === null) {
+        console.log(C.amber(`  [queue] queue is full (${QUEUE_LIMIT}); message not queued. /queue clear drops the held ones.`));
+        continue;
+      }
+      messageQueue.held = false;
+      heldQueueNotice = '';
+      console.log(C.dim(`  [queue] released: ${messageQueue.size} message(s) send in order, yours last.`));
+      continue;
+    }
     // `!command` is the user's explicit shell escape. Its output becomes
     // conversation context, not a hidden side effect.
     const shellText = parseShellPrompt(input);
@@ -6606,7 +6760,12 @@ async function main(workspaceOverride = null) {
       }
     }
     if (!input) continue;
-    if (input === '/exit' || input === '/quit') break;
+    if (input === '/exit' || input === '/quit') {
+      if (messageQueue.size) {
+        console.log(C.amber(`  [queue] dropping ${messageQueue.size} queued message(s) on exit.`));
+      }
+      break;
+    }
 
     if (input === '/help' || input.startsWith('/help ')) {
       const filter = input.slice('/help'.length).trim().toLowerCase();
@@ -8284,6 +8443,9 @@ async function main(workspaceOverride = null) {
       narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
       await refreshCatalogueIfStale().finally(() => narration.stop());
     }
+    // From here this prompt is a running task: typed messages queue for
+    // after it instead of sitting invisible in the tty buffer.
+    startQueueCapture();
     const reasoning = await prepareReasoning(input);
     console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
     messages.push({ role: 'user', content: userContent });
@@ -8326,6 +8488,9 @@ async function main(workspaceOverride = null) {
     const turnCtl = new AbortController();
     activeTurnSignal = turnCtl.signal;
     activeTurnAbort = turnCtl;
+    // Ctrl-C during the prep above (before this controller existed) still
+    // stops the turn it was aimed at.
+    if (queueInterruptRequested) turnCtl.abort();
     try {
     await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
       verify: verifyState,
@@ -8376,6 +8541,10 @@ async function main(workspaceOverride = null) {
     } finally {
       activeTurnSignal = null;
       activeTurnAbort = null;
+      // The task summary/report printed inside turn(), above the queue
+      // prompt; only now does capture end and the next queued message get
+      // its turn, so reports never interleave with the next task.
+      stopQueueCapture();
     }
     state.lastMetrics = metrics;
     if (!metrics.summaryPrinted) {
