@@ -1306,7 +1306,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const { out } = await captureLog(() => turn(
         fakeModel, [{ role: 'user', content: 'Read sample.txt and tell me its contents.' }],
         null, root, async () => ({ ...replies.shift(), responseRoute }), {},
-        { maxSteps: 4, autoContinue: false, verify: { enabled: false }, narrationController },
+        { maxSteps: 4, autoContinue: false, verify: { enabled: false }, narrationController, verbose: true },
       ));
       assert.equal(out, 'The file says hello.');
       assert.equal(shown.filter(line => line.includes('[work] Using llm7/fallback')).length, 1);
@@ -1934,20 +1934,34 @@ describe('runFailoverTurn()', () => {
     assert.equal(lines.filter((l) => l.includes('[chain]')).length, 0);
   });
 
-  it('walks to the next model when the chosen one fails, and says so', async () => {
+  it('walks to the next model when the chosen one fails, quietly by default', async () => {
+    const chosen = M('a', 'kilo');
+    const models = [chosen, M('b', 'llm7')];
+    const failures = [];
+    const { out, lines } = await captureLog(() =>
+      runFailoverTurn(chosen, models, messages, new FailureTracker(), async (m) => {
+        if (m.id === 'a') throw new Error('kilo down');
+        return replyFor(m);
+      }, new Set(), { onFailure: (a) => failures.push(a) }));
+    assert.equal(out.text, 'from b');
+    assert.deepEqual(out.responseRoute, { id: 'b', provider: 'llm7', source: 'direct' });
+    // Default screen shows the work, not models passing/failing: no
+    // chain/quota lines, but the failure is recorded for the report.
+    assert.equal(lines.filter((l) => /\[chain\]|\[quota\]|\[route\]/.test(l)).length, 0, lines.join('\n'));
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].provider, 'kilo');
+  });
+
+  it('verbose shows the failed route and the winner as they happen', async () => {
     const chosen = M('a', 'kilo');
     const models = [chosen, M('b', 'llm7')];
     const { out, lines } = await captureLog(() =>
       runFailoverTurn(chosen, models, messages, new FailureTracker(), async (m) => {
         if (m.id === 'a') throw new Error('kilo down');
         return replyFor(m);
-      }, new Set()));
+      }, new Set(), { verbose: true }));
     assert.equal(out.text, 'from b');
-    assert.deepEqual(out.responseRoute, { id: 'b', provider: 'llm7', source: 'direct' });
     const chain = lines.filter((l) => l.includes('[chain]'));
-    // The failed route prints its own line as it happens (not just in
-    // verbose), then the winner is named: a walking chain must never
-    // read as one frozen "Thinking" line.
     assert.equal(chain.length, 2);
     assert.match(chain[0], /kilo\/a failed .*kilo down.*trying the next route/);
     assert.match(chain[1], /answered by llm7\/b/);
@@ -2091,5 +2105,73 @@ describe('turn() — one-shot answer printed once', () => {
     assert.equal(metrics.refusalAnswer, true);
     assert.match(metrics.suppressedAnswer, /All providers refused/);
     assert.ok(!lines.some((line) => line.includes("can't help")), 'refusal text never prints');
+  });
+});
+
+describe('screen narration shows work, not provider plumbing', () => {
+  const churn = (onProviderEvent) => {
+    // Failures, skips, parks, queues, retries: the full plumbing stream.
+    onProviderEvent({ type: 'route-start', provider: 'horde', modelId: 'model-a', phase: 'first', attempt: 1, total: 6, etaSeconds: 120, queued: 9, routeTimeoutMs: 120_000 });
+    onProviderEvent({ type: 'provider-status', provider: 'horde', modelId: 'model-a', status: 'submitted', budgetMs: 120_000 });
+    onProviderEvent({ type: 'provider-status', provider: 'horde', modelId: 'model-a', status: 'queued', queuePosition: 8, waitSeconds: 90, budgetMs: 120_000, remainingMs: 60_000 });
+    onProviderEvent({ type: 'route-failed', provider: 'horde', modelId: 'model-a', error: 'queue timed out', latencyMs: 120_000 });
+    onProviderEvent({ type: 'route-skipped', provider: 'horde', modelId: 'model-b', reason: 'quota' });
+    onProviderEvent({ type: 'route-start', provider: 'kilo', modelId: 'model-c', phase: 'first', attempt: 3, total: 6 });
+    onProviderEvent({ type: 'retry', provider: 'kilo', modelId: 'model-c', reason: 'rate limited', delayMs: 5_000, attempt: 1, maxAttempts: 3 });
+    onProviderEvent({ type: 'second-pass', count: 4, resumeCount: 1 });
+    onProviderEvent({ type: 'chain-retry', summary: 'timeout: 3', delayMs: 10_000, retry: 1, maxRetries: 2 });
+    onProviderEvent({ type: 'gateway-fallback', message: 'connection unavailable', summary: 'timeout: 3' });
+    onProviderEvent({ type: 'catalogue-refresh' });
+  };
+  const runScripted = async (verbose) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-narration-work-'));
+    const shown = [];
+    try {
+      const narrationController = createNarration({ stream: { write: (t) => shown.push(t) } });
+      const replies = [
+        { text: '', toolCalls: [{ name: 'todo_write', args: { items: [
+          { content: 'writing the note', status: 'in_progress' },
+          { content: 'check the note', status: 'pending' },
+        ] } }], assistantMessage: { role: 'assistant', content: '' } },
+        { text: '', toolCalls: [{ name: 'write_file', args: { path: 'note.txt', content: 'hello\n' } }],
+          assistantMessage: { role: 'assistant', content: '' }, responseRoute: { provider: 'llm7', id: 'fallback' } },
+        { text: '', toolCalls: [{ name: 'todo_write', args: { items: [
+          { content: 'writing the note', status: 'completed' },
+          { content: 'check the note', status: 'completed' },
+        ] } }], assistantMessage: { role: 'assistant', content: '' } },
+        { text: 'Note written.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Note written.' } },
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' },
+        [{ role: 'user', content: 'Write note.txt with hello, then check it exists.' }],
+        null, root,
+        async ({ onProviderEvent }) => { churn(onProviderEvent); return replies.shift(); },
+        {}, { maxSteps: 6, autoContinue: false, verify: { enabled: false }, narrationController, verbose },
+      ));
+      return { out, screen: shown.join('') + '\n' + lines.join('\n') };
+    } finally { await rm(root, { recursive: true, force: true }); }
+  };
+
+  it('default: goal, plan step and work; none of the plumbing wording', async () => {
+    const { out, screen } = await runScripted(false);
+    assert.equal(out, 'Note written.');
+    assert.match(screen, /\[work\] Goal: Write note\.txt/);
+    assert.match(screen, /Plan: 0 of 2 done · now: writing the note/);
+    assert.match(screen, /\[work\] Writing note\.txt/);
+    assert.match(screen, /\[work\] Changed: note\.txt/);
+    assert.doesNotMatch(screen,
+      /Trying |Skipping|skipped|parked|queue|Horde|gateway|route \d|route limit|total wait limit|retrying|re-walk|model-a|model-b|model-c|Using llm7|\[chain\]|\[quota\]|\[provider\]|\[proxy\]|Refreshing the model list|Worker is generating|Waiting in Horde|eta about|budget/i,
+      screen);
+    assert.doesNotMatch(screen, /\x1b\[2J|\x1b\[3J|\x1b\[2K|\x1b\[\?1049/);
+  });
+
+  it('verbose: the plumbing stream is all there', async () => {
+    const { out, screen } = await runScripted(true);
+    assert.equal(out, 'Note written.');
+    assert.match(screen, /Goal: Write note\.txt/);
+    assert.match(screen, /Trying kilo\/model-c next/);
+    assert.match(screen, /Skipping quota-blocked routes/);
+    assert.match(screen, /Queued on Horde for horde\/model-a; queue budget/);
+    assert.match(screen, /Using llm7\/fallback/);
   });
 });

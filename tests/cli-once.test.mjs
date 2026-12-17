@@ -280,7 +280,8 @@ it('keeps completed attempt diagnostics when the next attempt hits the wait limi
     assert.deepEqual(result.execution.providerFailures, ['kilo: empty reply']);
     assert.equal(result.execution.providerAttemptDetails.length, 1);
     assert.match(result.execution.providerAttemptDetails[0], /kilo: empty reply/);
-    assert.match(out.stderr, /Before the wait limit: kilo: empty reply/);
+    // Recorded in execution detail above; off the default screen.
+    assert.doesNotMatch(out.stderr, /Before the wait limit/);
     assert.doesNotMatch(out.stderr, /late reply that must not complete|out of quota|--provider-wait <seconds>/);
     assert.equal(stub.seen.length, 2);
   } finally {
@@ -1339,7 +1340,7 @@ describe('cost ledger in headless runs', () => {
 });
 
 describe('live narration in one-shot runs', () => {
-  it('narrates provider waits, phases, plan progress and long tools on stderr', async () => {
+  it('narrates the goal, work phases, plan progress and long tools on stderr', async () => {
     const replies = [
       { toolCalls: [{ id: 'todo-1', name: 'todo_write', args: { items: [
         { content: 'write the note', status: 'in_progress' },
@@ -1363,11 +1364,13 @@ describe('live narration in one-shot runs', () => {
       );
       assert.equal(out.code, 0, out.stderr);
       assert.equal(JSON.parse(out.stdout).answer, 'Note written and checked.', 'stdout stays parseable JSON');
-      assert.match(out.stderr, /\[wait\] Waiting on kilo\/lab\/dolphin-3-test · \d+s · route limit/);
+      assert.match(out.stderr, /\[work\] Goal: Write note\.txt, then check it exists\./);
+      assert.match(out.stderr, /\[wait\] \d+s · Working on: Write note\.txt.*waiting on a model reply/);
+      assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue/);
       assert.match(out.stderr, /\[work\] Plan: 0 of 2 done · now: write the note/);
       assert.match(out.stderr, /\[work\] Writing note\.txt/);
       assert.match(out.stderr, /\[work\] Running check: sleep 2; test -f note\.txt/);
-      assert.match(out.stderr, /\[wait\] Running check: sleep 2; test -f note\.txt · [12]s/);
+      assert.match(out.stderr, /\[wait\] [0-2]s · Running check: sleep 2; test -f note\.txt/);
       assert.match(out.stderr, /\[work\] Plan: 2 of 2 done/);
       assert.match(out.stderr, /summary/i, 'end-of-task summary still closes the run');
       assert.equal(await fs.readFile(path.join(ctx.project, 'note.txt'), 'utf8'), 'hello\n');

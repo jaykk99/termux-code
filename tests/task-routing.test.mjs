@@ -284,7 +284,7 @@ describe('runFailoverTurn() with routing', () => {
       const out = await runFailoverTurn(
         smallKeyless, [smallKeyless, strongKeyed], msg, new FailureTracker(),
         async (m) => { tried.push(m.id); return replyFor(m); }, new Set(),
-        { routeClass: 'heavy', routeReason: 'keyword "refactor"' },
+        { routeClass: 'heavy', routeReason: 'keyword "refactor"', verbose: true },
       );
       assert.equal(out.responseRoute.provider, 'oneai');
     } finally {

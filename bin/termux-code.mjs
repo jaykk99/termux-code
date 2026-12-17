@@ -116,7 +116,7 @@ import { LOCAL_RECON_URL, RECON_CONFIG_PRESETS, ensureReconBackendInBackground, 
 import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
-import { createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, safeUrlLabel, sanitizeNarrationText } from '../lib/narration.mjs';
+import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -920,7 +920,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   );
   const failures = [];
   const routed = (opts.routeClass === 'heavy' || opts.routeClass === 'fast') && !opts.manualModel;
-  if (routed && !opts.routeLineShown) {
+  if (routed && !opts.routeLineShown && opts.verbose) {
     console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}): ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
   }
   const { model: winner, reply } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
@@ -949,6 +949,11 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
       if (a.ok || a.skipped) return;
       failures.push(a);
       opts.onFailure?.(a);
+      // Verbose only (J, 2026-12-17: show the work, not models
+      // passing/failing/skipping). The failure is recorded above for
+      // the end report and /verbose last either way; the default
+      // screen keeps one quiet work line while the chain walks.
+      if (!opts.verbose) return;
       if (isHordeIpBlock(a.error)) {
         if (!opts.onEvent) console.log(C.amber(opts.viaGateway
           ? '  [provider] Horde blocked the gateway connection; direct routes still get tried.'
@@ -956,19 +961,14 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
       } else if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
         console.log(C.amber(`  [quota] ${sanitizeNarrationText(a.provider, { max: 40 })} is out of quota or rate-limited; skipping that provider for now.`));
       } else {
-        // Always, not just verbose: a failed route the user never sees
-        // is how a walking chain reads as a frozen "Thinking" line.
-        // Narration notes the same failure in plain words; this line
-        // carries the route, timing and error detail.
         console.log(C.dim(`  [chain] ${sanitizeNarrationText(`${a.provider}/${a.modelId}`, { max: 90 })} failed (${Math.round(a.latencyMs / 100) / 10}s): ${sanitizeNarrationText(oneLine(a.error, 90), { max: 120 })} — trying the next route`));
       }
     },
   });
   const moved = winner.id !== model.id || winner.provider !== model.provider;
-  // One line, and only when there is something to say: each failed route
-  // already printed its own line above, so this only names the winner
-  // when the chain moved off the chosen model.
-  if ((opts.verbose || moved) && !opts.reportWinnerInTurn) {
+  // Verbose only: which model answered is provider plumbing. The
+  // winner is recorded as responseRoute for the end report either way.
+  if (opts.verbose && moved && !opts.reportWinnerInTurn) {
     const bits = [];
     if (moved) bits.push(`answered by ${sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 })}`);
     if (bits.length) console.log(C.dim(`  [chain] ${bits.join(', ')}`));
@@ -1221,7 +1221,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       suppressSummary: agent.suppressSummary === true,
       autopilot: agent.autopilot === true,
     }) && (agent.narration === true || agent.oneShot === true || agent.isTTY === true),
-    heartbeatMs: Math.min(agent.timeouts?.heartbeatMs ?? 5_000, 5_000),
+    heartbeatMs: agent.timeouts?.heartbeatMs ?? 15_000,
   });
   agent.narrationController = narration;
   let lastPlanNote = '';
@@ -1239,6 +1239,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       lastPlanNote = text;
       narration.note(text);
     }
+  };
+  // The default screen shows the work: goal once, then one quiet wait
+  // line naming the step against the plan. Provider events (route
+  // starts, failures, skips, parks, queue facts) only refresh that
+  // line; their detail is recorded for the end report and prints live
+  // only under verbose. originalRequest is read lazily here — these
+  // closures first run inside the step loop, after it is declared.
+  let goalNoted = false;
+  const noteGoalOnce = () => {
+    if (goalNoted) return;
+    goalNoted = true;
+    // Task turns get the goal as its own line; plain chat already
+    // names it in the wait line, so it is not said twice.
+    if (!progress.coding && !multiStepRequest && !todoItems.length && !planSteps.length) return;
+    const goal = workGoalText(originalRequest);
+    if (goal) narration.note(`Goal: ${goal}`);
+  };
+  const startWorkWait = () => {
+    const wait = workWaitText({
+      goal: originalRequest,
+      planItems: todoItems.length ? todoItems : planSteps,
+    });
+    narration.start(wait.label, wait.detail, { keepElapsed: true });
   };
   // Provider-walk narration state for one model step. Reset before each
   // completion call; the failover chain reports route starts, failures,
@@ -1261,6 +1284,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     `${event?.provider || 'provider'}/${event?.modelId || 'model'}`, { max: 90 });
   const onProviderEvent = (event) => {
     if (!event || typeof event !== 'object') return;
+    // A new attempt must not paint a refusing rung's stream either way.
+    if (event.type === 'route-start') resetStreamGate();
+    if (!agent.verbose) {
+      // No trying/passed/failed/skipping/parked/queue stream: refresh
+      // the one quiet work line (elapsed keeps counting) and stop.
+      startWorkWait();
+      return;
+    }
     const route = routeLabel(event);
     const totalWait = providerWaitStartedAt
       ? `waited ${formatElapsed(Date.now() - providerWaitStartedAt)} total` : '';
@@ -1908,18 +1939,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
-    // Name the brain answering, then let the failover chain update the
-    // status as it walks: route starts, failures, retries and Horde
-    // queue facts all land in onProviderEvent. On a phone with a
-    // volunteer queue behind it, "Thinking" for 40s says nothing;
-    // "Waiting in Horde queue for horde/model · queue position 8" does.
+    // Default: goal, step against the plan, waiting on a model reply.
+    // Verbose names the brain and lets the chain walk update the line
+    // through onProviderEvent, queue facts and all.
     resetProviderNarration();
-    const who = sanitizeNarrationText(`${model.provider}/${model.id}`, { max: 90 });
-    const waitLimit = agent.timeouts?.providerWaitMs;
-    narration.start(
-      `${step === 0 ? 'Thinking' : 'Working'} · waiting on ${who}`,
-      waitLimit ? `total wait limit ${formatElapsed(waitLimit)}` : '',
-    );
+    noteGoalOnce();
+    if (agent.verbose) {
+      const who = sanitizeNarrationText(`${model.provider}/${model.id}`, { max: 90 });
+      const waitLimit = agent.timeouts?.providerWaitMs;
+      narration.start(
+        `${step === 0 ? 'Thinking' : 'Working'} · waiting on ${who}`,
+        waitLimit ? `total wait limit ${formatElapsed(waitLimit)}` : '',
+      );
+    } else {
+      startWorkWait();
+    }
     let reply;
     streamedThisReply = '';
     resetStreamGate();
@@ -1927,6 +1961,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const previousToolDelta = activeToolDelta;
     let toolDeltaVisible = false;
     let lastToolPaint = 0;
+    let lastToolPaintKey = '';
     if (liveStreaming) {
       activeStreamDelta = (chunk) => {
         const text = String(chunk);
@@ -1958,7 +1993,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Name and state only. Partial arguments are raw model output
         // and can carry file contents or secrets; they never paint.
         const toolName = sanitizeNarrationText(delta.name || 'tool', { max: 60 }) || 'tool';
-        process.stderr.write(`\r\x1b[2K${C.dim(`  [tool] ${toolName}${delta.waiting ? ' … waiting for arguments' : ' … preparing'}`)}`);
+        // Append once per tool, never repaint in place: a redrawn
+        // line yanks a scrolled-up reader back to the bottom.
+        const paintKey = `${toolName}:${delta.waiting ? 'waiting' : 'preparing'}`;
+        if (paintKey !== lastToolPaintKey) {
+          lastToolPaintKey = paintKey;
+          process.stderr.write(C.dim(`  [tool] ${toolName}${delta.waiting ? ' … waiting for arguments' : ' … preparing'}`) + '\n');
+        }
         toolDeltaVisible = true;
       };
     }
@@ -2029,12 +2070,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                   ? 'Every route refused or returned nothing usable'
                   : 'Every route timed out or is down';
             const saveStatus = outageCheckpoint ? 'Task checkpoint saved' : 'No task checkpoint saved';
-            console.log(C.amber(`  [provider] ${outageWhat}. ${saveStatus}; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
-            narration.note(`All providers unavailable. ${saveStatus}; retrying in ${waitText}`);
+            // Recorded in full for the end report either way.
+            (metrics.outageWaits ||= []).push({
+              kind: decision.kind, cycle: decision.cycle, maxCycles: decision.maxCycles,
+              delayMs: decision.delayMs, budgetMs: decision.budgetMs,
+              checkpointSaved: Boolean(outageCheckpoint),
+            });
+            if (agent.verbose) {
+              console.log(C.amber(`  [provider] ${outageWhat}. ${saveStatus}; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
+              narration.note(`All providers unavailable. ${saveStatus}; retrying in ${waitText}`);
+            } else {
+              // One plain line in work terms: where the task stands,
+              // how long the wait is, that progress is saved.
+              const stepText = planStepText(todoItems.length ? todoItems : planSteps);
+              const goalText = workGoalText(originalRequest);
+              const where = stepText ? `Still on ${stepText}` : goalText ? `Working on: ${goalText}` : 'Still working';
+              console.log(C.amber(`  [work] ${where} · waiting ${waitText} before trying again · ${saveStatus.toLowerCase()} · ctrl-c to stop`));
+            }
             await outageSleep(decision.delayMs);
             if (budgetSpent()) throw err;
             resetProviderNarration();
-            narration.start(`Working · retrying after provider outage (cycle ${decision.cycle}/${decision.maxCycles})`, '');
+            if (agent.verbose) {
+              narration.start(`Working · retrying after provider outage (cycle ${decision.cycle}/${decision.maxCycles})`, '');
+            } else {
+              startWorkWait();
+            }
           }
         }
       } finally {
@@ -2054,16 +2114,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         streamDecision = 'paint';
       }
       activeToolDelta = previousToolDelta;
-      if (toolDeltaVisible) {
-        process.stderr.write('\r\x1b[2K');
-        toolDeltaVisible = false;
-      }
+      toolDeltaVisible = false;
       // Report the last route that returned a reply separately from the
       // model the user chose. A gateway may not identify its underlying worker.
       if (reply?.responseRoute) {
         const route = reply.responseRoute;
         const previous = metrics.lastResponseRoute || model;
-        if (route.id !== previous.id || route.provider !== previous.provider) {
+        if (agent.verbose && (route.id !== previous.id || route.provider !== previous.provider)) {
           narration.note(`Using ${sanitizeNarrationText(`${route.provider}/${route.id}`, { max: 90 })}`);
         }
         metrics.lastResponseRoute = route;
@@ -2100,10 +2157,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } catch (err) {
       activeStreamDelta = previousDelta;
       activeToolDelta = previousToolDelta;
-      if (toolDeltaVisible) {
-        process.stderr.write('\r\x1b[2K');
-        toolDeltaVisible = false;
-      }
+      toolDeltaVisible = false;
       narration.stop();
       // A deadline abort is a budget stop, not a provider failure: no red
       // "no provider answered" box, no 10-minute cooldown, no hijack of
@@ -2136,9 +2190,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (err.providerFailures?.length) {
           metrics.providerFailures = err.providerFailures;
           metrics.providerAttemptDetails = err.providerAttemptDetails;
-          console.log(C.dim('  [provider] Before the wait limit: ' + err.providerFailures.join('; ')));
-          if (err.emptyRepliesOnly) console.log(C.dim('  [provider] Completed attempts returned no usable reply. More wait time does not fix an empty reply.'));
-        } else {
+          if (agent.verbose) {
+            console.log(C.dim('  [provider] Before the wait limit: ' + err.providerFailures.join('; ')));
+            if (err.emptyRepliesOnly) console.log(C.dim('  [provider] Completed attempts returned no usable reply. More wait time does not fix an empty reply.'));
+          }
+        } else if (agent.verbose) {
           console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
         }
         console.log(C.amber('  [provider] No answer this turn — every route was still busy or down at the limit. Ask again, or /model to switch brains.'));
@@ -3075,6 +3131,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         verifyRun.passed ? 'passed'
           : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
           : /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output) ? 'runner_error' : 'failed');
+      narration.note(checkResultText(verifyRun.command || v.command, verifyRun.passed));
       if (verifyRun.passed) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
@@ -3666,7 +3723,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           command === defaultTestCommand || /^node --test\b/.test(command || '') ||
           Boolean(localCheckStatus(command, result));
         if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) && !wholeProject, pendingEligible };
-        if (projectCheck) recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
+        if (projectCheck) {
+          recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
+          narration.note(checkResultText(projectCheck.command, projectCheck.status === 'passed'));
+        }
         else if (call.name === 'bash') { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
         else if (call.name === 'run_tests') { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
       }
@@ -3810,6 +3870,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const linesMatch = /^Wrote (\d+) lines?\b/.exec(String(result ?? ''));
         const detail = linesMatch ? `${linesMatch[1]} line${linesMatch[1] === '1' ? '' : 's'}` : '';
         for (const p of paths) recordSummaryFile(metrics.summaryFiles, p, action, detail);
+        const changedNote = changedFilesText(paths);
+        if (changedNote) narration.note(changedNote);
         if (typeof agent.onChanged === 'function') agent.onChanged(paths);
       }
       // A successful shell write is already recorded by the task progress
@@ -4004,6 +4066,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 const stepRun = await runCheckWithFallback(vf.command).finally(() => narration.stop());
                 const stepOutput = stepRun.output;
                 const stepPassed = stepRun.passed;
+                narration.note(checkResultText(stepRun.command || vf.command, stepPassed));
                 console.log(toolResult(stepPassed ? `step check passed (${sanitizeNarrationText(vf.command, { max: 140 })})` : stepOutput.split('\n').slice(-12).join('\n'), { ok: stepPassed }));
                 metrics.verification = stepPassed ? 'passed' : 'failed';
                 if (!stepPassed) {
@@ -4540,7 +4603,8 @@ export const HELP = [
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
   ['/plan [go|off]', 'plan first, read-only; /plan go approves it and builds'],
-  ['/verbose [on|off|last]', 'toggle live diagnostics or show the last turn’s provider failures'],
+  ['/verbose [on|off|last]', 'show provider plumbing live, or the last turn’s provider failures'],
+  ['/history [n]', 'reprint the last n chat messages (default 20)'],
   ['/gateway <url>', 'point at a different deployment'],
   ['/gateway off', 'drop the gateway, use keyless direct models'],
   ['/gateway-token <t>', 'save the gateway token minted on the deployment\u2019s landing page'],
@@ -4569,7 +4633,7 @@ export const HELP = [
   ['/export [file]', 'export the session as Markdown'],
   ['/failover', 'show provider failover status'],
   ['/routing [on|off|status]', 'task-based model routing: strongest routes for heavy tasks, fastest for small ones'],
-  ['/quiet [on|off|status]', 'live narration: on hides what it is doing, off shows model waits, phases and elapsed time'],
+  ['/quiet [on|off|status]', 'live narration: on hides what it is doing, off shows the work and elapsed time'],
   ['/verify [on|off|<cmd>]', 'auto-check changes with the project\u2019s tests'],
   ['/compact [instructions]', 'summarize older context now, optionally saying what matters'],
   ['!<cmd>', 'run a shell command and add its output to the conversation'],
@@ -4617,7 +4681,7 @@ export const HELP = [
 /** /help groups: every HELP entry lands in exactly one group (tested). */
 export const HELP_GROUPS = [
   ['Start', ['/plan', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
-  ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace']],
+  ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
   ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor']],
@@ -4946,7 +5010,7 @@ async function main(workspaceOverride = null) {
   let quietMode = !narrationEnabled({ quiet: args.quiet, config: cfg, env: process.env });
   const narration = createNarration({
     enabled: !quietMode,
-    heartbeatMs: Math.min(timeouts.heartbeatMs ?? 5_000, 5_000),
+    heartbeatMs: timeouts.heartbeatMs ?? 15_000,
   });
   const rewindSettings = checkpointSettings(cfg);
 
@@ -5096,7 +5160,7 @@ async function main(workspaceOverride = null) {
     return runSubagent(prompt, context, resolved.def);
   };
 
-  narration.start('Loading models', 'checking provider catalogues');
+  narration.start(args.verbose ? 'Loading models' : 'Getting ready', args.verbose ? 'checking provider catalogues' : '');
   let models = await loadCatalogue(cfg, freeOnly, allModels).finally(() => narration.stop());
   let catalogueLoadedAt = Date.now();
   if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
@@ -5580,7 +5644,7 @@ async function main(workspaceOverride = null) {
     const next = escalatedRoute(state.turnRoute);
     if (!next) return false;
     state.turnRoute = next;
-    console.log(C.dim('  [route] Repeated failure; escalating to the strongest routes for the next attempt.'));
+    if (state.verbose) console.log(C.dim('  [route] Repeated failure; escalating to the strongest routes for the next attempt.'));
     return true;
   };
   let chatContinuity = [];
@@ -5712,7 +5776,7 @@ async function main(workspaceOverride = null) {
     const emitProviderEvent = (event) => {
       try { onProviderEvent?.(event); } catch { /* narration never breaks a provider call */ }
     };
-    const printRetry = (info) => console.log(C.dim(`  [net] ${retryLine(info)}`));
+    const printRetry = (info) => { if (state.verbose) console.log(C.dim(`  [net] ${retryLine(info)}`)); };
     const retryFor = (candidate) => (info) => {
       if (onProviderEvent) {
         emitProviderEvent({ type: 'retry', ...info, provider: candidate?.provider, modelId: candidate?.id });
@@ -5726,7 +5790,7 @@ async function main(workspaceOverride = null) {
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent) && !state.verbose, routeTimeoutMs: timeouts.firstTokenMs, timeouts,
+      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: timeouts.firstTokenMs, timeouts,
     };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
@@ -5783,7 +5847,7 @@ async function main(workspaceOverride = null) {
       if (reason === 'transport' && msgs === messages && state.reconnectLocalTask && reconActiveOverride !== true &&
           primary.auth !== 'horde' && primary.provider !== 'horde') {
         if (onProviderEvent) emitProviderEvent({ type: 'gateway-reconnect', provider: primary.provider, modelId: primary.id });
-        else console.log(C.dim('  [gateway] connection lost · retrying the pending request after a short wait'));
+        else if (state.verbose) console.log(C.dim('  [gateway] connection lost · retrying the pending request after a short wait'));
         await sleepAbortable(Math.min(5_000, timeouts.retryBaseMs * 2), signal, 'gateway reconnect');
         try {
           const reply = await gatewayCompletion(primary, msgs, { ...timeouts, connectMs: Math.min(timeouts.connectMs, 10_000) });
@@ -5804,7 +5868,7 @@ async function main(workspaceOverride = null) {
         : reason === 'transport' ? 'connection unavailable' : 'provider routes unavailable';
       const summary = providerFailureSummary(err.attempts);
       if (onProviderEvent) emitProviderEvent({ type: 'gateway-fallback', message, summary });
-      else {
+      else if (state.verbose) {
         console.log(C.dim(`  [gateway] ${message} · falling back to keyless direct models\n`));
         if (summary) console.log(C.dim(`  [gateway] Failure categories: ${oneLine(summary, 140)}`));
       }
@@ -5842,7 +5906,7 @@ async function main(workspaceOverride = null) {
               const summary = providerFailureSummary(error.attempts);
               if (typeof narrationOpts?.onProviderEvent === 'function') {
                 try { narrationOpts.onProviderEvent({ type: 'chain-retry', summary, delayMs, retry, maxRetries }); } catch { /* narration only */ }
-              } else {
+              } else if (state.verbose) {
                 console.log(C.dim(`  [provider] every route failed (${summary}); walking the chain again in ${Math.round(delayMs / 1000)}s (re-walk ${retry}/${maxRetries})`));
               }
             },
@@ -6587,7 +6651,7 @@ async function main(workspaceOverride = null) {
       // The picker must offer workers that are online now, not the
       // startup snapshot.
       if (isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) {
-        narration.start('Refreshing the model list', 'checking which workers are online now');
+        narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
         await refreshCatalogueIfStale().finally(() => narration.stop());
       }
       const query = input.slice('/model'.length).trim();
@@ -6627,7 +6691,7 @@ async function main(workspaceOverride = null) {
 
     if (input === '/models' || /^\/models\s/.test(input)) {
       if (isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) {
-        narration.start('Refreshing the model list', 'checking which workers are online now');
+        narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
         await refreshCatalogueIfStale().finally(() => narration.stop());
       }
       const freeOnlyList = /\s--free\b/.test(input);
@@ -7064,6 +7128,15 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/history' || input.startsWith('/history ')) {
+      // Scrollback backup: reprint earlier chat on demand, append-only.
+      const arg = input.slice('/history'.length).trim();
+      const limit = arg === 'all' ? 0 : Math.max(1, Math.min(200, Number(arg) || 20));
+      const text = chatHistoryText(messages, { limit });
+      console.log(text ? '\n' + text + '\n' : C.dim('  No chat yet this session.\n'));
+      continue;
+    }
+
     if (input === '/status') {
       const usage = contextUsage({ messages, model });
       console.log('\n' + statusPanelText({
@@ -7224,7 +7297,7 @@ async function main(workspaceOverride = null) {
       if (arg === 'on') state.verbose = true;
       else if (arg === 'off') state.verbose = false;
       else state.verbose = !state.verbose;
-      console.log(C.dim(`  verbose ${state.verbose ? 'on: every attempt from now on; /verbose last shows the last failed turn' : 'off: one line per turn, only when something failed'}`) + '\n');
+      console.log(C.dim(`  verbose ${state.verbose ? 'on: every provider attempt from now on; /verbose last shows the last failed turn' : 'off: the screen shows the work; provider detail stays in the end report and /verbose last'}`) + '\n');
       continue;
     }
 
@@ -7251,7 +7324,7 @@ async function main(workspaceOverride = null) {
         narration.setEnabled(!quietMode);
         await saveConfig(cfg);
       } else if (arg !== '' && arg !== 'status') {
-        console.log(C.dim('  usage: /quiet [on|off|status] — quiet on hides live narration; quiet off shows model waits, phase changes and elapsed time while it works.\n'));
+        console.log(C.dim('  usage: /quiet [on|off|status] — quiet on hides live narration; quiet off shows the goal, plan step, work phases and elapsed time while it works.\n'));
         continue;
       }
       const envNames = ['TERMUX_CODE_NARRATION', 'TERMUX_CODE_QUIET']
@@ -8190,7 +8263,7 @@ async function main(workspaceOverride = null) {
     // Refresh a stale catalogue before planning/routing reads it, so
     // this turn walks workers that are online now.
     if (isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) {
-      narration.start('Refreshing the model list', 'checking which workers are online now');
+      narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
       await refreshCatalogueIfStale().finally(() => narration.stop());
     }
     const reasoning = await prepareReasoning(input);

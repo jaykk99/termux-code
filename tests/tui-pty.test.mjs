@@ -82,3 +82,51 @@ test('line editor survives 40x15 to 200x60 resize and keeps the prompt usable', 
   // repeated submissions.
   assert.equal((result.answer.match(/ANSWER:/g) || []).length, 1);
 });
+
+const NARRATION_DRIVER = String.raw`
+import fcntl, json, os, pty, select, struct, sys, termios, time
+command = sys.argv[1]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp('bash', ['bash', '-lc', command])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 44, 0, 0))
+out = b''
+end = time.time() + 12
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+        if b'DONE' in out:
+            break
+print(json.dumps({'out': out.decode('utf-8', 'replace')}))
+`;
+
+test('narration at phone width is append-only: scrollback intact, no clear sequences', { skip: !available }, () => {
+  const script = [
+    'import { createNarration } from "./lib/narration.mjs";',
+    'const n = createNarration({ heartbeatMs: 300 });',
+    'for (let i = 0; i < 40; i++) n.note("earlier chat line " + i);',
+    'n.start("Still on step 3 of 5: writing the CLI · waiting on a model reply", "goal: build the store");',
+    'for (let i = 0; i < 20; i++) n.start("Waiting in Horde queue for horde/model-" + i, "queue position 8");',
+    'setTimeout(() => { n.note("Writing src/store.mjs"); n.stop(); console.log("DONE"); }, 2200);',
+  ].join(' ');
+  const command = `${JSON.stringify(process.execPath)} --input-type=module -e ${JSON.stringify(script)}`;
+  const out = spawnSync('python3', ['-c', NARRATION_DRIVER, command], {
+    cwd: new URL('..', import.meta.url).pathname,
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+  assert.equal(out.status, 0, out.stderr);
+  const text = JSON.parse(out.stdout).out;
+  assert.equal((text.match(/earlier chat line/g) || []).length, 40, 'earlier chat stays in scrollback');
+  assert.ok((text.match(/\[wait\]/g) || []).length <= 2, `one quiet wait line, got: ${text}`);
+  assert.doesNotMatch(text, /\x1b\[2J|\x1b\[3J|\x1b\[2K|\x1b\[H|\x1b\[\?1049/,
+    'no clear-screen, clear-scrollback, clear-line, cursor-home or alternate-screen during the run');
+  assert.match(text, /Writing src\/store\.mjs/);
+});
