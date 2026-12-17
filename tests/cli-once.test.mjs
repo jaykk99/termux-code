@@ -161,7 +161,7 @@ it('retries a fast question after a gateway attempt misses its header deadline',
     assert.equal(JSON.parse(out.stdout).answer, FINAL.text);
     assert.equal(stub.seen.length, 2);
     assert.deepEqual(stub.seen[0], stub.seen[1]);
-    assert.match(out.stderr, /timed out; retrying in/);
+    assert.doesNotMatch(out.stderr, /timed out; retrying in/); // provider plumbing is verbose-only now
   } finally {
     await new Promise(resolve => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });
@@ -188,7 +188,7 @@ it('reconnects a pending local coding task after the gateway times out twice', a
     assert.equal(await fs.readFile(path.join(ctx.project, 'parser.txt'), 'utf8'), 'updated\n');
     assert.deepEqual(stub.seen.map(request => request.model.id), Array(4).fill(MODEL.id));
     assert.deepEqual(stub.seen[1].messages, stub.seen[3].messages);
-    assert.match(out.stderr, /retrying the pending request after a short wait/);
+    assert.doesNotMatch(out.stderr, /retrying the pending request after a short wait/); // provider plumbing is verbose-only now
   } finally {
     await new Promise(resolve => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });
