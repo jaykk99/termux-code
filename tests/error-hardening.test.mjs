@@ -289,7 +289,7 @@ describe('tool errors name the next step', () => {
     const out = await ddgSearch('anything', {
       fetchImpl: async () => { throw new Error('socket hang up'); },
     });
-    assert.match(out, /web_search failed/);
+    assert.match(out, /Search unavailable/);
     assert.match(out, /fetch_url/);
   });
 

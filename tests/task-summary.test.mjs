@@ -156,3 +156,14 @@ test('verified finish with unticked plan items names them as not ticked, not sti
   assert.match(text, /Plan: 0\/2 done · not ticked \(check passed\): Create api\.test\.js; Run the tests/);
   assert.doesNotMatch(text, /still open/);
 });
+
+test('summary states the search gap plainly with backends tried', () => {
+  const lines = taskSummaryLines({
+    stopReason: 'verified_answer',
+    verification: 'passed',
+    summaryFiles: [{ path: 'research.md', action: 'created', detail: '' }],
+    summaryChecks: [],
+    searchGap: { query: 'latest widget release', tried: ['DuckDuckGo', 'Bing', 'text reader'] },
+  });
+  assert.match(lines.join('\n'), /Search unavailable for "latest widget release" \(tried DuckDuckGo, Bing, text reader\); no sources were retrieved\./);
+});
