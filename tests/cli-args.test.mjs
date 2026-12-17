@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseArgs, approvalModeFor, pickModel, filterModelPicker, deniedNote, DEFAULT_STEPS, stepBudgetFor, subagentStepBudget, USAGE } from '../lib/cli-args.mjs';
+import { parseArgs, approvalModeFor, pickModel, modelPinSuggestions, filterModelPicker, deniedNote, DEFAULT_STEPS, stepBudgetFor, subagentStepBudget, USAGE } from '../lib/cli-args.mjs';
 
 describe('parseArgs()', () => {
   it('accepts free-only for interactive and one-shot inference', () => {
@@ -225,6 +225,35 @@ describe('pickModel()', () => {
   it('returns null for a typo so the caller can fail loudly', () => {
     assert.equal(pickModel(models, 'gpt-4'), null);
     assert.equal(pickModel(models, null), null);
+  });
+
+  it('every spelling of a provider pin lands on that provider exactly', () => {
+    // Live 2026-12-17: -m venice-guest said "no model matches"
+    // (only id/label substrings were searched, and the label spells
+    // it "Venice guest"), while -m 'Venice guest' could match an
+    // earlier label containing those words. The exact provider
+    // match must win over the earlier Horde row either way.
+    const pool = [
+      { id: 'koboldcpp/L3-8B-Stheno', provider: 'horde', providerLabel: 'Horde', label: 'Stheno Venice guest edition uncensored' },
+      { id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest', providerLabel: 'Venice Guest', label: 'DeepSeek V4.1 Flash Uncensored (Venice guest)' },
+    ];
+    for (const spelling of ['venice-guest', 'Venice guest', 'venice guest', 'venice_guest', 'VENICE-GUEST']) {
+      const picked = pickModel(pool, spelling);
+      assert.equal(picked.provider, 'venice-guest', spelling);
+      assert.equal(picked.id, 'deepseek-v4-1-flash-uncensored', spelling);
+    }
+    assert.deepEqual(filterModelPicker(pool, 'venice-guest').map((m) => m.provider),
+      ['horde', 'venice-guest'], 'picker filter folds separators too');
+  });
+
+  it('a pin that matches nothing lists near matches for the error', () => {
+    const pool = [
+      { id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest', providerLabel: 'Venice Guest', label: 'DeepSeek V4.1 Flash Uncensored (Venice guest)' },
+      { id: 'any', provider: 'horde', label: 'Any available worker' },
+    ];
+    assert.equal(pickModel(pool, 'venice-gust'), null);
+    assert.deepEqual(modelPinSuggestions(pool, 'venice-gust').map((m) => m.provider), ['venice-guest']);
+    assert.deepEqual(modelPinSuggestions(pool, 'gpt-4'), []);
   });
 });
 

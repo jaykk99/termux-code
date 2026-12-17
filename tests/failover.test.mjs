@@ -289,6 +289,28 @@ describe('completeWithFailover()', () => {
     assert.ok(calls.includes('venice-guest/deepseek-uncensored'));
   });
 
+  it('tries route diversity across providers before failing into a park', async () => {
+    // Window of 4 is all Horde; kilo, llm7 and venice-guest sit
+    // beyond it. One diverse route was not enough when that
+    // provider was down too: the walk must reach each provider
+    // (venice last) before it may fail into an outage park.
+    const horde = (n) => M(`rung-${n}`, 'horde', 'horde');
+    const models = [horde(1), horde(2), horde(3), horde(4), horde(5), horde(6),
+      M('kilo-uncensored', 'kilo', 'none'),
+      M('llm7-uncensored', 'llm7', 'none'),
+      M('deepseek-uncensored', 'venice-guest', 'venice-guest')];
+    const calls = [];
+    const out = await completeWithFailover(models, [], async (m) => {
+      calls.push(m.provider);
+      return m.provider === 'llm7'
+        ? { text: 'the answer', toolCalls: [] }
+        : { text: "I can't help with that.", toolCalls: [] };
+    }, new FailureTracker(), { maxAttempts: 4, emptyRetry: true });
+    assert.equal(out.model.provider, 'llm7');
+    assert.ok(calls.includes('kilo'), `kilo tried before the park, got ${calls}`);
+    assert.ok(!calls.includes('venice-guest'), 'venice stays last resort behind llm7');
+  });
+
   it('a re-walk rotates to rungs that have not just failed', async () => {
     const horde = (n) => M(`rung-${n}`, 'horde', 'horde');
     const models = [horde(1), horde(2), horde(3), horde(4), horde(5), horde(6)];
@@ -2225,6 +2247,10 @@ describe('mixed parked + dead-leg walk still measures the park wait', () => {
       M('kilo-one', 'kilo', 'none'),
       M('llm7-one', 'llm7', 'none'),
       M('poll-one', 'pollinations', 'none'),
+      // Beyond the three-provider diversity reach: still untried,
+      // so no park wait may be manufactured from horde's quota.
+      M('hf-one', 'hf', 'none'),
+      M('bro-one', 'bro', 'none'),
     ];
     await assert.rejects(
       completeWithFailover(models, [], async () => { throw new Error('401 unauthorized'); }, tr, { retryBaseMs: 0, maxAttempts: 1 }),

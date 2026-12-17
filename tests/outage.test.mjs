@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createOutageSurvivor, outageEligibleTask, isOutageFailure, outageFailureKind } from '../lib/outage.mjs';
+import { createOutageSurvivor, outageEligibleTask, isOutageFailure, outageFailureKind, OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { FailoverError, FailureTracker, completeWithFailover, VENICE_GUEST_PARK_MS } from '../lib/failover.mjs';
 import { ProviderWaitLimitError, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
@@ -122,14 +122,17 @@ describe('isOutageFailure()', () => {
     const parked = new FailoverError('No models available for failover.', []);
     parked.quotaWaitMs = 300_000;
     const d = s.decision(parked, { eligible: true });
-    assert.deepEqual([d.retry, d.delayMs, d.kind], [true, 300_000, 'parked']);
+    assert.deepEqual([d.retry, d.delayMs, d.kind], [true, OUTAGE_MAX_DELAY_MS, 'parked'],
+      'a 5m park is rechecked after the 2m silent cap, not sat out');
+    assert.equal(d.knownWaitMs, 300_000);
+    assert.equal(d.waitCapped, true);
     const ipBlock = new FailoverError('All 1 provider attempt(s) failed.', [
       { ok: false, provider: 'horde', modelId: 'a', latencyMs: 300, error: 'Horde 403 (TimeoutIP): IP blocked', status: 403 },
     ]);
     ipBlock.retryWaitMs = 600_000;
     const d2 = s.decision(ipBlock, { eligible: true });
-    assert.deepEqual([d2.retry, d2.delayMs, d2.kind], [true, 600_000, 'ip-block'],
-      'measured IP-block park bypasses the delay cap, one wait not two burned cycles');
+    assert.deepEqual([d2.retry, d2.delayMs, d2.kind], [true, OUTAGE_MAX_DELAY_MS, 'ip-block'],
+      'measured IP-block park no longer bypasses the silent cap');
   });
 });
 
@@ -282,6 +285,82 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
     }
   });
 
+  it('checkpoints before the first provider call and narrates the outage wait', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-early-'));
+    const narrationLines = [];
+    const narrationController = {
+      start: (label, detail) => narrationLines.push(`${label} ${detail || ''}`),
+      note: (line) => narrationLines.push(line),
+      setDetail: () => {}, stop: () => {}, isEnabled: () => true,
+    };
+    let calls = 0;
+    let earlyCheckpoint = null;
+    try {
+      const { out } = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Write a short story about a lighthouse keeper.' }],
+        null, root,
+        async () => {
+          calls++;
+          if (calls === 1) {
+            earlyCheckpoint = await readTaskCheckpoint(root);
+            const parked = new FailoverError('No models available for failover.', []);
+            parked.retryWaitMs = 762_000; parked.zeroRequests = true;
+            throw parked;
+          }
+          return { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } };
+        },
+        {},
+        {
+          maxSteps: 4, autoContinue: false, verify: { enabled: false }, narrationController,
+          timeouts: { providerWaitMs: 300_000, outageWaitMs: 1_800_000, heartbeatMs: 5_000 },
+          outageSleep: async (ms) => assert.ok(ms <= OUTAGE_MAX_DELAY_MS, `silent wait ${ms}ms exceeds cap`),
+        },
+      ));
+      assert.equal(out, 'Done.');
+      assert.equal(earlyCheckpoint?.stopReason, 'in_progress',
+        'resume record exists before the first provider call, not only after a wipeout');
+      assert.match(earlyCheckpoint.prompt, /lighthouse/);
+      assert.ok(narrationLines.some((l) => /providers unavailable/.test(l) &&
+        /checkpoint saved/.test(l) && /trying the routes again in/.test(l)),
+        narrationLines.join('\n'));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('continue resumes from the outage checkpoint after the budget stops the turn', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-continue-'));
+    let t = 0;
+    try {
+      const first = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Write a short story about a lighthouse keeper.' }],
+        null, root,
+        async () => { throw timeoutWalk(); },
+        {},
+        {
+          maxSteps: 4, autoContinue: false, verify: { enabled: false }, now: () => t,
+          timeouts: { providerWaitMs: 300_000, outageWaitMs: 90_000, heartbeatMs: 5_000 },
+          outageSleep: async (ms) => { t += ms + 180_000; },
+        },
+      ));
+      assert.equal(first.out, null);
+      const saved = await readTaskCheckpoint(root);
+      assert.ok(saved, 'checkpoint survives the stopped turn');
+      assert.match(saved.prompt, /lighthouse/);
+      const resumed = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'continue' }];
+      const second = await captureLog(() => turn(
+        model, resumed, null, root,
+        async () => ({ text: 'The keeper lit the lamp.', toolCalls: [],
+          assistantMessage: { role: 'assistant', content: 'The keeper lit the lamp.' } }),
+        {}, { maxSteps: 4, autoContinue: false, verify: { enabled: false } },
+      ));
+      assert.equal(second.out, 'The keeper lit the lamp.');
+      assert.ok(resumed.some((m) => String(m.content).includes('lighthouse')),
+        'continue carries the original task, not just the word continue');
+      assert.equal(await readTaskCheckpoint(root), null, 'concluded resume clears the checkpoint');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('plain chat still ends fast on a wipeout', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-chat-'));
     let calls = 0;
@@ -337,7 +416,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       ));
       assert.equal(out, 'The crew found the map at dawn.', lines.join('\n'));
       assert.equal(calls, 3);
-      assert.deepEqual(sleeps, [300_000, 60_000], 'park wait honoured, then growing backoff');
+      assert.deepEqual(sleeps, [OUTAGE_MAX_DELAY_MS, 60_000], 'park wait capped at 2m, then growing backoff');
       assert.equal(metrics.outageCycles, 2);
       // Default screen: one plain work line per wait, no parked/refused
       // plumbing; the kinds are recorded in metrics for the report.
@@ -376,12 +455,19 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
 });
 
 describe('known park + zero-request cycles (audit item 5a)', () => {
-  it('measured park longer than delay cap is waited out in one wait', () => {
+  it('a 12m42s park never becomes one silent wait (2026-12-17)', () => {
+    // Evidence jobs.log: "waiting 12m42s before trying again" on a
+    // coding task. The chain must try again within the cap: other
+    // routes reopen and workers rotate long before one park ends.
     const s = createOutageSurvivor({ budgetMs: 30 * 60_000 });
-    const err = timeoutWalk(); err.retryWaitMs = 12 * 60_000;
+    const err = timeoutWalk(); err.retryWaitMs = 762_000; err.zeroRequests = true;
     const d = s.decision(err, { eligible: true });
     assert.equal(d.retry, true);
-    assert.equal(d.delayMs, 12 * 60_000);
+    assert.equal(d.delayMs, OUTAGE_MAX_DELAY_MS);
+    assert.ok(d.delayMs <= 120_000);
+    assert.equal(d.knownWaitMs, 762_000);
+    assert.equal(d.waitCapped, true);
+    assert.equal(d.cycle, 0, 'zero-request recheck burns no cycle');
   });
   it('zero-request parked walk does not consume a cycle', () => {
     const s = createOutageSurvivor({ budgetMs: 30 * 60_000 });
