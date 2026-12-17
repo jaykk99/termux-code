@@ -67,6 +67,7 @@ test('placeholder and fake numbers are flagged', () => {
   assert.equal(placeholderClaims('Balance: $1234.56').length, 1);
   assert.equal(placeholderClaims('tx 0x' + 'ab'.repeat(32)).length, 1);
   assert.equal(placeholderClaims('TODO price').length, 1);
+  assert.equal(placeholderClaims('**[Insert extracted details here]**').length, 1);
   assert.deepEqual(placeholderClaims('Balance read on-chain at block 123.'), []);
 });
 
