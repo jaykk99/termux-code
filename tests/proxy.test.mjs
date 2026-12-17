@@ -31,6 +31,8 @@ import {
   resetProxyRuntime,
   runProxyTool,
   spawnLocalProxy,
+  ensureLocalProxy,
+  PROXY_SETUP_LINE,
   stopLocalProxy,
   localProxyStatus,
   portOpen,
@@ -147,18 +149,19 @@ test('ProxyRuntime: add/remove/use/clear and JSON round-trip', () => {
   const rt = new ProxyRuntime({ env: {} });
   assert.equal(rt.effectiveProxy(), null);
   assert.equal(rt.add('http://one:1111').ok, true);
-  assert.equal(rt.add('http://one:1111').ok, false); // duplicate
+  assert.equal(rt.effectiveProxy().host, 'one'); // first saved proxy turns ON
+  assert.equal(rt.add('http://one:1111').ok, false); // duplicate and active
   assert.equal(rt.add('ftp://bad').ok, false);
   assert.equal(rt.proxies.length, 1);
-  assert.match(rt.describe(), /direct/);
+  assert.match(rt.describe(), /proxy: ON/);
 
   assert.equal(rt.setActive('http://two:2222').ok, true); // auto-adds
   assert.equal(rt.proxies.length, 2);
   assert.equal(rt.effectiveProxy().host, 'two');
-  assert.match(rt.describe(), /two:2222 \(set\)/);
+  assert.match(rt.describe(), /proxy: ON http:\/\/two:2222 \(saved/);
 
   assert.equal(rt.remove('http://two:2222').ok, true);
-  assert.equal(rt.effectiveProxy(), null);
+  assert.equal(rt.effectiveProxy().host, 'one'); // next saved takes over, stays ON
   assert.equal(rt.remove('http://two:2222').ok, false);
 
   const json = new ProxyRuntime({ env: {} });
@@ -176,8 +179,10 @@ test('ProxyRuntime: env proxy applies, explicit set wins, NO_PROXY bypasses', ()
   assert.equal(rt.proxyForUrl('https://other.com/x').host, 'env');
   rt.setActive('http://explicit:8888');
   assert.equal(rt.effectiveProxy().host, 'explicit');
-  rt.clear();
-  assert.equal(rt.effectiveProxy().host, 'env');
+  rt.clear(); // off is a real off switch, env does not leak back on
+  assert.equal(rt.effectiveProxy(), null);
+  rt.on();
+  assert.equal(rt.effectiveProxy().host, 'explicit');
 });
 
 test('proxy tool: list/status are read-only, mutations ask first', () => {
@@ -445,7 +450,7 @@ test('proxy tool dispatch: list/add/use/test/clear through runTool', async (t) =
   t.after(() => resetProxyRuntime());
 
   let out = await runTool('proxy', { action: 'list' }, ctx);
-  assert.match(out, /direct \(no proxy\)/);
+  assert.match(out, /proxy: OFF, not configured/);
 
   out = await runTool('proxy', { action: 'add', url: 'http://127.0.0.1:3128' }, ctx);
   assert.match(out, /Added proxy/);
@@ -468,7 +473,7 @@ test('proxy tool dispatch: list/add/use/test/clear through runTool', async (t) =
   assert.match(out, /tool-test-body|chars received/);
 
   out = await runTool('proxy', { action: 'clear' }, ctx);
-  assert.match(out, /go direct/);
+  assert.match(out, /Proxy OFF/);
   assert.equal(runtime.effectiveProxy(), null);
 
   out = await runTool('proxy', { action: 'bogus' }, ctx);
@@ -482,6 +487,86 @@ test('proxy tool works with no runtime in ctx (process-wide fallback)', async (t
   setProxyRuntime(runtime);
   t.after(() => resetProxyRuntime());
   const out = await runTool('proxy', { action: 'list' }, { root: process.cwd(), approve: async () => true });
-  assert.match(out, /direct \(no proxy\)/);
+  assert.match(out, /proxy: OFF, not configured/);
   assert.equal(getProxyRuntime(), runtime);
+});
+
+test('always-on: saved proxy enables at startup, off persists, on restores', () => {
+  const savedOnly = ProxyRuntime.fromJSON({ proxies: ['http://saved:3128'] }, { env: {} });
+  assert.equal(savedOnly.enabled, true);
+  assert.equal(savedOnly.effectiveProxy().host, 'saved');
+  savedOnly.off();
+  const restoredOff = ProxyRuntime.fromJSON(savedOnly.toJSON(), { env: { HTTPS_PROXY: 'http://env:9999' } });
+  assert.equal(restoredOff.enabled, false);
+  assert.equal(restoredOff.effectiveProxy(), null); // off beats env, no silent leak back on
+  restoredOff.on();
+  assert.equal(restoredOff.effectiveProxy().host, 'saved');
+  const envOnly = new ProxyRuntime({ env: { TERMUX_CODE_PROXY: 'http://env:9999' } });
+  assert.equal(envOnly.effectiveProxy().host, 'env');
+  assert.match(envOnly.describe(), /proxy: ON/);
+  assert.match(new ProxyRuntime({ env: {} }).describe(), new RegExp(PROXY_SETUP_LINE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+});
+
+test('require/always: failure never falls back direct, missing proxy stops', async () => {
+  let directCalls = 0;
+  const directFetch = async () => { directCalls += 1; return new Response('direct'); };
+  const required = new ProxyRuntime({ env: {}, directFetch });
+  required.setActive('http://127.0.0.1:1');
+  required.setRequire(true);
+  await assert.rejects(required.fetch('http://example.com/'), /Proxy .* failed/);
+  assert.equal(directCalls, 0);
+  const missing = new ProxyRuntime({ env: {}, directFetch });
+  missing.setRequire(true);
+  await assert.rejects(missing.fetch('http://example.com/'), /Proxy required/);
+  assert.equal(directCalls, 0);
+  // Loopback stays direct even in require mode (local gateway/recon).
+  const local = await missing.fetch('http://127.0.0.1:8898/health');
+  assert.equal(await local.text(), 'direct');
+  assert.equal(directCalls, 1);
+});
+
+test('fallback: proxy failure falls back direct with narration, credentials redacted', async () => {
+  const lines = [];
+  const rt = new ProxyRuntime({
+    env: {},
+    onFallback: (line) => lines.push(line),
+    directFetch: async () => new Response('direct-body'),
+  });
+  rt.setActive('http://user:topsecret@127.0.0.1:1');
+  const res = await rt.fetch('http://example.com/');
+  assert.equal(await res.text(), 'direct-body');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /falling back direct/);
+  assert.doesNotMatch(lines.join(' ') + rt.describe(), /topsecret/);
+  assert.match(rt.describe(), /user:\*\*\*\*@127\.0\.0\.1:1/);
+  assert.doesNotMatch(parseProxyUrl('http://user:topsecret@').reason, /topsecret/);
+});
+
+test('ensureLocalProxy respawns a saved local proxy after it dies', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-autostart-'));
+  t.after(async () => { await stopLocalProxy({ home }).catch(() => {}); await fs.rm(home, { recursive: true, force: true }); });
+  const port = await freePort();
+  const rt = new ProxyRuntime({ env: {}, home });
+  rt.setLocal({ port, upstream: null, autoStart: true });
+  const first = await ensureLocalProxy(rt);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.started, true);
+  const again = await ensureLocalProxy(rt);
+  assert.equal(again.already, true);
+  await stopLocalProxy({ home });
+  // Simulate restart: fresh runtime from saved JSON, local proxy dead.
+  const restarted = ProxyRuntime.fromJSON(rt.toJSON(), { env: {}, home });
+  assert.equal(restarted.enabled, true);
+  assert.equal(restarted.effectiveProxy().port, port);
+  const respawned = await ensureLocalProxy(restarted);
+  assert.equal(respawned.ok, true, JSON.stringify(respawned));
+  assert.equal(respawned.started, true);
+  const target = http.createServer((req, res) => res.end('via-autostart'));
+  const targetPort = await listen(target);
+  t.after(() => closeServer(target));
+  // Target is loopback, so use fetchViaProxy shape via a public-name URL
+  // would need DNS; instead prove the spawned proxy forwards directly.
+  const res = await fetchViaProxy(`http://127.0.0.1:${targetPort}/`, {}, restarted.effectiveProxy());
+  assert.equal(await res.text(), 'via-autostart');
+  await stopLocalProxy({ home });
 });
