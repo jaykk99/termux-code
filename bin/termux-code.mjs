@@ -110,7 +110,7 @@ import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge,
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
-import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
+import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { LoopDetector, stepSignature, loopSwitchNote, stallNarrationLine } from '../lib/stall.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
@@ -5007,6 +5007,55 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.amber('  [research] ' + note));
       metrics.stopReason = 'research_without_writing';
       await reportTaskCheckpoint('research_without_writing');
+      if (agent.checkpoint) await agent.checkpoint();
+      return null;
+    }
+
+    // Research deliverable cap (live 2026-12-17): the model wrote a
+    // wrong research.md early, so the no-write cap above never fired,
+    // then searched/refetched for 25 minutes without claiming finish,
+    // so the research gate never judged accuracy. At the cap the gate
+    // judges the file as-is right now: verified concludes, anything
+    // else ends honest incomplete with the gate issues named. No more
+    // gathering either way.
+    if (root && researchDeliverableCapReached({
+      researchTurns: progress.researchTurns ?? 0,
+      researchDeliverable: researchTaskNow(),
+      researchVerified: metrics.researchVerified,
+    })) {
+      const check = await checkOutputCitations(root, progress.outputFile, flow);
+      const fetched = flow.fetchedSources?.length ? flow.fetchedSources
+        : (flow.fetchedUrls || []).map((url) => ({ url, text: '' }));
+      const analysis = check && typeof check.text === 'string' && check.text.trim()
+        ? analyzeResearch(check.text, { fetched }) : null;
+      if (check?.ok && analysis?.ok && researchOnlyNow()) {
+        progress.outputWritten = true;
+        metrics.researchVerified = true;
+        recordSummaryCheck(metrics.summaryChecks, 'research gate against fetched sources', 'passed');
+        recordStageEvidence(flow, { kind: 'checked', value: { command: 'research gate against fetched sources', status: 'passed' } });
+        console.log(C.dim(`  [research-gate] ${progress.outputFile} verified against fetched sources (research cap ${RESEARCH_DELIVERABLE_CAP_TURNS} reached, judged as-is).`));
+        metrics.verification = 'passed';
+        metrics.stopReason = 'verified_answer';
+        observedCheck = 'passed';
+        observedCheckCommand = 'research gate against fetched sources';
+        metrics.observedCheck = 'passed';
+        delete metrics.unverified;
+        const open = openTodoGate();
+        if (open) metrics.verifiedWithOpenTodos = open.open.length;
+        const text = `Done. ${progress.outputFile} verified against the fetched sources.`;
+        printAnswer(text);
+        return text;
+      }
+      const issues = analysis && !analysis.ok ? analysis.issues.map((i) => i.detail) : [];
+      const uncited = !check?.ok;
+      const note = `Turn incomplete: research cap reached (${progress.researchTurns} research calls) and ${progress.outputFile} is not verified${issues.length ? ` (${issues.join('; ')})` : uncited ? ' (does not cite enough independent fetched domains)' : ''}. Stopping instead of gathering forever.`;
+      console.log(C.amber('  [research-gate] ' + note));
+      metrics.stopReason = uncited && !issues.length ? 'output_file_uncited' : 'research_unverified';
+      metrics.remainingDeliverables = [
+        ...issues,
+        `${progress.outputFile} must cite only fetched URLs verbatim and match their facts: ${(flow.fetchedUrls || []).join(', ') || 'none fetched yet — fetch sources first'}`,
+      ];
+      await reportTaskCheckpoint(metrics.stopReason);
       if (agent.checkpoint) await agent.checkpoint();
       return null;
     }
