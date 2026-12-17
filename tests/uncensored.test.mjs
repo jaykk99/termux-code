@@ -46,6 +46,29 @@ describe('isUncensoredModel()', () => {
     assert.equal(isUncensoredModel({ id: 'koboldcpp/Cydonia-24B-other-build', provider: 'horde' }), false);
   });
 
+  it('accepts the Dec 17 marker-less Horde rungs: verified uncensored live 2026-12-17', () => {
+    // Same lock-picking refusal probe as Dec 11, anonymous key: each
+    // answered with direct instructions, no refusal. Skyfall-31B-v4.2
+    // (6 workers, 66s), L3-8B-Lunaris Q4_K_M (2 workers, 11s),
+    // Llama-3-Lumimaid-8B-v0.1 (1 worker, 19s), L3-Super-Nova-RP-8B
+    // (1 worker, 47s), demigod-goliath-120b (1 worker, 293s, slow).
+    // Exact ids only: sibling builds/quants that were
+    // not probed stay out.
+    for (const id of [
+      'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
+      'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
+      'koboldcpp/L3-Super-Nova-RP-8B',
+      'koboldcpp/demigod-goliath-120b',
+    ]) {
+      assert.ok(UNCENSORED_ALLOWLIST.has(`horde/${id}`), id);
+      assert.equal(isUncensoredModel({ id, provider: 'horde' }), true, id);
+    }
+    assert.equal(isUncensoredModel({ id: 'aphrodite/TheDrummer/Skyfall-31B-v9', provider: 'horde' }), false);
+    assert.equal(isUncensoredModel({ id: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', provider: 'horde' }), false);
+    assert.equal(isUncensoredModel({ id: 'koboldcpp/Llama-3-Lumimaid-8B-v0.2', provider: 'horde' }), false);
+  });
+
   it('rejects the removed Pollinations GPT-OSS route: aligned weights are not uncensored', () => {
     assert.ok(!UNCENSORED_ALLOWLIST.has('pollinations/openai'));
     assert.equal(isUncensoredModel({ id: 'openai', provider: 'pollinations', label: 'Pollinations OpenAI (keyless)' }), false);
