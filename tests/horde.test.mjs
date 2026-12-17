@@ -423,10 +423,15 @@ describe('callHorde() via complete()', () => {
     // only line joined Dec 17 (read-only allowlist bug), 3050 to 3250,
     // and the append_file signature + one-line chunk rule joined the
     // same day (big files truncated at ~100 lines without them),
-    // 3250 to 3400. Both ride together.
+    // 3250 to 3400. Money line + money tool signature also joined
+    // Dec 17 (card-to-crypto and wallet hard lines must reach the
+    // small uncensored routes, and the tool must be callable from the
+    // text protocol), summing both additions: 3400 to 3800.
     assert.match(submitted, /Real work only/);
     assert.match(submitted, /Research first on complex/);
-    assert.ok(submitted.length < 3400, `prompt is ${submitted.length} chars`);
+    assert.match(submitted, /Money tasks: research providers live/);
+    assert.match(submitted, /- money\(action/);
+    assert.ok(submitted.length < 3800, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {

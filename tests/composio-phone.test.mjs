@@ -53,6 +53,7 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
     'json_query',
     'list_dir',
     'make_dir',
+    'money',
     'move_file',
     'multi_edit',
     'outline',

@@ -105,6 +105,7 @@ import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge } fr
 import { detectBigBuild, bigBuildNote } from '../lib/big-build.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
+import { moneyNote, redactSecrets } from '../lib/money.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
@@ -1405,7 +1406,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     return 0;
   })();
   const turnText = String(messages[turnStart]?.content ?? '');
-  const turnLabel = oneLine(turnText, 160);
+  const turnLabel = oneLine(redactSecrets(turnText), 160);
   // Strip mode/skill notes the CLI appends to the user message so their
   // generic "implement … and verify" wording cannot fabricate a plan need.
   const requestText = turnText.split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
@@ -1454,7 +1455,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const bigBuild = detectBigBuild(originalRequest);
   if (bigBuild.needed) metrics.bigBuild = bigBuild;
   const bigNote = resumedResearch || resumedContinuation ? null : bigBuildNote(originalRequest);
-  const layered = [anchorNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
+  // Money playbook (Dec 17): card-to-crypto/wallet tasks research
+  // providers live and do exact fee math before any buy; offered
+  // card/seed/key material is refused + redirected, never recorded.
+  const money = resumedContinuation ? null : moneyNote(originalRequest);
+  const layered = [money, anchorNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
   else if (layered) messages.push({ role: 'user', content: layered });
@@ -1528,7 +1533,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         urls: [...new Set([...progress.urls, ...resumedTask.remainingUrls])],
       } : progress;
       return await writeTaskCheckpoint(root, checkpointSnapshot(state, {
-        prompt: resumedTask?.prompt || originalRequest,
+        prompt: redactSecrets(resumedTask?.prompt || originalRequest),
         stopReason,
         sessionId: agent.sessionId ?? null,
         plan: planSteps.length ? planSteps : resumedTask?.plan,

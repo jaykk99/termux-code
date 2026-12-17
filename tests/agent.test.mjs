@@ -411,9 +411,11 @@ describe('system prompts — finish checklist (Claude-parity audit gap 3)', () =
     // allowlist bug: the model must be told write/bash are executable),
     // then 13 lines / 1650 Dec 17 for the chunked-large-file line (one
     // reply carries ~100 lines on these routes; append_file chunks
-    // are how a big file lands at all). Both lines ride together.
+    // are how a big file lands at all), and to 1850 Dec 17 summing the
+    // money line (card-to-crypto/wallet hard lines must reach the
+    // small uncensored routes too, one line). All lines ride together.
     assert.ok(TEXT_SYSTEM_PROMPT.split('\n').length <= 13, `prompt is ${TEXT_SYSTEM_PROMPT.split('\n').length} lines`);
-    assert.ok(TEXT_SYSTEM_PROMPT.length < 1650, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
+    assert.ok(TEXT_SYSTEM_PROMPT.length < 1850, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
   });
 
   it('SYSTEM_PROMPT carries the same save-before-summary line', () => {
