@@ -129,6 +129,13 @@ describe('detectVerifyCommand', () => {
     assert.equal(await detectVerifyCommand(dir), 'npm run lint');
   });
 
+  it('finds node:test files with no package.json', async () => {
+    const dir = await subdir('node-test-src');
+    await mkdir(path.join(dir, 'src'), { recursive: true });
+    await writeFile(path.join(dir, 'src', 'store.test.mjs'), "import { test } from 'node:test';\n");
+    assert.equal(await detectVerifyCommand(dir), 'node --test');
+  });
+
   it('finds make test', async () => {
     const dir = await subdir('make');
     await writeFile(path.join(dir, 'Makefile'), 'test:\n\tgo test ./...\n');
