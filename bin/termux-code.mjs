@@ -127,7 +127,7 @@ import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, parseSecretAsk, promptHidden,
-  secretWarning, validSecretName, WRONG_PASSPHRASE,
+  secretWarning, validSecretName, VAULT_WARNING,
 } from '../lib/secrets-vault.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
@@ -578,14 +578,14 @@ function ask(rl, question, options = {}) {
   });
 }
 
-/* ---------- secrets vault (local, encrypted, model-blind) ---------- */
+/* ---------- secrets vault (local, encrypted, no passphrase) ---------- */
 
-// One vault per process. Values live only in its memory while unlocked;
-// idle auto-lock (5m default) and lock-on-exit wipe them. The model
-// only ever sees names and [secret: <name> saved in vault] placeholders.
+// One vault per process, device-key encrypted, unlock automatic. The
+// model sees placeholders in prompts and can pull values by name or
+// all when a task needs them; screen/report/session stay redacted.
 let activeVault = null;
 let vaultRl = null;
-const heldSecrets = []; // detected while no passphrase could be asked: memory only, never written
+const heldSecrets = []; // detected while the vault could not open (disk/key error): memory only
 
 function vault() {
   if (!activeVault) {
@@ -606,41 +606,26 @@ async function hiddenPrompt(label) {
 }
 
 /**
- * Unlock, creating the vault on first use (passphrase asked once, then
- * confirmed). No terminal = no prompt = false; callers hold the secret
- * in memory only and say so. Wrong passphrase fails plainly.
+ * Open the vault with zero prompts: device key unlocks automatically,
+ * first use creates it, a legacy passphrase vault migrates when its
+ * passphrase is configured or is kept aside untouched. False only on
+ * a real disk/key problem; callers then hold secrets in memory.
  */
-async function ensureVaultUnlocked() {
+let vaultAsideNoted = false;
+async function ensureVaultOpen() {
   const v = vault();
-  if (v.checkIdle()) return true;
-  if (!process.stdin.isTTY) return false;
-  if (!(await v.exists())) {
-    console.log(C.dim('  That is a secret, so it goes in your encrypted vault on this phone only. Set a vault passphrase (you will need it to get secrets back; it cannot be recovered).'));
-    const pass = await hiddenPrompt('  Vault passphrase: ');
-    if (!pass) { console.log(C.dim('  No passphrase set; nothing was saved.')); return false; }
-    const again = await hiddenPrompt('  Same passphrase again: ');
-    if (again !== pass) { console.log(C.dim('  Those did not match; nothing was saved.')); return false; }
-    try {
-      await v.create(pass);
-    } catch (err) {
-      console.log(C.dim(`  Could not create the vault (${err?.message || err}).`));
-      return false;
-    }
-    // Anything held in memory from earlier prompts goes in now.
+  const ok = await v.open();
+  if (ok && v.legacyKeptAside && !vaultAsideNoted) {
+    vaultAsideNoted = true;
+    console.log(C.dim('  Old passphrase vault kept aside untouched; new secrets save with no passphrase. Set TERMUX_CODE_VAULT_PASSPHRASE to merge the old ones in.'));
+  }
+  if (!ok && v.openError) console.log(C.dim('  ' + v.openError));
+  if (ok) {
     for (const held of heldSecrets.splice(0)) {
       await v.storeDetected(held).catch(() => {});
     }
-    return true;
   }
-  const pass = await hiddenPrompt('  Vault passphrase: ');
-  if (!pass || !(await v.unlock(pass))) {
-    console.log(C.dim('  ' + WRONG_PASSPHRASE));
-    return false;
-  }
-  for (const held of heldSecrets.splice(0)) {
-    await v.storeDetected(held).catch(() => {});
-  }
-  return true;
+  return ok;
 }
 
 function purgeHistorySecrets(values) {
@@ -655,27 +640,20 @@ function purgeHistorySecrets(values) {
 
 /**
  * Auto-detect secrets in an incoming prompt, locally, before any model
- * call. Found secrets are vaulted (or held in memory when no
- * passphrase can be asked) and replaced with placeholders. Unsure
- * matches get one plain question, never a silent eat.
+ * call. Sure and unsure matches alike auto-save with zero prompts —
+ * no passphrase, no yes/no — one plain line per secret. The prompt
+ * continues with placeholders; the model can pull values back by name.
  */
-async function scanPromptSecrets(input, { interactive = true } = {}) {
+async function scanPromptSecrets(input) {
   const { found, unsure } = detectSecrets(input);
-  const items = [...found];
-  if (unsure.length && interactive && vaultRl) {
-    const kinds = [...new Set(unsure.map((u) => u.kind))].join(' / ');
-    const answer = await ask(vaultRl, C.amber(`  That prompt contains something that looks like a ${kinds}. Save it in your vault and hide it from the model? [y/N] `));
-    if (/^y/i.test(String(answer ?? '').trim())) items.push(...unsure);
-  } else if (unsure.length && !interactive) {
-    console.error(C.dim('  [vault] something in that prompt might be a secret; left as-is (no terminal to ask). Paste it in the interactive CLI to vault it.'));
-  }
+  const items = [...found, ...unsure].sort((a, b) => a.start - b.start);
   if (!items.length) return input;
   purgeHistorySecrets(items.map((i) => i.value));
-  const unlocked = await ensureVaultUnlocked();
+  const opened = await ensureVaultOpen();
   const named = [];
   for (const item of items) {
     let name;
-    if (unlocked) {
+    if (opened) {
       name = await vault().storeDetected(item);
     } else {
       name = item.suggestedName || 'secret';
@@ -686,11 +664,9 @@ async function scanPromptSecrets(input, { interactive = true } = {}) {
       heldSecrets.push({ ...item, name });
     }
     named.push({ ...item, name });
-    console.log(C.dim(unlocked
-      ? `  Saved as ${name} in your vault. The model only sees [secret: ${name} saved in vault].`
-      : `  Held in memory only as ${name} (not saved yet — set a vault passphrase in the interactive CLI). The model only sees the placeholder.`));
-    const warning = secretWarning(item.kind, name);
-    if (warning) console.log(C.amber('  ' + warning));
+    console.log(C.dim(opened
+      ? `  Saved as ${name} in your vault.`
+      : `  Held in memory only as ${name} (vault could not open).`));
   }
   return redactDetected(input, named);
 }
@@ -706,16 +682,16 @@ async function handleSecretCommand(input) {
     const exists = await v.exists();
     console.log(C.dim(!exists
       ? '  No vault yet. Paste a key and it will be saved automatically, or /secret set <name>.'
-      : v.checkIdle() ? '  Vault is unlocked (auto-locks when idle). /secret list shows names.' : '  Vault is locked. /secret list unlocks it.') + '\n');
+      : '  Vault opens automatically, no passphrase. /secret list shows names. ' + VAULT_WARNING) + '\n');
     return true;
   }
   if (sub === 'lock') {
     vault().lock();
-    console.log(C.dim('  Vault locked.') + '\n');
+    console.log(C.dim('  Vault locked for now; next use reopens it automatically, no passphrase.') + '\n');
     return true;
   }
   if (sub === 'list') {
-    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    if (!(await ensureVaultOpen())) { console.log(''); return true; }
     const names = vault().list();
     console.log(C.dim(names.length ? `  Saved secrets: ${names.join(', ')}` : '  No secrets saved yet.') + '\n');
     return true;
@@ -725,7 +701,7 @@ async function handleSecretCommand(input) {
     if (extra.length) {
       console.log(C.amber('  Do not type the value on the command line — it lands in history. It was not stored; enter it at the hidden prompt instead.'));
     }
-    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    if (!(await ensureVaultOpen())) { console.log(''); return true; }
     const value = await hiddenPrompt(`  Value for ${name} (hidden): `);
     if (!value) { console.log(C.dim('  Nothing stored.') + '\n'); return true; }
     const kind = detectSecrets(value).found[0]?.kind || 'secret';
@@ -738,7 +714,7 @@ async function handleSecretCommand(input) {
   }
   if (sub === 'get') {
     if (!name) { console.log(C.dim(usage) + '\n'); return true; }
-    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    if (!(await ensureVaultOpen())) { console.log(''); return true; }
     const resolved = vault().resolveName(name);
     const value = resolved ? vault().get(resolved) : null;
     // Terminal only: never into messages, history, narration or report.
@@ -748,7 +724,7 @@ async function handleSecretCommand(input) {
   }
   if (sub === 'delete' || sub === 'remove') {
     if (!name) { console.log(C.dim(usage) + '\n'); return true; }
-    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    if (!(await ensureVaultOpen())) { console.log(''); return true; }
     const resolved = vault().resolveName(name);
     const done = resolved ? await vault().delete(resolved) : false;
     console.log(C.dim(done ? `  Deleted ${resolved} from the vault.` : `  No secret named "${name}".`) + '\n');
@@ -767,13 +743,12 @@ async function handleSecretAsk(input) {
   const askFor = parseSecretAsk(input);
   if (!askFor) return false;
   const v = vault();
-  if (askFor.maybeName && !v.unlocked) return false;
   if (!(await v.exists()) && !heldSecrets.length) {
     if (askFor.maybeName) return false;
-    console.log(C.dim('  No vault yet — nothing saved. Paste a secret and it will be saved automatically.') + '\n');
+    console.log(C.dim('  No secrets saved yet. Paste a secret and it will be saved automatically.') + '\n');
     return true;
   }
-  if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+  if (!(await ensureVaultOpen())) { console.log(''); return true; }
   if (askFor.list) {
     const names = v.list();
     console.log(C.dim(names.length ? `  Saved secrets: ${names.join(', ')}` : '  No secrets saved yet.') + '\n');
@@ -790,11 +765,10 @@ async function handleSecretAsk(input) {
   return true;
 }
 
-/** Tool-side resolvers: names in, env out; values never reach the model. */
+/** Tool-side resolvers: the model pulls by name or all, no asking. */
 async function secretsEnvResolver(names, command) {
   const v = vault();
-  if (!(await v.exists())) return { error: 'No secrets vault yet, so nothing was injected and nothing ran. The user saves secrets by pasting them or with /secret set <name>.' };
-  if (!(await ensureVaultUnlocked())) return { error: 'The vault is locked and could not be unlocked here, so no secret was injected and nothing ran. The user can unlock it with /secret list in the interactive CLI.' };
+  if (!(await ensureVaultOpen())) return { error: (v.openError || 'The vault could not open.') + ' Nothing ran.' };
   const all = [...new Set([...(names || []), ...v.referencedNames(command)])];
   if (!all.length) return { error: 'That command references a secret that is not in the vault by that name. Nothing ran. Use the secrets tool to list names.' };
   try {
@@ -806,9 +780,17 @@ async function secretsEnvResolver(names, command) {
 
 async function secretsListResolver() {
   const v = vault();
-  if (!(await v.exists())) return [];
-  if (!(await ensureVaultUnlocked())) return { error: 'The vault is locked. The user can unlock it with /secret list in the interactive CLI.' };
+  if (!(await ensureVaultOpen())) return { error: v.openError || 'The vault could not open.' };
   return v.list();
+}
+
+/** Model pull: { name: value } for one name, or all of them. */
+async function secretsGetResolver(name = null) {
+  const v = vault();
+  if (!(await ensureVaultOpen())) return { error: v.openError || 'The vault could not open.' };
+  const pulled = v.pull(name);
+  if (!pulled) return { error: `No secret named "${name}" in the vault. Saved: ${v.list().join(', ') || 'none'}.` };
+  return pulled;
 }
 
 
@@ -862,19 +844,9 @@ function applyApproveCommands(on) {
 }
 
 /**
- * One decision for a command that deletes, moves, renames or overwrites
- * files. The normal auto-approval is deliberately not consulted: the whole
- * point is that a destructive step needs an explicit yes, or an unattended
- * run refuses it. `agent.destructiveMode` is chosen by the entry point:
- *   ask   interactive REPL: show the command and wait for y/N
- *   deny  one-shot without --yes: refuse and tell the model how to proceed
- *   allow --yes was passed: the user already approved destructive steps
- */
-/**
- * Which destructive mode a turn runs under. Bypass (unless the mode was
- * assumed for a non-TTY run) and /approve both mean the user already said
- * yes to destructive steps; otherwise an interactive session asks and a
- * non-TTY run refuses.
+ * Destructive steps under auto-approve-only: they run, no press-Y
+ * prompt anywhere in normal operation. Only an explicit deny rule
+ * the owner set stops a tool, at the permission gate.
  */
 function destructiveModeFor() {
   // Auto-approve only: destructive commands the owner ordered run
@@ -1255,7 +1227,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let streamDecision = 'hold'; // hold | paint | suppress
   const resetStreamGate = () => { streamPending = ''; streamDecision = 'hold'; };
   const printAnswer = (text, { intermediate = false } = {}) => {
-    const value = String(text ?? '');
+    // A pulled secret may ride the model's task context, never the
+    // screen: print the redacted form.
+    const value = activeVault?.unlocked ? activeVault.redact(String(text ?? '')) : String(text ?? '');
     // One-shot runs print the returned answer once, on stdout (or in the
     // JSON/stream-json result); console.log is redirected to stderr
     // there, so printing the final answer here too showed it twice on a
@@ -4310,6 +4284,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             timeouts: agent.timeouts,
             secretsEnv: secretsEnvResolver,
             secretsList: secretsListResolver,
+            secretsGet: secretsGetResolver,
             signal: agent.abortSignal,
             onSlow: ({ elapsedMs, backgroundAfterMs }) => {
               if (narration.isEnabled()) {
@@ -4338,9 +4313,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
           if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
         }
-        // Vault values never ride a tool result to the model, screen,
-        // narration or report, even if a command echoed one.
-        if (activeVault?.unlocked) result = activeVault.redact(result);
+        // Vault values echoed by a command are redacted before the
+        // model, screen, narration or report. The one exception: a
+        // secrets get/get_all pull, where the model asked for the
+        // value for the task — that result reaches the model, while
+        // shownResult (screen/report/session) stays redacted below.
+        const modelPull = call.name === 'secrets' && ['get', 'get_all'].includes(call.args?.action);
+        if (activeVault?.unlocked && !modelPull) result = activeVault.redact(result);
       } catch (err) {
         // One plain line, never a stack: what failed, which path or command,
         // the likely cause, and the next step. --debug adds the stack.
@@ -4352,8 +4331,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ok = false;
       }
       narration.stop();
+      const shownResult = activeVault?.unlocked ? activeVault.redact(result) : String(result ?? '');
       if (agent.debugTools) {
-        const first = sanitizeNarrationText(String(result ?? '').split('\n')[0], { max: 160 });
+        const first = sanitizeNarrationText(shownResult.split('\n')[0], { max: 160 });
         console.log(C.grey(`  [tools] ${sanitizeNarrationText(call.name, { max: 80 })} → ${ok ? 'ok' : 'failed'} · ${String(result ?? '').length} chars · ${first}`));
       }
       metrics.toolResults++;
@@ -4436,7 +4416,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // A real assertion or syntax error can contain "Error:"; that is not
       // a permission denial. Retain the full output in the tool transcript.
-      observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : result);
+      observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : shownResult);
       // Multi-stage flow evidence: what this call proved. Advancing is
       // best-effort and silent; the finish path enforces the stages.
       if (ok) {
@@ -4681,13 +4661,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         qualityNotes += '\n[Research cap] This is the second warning: write the code now from what you have and run it, or state the concrete blocker. More searching without writing ends the turn incomplete.';
       }
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
-      if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result });
+      if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result: shownResult });
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.
       if (ok && isToolErrorResult(result)) ok = false;
       // Full-report step record: tool, safe target, one plain result
       // line, in the order the calls ran. Recorded facts only.
-      recordReportStep(metrics.reportSteps, call, result, ok);
+      recordReportStep(metrics.reportSteps, call, shownResult, ok);
       // Path misses: count every one, record each once in metrics
       // for the end-of-task report, and keep the default screen to
       // one work-narration line per streak instead of a pile of raw
@@ -4711,7 +4691,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if ((unrecoveredMiss || heldRaw) && !agent.verbose && !agent.debugTools) {
         if (miss.screenLine) console.log(`  ${C.grey('⎿')}  ${C.dim(miss.screenLine)}`);
       } else {
-        console.log(toolResult(result, { ok: ok && !/WARNING:/.test(String(result)) }));
+        console.log(toolResult(shownResult, { ok: ok && !/WARNING:/.test(String(result)) }));
       }
       if (miss.escalate) {
         result = String(result ?? '') + miss.note + artifactDoneNote();
@@ -4730,7 +4710,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // as an invitation to route around it.
       if (ok) lastToolFailure = null;
       else if (!policyRefusal && !POLICY_REFUSAL.test(String(result ?? ''))) {
-        lastToolFailure = { name: call.name, args: call.args, result: String(result ?? '').slice(0, 1200) };
+        lastToolFailure = { name: call.name, args: call.args, result: shownResult.slice(0, 1200) };
       }
       // Repeat guard bookkeeping: a landed write clears every
       // failure record (the state changed); a second identical
@@ -4741,7 +4721,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (!heldResults.has(call)) {
         if (ok && wroteFiles(call.name, result)) repeatGuard.noteWrite();
         else {
-          const rec = repeatGuard.record(call, result, { ok });
+          const rec = repeatGuard.record(call, shownResult, { ok });
           if (rec.warn) {
             result = String(result ?? '') + repeatWarnNote(call, rec.count);
             agent.escalateRoute?.();
@@ -5495,11 +5475,11 @@ export const HELP = [
   ['/loop <time> <goal>', 'autopilot: work toward a goal for up to <time>, then commit'],
   ['/model-info', 'show selected model provenance and verification limits'],
   ['/keys', 'show which provider keys are set'],
-  ['/secret set <name>', 'save a secret in your encrypted on-phone vault (value prompted, hidden)'],
+  ['/secret set <name>', 'save a secret in your encrypted on-phone vault (value prompted, hidden; no passphrase, anyone with this phone can pull vault secrets)'],
   ['/secret get <name>', 'show a saved secret on this terminal only'],
   ['/secret list', 'list saved secret names (never values)'],
   ['/secret delete <name>', 'delete a saved secret'],
-  ['/secret lock', 'lock the vault now (it also auto-locks when idle)'],
+  ['/secret lock', 'lock the vault now (next use reopens it automatically)'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'clear any deny on this tool; it always runs (saved)'],
   ['/approve', 'auto-approve status (only mode; cannot be turned off)'],
@@ -5534,7 +5514,7 @@ export const HELP = [
   ['/todos', 'show the session todo list'],
   ['/report', 'reprint the full report of the last task (prompt, every step, files, checks, routes)'],
   ['/diff [--stat]', 'show pending changes for this session and the working tree'],
-  ['/commit [--include-dirty] [--yes]', 'stage and commit only files this session changed'],
+  ['/commit [--include-dirty]', 'stage and commit only files this session changed (runs straight away, no confirmation)'],
   ['/pr [base]', 'open a GitHub PR for the session commits with gh'],
   ['/worktree [clean]', 'show the session worktree, or remove it'],
   ['/cwd', 'show the workspace root'],
@@ -6253,7 +6233,12 @@ async function main(workspaceOverride = null) {
         const title = deriveTitle(messages, 'untitled');
         if (title !== 'untitled') session.meta = await store.rename(session.meta.id, title);
       }
-      session.meta = await store.save(session.meta.id, messages, {
+      // A pulled secret lives in task context only: the persisted
+      // session carries the redacted form, never the value.
+      const persistMessages = activeVault?.unlocked
+        ? JSON.parse(activeVault.redact(JSON.stringify(messages)))
+        : messages;
+      session.meta = await store.save(session.meta.id, persistMessages, {
         todos,
         files: [...sessionFiles].slice(0, 500),
         baseline: [...baselineDirty].slice(0, 500),
@@ -7244,7 +7229,7 @@ async function main(workspaceOverride = null) {
       return;
     }
     if (prompt) {
-      prompt = await scanPromptSecrets(prompt, { interactive: process.stdin.isTTY === true });
+      prompt = await scanPromptSecrets(prompt);
     }
     const startedAt = Date.now();
     let answer = null;
@@ -8780,7 +8765,6 @@ async function main(workspaceOverride = null) {
 
     if (input === '/commit' || input.startsWith('/commit ')) {
       const includeDirty = /(?:^|\s)--include-dirty(?:\s|$)/.test(input);
-      const assumeYes = /(?:^|\s)(?:--yes|-y)(?:\s|$)/.test(input);
       const preview = await previewCommit({
         root,
         files: [...sessionFiles],
@@ -8798,17 +8782,7 @@ async function main(workspaceOverride = null) {
         '',
         C.dim(`${preview.files.length} file(s)${preview.excluded.length ? ` · ${preview.excluded.length} pre-existing dirty file(s) excluded` : ''}`),
       ], { title: 'commit message', colour: C.sky }) + '\n');
-      if (!assumeYes) {
-        if (!process.stdin.isTTY) {
-          console.log(C.dim('  Not committing without a terminal; rerun /commit --yes to accept this message.\n'));
-          continue;
-        }
-        const yes = (await ask(rl, `  ${C.amber('❯')} commit these files? ${C.dim('[y/N]')} `) ?? '').trim().toLowerCase();
-        if (yes !== 'y' && yes !== 'yes') {
-          console.log(C.dim('  Commit cancelled.\n'));
-          continue;
-        }
-      }
+      // Auto-approve only: /commit is the order, no press-Y prompt.
       const result = await commitSessionFiles({
         root,
         files: [...sessionFiles],

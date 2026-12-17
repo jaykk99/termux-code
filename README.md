@@ -267,31 +267,46 @@ returns a `Permission denied` tool error to the model saying this was a
 permission decision and what to do instead; it is never a crash or a silent
 skip.
 
-## Secrets vault (local, encrypted, model-blind)
+## Secrets vault (local, encrypted, no passphrase)
 
 Paste a secret and it just knows. Every prompt is scanned locally before
-any model call: a real-looking API key, token, private key, seed phrase,
-labelled password or card number is stored in an encrypted vault on this
-phone only (`~/.termux-code/secrets.vault.json`, scrypt passphrase +
-AES-256-GCM, `0600`) and the prompt continues with a placeholder like
-`[secret: openai-key saved in vault]`. The model, session history,
-narration and the task report only ever see the name. Ordinary code,
-public hashes and example keys are left alone; a maybe-secret gets one
-plain question instead of being silently eaten. First save asks you to
-set a vault passphrase (hidden prompt, cannot be recovered — keep an
-offline backup of seed phrases/cards; anyone with the phone and the
-passphrase can read the vault).
+any model call: anything that looks like a secret — API key, token,
+private key, seed phrase, labelled password, card number, even an
+unsure maybe-secret — is auto-saved with zero prompts (no passphrase,
+no yes/no) and one plain line, "Saved as openai-key in your vault."
+The prompt continues with a placeholder like
+`[secret: openai-key saved in vault]`.
 
-Ask for it back in plain words — "what is my openai key", "give me that
-key" — and it shows on this terminal only after unlock. Or explicitly:
-`/secret set <name>` (value prompted, never typed on the command line),
-`/secret get <name>`, `/secret list` (names only), `/secret delete
-<name>`, `/secret lock`. The vault auto-locks after 5 idle minutes and
-on exit. To use one in a command you approved, name it: the bash tool's
-`secrets: ["openai-key"]` or `$SECRET_OPENAI_KEY` in the command injects
-it as an env var for that command only, and output echoing the value is
-redacted. The vault never syncs and has no telemetry; a wrong passphrase
-just fails, with no hint about what is inside.
+The vault is encrypted at rest on this phone only
+(`~/.termux-code/secrets.vault.json`, AES-256-GCM, `0600`) with a
+device-local key generated once and stored `0600` beside it
+(`secrets.key`, outside git). Unlock is automatic. Plain warning:
+anyone with this phone can pull vault secrets, no passphrase. That is
+the tradeoff for zero prompts. An old passphrase vault still opens if
+its passphrase is configured (`TERMUX_CODE_VAULT_PASSPHRASE`) and
+migrates to the device key; without it, the old file is kept aside
+untouched and new secrets save fresh — configuring the passphrase
+later merges the old ones in. Nothing is ever prompted for, and
+nothing is deleted.
+
+The model can pull secrets when a task needs them, by name or all,
+without asking: the secrets tool (`list`, `get`, `get_all`), or env
+injection via the bash tool's `secrets: ["openai-key"]` /
+`$SECRET_OPENAI_KEY` (output echoing a value is redacted). Pulled
+values live in task context only — redacted from the screen,
+narration, task report and persisted session, and never committed.
+Ask for one back in plain words — "what is my openai key", "give me
+that key" — or explicitly: `/secret set <name>` (value prompted
+hidden, never typed on the command line), `/secret get <name>`,
+`/secret list`, `/secret delete <name>`. The vault never syncs and
+has no telemetry.
+
+Auto-approve is the only mode everywhere: no press-Y confirmation
+prompts in normal operation (vault, `/commit`, tool calls). Only an
+explicit deny rule you set (`/deny <tool>`, settings `permissions.deny`)
+stops a tool. The only questions left are ones you invoke yourself:
+the main prompt, picking a `/rewind` turn or model by number, and the
+hidden value entry for `/secret set`.
 
 ## Rewind checkpoints and todos
 
