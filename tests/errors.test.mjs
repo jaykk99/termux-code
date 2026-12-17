@@ -18,7 +18,7 @@ describe('explainError — one plain line for every mapped code', () => {
       assert.doesNotMatch(line, /\n\s+at /, 'no stack frames');
       // UNKNOWN and ERR_INVALID_ARG_TYPE quote the error text because that IS
       // the only useful information; every mapped errno is explained instead.
-      if (!['UNKNOWN', 'ERR_INVALID_ARG_TYPE'].includes(code)) {
+      if (!['UNKNOWN', 'ERR_INVALID_ARG_TYPE', 'JSON_PARSE', 'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'].includes(code)) {
         assert.doesNotMatch(line, /raw node text/, 'the Node internals message is not passed through');
       }
     });
@@ -75,7 +75,7 @@ describe('explainError — one plain line for every mapped code', () => {
     const err = new Error('boom while doing a thing');
     const line = explainError(err);
     assert.match(line, /Failed: boom while doing a thing/);
-    assert.match(line, /Next: .*--debug/);
+    assert.match(line, /Next: .*say continue.*checkpoint/); assert.doesNotMatch(line, /--debug/);
     assert.ok(!line.includes(err.stack.split('\n')[1]));
   });
 

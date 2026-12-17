@@ -361,7 +361,7 @@ export async function preparePromptAttachments(input, root, model, sessionAttach
           raster = await renderPdfPages(attachment.absolutePath);
           notes.push(`Scanned PDF ${attachment.name}: rasterised ${raster.pages.length} page(s) with pdftoppm`);
         } catch (err) {
-          notes.push(`${attachment.name}: ${err.message}`);
+          notes.push(`${attachment.name}: ${explainError(err, { path: attachment.name })}`);
         }
       }
       if (raster) images.push(...raster.pages);
@@ -2610,7 +2610,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             })
         );
       } else {
-        console.log('\n' + box(wrap(oneLine(err.message, 400), width() - 6), { title: C.red('error'), colour: C.red }));
+        console.log('\n' + box(wrap(explainError(err), width() - 6), { title: C.red('error'), colour: C.red }));
         console.log(C.dim('  /model to switch, or check the key for this provider.\n'));
       }
       if (/\b(?:logos?|brand)\b/i.test(originalRequest) && /\bSVG\b/i.test(originalRequest)) {
@@ -5643,7 +5643,7 @@ async function main(workspaceOverride = null) {
     const script = fileURLToPath(new URL(localProgram, import.meta.url));
     const args = receipts ? ['--', process.argv[3]] : process.argv.slice(3);
     const child = spawnSync('python3', [script, ...args], { stdio: 'inherit' });
-    if (child.error) console.error(child.error.message);
+    if (child.error) console.error(explainError(child.error, { command: 'python3' }));
     process.exitCode = child.status ?? 1;
     return;
   }
@@ -5651,7 +5651,7 @@ async function main(workspaceOverride = null) {
     try {
       await brandStudio(process.cwd());
     } catch (error) {
-      console.error(error.message);
+      console.error(explainError(error));
       process.exitCode = 1;
     }
     return;
@@ -7814,7 +7814,7 @@ async function main(workspaceOverride = null) {
         console.log(renderMarkdown(reply, width() - 2) + '\n');
       } catch (err) {
         narration.stop();
-        console.log('\n' + box(wrap(err.message, width() - 6), { title: C.red('error'), colour: C.red }) + '\n');
+        console.log('\n' + box(wrap(explainError(err, { target: 'Error Inbox' }), width() - 6), { title: C.red('error'), colour: C.red }) + '\n');
       }
       continue;
     }
@@ -8142,7 +8142,7 @@ async function main(workspaceOverride = null) {
         refreshProjectContext();
         console.log('  ' + sessionHeadline(session) + C.dim(' (forked)') + '\n');
       } catch (err) {
-        console.log(C.dim(`  Fork failed: ${err.message}\n`));
+        console.log(C.dim(`  Fork failed: ${explainError(err)}\n`));
       }
       continue;
     }
@@ -8166,7 +8166,7 @@ async function main(workspaceOverride = null) {
         await fs.writeFile(dest, md, 'utf8');
         console.log(C.dim(`  Exported to ${dest}\n`));
       } catch (err) {
-        console.log(C.dim(`  Export failed: ${err.message}\n`));
+        console.log(C.dim(`  Export failed: ${explainError(err, { path: dest })}\n`));
       }
       continue;
     }
@@ -8444,7 +8444,7 @@ async function main(workspaceOverride = null) {
 
     if (input === '/map') {
       const out = await runTool('repo_map', {}, { root, approve: (d, dt) => approve(rl, d, dt) }).catch(
-        (err) => `repo_map failed: ${err.message}`
+        (err) => `repo_map failed: ${explainError(err, { target: 'repo_map' })}`
       );
       console.log('\n' + String(out).split('\n').map((l) => `  ${l}`).join('\n') + '\n');
       continue;
@@ -8478,7 +8478,7 @@ async function main(workspaceOverride = null) {
 
     if (input === '/init' || input === '/init --force') {
       const res = await initTermuxMemory(root, { force: input.includes('--force') }).catch(
-        (err) => ({ ok: false, reason: err.message })
+        (err) => ({ ok: false, reason: explainError(err) })
       );
       if (res.ok) console.log(C.green(`  wrote ${res.path} — edit it by hand, the CLI reads it as background context every session.`) + '\n');
       else if (res.reason === 'exists') console.log(C.amber('  TERMUX.md already exists. /init --force to overwrite it.') + '\n');
@@ -8882,7 +8882,7 @@ async function main(workspaceOverride = null) {
         'checkpoint',
         { action: 'restore', ...(id ? { id } : {}) },
         { root, approve: (d, dt) => approve(rl, d, dt, undefined, narration) }
-      ).catch((err) => `Restore failed: ${err.message}`);
+      ).catch((err) => `Restore failed: ${explainError(err, { target: 'checkpoint restore' })}`);
       narration.stop();
       console.log('\n' + toolResult(out, { ok: /^Restored/.test(String(out)) }) + '\n');
       continue;
@@ -9010,7 +9010,7 @@ async function main(workspaceOverride = null) {
           await saveConfig(cfg);
           console.log(C.dim('  ReconAnything backend set to ' + cfg.reconApiUrl + '. Try /recon.\n'));
         } catch (err) {
-          console.log(C.red('  ' + err.message + '\n'));
+          console.log(C.red('  ' + explainError(err) + '\n'));
         }
       } else if (command.startsWith('code ')) {
         const code = command.slice(5).trim();
@@ -9063,7 +9063,7 @@ async function main(workspaceOverride = null) {
         await main(nextRoot);
         return;
       } catch (err) {
-        console.log(C.red('  Repository connection failed: ' + String(err?.message || err).slice(0,300) + '\n'));
+        console.log(C.red('  Repository connection failed: ' + explainError(err) + '\n'));
       }
       continue;
     }
@@ -9182,7 +9182,7 @@ async function main(workspaceOverride = null) {
           console.log(C.dim(usage));
         }
       } catch (err) {
-        console.log(C.red('  ' + String(err?.message || err).slice(0, 300) + '\n'));
+        console.log(C.red('  ' + explainError(err) + '\n'));
       }
       continue;
     }
@@ -9242,7 +9242,7 @@ async function main(workspaceOverride = null) {
           input = expanded.prompt;
           expandedFromCommand = true;
         } catch (err) {
-          console.log(C.red('  ' + String(err?.message || err).slice(0, 300) + '\n'));
+          console.log(C.red('  ' + explainError(err) + '\n'));
           continue;
         }
       } else if (clash) {
@@ -9426,7 +9426,8 @@ try {
 }
 if (isMain) {
   main().catch((err) => {
-    console.error(C.red(err.stack || err.message));
+    console.error(C.red(explainError(err)));
+    if (process.env.TERMUX_CODE_DEBUG) console.error(C.dim(String(err?.stack || '')));
     process.exit(1);
   });
 }

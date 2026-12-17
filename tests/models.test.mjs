@@ -429,12 +429,15 @@ describe('live model-list fetchers (mocked fetch)', () => {
         'Qwen/Qwen4-35B-A3B',
         'aphrodite/TheDrummer/Skyfall-31B-v4.2',
         'koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic',
-        'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
-        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
+        // Slice E: demigod-goliath-120b pinned as depth; the 2-4B
+        // Gemmas are out of preferred entirely (trivial/fast only)
+        // and seat last, biggest-first among the unpinned.
         'koboldcpp/demigod-goliath-120b',
         'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
         'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
         'koboldcpp/L3-Super-Nova-RP-8B',
+        'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
       ]);
       assert.equal(models[1].workers, 6);
       assert.equal(models[1].params, 31);
