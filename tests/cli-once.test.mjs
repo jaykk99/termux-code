@@ -307,7 +307,12 @@ it('honors an unattended run budget during a gateway outage and preserves other 
     assert.equal(JSON.parse(out.stdout).autopilot.reason, 'budget');
     assert.equal(stub.seen.length, 1);
     assert.equal(await fs.readFile(checkpointFile, 'utf8'), before);
-    assert.equal(await readTaskCheckpoint(ctx.project), null);
+    // The budget-stopped task itself is checkpointed (never lost work),
+    // while the other session's checkpoint above stayed untouched.
+    const saved = await readTaskCheckpoint(ctx.project);
+    assert.equal(saved?.stopReason, 'budget');
+    assert.match(saved?.prompt ?? '', /Fix the parser/);
+    assert.match(saved?.unverified?.reason ?? '', /time budget/);
   } finally {
     await new Promise(resolve => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });
@@ -1001,7 +1006,7 @@ describe('local test evidence in the real CLI', () => {
       assert.equal(payload.outcome.reason, 'local_check_failed');
       assert.equal(payload.outcome.status, 'blocked');
       assert.equal(payload.outcome.toolResults, 5);
-      assert.match(result.stderr, /still failing or needing a rerun: npm run lint/);
+      assert.match(result.stderr, /still failing: npm run lint/);
       assert.doesNotMatch(result.stdout, /Both checks passed/);
       assert.match(await fs.readFile(path.join(ctx.project, 'math.mjs'), 'utf8'), /a\+b/);
     } finally {

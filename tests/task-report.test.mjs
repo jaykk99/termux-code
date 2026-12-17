@@ -99,8 +99,8 @@ test('stale check ending is exact: command, edit-after-pass reason, rerun next s
   assert.match(detail.reason, /edit landed after it/);
   assert.match(detail.next, /rerun it on the final files: npm test/);
   const text = taskReportText(metrics);
-  assert.match(text, /- npm test — needs rerun — it passed, then an edit landed after it/);
-  assert.match(text, /Check still to pass: npm test\. Why: .*edit landed after it.* Next: rerun it on the final files: npm test/);
+  assert.match(text, /- npm test — check pending — it passed, then an edit landed after it/);
+  assert.match(text, /Check pending — check: npm test\. Why: .*edit landed after it.* Next: rerun it on the final files: npm test/);
   assert.doesNotMatch(text, /Task is not verified\./);
 });
 
@@ -215,10 +215,10 @@ test('unverified scripted ending reports exact check, reason and next step', asy
     ));
     assert.match(text, /# Full task report/);
     assert.match(text, /Write note\.txt saying hello/);
-    assert.match(text, /Check still to pass: .*\. Why: .* Next: .*\./);
+    assert.match(text, /Check pending — check: .*\. Why: .* Next: .*\./);
     assert.doesNotMatch(text, /Task is not verified\./);
     const saved = await readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');
-    assert.match(saved, /Check still to pass:/);
+    assert.match(saved, /Check pending — check:/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
