@@ -190,7 +190,7 @@ test('a disabled server is reported and never started', async () => {
 test('a missing binary is a pkg-install line, not a stack trace', async () => {
   const server = await new McpServer('missing', { command: '/nonexistent/definitely-not-a-binary' }, { policy: POLICY }).connect();
   assert.equal(server.ready, false);
-  assert.match(server.error, /not installed, try pkg install definitely-not-a-binary/);
+  assert.match(server.error, /not installed, try pkg install -y definitely-not-a-binary/);
   assert.doesNotMatch(server.error, /\n\s+at /);
 });
 

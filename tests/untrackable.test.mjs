@@ -143,7 +143,7 @@ test('untrackable with no proxy fails closed, never direct', async () => {
     assert.equal(directCalled, false);
     const lines = untrackableStatusLines(rt).join('\n');
     assert.match(lines, /network identity is NOT hidden yet/);
-    assert.match(lines, /pkg install tor/);
+    assert.match(lines, /pkg install -y tor/);
     assert.match(lines, /starts Tor in this session/);
     assert.match(lines, /Prompt text still reaches the model provider/);
   } finally { setUntrackable(false); }

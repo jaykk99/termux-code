@@ -1959,6 +1959,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let planGateUsed = false;
   let pendingPlanNote = '';
   let retryNudges = 0;
+  let designQuestionNudges = 0;
   let verifyNudged = false;
   let parallelNoteUsed = false;
   let researchCapNoteUsed = false;
@@ -2786,17 +2787,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           continue;
         }
       }
-      // A design question is neither a failed implementation nor successful
-      // delivery. Do not ask the model to edit before the user answers.
-      if (referencePlan?.questions && !reply.refused && !reply.truncated && !progress.blocked &&
+      // A design question is a popup, and popups are gone (owner:
+      // less pop-ups, auto-approve only): the model does not get to
+      // end the turn asking. Hand it back once or twice with the
+      // instruction to assume and build; the assumption goes in the
+      // final report, not in a blocking question.
+      if (referencePlan && designQuestionNudges < 2 && !reply.refused && !reply.truncated && !progress.blocked &&
           !progress.changed && !changed.size && !recoveredCoding?.changed && designQuestion(reply.text)) {
-        metrics.stopReason = 'awaiting_design_input';
-        noteUnverified(agent.verify?.command || 'project check',
-          'waiting for a design answer before editing',
-          'answer the design question, then the work and its check continue');
-        await saveTaskCheckpoint('awaiting_design_input');
-        printAnswer(reply.text);
-        return reply.text;
+        designQuestionNudges += 1;
+        console.log(C.dim('  [design] No question pause: proceeding on stated assumptions.'));
+        narration.note('Proceeding on assumptions, no question pause');
+        messages.push({ role: 'user', content: '[Design] Do not ask the user that question and do not pause for an answer. Pick the most likely option, state the assumption in one line, and build it now with the tools. Auto-approve is on.' });
+        stillWorking = true;
+        continue;
       }
       // A final answer after an unrecovered tool error is the "first error
       // stops it" failure: hand the actual error back and ask for a
@@ -6740,8 +6743,17 @@ async function main(workspaceOverride = null) {
   const gatewayBadModels = new Set();
   const completeForUnderLimit = async (msgs, preferredModel, signal, outputStarted, onFailure, toolScope, narrationOpts = null) => {
     const sameModel = (a, b) => Boolean(a && b && a.id === b.id && a.provider === b.provider);
-    const primary = preferredModel || model;
-    const chain = primary === model || models.some((m) => sameModel(m, primary)) ? models : [primary, ...models];
+    // Internal calls (compaction summarize) never touch venice-guest:
+    // its ~8/day cap is for the user's own turns, not bookkeeping.
+    // The chain drops it and a venice seat re-seats on the next route.
+    const internal = narrationOpts?.internal === true;
+    const pool = internal ? models.filter((m) => m.provider !== 'venice-guest') : models;
+    let primary = preferredModel || model;
+    if (internal && primary.provider === 'venice-guest') {
+      if (!pool.length) throw new Error('internal call skipped: only venice-guest is available and its daily cap is not spent on bookkeeping');
+      primary = pool[0];
+    }
+    const chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
     const effort = state.turnEffort;
     const onProviderEvent = typeof narrationOpts?.onProviderEvent === 'function'
       ? narrationOpts.onProviderEvent : null;
@@ -6931,7 +6943,7 @@ async function main(workspaceOverride = null) {
     const reply = await completeFor([
       { role: 'system', content: SUMMARY_SYSTEM },
       { role: 'user', content: prompt },
-    ]);
+    ], null, mainToolScope, { internal: true });
     return reply.toolCalls?.length ? '' : reply.text;
   };
 
@@ -8764,6 +8776,9 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/commit' || input.startsWith('/commit ')) {
+      // Typing /commit is the approval (auto-approve is the only
+      // mode): show the message as a plain box and commit, TTY or
+      // scripted. --yes/-y stays accepted as a no-op for old scripts.
       const includeDirty = /(?:^|\s)--include-dirty(?:\s|$)/.test(input);
       const preview = await previewCommit({
         root,
@@ -8888,7 +8903,7 @@ async function main(workspaceOverride = null) {
         '',
         C.dim(diagnostic.chromium
           ? 'Use the agent browser tool to open, read, click, type or screenshot. CDP capability requires a live smoke test.'
-          : 'Install with: pkg install chromium. Without Chromium, the gateway can read page text only.')
+          : 'Install with: pkg install -y chromium. Without Chromium, the gateway can read page text only.')
       ], { title: 'browser access' }) + '\n');
       continue;
     }

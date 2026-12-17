@@ -246,7 +246,7 @@ test('missing dependency recovery requests only a verified package through norma
   const note = binary => retryDifferentApproach({
     name: 'bash', result: `exit 127\n/data/data/com.termux/files/usr/bin/sh: 1: ${binary}: not found`,
   });
-  assert.match(note('rg'), /request approval.*pkg install -y ripgrep/);
+  assert.match(note('rg'), /run `pkg install -y ripgrep` yourself/);
   assert.match(note('rg'), /command -v rg.*again/);
   assert.match(note('solana-keygen'), /do not guess a package or installer/);
   assert.doesNotMatch(note('solana-keygen'), /pkg install/);

@@ -71,7 +71,7 @@ export default function TokenPanel({ site, existing }) {
   }
 
   const command = token
-    ? `pkg install nodejs git\ncurl -fsSL ${site}/install.sh | TERMUX_CODE_GATEWAY=${site} TERMUX_CODE_TOKEN=${token} bash\ntermux-code`
+    ? `pkg install -y nodejs git\ncurl -fsSL ${site}/install.sh | TERMUX_CODE_GATEWAY=${site} TERMUX_CODE_TOKEN=${token} bash\ntermux-code`
     : null;
 
   return (

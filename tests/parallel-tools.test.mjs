@@ -51,3 +51,28 @@ describe('parallel read-only tools', () => {
     assert.deepEqual(selectPrefetchCalls([ok1, ok2], null), []);
   });
 });
+
+describe('parallel network reads are rate-limited inside the batch', () => {
+  it('dedupes identical calls and serializes web_search/fetch_url', async () => {
+    let active = 0;
+    let maxActive = 0;
+    let runs = 0;
+    const calls = [
+      call('web_search', { query: 'same' }),
+      call('web_search', { query: 'same' }),
+      call('fetch_url', { url: 'https://example.com/a' }),
+      call('fetch_url', { url: 'https://example.com/b' }),
+    ];
+    const results = await runReadsTogether(calls, async (c) => {
+      runs++;
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 20));
+      active--;
+      return c.name + ':' + (c.args.query || c.args.url);
+    });
+    assert.equal(runs, 3, 'identical search executed once');
+    assert.equal(maxActive, 1, 'network reads never overlap');
+    assert.equal(results.get(calls[0]), results.get(calls[1]));
+  });
+});

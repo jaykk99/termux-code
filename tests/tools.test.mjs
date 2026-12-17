@@ -171,7 +171,7 @@ describe('web tools', () => {
       const out = await runTool('fetch_url', { url: 'https://claude.ai' }, ctx());
       assert.match(out, /HTTP 403/);
       assert.match(out, /no readable text/);
-      assert.match(out, /pkg install chromium/);
+      assert.match(out, /pkg install -y chromium/);
     } finally {
       globalThis.fetch = real;
     }

@@ -91,7 +91,7 @@ describe('new device wrappers map to documented termux-api commands', () => {
     const out = await runDevice({ action: 'brightness', level: 10 }, { approve },
       { commandCheck: async () => false, execFn: async () => { throw Error('no'); } });
     assert.match(out, /termux-brightness is not installed/);
-    assert.match(out, /pkg install termux-api/);
+    assert.match(out, /pkg install -y termux-api/);
     assert.match(out, /Termux:API app from the same source/);
   });
   it('validation rejects bad new-action inputs', () => {
@@ -147,7 +147,7 @@ describe('doctor phone setup detection', () => {
   it('missing everything: every row carries its exact fix', async () => {
     const rows = await phoneSetupRows({ run: async () => ({ ok: false, body: '' }), env: termuxEnv, home: '/data/data/com.termux/files/home' });
     const text = rows.map((r) => r.label + ' ' + (r.hint || '')).join('\n');
-    assert.match(text, /pkg install termux-api/);
+    assert.match(text, /pkg install -y termux-api/);
     assert.match(text, /Termux:API.*SAME place/);
     assert.match(text, /termux-setup-storage/);
     assert.match(text, /Shizuku/);
