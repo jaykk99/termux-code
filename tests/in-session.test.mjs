@@ -8,6 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -37,6 +38,7 @@ async function stubTor(dir, { bootstrapDelayMs = 0 } = {}) {
   const file = path.join(dir, 'stub-tor.mjs');
   await writeFile(file, `
 import net from 'node:net';
+import http from 'node:http';
 const arg = process.argv.find((a) => a.startsWith('127.0.0.1:'));
 const port = Number(arg.split(':')[1]);
 console.log('[notice] Bootstrapped 10% (starting)');
@@ -339,4 +341,45 @@ test('registry cleanup runs and unexpected death narrates', async () => {
   assert.equal(cleaned, 1);
   assert.equal(exits, 1);
   assert.equal(sessionChild('tor'), null);
+});
+
+test('abort after headers cancels a stalled proxied body', async () => {
+  const target = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.write('partial');
+    // body stalls forever; the caller's deadline must still win
+  });
+  await new Promise((r) => target.listen(0, '127.0.0.1', r));
+  // Minimal SOCKS stub that pipes every connect to the target.
+  const socks = net.createServer((sock) => {
+    let stage = 0;
+    sock.on('data', (chunk) => {
+      if (stage === 0) { stage = 1; sock.write(Buffer.from([5, 0])); return; }
+      if (stage === 1) {
+        stage = 2;
+        sock.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+        const up = net.connect(target.address().port, '127.0.0.1');
+        sock.pipe(up); up.pipe(sock);
+        up.on('error', () => sock.destroy());
+      }
+    });
+    sock.on('error', () => {});
+  });
+  try {
+    await new Promise((r) => socks.listen(0, '127.0.0.1', r));
+    const runtime = new ProxyRuntime({ env: {} });
+    runtime.setSessionProxy(`socks5h://127.0.0.1:${socks.address().port}`);
+    const ctl = new AbortController();
+    const started = Date.now();
+    const fetching = runtime.fetch('http://stall.example/', { signal: ctl.signal })
+      .then((res) => res.text());
+    setTimeout(() => ctl.abort(), 300);
+    await assert.rejects(fetching);
+    assert.ok(Date.now() - started < 3000, 'deadline wins over stalled body');
+  } finally {
+    target.closeAllConnections?.();
+    target.close();
+    socks.close();
+    await stopAllSessionChildren();
+  }
 });
