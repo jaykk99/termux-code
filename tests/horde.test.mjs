@@ -393,7 +393,7 @@ describe('callHorde() via complete()', () => {
     );
     assert.match(submitted, /console\.log\(6\*7\)/);
     assert.match(submitted, /<tool_call>/);
-    assert.match(submitted, /- bash\(command,timeout_s\?\)/);
+    assert.match(submitted, /- bash\(command,timeout_s\?,secrets\?\)/);
     // The format rule rides with the protocol, before the ask, so the last
     // thing the model reads is the request itself — with the rule last, a
     // worker answered the rule ("Understood. I will adhere to the new
@@ -426,12 +426,15 @@ describe('callHorde() via complete()', () => {
     // 3250 to 3400. Money line + money tool signature also joined
     // Dec 17 (card-to-crypto and wallet hard lines must reach the
     // small uncensored routes, and the tool must be callable from the
-    // text protocol), summing both additions: 3400 to 3800.
+    // text protocol), 3400 to 3800; the secrets signature plus the
+    // secrets? arg on bash/run_tests joined the same day (secrets are
+    // used by name, values never reach the model), summing both
+    // additions: 3800 to 3850.
     assert.match(submitted, /Real work only/);
     assert.match(submitted, /Research first on complex/);
     assert.match(submitted, /Money tasks: research providers live/);
     assert.match(submitted, /- money\(action/);
-    assert.ok(submitted.length < 3800, `prompt is ${submitted.length} chars`);
+    assert.ok(submitted.length < 3850, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {
