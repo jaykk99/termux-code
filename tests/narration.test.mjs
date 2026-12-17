@@ -165,7 +165,7 @@ describe('formatElapsed()', () => {
 });
 
 describe('createNarration() non-TTY', () => {
-  it('waits a beat, then heartbeats plain wait lines', () => {
+  it('waits a beat, prints one wait line, no 15s pile', () => {
     const stream = fakeStream();
     const clock = fakeClock();
     const narration = createNarration({
@@ -180,7 +180,8 @@ describe('createNarration() non-TTY', () => {
       'heartbeat repeats are sparse: each appended line pulls a scrolled-up reader to the bottom');
     clock.advance(5_000);
     clock.fireIntervals();
-    assert.match(stream.text(), /\[wait\] 6s ·/);
+    assert.equal(stream.text().split('\n').filter((l) => l.includes('[wait]')).length, 1,
+      'no appended wait pile (J phone 2026-12-17)');
     narration.stop();
     const before = stream.text();
     clock.fireIntervals();
@@ -226,8 +227,8 @@ describe('createNarration() non-TTY', () => {
   });
 });
 
-describe('createNarration() TTY append-only (scrollback)', () => {
-  it('appends wait lines, never repaints, clears or homes the cursor', () => {
+describe('createNarration() TTY live wait line (scrollback)', () => {
+  it('wait line updates in place on one line, earlier chat untouched', () => {
     const stream = fakeStream({ isTTY: true, columns: 44 });
     const clock = fakeClock();
     const narration = createNarration({ stream, isTTY: true, heartbeatMs: 5_000, ...clock });
@@ -243,8 +244,12 @@ describe('createNarration() TTY append-only (scrollback)', () => {
     narration.note('Writing src/store.mjs');
     narration.stop();
     const text = stream.text();
-    assert.doesNotMatch(text, /\x1b\[2J|\x1b\[3J|\x1b\[2K|\x1b\[H|\x1b\[\?1049|\r/,
-      'no clear-screen, clear-line, cursor-home, alternate-screen or carriage-return repaint');
+    assert.doesNotMatch(text, /\x1b\[2J|\x1b\[3J|\x1b\[H|\x1b\[\?1049/,
+      'no clear-screen, cursor-home or alternate-screen');
+    // J phone 2026-12-17: [wait] appended every 15s. Now one live
+    // line rewritten in place; no newline-terminated wait pile.
+    assert.equal(text.split('\n').filter((l) => l.includes('[wait]')).length, 1,
+      'wait updates share one physical line');
     assert.match(text, /\[wait\] \d+s · Still on step 3 of 5/);
     assert.match(text, /\[work\] Writing src\/store\.mjs\n$/);
     // Scrollback intact: every earlier line is still there, in order,
@@ -252,7 +257,7 @@ describe('createNarration() TTY append-only (scrollback)', () => {
     const lines = text.split('\n').filter(Boolean);
     assert.equal(lines.filter((l) => l.includes('earlier chat line')).length, 40);
     assert.ok(lines.findIndex((l) => l.includes('[wait]')) > lines.findIndex((l) => l.includes('earlier chat line 39')));
-    for (const line of lines) assert.ok(line.length <= 44, `phone width: ${line}`);
+    for (const line of text.split(/[\n\r]/)) assert.ok(line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').length <= 44, `phone width: ${line}`);
   });
 
   it('label churn every few seconds does not print a wait line per rename', () => {
@@ -305,7 +310,7 @@ describe('work narration helpers', () => {
       { content: 'run check', status: 'pending' },
       { content: 'report', status: 'pending' },
     ]), 'step 3 of 5: writing the CLI');
-    assert.equal(planStepText([{ text: 'a', done: true }]), 'step 1 of 1 done');
+    assert.equal(planStepText([{ text: 'a', done: true }]), 'finishing up');
     assert.equal(planStepText([]), '');
   });
 
@@ -324,6 +329,26 @@ describe('work narration helpers', () => {
     assert.equal(workWaitText({ activity: 'Writing src/store.mjs' }).label,
       'Writing src/store.mjs · waiting on a model reply');
     assert.doesNotMatch(JSON.stringify(withPlan), /horde|queue|route|parked|skipping|trying/i);
+    // Plan 4/4 done reads finishing/verifying, never still on step.
+    const done = workWaitText({ goal: 'x', planItems: [
+      { content: 'a', status: 'completed' }, { content: 'b', status: 'completed' },
+      { content: 'c', status: 'completed' }, { content: 'd', status: 'completed' },
+    ] });
+    assert.match(done.label, /All plan steps done · finishing and verifying/);
+    assert.doesNotMatch(done.label, /Still on step/);
+  });
+
+  it('long wait says what happens next once, not a wait pile', () => {
+    const stream = fakeStream({ isTTY: false, columns: 120 });
+    const clock = fakeClock();
+    const narration = createNarration({ stream, isTTY: false, heartbeatMs: 5_000, ...clock });
+    narration.start('Still on step 2 of 3: writing the CLI · waiting on a model reply');
+    clock.advance(1_500); clock.fireTimeouts();
+    for (let i = 0; i < 10; i++) { clock.advance(15_000); clock.fireIntervals(); }
+    const waits = stream.text().split('\n').filter((l) => l.includes('[wait]'));
+    assert.equal(waits.length, 2, waits.join(' | '));
+    assert.match(waits[1], /switches to another one on its own/);
+    narration.stop();
   });
 
   it('changed files and check results are plain work lines', () => {
