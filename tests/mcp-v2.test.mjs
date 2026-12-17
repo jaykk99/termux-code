@@ -259,7 +259,7 @@ test('approval is required before a namespaced MCP call runs', async () => {
     name: 'stub', ready: true, error: null,
     call: async (tool, args) => { approved = true; return `ran ${tool}:${args.text}`; },
   };
-  assert.equal(await runMcpTool([server], 'mcp__stub__echo', { text: 'x' }, async () => false), 'Declined by the user. Ask what they would prefer instead.');
+  assert.equal(await runMcpTool([server], 'mcp__stub__echo', { text: 'x' }, async () => false), 'Declined by an explicit deny rule you set. Clear it with /unpermit; auto-approve is otherwise always on. Take the next step that does not need this tool.');
   assert.equal(approved, false);
   assert.equal(await runMcpTool([server], 'mcp__stub__echo', { text: 'x' }, async () => true), 'ran echo:x');
   assert.equal(approved, true);

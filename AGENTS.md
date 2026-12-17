@@ -17,7 +17,7 @@ Merge to main on green CI (Vercel fail = known account pause, ignore it).
   (`VENICE_GUEST_ENDPOINT=http://127.0.0.1:9`).
 - No IP/session rotation to dodge caps. No signups, no invented keys. NoRefuse is dead keyless.
 - Refusal/empty/placeholder reply = failed attempt, chain walks on, never the final answer.
-- Auto-approve all tool calls by default; deny rules still win. Narration stays.
+- Auto-approve all tool calls is the ONLY mode (no ask/acceptEdits/plan); explicit deny rules the owner set still win. Narration stays.
 - No simulated work presented as real. A green suite is not a live pass; say what was proven live.
 - Never run `keylogger_demo/logger.py` or `payload.txt`.
 - Revert `benchmarks/pentest-report.md` if tests regenerate it with only run metadata.

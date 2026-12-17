@@ -209,7 +209,14 @@ export async function POST(req) {
       else completion.abort(deadline);
     }
     completion.signal.throwIfAborted();
-    const reply = await complete(model, messages, process.env, gatewayExtraTools(model), { signal: completion.signal });
+    // Explicit tool restriction from the phone (--allowed-tools /
+    // named subagent) holds here too; absent means the full tool set.
+    const allowedTools = Array.isArray(body.allowedTools)
+      ? body.allowedTools.filter((n) => typeof n === 'string').slice(0, 200) : null;
+    const reply = await complete(model, messages, process.env, gatewayExtraTools(model), {
+      signal: completion.signal,
+      ...(allowedTools ? { allowedTool: (name) => allowedTools.includes(name) } : {}),
+    });
     completion.signal.throwIfAborted();
     const res = Response.json(clampReply(reply));
     logRequest(req, 200, Date.now() - started, `model=${model.provider}/${model.id}`);

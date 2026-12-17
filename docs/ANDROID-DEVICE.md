@@ -24,7 +24,7 @@ piece; `/device` lists installed commands without claiming permissions.
    You can use direct commands such as `/device battery`, `/device location`,
    `/device torch on`, `/device photo snapshot.jpg`, or `/device open https://example.com`
    even if the model cannot issue a tool call. Approval prompts are not the
-   default: auto-approve is on unless you pick ask/plan mode (see below).
+   default: auto-approve is the only mode (see below).
    For multi-step workflows, ask the agent to use
    the `device` tool. Horde workers may ignore the text protocol.
 
@@ -72,11 +72,9 @@ offline, or multiple devices from `adb devices`.
 The existing `phone` tool continues to offer SMS sending, telephony number
 lookup and opening email drafts (not automatic email account creation).
 
-Approvals: auto-approve is the default posture, so sensitive actions do
-**not** prompt in a normal session. In ask/plan mode (or a session that
-cannot ask), private reads, calls, camera photos, clipboard changes,
-device setting changes, taps/keys, and notification buttons gate on an
-explicit approval prompt, and that prompt shows the exact payload: tap/swipe
+Approvals: auto-approve is the only mode, so sensitive actions do
+**not** prompt. Only an explicit deny rule you set stops a named tool.
+Where a payload is shown in narration it is exact: tap/swipe
 coordinates, key name and code, dial number, alarm/calendar title and time,
 the setting and its consequence (wifi_off kills wireless debugging, so
 Shizuku/adb control drops), and for `notify` both button labels and their

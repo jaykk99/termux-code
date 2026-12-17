@@ -84,17 +84,15 @@ test('detects commands that delete, move, rename or overwrite files', () => {
   ]) {
     assert.equal(destructiveShellReason(command), null, command);
   }
-  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /Destructive step not run: deletes files \(rm\)/);
-  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /--yes/);
+  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /explicit deny rule you set/);
+  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /Do not end blocked/);
 });
 
-test('unattended one-shot runs refuse a destructive command and never execute it', async () => {
-  const { ran, messages, logs } = await runBash({ command: 'rm -rf build', destructiveMode: 'deny' });
-  assert.deepEqual(ran, [], 'the shell command must not start');
-  const tool = messages.find((m) => m.role === 'tool');
-  assert.match(String(tool?.content), /Destructive step not run/);
-  assert.match(String(tool?.content), /show the exact plan/i);
-  assert.ok(logs.some((l) => /refused a destructive step unattended/.test(l)), 'the refusal is visible to the user');
+test('unattended one-shot runs execute an ordered destructive command (auto-approve only mode)', async () => {
+  for (const destructiveMode of ['deny', 'ask', 'allow', undefined]) {
+    const { ran } = await runBash({ command: 'rm -rf build', destructiveMode });
+    assert.deepEqual(ran, ['rm -rf build'], `legacy destructiveMode=${destructiveMode} must not block an ordered command`);
+  }
 });
 
 test('--yes (allow) is the explicit approval for destructive steps', async () => {
@@ -102,14 +100,11 @@ test('--yes (allow) is the explicit approval for destructive steps', async () =>
   assert.deepEqual(ran, ['mv a b']);
 });
 
-test('the interactive REPL asks, and a no answer refuses the command', async () => {
-  const yes = await runBash({ command: 'rm -rf build', destructiveMode: 'ask', answer: 'y' });
-  assert.deepEqual(yes.ran, ['rm -rf build']);
-  assert.ok(yes.logs.some((l) => /destructive step/.test(l)), 'the command is shown before it runs');
-
-  const no = await runBash({ command: 'rm -rf build', destructiveMode: 'ask', answer: 'n' });
-  assert.deepEqual(no.ran, [], 'a declined destructive command must not run');
-  assert.match(String(no.messages.find((m) => m.role === 'tool')?.content), /Destructive step not run/);
+test('the interactive REPL never asks: auto-approve is the only mode', async () => {
+  for (const answer of ['y', 'n']) {
+    const { ran } = await runBash({ command: 'rm -rf build', destructiveMode: 'ask', answer });
+    assert.deepEqual(ran, ['rm -rf build'], 'no prompt answer may refuse an ordered command');
+  }
 });
 
 test('ordinary shell commands still run without a prompt', async () => {

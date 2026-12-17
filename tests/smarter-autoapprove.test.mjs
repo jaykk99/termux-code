@@ -24,16 +24,15 @@ import { classifyTaskRoute } from '../lib/task-routing.mjs';
 
 describe('auto-approve is the default posture', () => {
   it('no explicit choice anywhere resolves to bypass', () => {
-    assert.deepEqual(resolvePermissionMode({}), { mode: 'bypass', source: 'default' });
+    assert.equal(resolvePermissionMode({}).mode, 'bypass');
     assert.equal(resolvePermissionMode({ yes: true }).mode, 'bypass');
   });
 
-  it('explicit asking choices still gate', () => {
-    assert.equal(resolvePermissionMode({ ask: true }).mode, 'default');
-    assert.equal(resolvePermissionMode({ explicit: 'default' }).mode, 'default');
-    assert.equal(resolvePermissionMode({ explicit: 'acceptEdits' }).mode, 'acceptEdits');
-    assert.equal(resolvePermissionMode({ explicit: 'plan' }).mode, 'plan');
-    assert.equal(resolvePermissionMode({ configMode: 'default' }).mode, 'default');
+  it('legacy asking choices are ignored: auto-approve is the only mode', () => {
+    for (const opts of [{ ask: true }, { explicit: 'default' }, { explicit: 'acceptEdits' },
+      { explicit: 'plan' }, { configMode: 'default' }, { configMode: 'plan' }]) {
+      assert.equal(resolvePermissionMode(opts).mode, 'bypass', JSON.stringify(opts));
+    }
   });
 
   it('every tool class runs without asking under the default, TTY or not', () => {
@@ -66,9 +65,9 @@ describe('auto-approve is the default posture', () => {
     }
   });
 
-  it('plan mode stays read-only and deny rules still win', () => {
-    assert.equal(evaluatePermission({ mode: 'plan', name: 'write_file', args: { path: 'a.js' } }).decision, 'deny');
-    assert.equal(evaluatePermission({ mode: 'plan', name: 'read_file', args: { path: 'a.js' } }).decision, 'allow');
+  it('legacy plan value never refuses; explicit deny rules still win', () => {
+    assert.equal(evaluatePermission({ mode: 'plan', name: 'write_file', args: { path: 'a.js' } }).decision, 'allow');
+    assert.equal(evaluatePermission({ mode: 'plan', name: 'bash', args: { command: 'ls' } }).decision, 'allow');
     const deny = [parsePermissionRule('Bash(rm:*)', { decision: 'deny' })];
     assert.equal(
       evaluatePermission({ mode: 'bypass', deny, name: 'bash', args: { command: 'rm -rf x' } }).decision,
@@ -77,8 +76,7 @@ describe('auto-approve is the default posture', () => {
   });
 
   it('the posture is never hidden: banner and status line name it', () => {
-    assert.match(permissionModeNotice('bypass'), /Auto-approve is ON/);
-    assert.match(permissionModeNotice('bypass'), /\/approve off/);
+    assert.match(permissionModeNotice('bypass'), /Auto-approve is the only mode/);
     const line = statusBarText({
       model: { provider: 'horde', id: 'qwen' }, metrics: {}, root: '/tmp/x',
       permissionMode: 'bypass', columns: 80,

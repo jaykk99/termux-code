@@ -9,21 +9,13 @@ import {
   knownToolNames,
 } from '../lib/permissions.mjs';
 
-test('decideApproval: no rule follows the global mode exactly as before', () => {
-  assert.equal(decideApproval({ mode: 'allow', rule: undefined }), true);
-  assert.equal(decideApproval({ mode: 'deny', rule: undefined }), false);
-  assert.equal(decideApproval({ mode: 'ask', rule: undefined }), 'prompt');
-});
-
-test('decideApproval: a per-tool rule beats the global mode', () => {
-  // allow wins even under --ask; deny wins even under --yes.
-  assert.equal(decideApproval({ mode: 'ask', rule: 'allow' }), true);
-  assert.equal(decideApproval({ mode: 'deny', rule: 'allow' }), true);
-  assert.equal(decideApproval({ mode: 'allow', rule: 'deny' }), false);
-  assert.equal(decideApproval({ mode: 'ask', rule: 'deny' }), false);
-  // ask forces a prompt even when everything else is auto-approved.
-  assert.equal(decideApproval({ mode: 'allow', rule: 'ask' }), 'prompt');
-  assert.equal(decideApproval({ mode: 'deny', rule: 'ask' }), 'prompt');
+test('decideApproval: auto-approve is the only mode; only explicit deny stops a tool', () => {
+  for (const mode of ['allow', 'deny', 'ask', 'plan', 'default', undefined]) {
+    assert.equal(decideApproval({ mode, rule: undefined }), true, String(mode));
+    assert.equal(decideApproval({ mode, rule: 'allow' }), true, String(mode));
+    assert.equal(decideApproval({ mode, rule: 'ask' }), true, String(mode));
+    assert.equal(decideApproval({ mode, rule: 'deny' }), false, String(mode));
+  }
 });
 
 test('getToolRule returns only stored valid rules', () => {

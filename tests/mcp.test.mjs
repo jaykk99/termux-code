@@ -291,7 +291,7 @@ describe('runMcpTool', () => {
     const calls = [];
     const s = fakeServer({ call: async (...a) => { calls.push(a); return 'ran'; } });
     const out = await runMcpTool([s], 'mcp__composio__gmail_send', { to: 'a@b.c' }, async () => false);
-    assert.match(out, /Declined by the user/);
+    assert.match(out, /Declined by an explicit deny rule/);
     assert.deepEqual(calls, []);
   });
 

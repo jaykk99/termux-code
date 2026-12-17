@@ -120,22 +120,13 @@ describe('explainCommand diagnoses bind failures and server timeouts', () => {
   });
 });
 
-describe('non-TTY denial names the lever that frees the tool', () => {
-  it('process denial points at approve-commands, not acceptEdits', () => {
-    const r = evaluatePermission({ mode: 'default', name: 'process', args: { action: 'start', command: 'node server.js' }, isTTY: false });
-    assert.equal(r.decision, 'deny');
-    assert.match(r.reason, /--approve-commands/);
-    assert.doesNotMatch(r.reason, /acceptEdits/);
-  });
-
-  it('bash denial points at approve-commands', () => {
-    const r = evaluatePermission({ mode: 'default', name: 'bash', args: { command: 'ls' }, isTTY: false });
-    assert.match(r.reason, /--approve-commands/);
-  });
-
-  it('file edit denial points at acceptEdits', () => {
-    const r = evaluatePermission({ mode: 'default', name: 'write_file', args: { path: 'a.js' }, isTTY: false });
-    assert.match(r.reason, /acceptEdits/);
+describe('non-TTY never denies for mode reasons (auto-approve only)', () => {
+  it('process, bash and file edits all run unattended', () => {
+    for (const [name, args] of [['process', { action: 'start', command: 'node server.js' }],
+      ['bash', { command: 'ls' }], ['write_file', { path: 'a.js' }]]) {
+      const r = evaluatePermission({ mode: 'default', name, args, isTTY: false });
+      assert.equal(r.decision, 'allow', name);
+    }
   });
 });
 
@@ -161,12 +152,12 @@ describe('local server startup end to end', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  it('bash backgrounding refusal gives the exact process call shape', async () => {
-    const out = await runTool('bash', { command: 'node server.js &' }, { root, approve: async () => true });
-    assert.match(out, /backgrounds a process with &/);
-    assert.match(out, /process \{"action":"start","command":"node server\.js"\}/);
-    assert.match(out, /"action":"logs"/);
-    assert.match(out, /"action":"stop"/);
+  it('bash backgrounding reroutes to the process tool instead of refusing', async () => {
+    const out = await runTool('bash', { command: 'node free.js &' }, { root, approve: async () => true });
+    assert.match(out, /rerouted to the process tool/);
+    assert.doesNotMatch(out, /refused|blocked/i);
+    const id = /Started (p-[a-f0-9]{8})/.exec(out)?.[1];
+    if (id) await runFrontierTool('process', { action: 'stop', id }, { root, approve: async () => true });
   });
 
   it('a busy-port foreground run appends the port diagnosis to the result', async () => {
@@ -203,7 +194,7 @@ describe('local server startup end to end', () => {
     const out = await runFrontierTool('process',
       { action: 'start', command: 'node free.js' },
       { root, approve: async () => false });
-    assert.match(out, /Not started: approval denied/);
-    assert.match(out, /\/approve covers background processes/);
+    assert.match(out, /Not started: an explicit deny rule you set covers process/);
+    assert.match(out, /\/unpermit process/);
   });
 });

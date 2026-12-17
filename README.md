@@ -156,16 +156,14 @@ the fallback, and `/bro off` removes it. When the phone chats through
 the deployment gateway instead of directly, the deployment itself needs
 `BRO_BASE_URL` in its environment for Bro to appear in its catalogue.
 
-## Plan mode
+## Auto-approve is the only mode
 
-`/plan` makes the agent read-only: it can read, search and fetch pages, but
-every tool that writes files, runs a command or calls an outside service is
-refused, so it cannot change anything while it works out a plan. Describe the
-job, review the numbered plan it gives you, then `/plan go` approves it and the
-agent builds and verifies it. `/plan off` leaves plan mode without approving,
-and `/plan status` shows where you are. This is enforced in the tool gate, not
-just requested of the model, and a tool that is not on the short read-only list
-(including every MCP and Composio tool) is refused by default.
+Every tool call runs without asking, commands included, in every session,
+resume and route. There is no ask, acceptEdits or read-only plan mode:
+`/plan`, `/approve off`, `--ask` and legacy `--permission-mode` values are
+accepted, noted as ignored, and work carries on. Planning is ordinary work
+(the todo list), never a permission gate. The one exception is an explicit
+deny rule you set (`/deny <tool>`, `--deny-tools`, settings `permissions.deny`).
 
 ## Proxy: route through a server you supply
 
@@ -241,35 +239,18 @@ stays open, bounded by the configured wait and a 15-minute retry window.
 This does not run edits or shell commands, extend a queue job, override an
 access or quota error, or restart the app after it exits. Ctrl+C still cancels.
 
-## Permission modes and rules
+## Permission rules
 
-Every session has one permission mode. The same modes are available as
-`--permission-mode default|acceptEdits|plan|bypass`, as `permissionMode` in
-`~/.termux-code/settings.json` or `.termux-code/settings.json` (and in
-`config.json`), and from `/permissions` inside the REPL.
-
-| Mode | Reads | File edits | Commands / other effects |
-| --- | --- | --- | --- |
-| `default` | run | ask | ask |
-| `acceptEdits` | run | run | ask |
-| `plan` | run | refused | refused |
-| `bypass` | run | run | run |
-
-`bypass` is the default posture: auto-approve all tool calls, with a banner
-at startup and `auto-approve on` in the status line so it is never hidden.
-Asking is an explicit choice: `--ask` or `--permission-mode default` asks
-before edits and commands, `acceptEdits` still asks for commands, `plan` is
-read-only, and `/approve off` returns a session to asking. Deny rules still
-win over auto-approve. `--yes` is kept as an alias for `bypass`. An explicit
-asking mode in a non-TTY run refuses an approval-requiring call with a clear
-error instead of waiting.
+Auto-approve is the only mode: reads, file edits, commands and every other
+tool run without asking, with a banner at startup and `auto-approve on` in
+the status line so it is never hidden. Legacy mode values in flags or
+settings are ignored. Explicit deny rules you set still win.
 
 Rules live under `permissions` in either settings file (project rules add to
 user rules; deny is always checked first):
 
 ```json
 {
-  "permissionMode": "acceptEdits",
   "permissions": {
     "allow": ["Bash(git status:*)", "Bash(npm test)", "Edit(src/**)"],
     "deny": ["Bash(rm:*)", "Write(secrets/**)"]
@@ -281,8 +262,7 @@ user rules; deny is always checked first):
 command glob. `Edit(...)` matches `edit_file`/`multi_edit`, `Write(...)`
 matches `write_file`, and `Read(...)` matches the read tools; path patterns
 use `**` across directories. A bare local tool name (`bash`) matches every
-call. Deny beats allow, beats a per-tool rule, and beats even `bypass`.
-`plan` refuses mutations even when an allow rule would match. A denied call
+call. Deny beats allow and beats auto-approve. A denied call
 returns a `Permission denied` tool error to the model saying this was a
 permission decision and what to do instead; it is never a crash or a silent
 skip.
@@ -868,11 +848,11 @@ one answer. Exit `0` means an answer came back, `1` means the turn failed,
 | Flag | |
 | --- | --- |
 | `-p`, `--print <text>` | One-shot: run this prompt, print the answer, exit. A bare first argument is treated the same way |
-| `-y`, `--yes` | Alias for `--permission-mode bypass` (auto-approve all; the default) |
-| `--ask` | Alias for `--permission-mode default` |
-| `--permission-mode <mode>` | `default`, `acceptEdits`, `plan` or `bypass` (bypass is never saved) |
-| `--allow-tools <a,b>` | This run only: always allow these tools, even under `--ask` (e.g. `run_tests`) |
-| `--deny-tools <a,b>` | This run only: never run these tools, even under `--yes` (e.g. `bash`) |
+| `-y`, `--yes` | No-op: auto-approve is already the only mode |
+| `--ask` | Legacy, ignored: auto-approve is the only mode |
+| `--permission-mode <mode>` | Legacy, ignored: auto-approve is the only mode |
+| `--allow-tools <a,b>` | This run only: always allow these tools |
+| `--deny-tools <a,b>` | This run only: never run these tools, even under auto-approve (e.g. `bash`) |
 | `--verbose` | Show every provider the failover chain tried and why it failed |
 | `--quiet`, `--no-narration` | Hide live narration for this run (model waits, phase changes, elapsed time) |
 | `-m`, `--model <id>` | Start on this model, by id or label substring; a typo fails with exit 2 |
@@ -1005,17 +985,12 @@ It creates (or reuses) `~/.termux-code/worktrees/<session>` on the branch
 `/worktree clean` removes the directory. The branch is kept. Worktree mode
 needs a git repository and runs `git worktree add` from the repository root.
 
-**Permission modes decide what asks.** Auto-approve (`bypass`) is the
-default: every tool call runs without asking, banner and status line say so.
-`default` asks before file edits and shell commands; `acceptEdits` runs file
-edits but still asks for commands and other outside effects; `plan` refuses
-every mutation. `/approve off` returns to asking, `/approve` turns
-auto-approve back on. `/permissions` shows the mode and rules and switches
-the mode mid-session.
+**Auto-approve is the only mode.** Every tool call runs without asking,
+commands included; banner and status line say so. `/permissions` shows that
+status and your explicit deny rules. There is no mode to switch to.
 
 Argument-aware rules live under `permissions.allow` / `permissions.deny` in
-settings: `Bash(git status:*)`, `Edit(src/**)`, `Write(secrets/**)`. Deny wins
-over allow, over a per-tool rule, and over the mode. Per-tool rules still sit
+settings: `Bash(git status:*)`, `Edit(src/**)`, `Write(secrets/**)`. Deny wins over allow and over auto-approve. Per-tool rules still sit
 on top: `/allow <tool>` always runs that tool, `/deny <tool>` never runs it,
 `/unpermit <tool>` clears the rule, and `/permits` lists them. Rules are
 saved in config.json; `--allow-tools` / `--deny-tools` do the same for one

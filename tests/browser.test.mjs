@@ -183,7 +183,7 @@ test('a declined click never touches any rung', async () => {
       throw new Error('unreachable');
     },
   });
-  assert.ok(out.startsWith('Declined by the user'), out);
+  assert.ok(out.startsWith('Declined by an explicit deny rule'), out);
   assert.equal(fetched, false);
   assert.equal(execed, false);
 });

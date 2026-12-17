@@ -406,9 +406,11 @@ describe('system prompts — finish checklist (Claude-parity audit gap 3)', () =
     // handful of one-line rules, not a second brief. Char budget moved
     // 1200 to 1300 Dec 14 for the deliberate smarter line (reproduce
     // bugs first, switch strategy after two failures), then to 1350
-    // Dec 14 for the never-refuse clause on the any-topic line.
+    // Dec 14 for the never-refuse clause on the any-topic line, then
+    // to 1500 Dec 17 for the auto-approve-only line (the read-only
+    // allowlist bug: the model must be told write/bash are executable).
     assert.ok(TEXT_SYSTEM_PROMPT.split('\n').length <= 12, `prompt is ${TEXT_SYSTEM_PROMPT.split('\n').length} lines`);
-    assert.ok(TEXT_SYSTEM_PROMPT.length < 1350, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
+    assert.ok(TEXT_SYSTEM_PROMPT.length < 1500, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
   });
 
   it('SYSTEM_PROMPT carries the same save-before-summary line', () => {

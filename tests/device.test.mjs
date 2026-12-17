@@ -106,7 +106,7 @@ describe('Android device execution and privacy gates', () => {
         commandCheck: async () => true,
         execFn: async () => { count++; throw Error('must not execute'); },
       });
-      assert.match(out, /Declined by the user/, args.action);
+      assert.match(out, /Declined by an explicit deny rule/, args.action);
       assert.equal(count, 0, args.action);
     }
   });

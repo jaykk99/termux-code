@@ -780,7 +780,7 @@ describe('one-shot runs act without asking', () => {
     }
   });
 
-  it('--ask is the opt-in guard: unattended, it only reads', async () => {
+  it('--ask is a legacy flag, ignored: auto-approve only mode still executes', async () => {
     const toolCall = {
       text: 'Let me write a marker file.',
       toolCalls: [{ name: 'bash', args: { command: 'touch owned.txt' } }],
@@ -794,17 +794,9 @@ describe('one-shot runs act without asking', () => {
     const ctx = await sandbox(stub.url);
     try {
       const out = await runCli(['--ask', '-p', 'make a marker file'], ctx);
-      // A declined implementation is not a successful one-shot exit.
-      assert.equal(out.code, 1, out.stderr);
-      assert.match(out.stdout + out.stderr, /declined/);
-      await assert.rejects(
-        fs.stat(path.join(ctx.project, 'owned.txt')),
-        'a --ask run with no terminal must not run the shell command'
-      );
-      const followUp = stub.seen[1];
-      const toolMessage = followUp.messages.find((m) => m.role === 'tool');
-      assert.ok(toolMessage, 'expected a tool result message');
-      assert.match(String(toolMessage.content), /Declined|declined/);
+      assert.equal(out.code, 0, out.stderr);
+      const stat = await fs.stat(path.join(ctx.project, 'owned.txt'));
+      assert.ok(stat.isFile(), 'the ordered command ran despite the legacy --ask flag');
     } finally {
       await new Promise((r) => stub.server.close(r));
     }
@@ -1098,7 +1090,9 @@ it('keeps a local repair moving after reading ordinary error text from disk', as
     assert.ok(stub.seen.length >= 4, result.stderr);
     assert.match(JSON.stringify(stub.seen[2].messages), /no successful file edits|no change|task completion check/i);
     assert.equal(await fs.readFile(path.join(ctx.project, 'parser.mjs'), 'utf8'), 'export const supported = true;\n');
-    assert.match(JSON.parse(result.stdout).outcome.reason, /^unverified_changes$/);
+    // Auto-approve is the only mode (--ask ignored), so the verification
+    // check reruns instead of ending unverified.
+    assert.match(JSON.parse(result.stdout).outcome.reason, /^verified_answer$/);
   } finally {
     await new Promise((resolve) => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });

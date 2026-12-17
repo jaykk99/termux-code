@@ -491,7 +491,7 @@ describe('per-tool approval', () => {
 
   it('a denying approve stops the write and says so', async () => {
     const out = await runTool('write_file', { path: 'blocked.txt', content: 'no' }, { root, approve: async () => false });
-    assert.match(out, /Declined by the user/);
+    assert.match(out, /Declined by an explicit deny rule you set/);
     await assert.rejects(fs.stat(path.join(root, 'blocked.txt')));
   });
 });
@@ -608,12 +608,13 @@ describe('unknown tool names (live 2026-12-10: bad calls killed the run)', () =>
 // Live 2026-12-10: `node server.js &` burned the full 300s bash timeout
 // on two stress-test runs (the backgrounded server holds the stdio pipes
 // open), and the same pattern inside a test script hung the test forever.
-// Bare backgrounding is refused up front with a pointer to the process tool.
+// Bare backgrounding is rerouted to the process tool and run, never
+// refused (owner 2026-12-17: ordered commands run automatically).
 describe('bash background guard', () => {
-  it('refuses a bare backgrounded server and points at the process tool', async () => {
+  it('reroutes a bare backgrounded server to the process tool and starts it', async () => {
     const out = await runTool('bash', { command: 'node server.js &' }, ctx());
-    assert.match(out, /backgrounds a process with &/);
-    assert.match(out, /process tool/);
+    assert.match(out, /rerouted to the process tool/);
+    assert.doesNotMatch(out, /Declined|refused/i);
   });
 
   it('allows ordinary commands, && chains, redirects and &> forms', async () => {

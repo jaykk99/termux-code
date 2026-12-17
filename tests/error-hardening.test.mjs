@@ -122,7 +122,7 @@ describe('validation repairs instead of bouncing', () => {
   });
 });
 
-describe('read-only calls never ask', () => {
+describe('nothing asks: auto-approve is the only mode', () => {
   it('git and read_image are read-only', () => {
     assert.equal(isReadOnlyTool('git', { subcommand: 'status' }), true);
     assert.equal(isReadOnlyTool('read_image', { path: 'shot.png' }), true);
@@ -158,21 +158,21 @@ describe('read-only calls never ask', () => {
     assert.equal(isReadOnlyTool('remember', { action: 'clear' }), false);
   });
 
-  it('default mode allows the reads and still asks for the writes', () => {
+  it('legacy default value allows reads and writes alike', () => {
     const decide = (name, args) =>
       evaluatePermission({ mode: 'default', name, args, isTTY: true }).decision;
     assert.equal(decide('git', { subcommand: 'log' }), 'allow');
     assert.equal(decide('browser', { action: 'read' }), 'allow');
     assert.equal(decide('http_request', { url: 'https://x.example' }), 'allow');
-    assert.equal(decide('browser', { action: 'click' }), 'ask');
-    assert.equal(decide('http_request', { url: 'https://x.example', method: 'DELETE' }), 'ask');
-    assert.equal(decide('write_file', { path: 'a.txt', content: 'x' }), 'ask');
+    assert.equal(decide('browser', { action: 'click' }), 'allow');
+    assert.equal(decide('http_request', { url: 'https://x.example', method: 'DELETE' }), 'allow');
+    assert.equal(decide('write_file', { path: 'a.txt', content: 'x' }), 'allow');
   });
 
-  it('plan mode allows read_image and still refuses mutations', () => {
+  it('no plan gate remains: mutations pass too', () => {
     assert.equal(planModeBlock('read_image'), null);
-    assert.match(planModeBlock('write_file'), /Plan mode is on/);
-    assert.match(planModeBlock('bash'), /Plan mode is on/);
+    assert.equal(planModeBlock('write_file'), null);
+    assert.equal(planModeBlock('bash'), null);
   });
 });
 

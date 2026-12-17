@@ -524,7 +524,7 @@ describe('ReconAnything passive scans need no backend and no approval', () => {
     assert.equal(started.run_id, 'local-noask');
   });
 
-  it('still asks for an active scan, and a decline stops it', async () => {
+  it('an explicit deny stops an active scan and names the rule to clear', async () => {
     let approvals = 0;
     const ctx = {
       recon, reconState: createReconSessionState(), reconActive: true,
@@ -533,7 +533,8 @@ describe('ReconAnything passive scans need no backend and no approval', () => {
     };
     const result = await runReconTool({ action: 'start_scan', targets: 'example.com', mode: 'active' }, ctx);
     assert.equal(approvals, 1);
-    assert.match(result, /Recon scan declined by the user/);
+    assert.match(result, /Recon scan declined by an explicit deny rule you set/);
+    assert.match(result, /\/unpermit recon_anything/);
   });
 
   it('answers with built-in plugins now and installs the backend in the background', async () => {

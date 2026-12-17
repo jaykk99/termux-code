@@ -198,13 +198,11 @@ describe('approvalModeFor()', () => {
     assert.notEqual(approvalModeFor({ prompt: 'x', yes: true }), 'ask');
   });
 
-  it('says what to do when a --ask run declines', () => {
+  it('a decline names the explicit deny rule, the one exception', () => {
     const note = deniedNote('Run a shell command');
     assert.match(note, /declined/);
-    assert.match(note, /--ask/);
-    assert.match(note, /not run.*cannot prompt/i);
-    assert.match(note, /interactive --ask session/i);
-    assert.doesNotMatch(note, /Drop --ask|only reads/i);
+    assert.match(note, /explicit deny rule you set/);
+    assert.match(note, /auto-approve is otherwise always on/);
   });
 });
 
@@ -230,8 +228,8 @@ describe('pickModel()', () => {
   });
 });
 
-describe('approvalModeFor(): everything is approved by default', () => {
-  it('never asks unless --ask is given', () => {
+describe('approvalModeFor(): auto-approve is the only mode', () => {
+  it('never asks, flag or no flag', () => {
     assert.equal(approvalModeFor({}), 'allow');
     assert.equal(approvalModeFor({ prompt: 'fix it' }), 'allow');
     assert.equal(approvalModeFor({ yes: true }), 'allow');
@@ -239,9 +237,13 @@ describe('approvalModeFor(): everything is approved by default', () => {
     assert.equal(approvalModeFor(parseArgs(['-p', 'ls'])), 'allow');
   });
 
-  it('--ask restores the prompt, and reads-only when unattended', () => {
-    assert.equal(approvalModeFor(parseArgs(['--ask'])), 'ask');
-    assert.equal(approvalModeFor(parseArgs(['--ask', '-p', 'x'])), 'deny');
+  it('legacy --ask / --permission-mode are ignored, commands still run', () => {
+    assert.equal(approvalModeFor(parseArgs(['--ask'])), 'allow'); // legacy, ignored
+    assert.equal(approvalModeFor(parseArgs(['--ask', '-p', 'x'])), 'allow'); // ordered commands run
+    assert.equal(parseArgs(['--ask']).ignoredModeRequest, 'ask');
+    assert.equal(parseArgs(['--permission-mode', 'plan']).ignoredModeRequest, 'plan');
+    assert.equal(approvalModeFor(parseArgs(['--permission-mode', 'plan', '-p', 'x'])), 'allow');
+    assert.match(USAGE, /Auto-approve is the only mode/);
   });
 
   it('-y still means allow, so old scripts keep working', () => {

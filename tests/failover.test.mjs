@@ -2174,7 +2174,7 @@ describe('Horde IP-level access denial', () => {
 });
 
 it('extended wait automatically recovers a read-only review beyond the standard retry cap', async () => {
-  const options = localReviewRetryOptions({ tools: ['read_file'], mode: 'plan', explicitSeconds: 900, budgetMs: 900_000 });
+  const options = localReviewRetryOptions({ tools: ['read_file'], explicitSeconds: 900, budgetMs: 900_000 });
   let calls = 0;
   const delays = [];
   const result = await retryChainWalk(async () => {
@@ -2186,8 +2186,8 @@ it('extended wait automatically recovers a read-only review beyond the standard 
 });
 
 it('extended wait excludes shell, write, reconnaissance, access denials and quotas', async () => {
-  const opts = { tools: ['read_file'], mode: 'plan', explicitSeconds: 900, budgetMs: 900_000 };
-  for (const config of [{ mode: 'bypass' }, { recon: true }, { tools: ['read_file', 'bash'] }, { tools: ['write_file'] }, { explicitSeconds: null }]) {
+  const opts = { tools: ['read_file'], explicitSeconds: 900, budgetMs: 900_000 };
+  for (const config of [{ recon: true }, { tools: ['read_file', 'bash'] }, { tools: ['write_file'] }, { explicitSeconds: null }]) {
     assert.deepEqual(localReviewRetryOptions({ ...opts, ...config }), {});
   }
   for (const error of ['Horde 403 (TimeoutIP): blocked', '429 rate limit', 'unusable reply', 'Horde timed out waiting in the queue']) {

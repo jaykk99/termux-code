@@ -16,7 +16,7 @@ test('status line includes model, permission mode, gauge, todos and git', () => 
     columns: 120,
   });
   assert.match(line, /oneai\/dealignai/);
-  assert.match(line, /perm acceptEdits/);
+  assert.match(line, /auto-approve on/);
   assert.match(line, /5,?000 tok|5000 tok/);
   assert.match(line, /50%/);
   assert.match(line, /project/);

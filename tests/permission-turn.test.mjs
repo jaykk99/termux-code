@@ -1,7 +1,7 @@
 /**
- * Permission modes at the real tool gate: default asks, acceptEdits skips
- * file edits, a deny rule wins even in bypass, and a non-TTY default refuses
- * without blocking.
+ * Auto-approve only at the real tool gate (owner 2026-12-17): every
+ * legacy mode value runs writes and commands without asking, TTY or
+ * not; only an explicit deny rule the owner set stops a tool.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,7 +43,7 @@ async function run({ replies, mode, answerText = 'y', isTTY = true, allow = [], 
   return messages.filter((m) => m.role === 'tool').map((m) => String(m.content));
 }
 
-test('default asks before a file write: no answer means nothing runs', async () => {
+test('legacy default value never asks: write runs even when the prompt would say no', async () => {
   let calls = 0;
   const tools = await run({
     mode: 'default',
@@ -51,11 +51,11 @@ test('default asks before a file write: no answer means nothing runs', async () 
     replies: [call('a', 'write_file', { path: 'x.txt', content: 'x' }), answer('done')],
     toolRunner: async () => { calls += 1; return 'Wrote x'; },
   });
-  assert.equal(calls, 0);
-  assert.match(tools[0], /Permission denied: write_file was not approved/);
+  assert.equal(calls, 1);
+  assert.equal(tools[0], 'Wrote x');
 });
 
-test('default with a yes runs the write exactly once', async () => {
+test('write runs exactly once, no prompt consulted', async () => {
   let calls = 0;
   const tools = await run({
     mode: 'default',
@@ -67,7 +67,7 @@ test('default with a yes runs the write exactly once', async () => {
   assert.equal(tools[0], 'Wrote x');
 });
 
-test('acceptEdits runs a file edit without asking but still asks for bash', async () => {
+test('legacy acceptEdits value runs edit and bash without asking', async () => {
   let calls = 0;
   const tools = await run({
     mode: 'acceptEdits',
@@ -79,12 +79,12 @@ test('acceptEdits runs a file edit without asking but still asks for bash', asyn
     ],
     toolRunner: async (name) => { calls += 1; return name === 'bash' ? 'ran' : 'Wrote x'; },
   });
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.equal(tools[0], 'Wrote x');
-  assert.match(tools[1], /Permission denied: bash was not approved/);
+  assert.equal(tools[1], 'ran');
 });
 
-test('plan mode refuses mutation even when an allow rule matches', async () => {
+test('legacy plan value never refuses mutation', async () => {
   let calls = 0;
   const tools = await run({
     mode: 'plan',
@@ -92,12 +92,11 @@ test('plan mode refuses mutation even when an allow rule matches', async () => {
     replies: [call('a', 'write_file', { path: 'x.txt', content: 'x' }), answer('plan only')],
     toolRunner: async () => { calls += 1; return 'Wrote x'; },
   });
-  assert.equal(calls, 0);
-  assert.match(tools[0], /permission/i);
-  assert.match(tools[0], /plan mode/i);
+  assert.equal(calls, 1);
+  assert.equal(tools[0], 'Wrote x');
 });
 
-test('a deny rule wins over bypass mode', async () => {
+test('an explicit deny rule wins over auto-approve', async () => {
   let calls = 0;
   const tools = await run({
     mode: 'bypass',
@@ -109,7 +108,7 @@ test('a deny rule wins over bypass mode', async () => {
   assert.match(tools[0], /Permission denied by rule Write\(secret\/\*\*\)/);
 });
 
-test('non-TTY default refuses without waiting for an answer', async () => {
+test('non-TTY legacy default runs without waiting for an answer', async () => {
   let asked = 0;
   let calls = 0;
   const root = await mkdtemp(path.join(os.tmpdir(), 'tc-perm-turn-'));
@@ -124,5 +123,5 @@ test('non-TTY default refuses without waiting for an answer', async () => {
       });
   } finally { console.log = log; await rm(root, { recursive: true, force: true }); }
   assert.equal(asked, 0);
-  assert.equal(calls, 0);
+  assert.ok(calls >= 1, 'write ran unattended');
 });
