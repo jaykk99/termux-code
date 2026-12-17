@@ -1910,7 +1910,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             });
             if (!decision.retry) throw err;
             metrics.outageCycles = decision.cycle;
-            await saveTaskCheckpoint('provider_outage');
+            const outageCheckpoint = await saveTaskCheckpoint('provider_outage');
             if (agent.checkpoint) {
               try { await agent.checkpoint(); }
               catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
@@ -1928,8 +1928,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 : decision.kind === 'refused'
                   ? 'Every route refused or returned nothing usable'
                   : 'Every route timed out or is down';
-            console.log(C.amber(`  [provider] ${outageWhat}. Task checkpoint saved; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
-            narration.note(`All providers unavailable; task saved, retrying in ${waitText}`);
+            const saveStatus = outageCheckpoint ? 'Task checkpoint saved' : 'No task checkpoint saved';
+            console.log(C.amber(`  [provider] ${outageWhat}. ${saveStatus}; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
+            narration.note(`All providers unavailable. ${saveStatus}; retrying in ${waitText}`);
             await outageSleep(decision.delayMs);
             if (budgetSpent()) throw err;
             resetProviderNarration();
