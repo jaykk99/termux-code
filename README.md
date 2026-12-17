@@ -194,18 +194,22 @@ Coverage: model calls (gateway, direct Horde, venice-guest), model
 catalogue, research search/fetch, MCP http and recon http. Loopback
 (local gateway and recon backend) and `NO_PROXY` hosts go direct by design.
 Shell commands and other apps are not covered; that needs a VPN.
-SOCKS5 proxies work too, including Tor: `/proxy set socks5h://127.0.0.1:9050`
-(socks5h resolves DNS through the proxy).
+SOCKS5 proxies work too. Tor runs in the same session: `pkg install tor`
+once, then `/untrackable on` starts it here, no separate terminal.
 
 ### Untrackable mode
 
 `/untrackable on` (or `--untrackable`): nothing identifying leaves the
-phone directly. Every covered route goes through the configured
-proxy/Tor fail-closed with no direct fallback, shell commands get
-proxy env, cookies are dropped, and outbound headers present a
-generic random device identity, fresh each session. Sites see only
-the proxy/Tor exit IP. With no proxy configured it says plainly that
-identity is not hidden yet and calls stop instead of going direct.
+phone directly. With no user proxy configured it starts Tor in this
+same session (install once: `pkg install tor`), waits for bootstrap
+fail-closed, and stops Tor on exit or `/untrackable off`. Every
+covered route goes through the proxy/Tor with no direct fallback,
+shell commands get proxy env, cookies are dropped, and outbound
+headers present a generic random device identity, fresh each
+session. Sites see only the proxy/Tor exit IP. ReconAnything and the
+local proxy are same-session children too, started when needed and
+stopped on exit; local-backend scans refuse in this mode because
+their direct DNS/socket traffic cannot be routed through Tor.
 Full details and honest limits: [docs/UNTRACKABLE.md](docs/UNTRACKABLE.md).
 
 Env vars work too: `TERMUX_CODE_PROXY` wins, then `HTTPS_PROXY`, then
