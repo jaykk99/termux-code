@@ -44,6 +44,11 @@ import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkErro
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { isHordeIpBlock, providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
+import {
+  CHAT_FILES, CHAT_FILE_LIMIT, loadChatFiles, saveChatFile, clearChatFile,
+  savePendingChatFile, clearPendingChatFile, copyChatFiles,
+  parseChatFileInput, withChatFiles, chatFilesNote, chatFileStatusLines,
+} from '../lib/chat-files.mjs';
 import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
 import { createLineEditor } from '../lib/line-editor.mjs';
@@ -421,7 +426,7 @@ export function statusBarText({
 }
 
 // Keep the provider and exact context count visible on narrow phone screens.
-export function statusPanelText({ model, permissionMode, usage, todos, git, columns = width() }) {
+export function statusPanelText({ model, permissionMode, usage, todos, git, chatFiles = null, columns = width() }) {
   const count = `${usage.tokens}/${usage.window} tok`;
   const narrow = columns < 50;
   return box([
@@ -432,6 +437,8 @@ export function statusPanelText({ model, permissionMode, usage, todos, git, colu
       ? [C.dim('context'), count]
       : [`${C.dim('context')}    ${count} ${contextBar(usage.ratio, 10)}`]),
     `${C.dim('todos')}      ${todoStatus(todos) || 'none'}`,
+    ...(chatFiles ? chatFileStatusLines(chatFiles).map((line) =>
+      `${C.dim('chat file')}  ${line.replace(/: saved for this chat \((\d+) chars\)/, ': saved for this chat ($1)')}`) : []),
     `${C.dim('git')}        ${git ? `${git.branch}${git.dirty ? ' · dirty' : ' · clean'}` : 'no git repository'}`,
   ], { title: 'status', colour: C.sky, w: columns });
 }
@@ -4543,7 +4550,9 @@ export const HELP = [
   ['/sessions', 'list saved conversation sessions'],
   ['/session <n>', 'resume a session by number or id'],
   ['/related <topic>', 'find earlier chats in this workspace without sharing them'],
-  ['/new', 'start a new session'],
+  ['/new', 'start a new session (does not carry this chat manifest.txt / AGENTS.md)'],
+  ['/manifest [clear]', 'show this chat manifest.txt (saved for this chat only); clear removes it for this chat'],
+  ['/agents [show|clear]', 'list named subagents; show/clear this chat AGENTS.md (saved for this chat only)'],
   ['/loop <time> <goal>', 'autopilot: work toward a goal for up to <time>, then commit'],
   ['/model-info', 'show selected model provenance and verification limits'],
   ['/keys', 'show which provider keys are set'],
@@ -4609,10 +4618,10 @@ export const HELP = [
 export const HELP_GROUPS = [
   ['Start', ['/plan', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
   ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace']],
-  ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
+  ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
   ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor']],
-  ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/mcp', '/recon', '/browser', '/device']],
+  ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/agents', '/mcp', '/recon', '/browser', '/device']],
 ];
 
 export function groupedHelp() {
@@ -5222,6 +5231,13 @@ async function main(workspaceOverride = null) {
   // /session show the same open steps the previous run saw. The file set and
   // the dirty baseline travel too, so /diff and /commit mean the same thing
   // in a resumed session.
+  // Per-chat manifest.txt / AGENTS.md, keyed by session id beside the
+  // session JSONL. A fresh chat (no id yet) starts with none; resuming
+  // this chat restores its own; another chat can never see them.
+  const emptyChatFiles = () => ({ manifest: null, agents: null, pending: null, pendingWorkspaceFile: false });
+  let chatFiles = session.meta.id
+    ? await loadChatFiles(SESSIONS_DIR, session.meta.id).catch(() => emptyChatFiles())
+    : emptyChatFiles();
   let todos = restoreTodos(session.meta?.todos);
   let sessionFiles = new Set(Array.isArray(session.meta?.files) ? session.meta.files : []);
   let baselineDirty = new Set(Array.isArray(session.meta?.baseline) ? session.meta.baseline : initialDirty);
@@ -5237,8 +5253,17 @@ async function main(workspaceOverride = null) {
   // Skills ride with the project instructions (not memory, which strips to the
   // end of the prompt), so every refresh of the system prompt keeps them.
   let projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
-  const refreshProjectContext = () =>
+  const applyChatFilesToPrompt = () => {
+    const i = messages.findIndex((m) => m?.role === 'system');
+    if (i >= 0) messages[i] = { ...messages[i], content: withChatFiles(messages[i].content, chatFiles) };
+  };
+  const refreshProjectContext = () => {
     applyProjectInstructions(messages, SYSTEM_PROMPT, projectNote);
+    // The workspace brief loads inside projectNote; this chat's own
+    // AGENTS.md layers after it (and wins conflicts for this chat),
+    // and this chat's manifest.txt rides as standing context.
+    applyChatFilesToPrompt();
+  };
 
   /** Persist the conversation without ever breaking the loop. A failed
    *  save is no longer silent: if the phone can't write, Jay should know
@@ -5269,6 +5294,185 @@ async function main(workspaceOverride = null) {
     } catch (err) {
       console.log(C.dim(`  [sessions] could not save this turn (${err?.message || err}); chatting continues, but a restart may lose it.\n`));
     }
+  };
+
+  /* ----- per-chat manifest.txt / AGENTS.md ----- */
+
+  const loadChatFilesForSession = async () => {
+    chatFiles = session.meta.id
+      ? await loadChatFiles(SESSIONS_DIR, session.meta.id).catch(() => emptyChatFiles())
+      : emptyChatFiles();
+    return chatFiles;
+  };
+
+  const clearPending = async () => {
+    chatFiles.pending = null;
+    chatFiles.pendingWorkspaceFile = false;
+    if (session.meta.id) await clearPendingChatFile(SESSIONS_DIR, session.meta.id).catch(() => {});
+  };
+
+  // Only an explicit "in the workspace" ask writes ./manifest.txt or
+  // ./AGENTS.md. A symlink at that path is never followed.
+  const writeWorkspaceChatFile = async (kind, content) => {
+    const target = path.join(root, CHAT_FILES[kind].file);
+    let existed = false;
+    try {
+      const stat = await fs.lstat(target);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        return { ok: false, reason: `${CHAT_FILES[kind].file} in the workspace is not a regular file, so it was not written` };
+      }
+      existed = true;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return { ok: false, reason: `could not check ${target} (${err?.message || err})` };
+    }
+    let handle;
+    try {
+      handle = await fs.open(
+        target,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+      await handle.writeFile(String(content).trim() + '\n', 'utf8');
+    } catch (err) {
+      return { ok: false, reason: `could not write ${target} (${err?.message || err})` };
+    } finally {
+      if (handle) await handle.close().catch(() => {});
+    }
+    return { ok: true, existed, target };
+  };
+
+  const chatFileShowLines = (kind) => {
+    const name = CHAT_FILES[kind].file;
+    const text = chatFiles[kind];
+    if (!text) {
+      return [
+        `No ${name} saved for this chat.`,
+        kind === 'manifest'
+          ? 'Paste one headed "manifest TXT" (or say "set manifest TXT") and it saves for this chat only. A new chat will not carry it.'
+          : 'Paste one headed "agent MD" (or say "set agent MD") and it saves for this chat only. The workspace AGENTS.md still loads as the project brief; a per-chat AGENTS.md layers over it for this chat.',
+      ];
+    }
+    return [
+      `${name} saved for this chat only (${text.length} chars). A new chat will not carry it.`,
+      ...(kind === 'agents'
+        ? ['Precedence: the workspace AGENTS.md still loads; this chat AGENTS.md wins where they conflict, for this chat only.']
+        : []),
+      '',
+      ...text.split('\n'),
+    ];
+  };
+
+  /**
+   * Apply a parsed chat-file message (lib/chat-files.mjs). Returns the
+   * plain confirmation lines to print and any task text from the same
+   * message to run after saving ('' when the message was only the file).
+   */
+  const applyChatFileParse = async (parsed) => {
+    const lines = [];
+    if (!parsed) return { lines, rest: '' };
+
+    if (parsed.type === 'cancel-pending') {
+      const name = CHAT_FILES[parsed.kind].file;
+      await clearPending();
+      lines.push(`Cancelled. No ${name} was saved for this chat.`);
+      return { lines, rest: '' };
+    }
+
+    if (parsed.type === 'show') {
+      return { lines: chatFileShowLines(parsed.kind), rest: '' };
+    }
+
+    if (parsed.type === 'clear') {
+      const name = CHAT_FILES[parsed.kind].file;
+      const had = Boolean(chatFiles[parsed.kind]);
+      if (session.meta.id) await clearChatFile(SESSIONS_DIR, session.meta.id, parsed.kind).catch(() => {});
+      chatFiles[parsed.kind] = null;
+      if (chatFiles.pending === parsed.kind) await clearPending();
+      applyChatFilesToPrompt();
+      lines.push(had
+        ? `${name} removed for this chat only. The workspace ${name} was not touched.`
+        : `No ${name} was saved for this chat. The workspace ${name} was not touched.`);
+      return { lines, rest: '' };
+    }
+
+    if (parsed.type === 'pending') {
+      const name = CHAT_FILES[parsed.kind].file;
+      if (!session.meta.id && !oneShot) await persist();
+      chatFiles.pending = parsed.kind;
+      chatFiles.pendingWorkspaceFile = Boolean(parsed.workspaceFile);
+      const saved = session.meta.id
+        ? await savePendingChatFile(SESSIONS_DIR, session.meta.id, parsed.kind, { workspaceFile: parsed.workspaceFile }).catch(() => false)
+        : false;
+      lines.push(
+        `Paste the ${name} content as your next message and it will save for this chat only` +
+        (parsed.workspaceFile ? ` and write ./${name} in the workspace.` : '. A new chat will not carry it.') +
+        (saved ? '' : ' (This run has no named chat, so use --session <id> or the REPL for the paste to land in the same chat.)')
+      );
+      return { lines, rest: '' };
+    }
+
+    if (parsed.type === 'set') {
+      if (!session.meta.id && !oneShot) await persist();
+      const sessionId = session.meta.id || null;
+      for (const set of parsed.sets) {
+        const name = CHAT_FILES[set.kind].file;
+        const capped = set.content.slice(0, CHAT_FILE_LIMIT).trim();
+        const truncated = set.content.length > CHAT_FILE_LIMIT;
+        const truncNote = truncated ? ` Only the first ${CHAT_FILE_LIMIT} chars were kept.` : '';
+        const showCmd = set.kind === 'manifest' ? '/manifest' : '/agents show';
+        const clearCmd = set.kind === 'manifest' ? '/manifest clear' : '/agents clear';
+
+        if (set.workspaceFile) {
+          const written = await writeWorkspaceChatFile(set.kind, capped);
+          if (!written.ok) {
+            lines.push(`${written.reason}. Saving it for this chat only instead.`);
+          } else if (set.kind === 'agents') {
+            // The workspace file is now the project brief; drop any
+            // per-chat layer so the two cannot fight, and reload it.
+            if (sessionId) await clearChatFile(SESSIONS_DIR, sessionId, 'agents').catch(() => {});
+            chatFiles.agents = null;
+            projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, '');
+            refreshProjectContext();
+            lines.push(
+              `Wrote ./${name} in the workspace${written.existed ? ' (replaced the old one)' : ''}. ` +
+              `It loads as the project brief; no per-chat ${name} is layered over it.${truncNote}`
+            );
+            continue;
+          } else {
+            lines.push(
+              `Wrote ./${name} in the workspace${written.existed ? ' (replaced the old one)' : ''}.`
+            );
+            // A workspace manifest.txt is not auto-loaded, so the
+            // per-chat copy below is what applies it to this chat.
+          }
+        }
+
+        if (sessionId) {
+          try {
+            const savedFile = await saveChatFile(SESSIONS_DIR, sessionId, set.kind, set.content);
+            chatFiles[set.kind] = savedFile.text;
+            lines.push(
+              `${name} saved for this chat only (${savedFile.chars} chars). ` +
+              `A new chat will not carry it; ${showCmd} shows it, ${clearCmd} removes it.${truncNote}`
+            );
+          } catch (err) {
+            chatFiles[set.kind] = capped;
+            lines.push(`${name} applies to this chat, but saving it failed (${err?.message || err}), so resuming may lose it.${truncNote}`);
+          }
+        } else {
+          chatFiles[set.kind] = capped;
+          lines.push(
+            `${name} applies to this run only (${capped.length} chars): this one-shot has no named chat to save it to. ` +
+            `Use --session <id> and it will save for that chat.${truncNote}`
+          );
+        }
+      }
+      await clearPending();
+      applyChatFilesToPrompt();
+      return { lines, rest: parsed.rest || '' };
+    }
+
+    return { lines, rest: '' };
   };
 
   /** Preserve the full transcript before compaction rewrites live history. */
@@ -5723,7 +5927,7 @@ async function main(workspaceOverride = null) {
     // pure and tested: the sub-agent's message list starts empty apart from
     // its system prompt and this one job — never the parent's history.
     const run = buildSubagentRun({
-      baseSystem: SYSTEM_PROMPT,
+      baseSystem: SYSTEM_PROMPT + chatFilesNote(chatFiles),
       agentDef,
       prompt: taskPrompt,
       context: extraContext,
@@ -5994,6 +6198,45 @@ async function main(workspaceOverride = null) {
         });
       }
     }
+    // Per-chat manifest.txt / AGENTS.md, same recognition as the REPL:
+    // headed content saves automatically for this chat, "set ..." works,
+    // a pending set from an earlier --session run takes this prompt as
+    // the content, and a passing mention saves nothing. With no task
+    // text left over, the confirmation is the answer and no model runs.
+    let chatFileAnswer = null;
+    if (!/^\/[a-z][\w-]*(?:\s|$)/i.test(prompt)) {
+      if (/^@(?:\.\/)?(?:manifest\.txt|agents\.md)(?:\s|$)/i.test(prompt.trim())) {
+        const mentioned = await expandFileMention(prompt.trim(), root).catch(() => null);
+        if (mentioned) {
+          prompt = mentioned.prompt;
+          oneShotContent = prompt + oneShotSkillNote;
+        }
+      }
+      const parsedChatFile = parseChatFileInput(prompt, {
+        pending: chatFiles.pending,
+        pendingWorkspaceFile: chatFiles.pendingWorkspaceFile,
+      });
+      if (parsedChatFile) {
+        const { lines, rest } = await applyChatFileParse(parsedChatFile);
+        for (const line of lines) console.error(C.dim('  ' + line));
+        if (!rest) {
+          chatFileAnswer = lines.join('\n');
+          brandQuestions = null;
+        } else {
+          prompt = rest;
+          oneShotContent = typeof oneShotContent === 'string' ? rest + oneShotSkillNote : oneShotContent;
+          brandQuestions = brandInterview(prompt);
+          if (brandQuestions) {
+            const brief = await findBrandBrief(root);
+            if (brief) {
+              prompt += `\n\nThe five interview answers are already in ${brief.rel}. Use them; do not interview again.`;
+              if (typeof oneShotContent === 'string') oneShotContent = prompt + oneShotSkillNote;
+              brandQuestions = null;
+            }
+          }
+        }
+      }
+    }
     messages.push({ role: 'user', content: oneShotContent });
     await persist();
     if (headlessStream) {
@@ -6014,7 +6257,13 @@ async function main(workspaceOverride = null) {
     const oneShotCtl = new AbortController();
     activeTurnAbort = oneShotCtl;
     try {
-      if (brandQuestions) {
+      if (chatFileAnswer) {
+        answer = chatFileAnswer;
+        reasoning = { effort: 'local', maxSteps: 0 };
+        Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'chat_file_saved', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: true });
+        messages.push({ role: 'assistant', content: answer });
+        if (headlessStream) headlessStream.assistant(answer);
+      } else if (brandQuestions) {
         // The interview is the answer for this turn: a one-shot run has
         // nobody to answer it. It is reported as awaiting input, and the
         // hint names the way to skip it (a brief file in the workspace).
@@ -6144,6 +6393,11 @@ async function main(workspaceOverride = null) {
     // conversation context, not a hidden side effect.
     const shellText = parseShellPrompt(input);
     if (shellText) {
+      if (chatFiles.pending) {
+        const name = CHAT_FILES[chatFiles.pending].file;
+        await clearPending();
+        console.log(C.dim(`  Cancelled the pending ${name} set; nothing was saved for this chat.`));
+      }
       console.log('\n' + toolHeader('bash', oneLine(shellText, 80)));
       const output = await runCommand(shellText, root, resolveTimeouts(process.env).toolMs);
       console.log(toolResult(output, { ok: exitCodeOf(output) === 0 }));
@@ -6183,6 +6437,11 @@ async function main(workspaceOverride = null) {
         console.log(C.amber(`  Could not read that file: ${err?.message || err}\n`));
         continue;
       }
+    }
+    if (chatFiles.pending && input.startsWith('/')) {
+      const name = CHAT_FILES[chatFiles.pending].file;
+      await clearPending();
+      console.log(C.dim(`  Cancelled the pending ${name} set; nothing was saved for this chat.`));
     }
     if (input === '/plan' || input.startsWith('/plan ')) {
       const action = parsePlanArg(input.slice('/plan'.length));
@@ -6285,6 +6544,11 @@ async function main(workspaceOverride = null) {
     if (input === '/agents' || input.startsWith('/agents ')) {
       const rest = input.slice('/agents'.length).trim();
       const [sub, name, ...promptWords] = rest.split(/\s+/).filter(Boolean);
+      if (sub === 'show' || sub === 'clear') {
+        const { lines } = await applyChatFileParse({ type: sub, kind: 'agents' });
+        console.log('\n' + lines.map((l) => '  ' + l).join('\n') + '\n');
+        continue;
+      }
       if (sub === 'run') {
         const job = promptWords.join(' ').trim();
         if (!name || !job) {
@@ -6297,7 +6561,8 @@ async function main(workspaceOverride = null) {
         continue;
       }
       if (!namedAgents.length) {
-        console.log(C.dim('  No named subagents. Add .termux-code/agents/<name>.md with name, description, tools and model front matter.\n'));
+        console.log(C.dim('  No named subagents. Add .termux-code/agents/<name>.md with name, description, tools and model front matter.'));
+        console.log(C.dim('  ' + chatFileStatusLines(chatFiles)[1] + ' · /agents show, /agents clear\n'));
         continue;
       }
       const lines = namedAgents.map((a) => {
@@ -6305,6 +6570,7 @@ async function main(workspaceOverride = null) {
         return `${C.amber(a.name.padEnd(16))} ${C.dim(a.description || '')}\n${' '.repeat(18)}${C.grey(`${a.scope} · model ${a.model || 'session'} · tools: ${tools}`)}`;
       });
       console.log('\n' + box(lines, { title: 'subagents' }) + '\n');
+      console.log(C.dim('  ' + chatFileStatusLines(chatFiles)[1] + ' · /agents show, /agents clear\n'));
       if (rejectedAgents.length) {
         for (const r of rejectedAgents) console.log(C.amber(`  ${r.file}: ${r.reason}`));
         console.log('');
@@ -6503,7 +6769,23 @@ async function main(workspaceOverride = null) {
       messages.push({ role: 'system', content: SYSTEM_PROMPT });
       refreshProjectContext();
       await persist();
-      console.log(C.dim('  Conversation cleared.\n'));
+      const kept = ['manifest', 'agents'].filter((k) => chatFiles[k]).map((k) => CHAT_FILES[k].file);
+      console.log(C.dim(
+        '  Conversation cleared.' +
+        (kept.length ? ` ${kept.join(' and ')} still saved for this chat (/manifest clear, /agents clear remove them).` : '') +
+        '\n'
+      ));
+      continue;
+    }
+
+    if (input === '/manifest' || input.startsWith('/manifest ')) {
+      const action = input.slice('/manifest'.length).trim().toLowerCase();
+      if (action && action !== 'clear' && action !== 'show') {
+        console.log(C.dim('  Usage: /manifest (show this chat manifest.txt) · /manifest clear (remove it for this chat only)\n'));
+        continue;
+      }
+      const { lines } = await applyChatFileParse({ type: action === 'clear' ? 'clear' : 'show', kind: 'manifest' });
+      console.log('\n' + lines.map((l) => '  ' + l).join('\n') + '\n');
       continue;
     }
 
@@ -6661,6 +6943,7 @@ async function main(workspaceOverride = null) {
       await persist();
       const loaded = await store.load(hit.id);
       session = loaded;
+      await loadChatFilesForSession();
       todos = restoreTodos(loaded.meta.todos);
       sessionFiles = new Set(Array.isArray(loaded.meta.files) ? loaded.meta.files : []);
       baselineDirty = new Set(Array.isArray(loaded.meta.baseline) ? loaded.meta.baseline : await dirtyFiles(root).catch(() => new Set()));
@@ -6670,13 +6953,16 @@ async function main(workspaceOverride = null) {
       state.planningPanel = null;
       messages.push(...(loaded.messages.length ? loaded.messages : [{ role: 'system', content: SYSTEM_PROMPT }]));
       refreshProjectContext();
-      console.log('  ' + sessionHeadline(session) + '\n');
+      console.log('  ' + sessionHeadline(session));
+      for (const line of chatFileStatusLines(chatFiles)) console.log(C.dim('  ' + line));
+      console.log('');
       continue;
     }
 
     if (input === '/new') {
       await persist();
       session = { meta: await store.create('untitled', null, root), messages: [] };
+      chatFiles = emptyChatFiles();
       todos = [];
       sessionFiles = new Set();
       baselineDirty = await dirtyFiles(root).catch(() => new Set());
@@ -6694,9 +6980,12 @@ async function main(workspaceOverride = null) {
       const title = input.slice('/fork'.length).trim();
       await persist();
       try {
-        const meta = await store.fork(session.meta.id, title || null);
+        const sourceId = session.meta.id;
+        const meta = await store.fork(sourceId, title || null);
+        if (sourceId) await copyChatFiles(SESSIONS_DIR, sourceId, meta.id).catch(() => {});
         const loaded = await store.load(meta.id);
         session = loaded;
+        await loadChatFilesForSession();
         todos = restoreTodos(loaded.meta.todos);
         sessionFiles = new Set(Array.isArray(loaded.meta.files) ? loaded.meta.files : []);
         baselineDirty = new Set(Array.isArray(loaded.meta.baseline) ? loaded.meta.baseline : await dirtyFiles(root).catch(() => new Set()));
@@ -6778,7 +7067,7 @@ async function main(workspaceOverride = null) {
     if (input === '/status') {
       const usage = contextUsage({ messages, model });
       console.log('\n' + statusPanelText({
-        model, permissionMode: permissionMode === 'bypass' ? 'bypass · auto-approve on' : permissionMode, usage, todos, git: gitBranchState(root),
+        model, permissionMode: permissionMode === 'bypass' ? 'bypass · auto-approve on' : permissionMode, usage, todos, git: gitBranchState(root), chatFiles,
       }) + '\n');
       continue;
     }
@@ -6805,6 +7094,7 @@ async function main(workspaceOverride = null) {
         console.log(C.dim(`    ${f.chars} chars · ${path.basename(f.path)} [${f.scope}]${f.truncated ? ' · truncated' : ''}`));
       }
       for (const n of memory.notes) console.log(C.amber('  ' + n));
+      for (const line of chatFileStatusLines(chatFiles)) console.log(C.dim('  ' + line));
       console.log('');
       continue;
     }
@@ -7819,6 +8109,25 @@ async function main(workspaceOverride = null) {
     if (input === '/cwd') {
       console.log(C.dim('  ' + root) + '\n');
       continue;
+    }
+
+    if (!input.startsWith('/')) {
+      const parsedChatFile = parseChatFileInput(input, {
+        pending: chatFiles.pending,
+        pendingWorkspaceFile: chatFiles.pendingWorkspaceFile,
+      });
+      if (parsedChatFile) {
+        const { lines, rest } = await applyChatFileParse(parsedChatFile);
+        for (const line of lines) console.log(C.dim('  ' + line));
+        if (!rest) {
+          console.log('');
+          continue;
+        }
+        // Task text rode along with the file: run it now, with the file
+        // already saved and in context for this chat.
+        input = rest;
+        if (typeof userContent === 'string') userContent = rest;
+      }
     }
 
     // A custom command is expanded here, after every built-in has had its
