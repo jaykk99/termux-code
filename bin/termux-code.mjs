@@ -54,7 +54,7 @@ import {
   createPullRequest, createWorktree, cleanupWorktree, worktreeSettings, listWorktrees, gitBase, gitHead,
 } from '../lib/git-workflow.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
-import { C, box, banner, toolHeader, toolResult, pick, wrap, width, renderMarkdown, contextBar, streamRendered } from '../lib/tui.mjs';
+import { C, box, banner, toolHeader, toolResult, pick, wrap, width, renderMarkdown, contextBar, streamRendered, helpLines } from '../lib/tui.mjs';
 import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import {
@@ -367,24 +367,51 @@ export function statusBarText({
 }) {
   const used = (metrics?.usage?.prompt || 0) + (metrics?.usage?.completion || 0);
   const git = gitBranchState(root);
+  const budget = Math.max(10, (columns || 80) - 3); // "  " indent + cursor
+  const rawId = columns >= 100 ? String(model?.id || '?') : String(model?.id || '?').split('/').pop();
+  const idCap = columns >= 100 ? 48 : columns >= 64 ? 16 : 12;
+  const shortId = rawId.length > idCap ? rawId.slice(0, idCap - 1) + '…' : rawId;
+  const tokLabel = (n) => (columns < 50 && n >= 10000 ? `${Math.round(n / 1000)}k tok`
+    : columns < 50 && n >= 1000 ? `${(n / 1000).toFixed(1)}k tok` : `${n} tok`);
   const gauge = context
-    ? `${context.tokens || 0} tok ${contextBar(context.ratio, columns < 40 ? 6 : 10)}${context.warn ? ' !' : ''}`
-    : `${used ? `${used} tok` : '0 tok'}`;
-  const modelName = `${model?.provider || '?'}/${model?.id || '?'}`;
-  const segments = columns < 40
-    ? [gauge, model?.id || '?', ...(todoStatus(todos) ? [todoStatus(todos)] : [])]
-    : [
-        columns < 44 ? (model?.id || '?') : modelName,
-        ...(permissionMode ? [permissionMode === 'bypass' ? 'auto-approve on' : `perm ${permissionMode}`] : []),
-        gauge,
-        ...(columns >= 50 ? [path.basename(root || process.cwd())] : []),
-        ...(git ? [`${git.branch}${git.dirty ? '*' : ''}`] : ['no git']),
-        ...(todoStatus(todos) ? [todoStatus(todos)] : []),
-      ];
-  const joined = segments.join(' · ');
-  // A status line must degrade, never wrap into the prompt. The visible
-  // budget keeps one column free for the cursor.
-  return columns > 0 ? joined.slice(0, Math.max(10, columns - 1)) : joined;
+    ? (columns >= 64
+      ? `${context.tokens || 0} tok ${contextBar(context.ratio, 10)}${context.warn ? ' !' : ''}`
+      : `${tokLabel(context.tokens || 0)} ${Math.round((context.ratio || 0) * 100)}%${context.warn ? ' !' : ''}`)
+    : tokLabel(used || 0);
+  const todosText = todoStatus(todos);
+  // Priority order, highest first. The old line led with a long model id
+  // and sliced the tail off, so at 44 columns auto-approve (the one thing
+  // that must never be hidden) was exactly what got clipped. Now whole
+  // low-priority segments drop instead of the line being cut mid-word.
+  const perm = permissionMode ? (permissionMode === 'bypass' ? 'auto-approve on' : `perm ${permissionMode}`) : '';
+  const modelSeg = columns >= 64 ? `${model?.provider || '?'}/${shortId}` : shortId;
+  const todoSeg = todosText ? todosText.split(' · ')[0] : '';
+  // Narrow: permission, context and todos outrank repeating the model
+  // name the banner already showed. Wide: model back in second place.
+  const ranked = (columns < 50
+    ? [perm, gauge, todoSeg, modelSeg, git ? `${git.branch}${git.dirty ? '*' : ''}` : '']
+    : [perm, modelSeg, gauge, todoSeg,
+       (git ? `${git.branch}${git.dirty ? '*' : ''}` : '').slice(0, 24),
+       columns >= 64 ? path.basename(root || process.cwd()) : '',
+       todosText && todosText.includes(' · ') ? todosText.split(' · ').slice(1).join(' · ') : '']
+  ).filter(Boolean);
+  const kept = [];
+  for (const seg of ranked) {
+    // Todo detail without its count reads as a stray word; skip it then.
+    if (todoSeg && seg !== todoSeg && todosText.includes(seg) && !kept.includes(todoSeg)) continue;
+    const next = [...kept, seg].join(' · ');
+    if (next.length <= budget || kept.length < 2) kept.push(seg);
+  }
+  let joined = kept.join(' · ');
+  if (joined.length > budget) {
+    // Last resort: shorten the longest segment, never permission/gauge.
+    const parts = joined.split(' · ');
+    let idx = -1;
+    parts.forEach((part, i) => { if (i > 0 && !part.includes(' tok') && (idx < 0 || part.length > parts[idx].length)) idx = i; });
+    if (idx > 0) parts[idx] = parts[idx].slice(0, Math.max(4, budget - (joined.length - parts[idx].length) - 1)) + '…';
+    joined = parts.join(' · ');
+  }
+  return joined.slice(0, budget).trimEnd();
 }
 
 // Keep the provider and exact context count visible on narrow phone screens.
@@ -880,8 +907,8 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   );
   const failures = [];
   const routed = (opts.routeClass === 'heavy' || opts.routeClass === 'fast') && !opts.manualModel;
-  if (routed) {
-    console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}) — ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
+  if (routed && !opts.routeLineShown) {
+    console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}): ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
   }
   const { model: winner, reply } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
     pinFirst: opts.manualModel ? model : undefined,
@@ -4246,6 +4273,34 @@ export const HELP = [
   ['/exit', 'quit'],
 ];
 
+/** /help groups: every HELP entry lands in exactly one group (tested). */
+export const HELP_GROUPS = [
+  ['Start', ['/plan', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
+  ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace']],
+  ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
+  ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
+  ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor']],
+  ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/keymap', '/mcp', '/recon', '/browser', '/device']],
+];
+
+export function groupedHelp() {
+  const used = new Set();
+  const groups = HELP_GROUPS.map(([title, heads]) => {
+    const items = HELP.filter(([cmd]) => {
+      const head = cmd.split(/\s+/)[0];
+      const hit = heads.includes(head) || heads.includes(cmd);
+      if (hit) used.add(cmd);
+      return hit;
+    });
+    items.sort((a, b) => heads.indexOf(a[0].split(/\s+/)[0]) - heads.indexOf(b[0].split(/\s+/)[0]));
+    return { title, items };
+  }).filter((g) => g.items.length);
+  const rest = HELP.filter(([cmd]) => !used.has(cmd));
+  if (rest.length) groups.push({ title: 'More', items: rest });
+  return groups;
+}
+
+
 /** Version comes from package.json so there is one place to bump it. */
 async function versionString() {
   try {
@@ -5105,6 +5160,9 @@ async function main(workspaceOverride = null) {
     if (route?.routeClass === 'heavy' || route?.routeClass === 'fast') {
       chainOpts.routeClass = route.routeClass;
       chainOpts.routeReason = route.reason;
+      // Once per turn, not once per step: the same line every step is noise.
+      chainOpts.routeLineShown = state.routeLineFor === route;
+      state.routeLineFor = route;
     }
     const excerpts = msgs === messages ? chatContinuity : [];
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
@@ -5258,11 +5316,13 @@ async function main(workspaceOverride = null) {
         model: model.label,
         source: model.source,
         free: model.free,
+        autoApprove: permissionMode === 'bypass',
       })
     );
-    console.log('  ' + sessionHeadline(session));
-    console.log(C.dim('  say what you want — "fix the failing test", "what does this repo do?"'));
-    console.log(C.dim('  /help for commands · /sessions resumes an old chat · ctrl-c to quit\n'));
+    if (session.meta.id || session.messages.some((m) => m.role !== 'system')) {
+      console.log('  ' + sessionHeadline(session));
+    }
+    console.log(C.dim('  /help commands · /sessions old chats · ctrl-c quit\n'));
     if (!args.noUpdateCheck) {
       const update = await checkForUpdate({
         disabled: false,
@@ -5780,20 +5840,26 @@ async function main(workspaceOverride = null) {
     if (!input) continue;
     if (input === '/exit' || input === '/quit') break;
 
-    if (input === '/help') {
-      const lines = HELP.map(([cmd, desc]) => `${C.amber(cmd.padEnd(15))} ${C.dim(desc)}`);
+    if (input === '/help' || input.startsWith('/help ')) {
+      const filter = input.slice('/help'.length).trim().toLowerCase();
+      let groups = groupedHelp();
+      if (filter) {
+        groups = groups.map((g) => ({ ...g, items: g.items.filter(([c, d]) => (c + ' ' + d).toLowerCase().includes(filter)) }))
+          .filter((g) => g.items.length);
+        if (!groups.length) { console.log(C.dim(`  No command matches "${filter}". /help shows all.\n`)); continue; }
+      }
       if (customCommands.length) {
-        lines.push('', C.amber('custom commands') + C.dim('  (.termux-code/commands)'),
-          ...customCommands.map((c) => `${C.amber(('/' + c.name).padEnd(15))} ${C.dim(c.description || 'custom command')} ${C.grey('[' + c.scope + (c.argumentHint ? ' · ' + c.argumentHint : '') + ']')}`));
+        groups.push({ title: 'Custom', items: customCommands.map((c) => ['/' + c.name, `${c.description || 'custom command'} [${c.scope}${c.argumentHint ? ' · ' + c.argumentHint : ''}]`]) });
       }
       if (namedAgents.length) {
-        lines.push('', C.amber('subagents') + C.dim('  (/agents run <name> <prompt>)'),
-          ...namedAgents.map((a) => `${C.amber(a.name.padEnd(15))} ${C.dim(a.description || 'named subagent')} ${C.grey('[' + a.scope + ']')}`));
+        groups.push({ title: 'Subagents', items: namedAgents.map((a) => [a.name, `${a.description || 'named subagent'} [${a.scope}]`]) });
       }
+      const lines = helpLines(groups, width());
       if (rejectedCommands.length) {
-        lines.push('', C.dim(`  ${rejectedCommands.length} command file(s) rejected — /doctor for the reasons.`));
+        lines.push('', C.dim(`  ${rejectedCommands.length} command file(s) rejected. /doctor for the reasons.`));
       }
-      console.log('\n' + box(lines, { title: 'commands' }) + '\n');
+      if (!filter) lines.push('', C.dim('  /help <word> filters, like /help model')); 
+      console.log('\n' + lines.join('\n') + '\n');
       continue;
     }
 
@@ -6785,7 +6851,7 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/todos') {
-      console.log('\n' + box(renderTodos(todos).split('\n'), { title: 'todos' }) + '\n');
+      console.log('\n' + box(renderTodos(todos).split('\n').flatMap((l) => wrap(l, width() - 4)), { title: 'todos' }) + '\n');
       continue;
     }
 
@@ -6872,7 +6938,11 @@ async function main(workspaceOverride = null) {
         full,
         color: Boolean(process.stdout.isTTY),
       });
-      console.log('\n' + text + '\n');
+      const diffLines = text.split('\n');
+      const shown = diffLines.length > 120
+        ? [...diffLines.slice(0, 120), '', `... +${diffLines.length - 120} more lines. /diff --stat for the short version.`].join('\n')
+        : text;
+      console.log('\n' + shown + '\n');
       continue;
     }
 

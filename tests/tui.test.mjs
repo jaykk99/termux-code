@@ -25,6 +25,7 @@ import {
   pick,
   renderMarkdown,
   inlineSegments,
+  helpLines,
 } from '../lib/tui.mjs';
 
 describe('width', () => {
@@ -167,8 +168,8 @@ describe('toolHeader / toolResult', () => {
   it('toolResult collapses long output to a line count', () => {
     const text = Array.from({ length: 20 }, (_, i) => `row ${i}`).join('\n');
     const out = toolResult(text);
-    assert.match(out, /… \+14 more lines/);
-    assert.equal(out.split('\n').length, 7); // 6 rows + the count line
+    assert.match(out, /… \+16 more lines/);
+    assert.equal(out.split('\n').length, 5); // 4 rows + the count line
   });
 
   it('toolResult honours a custom max', () => {
@@ -290,5 +291,30 @@ describe('colours', () => {
       assert.ok(out.endsWith('\x1b[0m'), name);
       assert.equal(visible(out), 1, name);
     }
+  });
+});
+
+describe('compact phone UI', () => {
+  it('banner is at most 5 lines and names auto-approve when on', () => {
+    const out = banner({ cwd: 'app', model: 'm', source: 'direct', free: true, autoApprove: true });
+    assert.ok(out.split('\n').length <= 5, out);
+    assert.match(strip(out), /auto-approve on/);
+    assert.doesNotMatch(strip(banner({ cwd: 'app', model: 'm', source: 's' })), /auto-approve/);
+  });
+
+  it('helpLines wraps descriptions instead of clipping at 44 columns', () => {
+    const lines = helpLines(
+      [{ title: 'Start', items: [['/diff [--stat]', 'show pending changes for this session and the working tree']] }],
+      44,
+    ).map(strip);
+    assert.ok(lines.every((l) => l.length <= 44), lines.join('\n'));
+    assert.match(lines.join(' '), /working tree/);
+    assert.match(lines[0], /Start/);
+  });
+
+  it('toolResult keeps more rows for failures than successes', () => {
+    const text = Array.from({ length: 20 }, (_, i) => `row ${i}`).join('\n');
+    assert.equal(toolResult(text, { ok: true }).split('\n').length, 5);
+    assert.equal(toolResult(text, { ok: false }).split('\n').length, 9);
   });
 });

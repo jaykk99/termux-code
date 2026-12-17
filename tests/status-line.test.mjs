@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { statusBarText, statusPanelText } from '../bin/termux-code.mjs';
+import { statusBarText, statusPanelText, HELP, groupedHelp } from '../bin/termux-code.mjs';
 
 const model = { provider: 'oneai', id: 'dealignai/deepseek', label: 'DeepSeek' };
 const context = { tokens: 5000, ratio: 0.5, warn: false };
@@ -51,3 +51,25 @@ for (const columns of [24, 38, 72]) {
     assert.ok(panel.split('\n').every(line => line.length === columns), panel);
   });
 }
+
+test('phone-width status line never clips auto-approve or context', () => {
+  for (const columns of [30, 44, 56]) {
+    const line = statusBarText({
+      model: { provider: 'horde', id: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated' },
+      root: '/tmp/project',
+      todos: [{ content: 'write', status: 'in_progress' }, { content: 'b', status: 'pending' }],
+      permissionMode: 'bypass',
+      context: { tokens: 4433, ratio: 0.03 },
+      columns,
+    });
+    assert.ok(line.length <= columns - 3, `${columns}: ${line}`);
+    assert.match(line, /auto-approve on/);
+    assert.match(line, /tok/);
+  }
+});
+
+test('grouped help covers every command exactly once', () => {
+  const items = groupedHelp().flatMap((g) => g.items);
+  assert.equal(items.length, HELP.length);
+  assert.deepEqual(items.map(([c]) => c).sort(), HELP.map(([c]) => c).sort());
+});
