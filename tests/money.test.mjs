@@ -1,0 +1,179 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  detectMoneyTask, moneyNote, detectSecrets, redactSecrets, secretRefusalNote,
+  compareQuotes, formatQuoteComparison, keccak256, checksumAddress,
+  validateAddress, buildTxPreview, decodeCalldata, checkAddress,
+  runMoneyTool, MONEY_RULE, MONEY_RULE_SHORT,
+} from '../lib/money.mjs';
+import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
+import { isReadOnlyTool } from '../lib/permission-modes.mjs';
+
+// Test card is the industry-standard 4242… test number (Luhn-valid,
+// not a real card); seed words are the public all-"abandon" test
+// vector shape, labelled so detection is exercised.
+const TEST_CARD = '4242 4242 4242 4242';
+const TEST_SEED = 'seed phrase: ' + Array(11).fill('abandon').join(' ') + ' about';
+const TEST_KEY = 'private key: 0x' + 'ab'.repeat(32);
+const ADDR = '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe'; // EIP-55 spec example
+
+test('money task detection: cc-to-crypto, wallet, and non-money dev work untouched', () => {
+  assert.equal(detectMoneyTask('buy bitcoin with my credit card, cheapest way in Canada').kind, 'cc-to-crypto');
+  assert.equal(detectMoneyTask('compare MoonPay vs Transak fees for $200 of ETH').kind, 'cc-to-crypto');
+  assert.equal(detectMoneyTask('check my metamask wallet balance').kind, 'wallet');
+  assert.equal(detectMoneyTask('send 0.1 eth to this address').kind, 'transfer');
+  assert.equal(detectMoneyTask('build a checkout form that validates a credit card field').kind, null);
+  assert.equal(detectMoneyTask('fix the parser bug').kind, null);
+});
+
+test('playbook note: live research, Canada, KYC, fee math, hard lines', () => {
+  const note = moneyNote('buy crypto with my card in Canada');
+  for (const needle of ['fetch_url', 'Canada', 'KYC', 'compare_quotes', 'source URL + time',
+    'settlement', 'Never ask for the card number', 'no KYC/AML evasion', 'test buy']) {
+    assert.ok(note.includes(needle), `note missing: ${needle}`);
+  }
+  const wallet = moneyNote('check my wallet and send eth');
+  for (const needle of ['watch-only', 'testnet', 'preview_tx', 'unlimited approvals', 'explicit confirmation']) {
+    assert.ok(wallet.includes(needle), `wallet note missing: ${needle}`);
+  }
+  assert.equal(moneyNote('fix the parser'), null);
+});
+
+test('prompt rules ship on both routes and the money tool is offered read-only', () => {
+  assert.ok(SYSTEM_PROMPT.includes(MONEY_RULE));
+  assert.ok(TEXT_SYSTEM_PROMPT.includes(MONEY_RULE_SHORT));
+  assert.ok(TOOL_SCHEMA.some((t) => t.name === 'money'));
+  assert.equal(isReadOnlyTool('money', { action: 'preview_tx' }), true);
+});
+
+test('offered card/seed/key: detected, refused, redirected, never in the report', async () => {
+  for (const [offered, kind] of [[TEST_CARD, 'card'], [TEST_SEED, 'seed-phrase'], [TEST_KEY, 'private-key']]) {
+    assert.deepEqual(detectSecrets(`here you go ${offered}`), [kind]);
+    const note = secretRefusalNote(`use this ${offered} to buy eth`);
+    assert.match(note, /Do NOT repeat, store, log or use it/);
+    assert.match(note, /provider's own checkout/);
+    assert.match(note, /treated as exposed/);
+    assert.ok(!note.includes(offered.replace(/^[^:]*: /, '')), 'secret value leaked into note');
+    const redacted = redactSecrets(`report: paid with ${offered} ok`);
+    assert.ok(redacted.includes(`[redacted:${kind}]`));
+    assert.ok(!redacted.includes('4242') && !redacted.includes('abandon') && !redacted.includes('abab'));
+    // The tool refuses secret args without echoing them.
+    const refused = await runMoneyTool({ action: 'validate_address', address: offered });
+    assert.match(refused, /Refused: secret material/);
+    assert.ok(!refused.includes('4242') && !refused.includes('abandon'));
+  }
+  // A bare tx hash is not a secret; a normal sentence is not a seed.
+  assert.deepEqual(detectSecrets('tx 0x' + 'cd'.repeat(32) + ' confirmed'), []);
+  assert.deepEqual(detectSecrets('the quick brown fox jumps over the lazy dog near the river bank today'), []);
+});
+
+test('scripted cc-to-crypto: researched quotes compared with exact fee math + safety flags', async () => {
+  // Stubbed research results (as web_search/fetch_url would return):
+  // two live-labelled quotes, one stale, one arithmetic mismatch.
+  const now = Date.parse('2026-12-17T15:00:00Z');
+  const rows = compareQuotes([
+    { provider: 'MoonPay', pay: '200', currency: 'CAD', providerFee: '9.00', networkFee: '3.50',
+      pricePerCoin: '3750', receive: '0.05', coin: 'ETH', source: 'https://moonpay.example/fees', quotedAt: '2026-12-17T14:58:00Z' },
+    { provider: 'Newton', pay: '200', currency: 'CAD', providerFee: '2.00', networkFee: '1.00',
+      pricePerCoin: '3750', receive: '0.05253333', coin: 'ETH', source: 'https://newton.example/fees', quotedAt: '2026-12-17T14:59:00Z' },
+    { provider: 'ShadySwap', pay: '200', currency: 'CAD', providerFee: '0', networkFee: '0',
+      pricePerCoin: '3750', receive: '0.09', coin: 'ETH', quotedAt: '2026-12-17T13:00:00Z' },
+  ], { now });
+  // Newton: (200-3)/3750 = 0.0525333… exact, best effective price first.
+  assert.equal(rows[0].provider, 'Newton');
+  assert.equal(rows[0].expectedReceive, '0.05253333');
+  assert.equal(rows[0].fees, '3');
+  assert.equal(rows[0].feePct, '1.5');
+  assert.deepEqual(rows[0].flags, []);
+  const moon = rows.find((r) => r.provider === 'MoonPay');
+  assert.equal(moon.expectedReceive, '0.05'); // (200-12.5)/3750 exactly
+  assert.equal(moon.feePct, '6.25');
+  const shady = rows.find((r) => r.provider === 'ShadySwap');
+  assert.ok(shady.flags.some((f) => f.includes('arithmetic mismatch')));
+  assert.ok(shady.flags.some((f) => f.includes('unverified: no source')));
+  assert.ok(shady.flags.some((f) => f.includes('stale')));
+  const table = formatQuoteComparison(rows);
+  assert.match(table, /Newton: pay 200 CAD -> receive 0\.05253333 ETH/);
+  assert.match(table, /FLAGS:/);
+  assert.match(table, /provider's own checkout/);
+  // Same through the tool surface the model actually calls.
+  const viaTool = await runTool('money', { action: 'compare_quotes', quotes: [
+    { provider: 'Newton', pay: '200', currency: 'CAD', providerFee: '2', networkFee: '1',
+      pricePerCoin: '3750', receive: '0.05253333', coin: 'ETH', source: 'https://newton.example/fees', quotedAt: new Date().toISOString() },
+  ] }, { root: process.cwd(), approve: async () => true });
+  assert.match(viaTool, /effective 3807\.1/);
+});
+
+test('keccak + EIP-55 address validation', () => {
+  assert.equal(keccak256(''), 'c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470');
+  assert.equal(checksumAddress(ADDR.toLowerCase()), ADDR);
+  const ok = validateAddress(ADDR);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.checksum, 'valid EIP-55');
+  assert.equal(ok.short, '0xde0B…7BAe');
+  const tampered = validateAddress('0xde0b295669a9FD93d5F28D9Ec85E40f4cb697BAe');
+  assert.equal(tampered.ok, false);
+  assert.match(tampered.checksum, /INVALID/);
+  assert.match(validateAddress('ab'.repeat(32)).error, /private-key\/tx-hash shaped/);
+});
+
+test('testnet tx preview works; mainnet refused without explicit confirmation', async () => {
+  const preview = buildTxPreview({ to: ADDR, valueEth: '0.01', gasLimit: 21000, maxFeePerGasGwei: '20' });
+  assert.equal(preview.ok, true);
+  assert.equal(preview.network, 'testnet');
+  assert.equal(preview.chain, 'sepolia');
+  assert.equal(preview.chainId, 11155111);
+  assert.equal(preview.unsignedTx.valueWei, '10000000000000000');
+  assert.equal(preview.summary.gasCeiling, '0.00042 ETH (21000 gas)');
+  assert.equal(preview.summary.worstCaseTotal, '0.01042 ETH');
+  assert.match(preview.next, /signs in their own wallet/);
+
+  const mainnet = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20' });
+  assert.equal(mainnet.ok, false);
+  assert.match(mainnet.error, /MAINNET \(real money\)/);
+  const confirmed = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', mainnetConfirm: 'MAINNET' });
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.network, 'MAINNET');
+
+  const viaTool = await runMoneyTool({ action: 'preview_tx', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20' });
+  assert.match(viaTool, /Unsigned tx preview \(testnet sepolia/);
+  assert.match(viaTool, /worst-case total 0\.01042 ETH/);
+});
+
+test('unlimited approval decoded and flagged; capped approval is not', () => {
+  const spender = '0'.repeat(24) + ADDR.slice(2).toLowerCase();
+  const unlimited = decodeCalldata('0x095ea7b3' + spender + 'f'.repeat(64));
+  assert.equal(unlimited.unlimited, true);
+  assert.equal(unlimited.spender, ADDR);
+  assert.match(unlimited.warnings.join(' '), /UNLIMITED token approval/);
+  const capped = decodeCalldata('0x095ea7b3' + spender + (1000n).toString(16).padStart(64, '0'));
+  assert.equal(capped.unlimited, false);
+  assert.deepEqual(capped.warnings, []);
+  const preview = buildTxPreview({ to: ADDR, valueEth: '0', gasLimit: 60000, maxFeePerGasGwei: '10',
+    data: '0x095ea7b3' + spender + 'f'.repeat(64) });
+  assert.match(preview.warnings.join(' '), /UNLIMITED/);
+});
+
+test('read-only address check: stub RPC, read methods only, labelled source+time', async () => {
+  const methods = [];
+  const fetchImpl = async (url, opts) => {
+    const { method } = JSON.parse(opts.body);
+    methods.push(method);
+    const result = { eth_chainId: '0xaa36a7', eth_getBalance: '0xde0b6b3a7640000',
+      eth_getTransactionCount: '0x7', eth_gasPrice: '0x4a817c800' }[method];
+    return { json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
+  };
+  const r = await checkAddress({ address: ADDR, rpcUrl: 'https://rpc.example/sepolia', fetchImpl,
+    now: () => new Date('2026-12-17T15:00:00Z') });
+  assert.equal(r.ok, true);
+  assert.equal(r.chainId, 11155111);
+  assert.equal(r.balance, '1');
+  assert.equal(r.nonce, 7);
+  assert.equal(r.gasPriceGwei, '20');
+  assert.equal(r.source, 'https://rpc.example/sepolia');
+  assert.equal(r.checkedAt, '2026-12-17T15:00:00.000Z');
+  assert.ok(methods.every((m) => ['eth_chainId', 'eth_getBalance', 'eth_getTransactionCount', 'eth_gasPrice'].includes(m)));
+  const bad = await checkAddress({ address: 'ab'.repeat(32), rpcUrl: 'https://rpc.example', fetchImpl });
+  assert.equal(bad.ok, false);
+});

@@ -63,7 +63,8 @@ describe('textBrief() with MCP tools', () => {
     assert.doesNotMatch(brief, /mcp__srv__tool11/);
     // 1750 -> 1800 when append_file landed (2026-12-17): one more
     // minimal name-only line in the brief, same reason as below.
-    assert.ok(brief.length < 1800, `brief is ${brief.length} chars`);
+    // 1800 -> 1900 summing the money tool line (2026-12-17).
+    assert.ok(brief.length < 1900, `brief is ${brief.length} chars`);
   });
 });
 
@@ -284,7 +285,8 @@ describe('Horde / completion-style helpers', () => {
     // 1250 -> 1350 when phone_control landed (2026-12-16), same reason.
     // 1550 -> 1600 when append_file landed (2026-12-17): the chunked
     // large-file tool must be in the brief or small models never call it.
-    assert.ok(brief.length < 1600, `brief is ${brief.length} chars`);
+    // 1600 -> 1700 summing the money tool line (2026-12-17).
+    assert.ok(brief.length < 1700, `brief is ${brief.length} chars`);
   });
 
   it('the protocol prompt lists the editing tools', () => {
