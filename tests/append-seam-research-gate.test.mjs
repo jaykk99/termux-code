@@ -173,6 +173,14 @@ describe('research deliverable gate', () => {
     assert.equal(analyzeResearch(right, { fetched }).ok, true, JSON.stringify(analyzeResearch(right, { fetched }).issues));
   });
 
+  it('last-updated date in a flattened release table is not an EOL date', () => {
+    const fetched = [{ url: 'https://nodejs.org/en/about/releases/', text: 'Node.js Codename First released Last updated Status v 26 Lithium May 05, 2026 Dec 17, 2026 LTS Details v 25 - Oct 15, 2025 Mar 31, 2026 EOL Details v 24 Krypton May 06, 2025 Dec 07, 2026 LTS Details v 22 Jod Apr 24, 2024 Dec 07, 2026 LTS Details' }];
+    const wrong = '## Current Node.js LTS Version\n**Node.js 22**\n\n## End of Life Date\n**December 7, 2026**\n\nSource: https://nodejs.org/en/about/releases/\n';
+    const a = analyzeResearch(wrong, { fetched });
+    assert.equal(a.ok, false, JSON.stringify(a.issues));
+    assert.ok(a.issues.some((i) => /December 7, 2026/.test(i.detail)), JSON.stringify(a.issues));
+  });
+
   it('clean verified research passes', () => {
     const clean = `# Node.js LTS\n\n- **Current LTS Version:** Node.js 22.x\n- **End-of-Life Date:** April 2027\n\nSources:\n- https://nodejs.org/en/about/releases/\n- https://github.com/nodejs/LTS\n`;
     assert.equal(analyzeResearch(clean, { fetched: FETCHED }).ok, true);
