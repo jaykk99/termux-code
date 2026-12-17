@@ -149,3 +149,12 @@ test('last-file: update README deficiency until changed', () => {
   assert.ok(sd2(ask, ['src/notes.mjs'], {}, () => true).some((x) => /not updated: README\.md/.test(x)));
   assert.ok(!sd2(ask, ['src/notes.mjs', 'README.md'], {}, () => true).some((x) => /not updated/.test(x)));
 });
+import { stemVariantBlock as svb2, stemDrift as sdr2 } from '../lib/spec-files.mjs';
+test('stem suffix/prefix variants blocked while named missing', () => {
+  const ask = 'write weather.mjs that fetches Winnipeg weather';
+  assert.equal(svb2(ask, 'weather_nyc.mjs', () => false), 'weather.mjs');
+  assert.equal(svb2(ask, 'nyc-weather.mjs', () => false), 'weather.mjs');
+  assert.equal(svb2(ask, 'weather.mjs', () => false), null);
+  assert.equal(svb2(ask, 'weather_nyc.mjs', () => true), null);
+  assert.deepEqual(sdr2(ask, ['weather_nyc.mjs']), ['weather_nyc.mjs']);
+});
