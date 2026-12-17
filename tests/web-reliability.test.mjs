@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ddgSearch, fetchUrlText, readPageText, isSearchSuccess, SAVE_FETCH_CHARS } from '../lib/web.mjs';
+import { ddgSearch, fetchUrlText, readPageText, isSearchSuccess, isSearchUnavailable, searchStatus, searchEvents, resetSearchState, SAVE_FETCH_CHARS } from '../lib/web.mjs';
+import { setUntrackable } from '../lib/untrackable.mjs';
+import { isToolErrorResult } from '../lib/errors.mjs';
+import { createStageFlow, recordStageEvidence, citationsInText } from '../lib/stage-flow.mjs';
 
 test('bounds slow web response bodies after headers arrive', async () => {
   const fetchImpl = async (_url, { signal }) => ({
@@ -10,7 +13,7 @@ test('bounds slow web response bodies after headers arrive', async () => {
     }),
   });
   await assert.rejects(readPageText('https://example.com', { fetchImpl, timeoutMs: 20 }), /timed out/i);
-  assert.match(await ddgSearch('sample documentation', { fetchImpl, timeoutMs: 20 }), /failed.*timed out/i);
+  assert.match(await ddgSearch('sample documentation', { fetchImpl, timeoutMs: 20 }), /Search unavailable.*timed out/i);
 });
 
 test('reports search verification and rate limits as failures, not empty results', async () => {
@@ -19,12 +22,27 @@ test('reports search verification and rate limits as failures, not empty results
     count++;
     return new Response('<form class="anomaly-modal">Verify you are human</form>', { status: 202 });
   };
-  assert.match(await ddgSearch('sample documentation', { fetchImpl }), /failed.*verification page.*HTTP 202/i);
-  // Every backend was tried before giving up: one provider's
-  // verification page must not kill research (Dec 11 T4 failures).
-  assert.equal(count, 3);
+  const out = await ddgSearch('sample documentation', { fetchImpl });
+  assert.match(out, /^Search unavailable for "sample documentation"/);
+  assert.match(out, /verification page \(HTTP 202\)/);
+  assert.match(out, /Continue the task/);
+  assert.match(out, /do not invent sources or citations/);
+  assert.equal(isSearchUnavailable(out), true);
+  assert.equal(isSearchSuccess(out), false);
+  // DDG + Bing + Stack Exchange + reader were tried; Lite/RSS share
+  // a parked family with a walled sibling, so they are not re-hit.
+  assert.equal(count, 4);
+  assert.deepEqual(searchStatus().tried, ['DuckDuckGo', 'Bing', 'Stack Exchange', 'text reader']);
+  // Same query again: cached gap, no re-walk, no loop.
+  assert.equal(await ddgSearch('sample documentation', { fetchImpl }), out);
+  assert.equal(count, 4);
+  // A different query skips every parked route without a request.
+  const again = await ddgSearch('another topic entirely', { fetchImpl });
+  assert.match(again, /parked \(blocked earlier this session\)/);
+  assert.equal(count, 4);
+  resetSearchState();
   const throttled = async () => new Response('retry later', { status: 429 });
-  assert.match(await ddgSearch('sample documentation', { fetchImpl: throttled }), /failed.*HTTP 429/i);
+  assert.match(await ddgSearch('sample documentation', { fetchImpl: throttled }), /Search unavailable.*HTTP 429/i);
 });
 
 test('keeps ordinary public search results working', async () => {
@@ -108,6 +126,8 @@ test('search falls back to DuckDuckGo Lite when HTML and Bing fail', async () =>
 test('isSearchSuccess counts results, not calls', async () => {
   assert.equal(isSearchSuccess('1. Title\n   https://example.com'), true);
   assert.equal(isSearchSuccess('web_search failed on every backend (DuckDuckGo: HTTP 429)'), false);
+  assert.equal(isSearchSuccess('Search unavailable for "x": every route tried was blocked'), false);
+  assert.equal(isSearchUnavailable('Search unavailable for "x"'), true);
   assert.equal(isSearchSuccess('No results parsed. Try fetch_url on a known page instead.'), false);
 });
 
@@ -121,4 +141,161 @@ test('fetch_url tries the reader when the direct read throws', async () => {
   const out = await fetchUrlText('https://example.com/docs', { fetchImpl });
   assert.match(out, /read via text reader/);
   assert.match(out, /Real docs text here/);
+});
+
+test('DDG verification parks its family; Bing RSS still answers', async () => {
+  resetSearchState();
+  const calls = [];
+  const rss = '<?xml version="1.0"?><rss><channel>' +
+    '<item><title>CoinGecko API docs</title><link>https://docs.coingecko.com/reference/simple-price</link>' +
+    '<description>Prices by coin ids.</description></item></channel></rss>';
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('html.duckduckgo.com')) {
+      return new Response('<form class="anomaly-modal">Verify you are human</form>', { status: 202 });
+    }
+    if (String(url).includes('format=rss')) return new Response(rss);
+    if (String(url).includes('bing.com')) return new Response('retry later', { status: 429 });
+    throw new Error(`unexpected route ${url}`);
+  };
+  const out = await ddgSearch('CoinGecko simple price', { fetchImpl });
+  assert.match(out, /1\. CoinGecko API docs\n   https:\/\/docs\.coingecko\.com\/reference\/simple-price/);
+  assert.equal(isSearchSuccess(out), true);
+  assert.ok(!calls.some((u) => u.includes('lite.duckduckgo.com')), 'parked DDG family must not be re-hit via Lite');
+  assert.equal(searchStatus().backend, 'Bing RSS');
+  assert.ok(searchEvents().some((e) => e.type === 'route-blocked' && e.backend === 'DuckDuckGo'));
+});
+
+test('text reader route parses markdown results when general routes wall', async () => {
+  resetSearchState();
+  const readerMd = 'Title: x - Bing\n\nMarkdown Content:\n[Skip to content](https://www.bing.com/search?q=x#)\n' +
+    '[CoinGecko API **docs**](https://www.bing.com/ck/a?!&&u=a1aHR0cHM6Ly9kb2NzLmNvaW5nZWNrby5jb20vcmVmZXJlbmNlL3NpbXBsZS1wcmljZQ&ntb=1)\n' +
+    'Simple price endpoint reference for coin ids and currencies.\n' +
+    '[Read more](https://www.bing.com/ck/a?!&&u=a1aHR0cHM6Ly9kb2NzLmNvaW5nZWNrby5jb20vcmVmZXJlbmNlL3NpbXBsZS1wcmljZQ&ntb=1)\n';
+  const fetchImpl = async (url) => {
+    if (String(url).startsWith('https://r.jina.ai/')) return new Response(readerMd);
+    return new Response('<div>captcha — verify you are human</div>', { status: 202 });
+  };
+  const out = await ddgSearch('coingecko price endpoint', { fetchImpl });
+  assert.match(out, /1\. CoinGecko API docs\n   https:\/\/docs\.coingecko\.com\/reference\/simple-price/);
+  assert.doesNotMatch(out, /Read more|Skip to content/);
+  assert.equal(searchStatus().backend, 'text reader');
+});
+
+test('topical site search answers a docs query; irrelevant MDN hits are dropped', async () => {
+  resetSearchState();
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('developer.mozilla.org')) {
+      return Response.json({ documents: [{ title: 'Fetch API', mdn_url: '/en-US/docs/Web/API/Fetch_API', summary: 'Fetching resources.' }] });
+    }
+    if (u.includes('api.stackexchange.com')) {
+      return Response.json({ items: [{ title: 'How to access the price on coingecko API?', link: 'https://stackoverflow.com/questions/1/x', is_answered: true, tags: ['coingecko'] }] });
+    }
+    return new Response('retry later', { status: 429 });
+  };
+  const out = await ddgSearch('coingecko api javascript docs', { fetchImpl });
+  assert.match(out, /How to access the price on coingecko API\?/);
+  assert.doesNotMatch(out, /Fetch API/);
+  assert.equal(searchStatus().backend, 'Stack Exchange');
+});
+
+test('untrackable mode never hands the query to the text reader', async () => {
+  resetSearchState();
+  const calls = [];
+  const fetchImpl = async (url) => { calls.push(String(url)); return new Response('down', { status: 503 }); };
+  setUntrackable(true);
+  try {
+    const out = await ddgSearch('private topic', { fetchImpl });
+    assert.match(out, /text reader: skipped in untrackable mode/);
+  } finally {
+    setUntrackable(false);
+  }
+  assert.ok(!calls.some((u) => u.includes('r.jina.ai')));
+});
+
+test('fail-closed proxy refusal stops the walk instead of repeating per backend', async () => {
+  resetSearchState();
+  let count = 0;
+  const fetchImpl = async () => { count++; throw new Error('Proxy required (always mode) but none is configured. No direct call was made.'); };
+  const out = await ddgSearch('anything at all', { fetchImpl });
+  assert.match(out, /^Search unavailable/);
+  assert.equal(count, 1);
+});
+
+test('all routes down: honest gap, no loop, scripted task still finishes', async () => {
+  resetSearchState();
+  let count = 0;
+  const fetchImpl = async () => { count++; return new Response('verify you are human', { status: 202 }); };
+  // Step 1-2 of the scripted task: search, every route walls.
+  const out = await ddgSearch('latest widget release citations', { fetchImpl });
+  assert.match(out, /^Search unavailable/);
+  // Not a tool error: no error streak, the task is told to continue.
+  assert.equal(isToolErrorResult(out), false);
+  const afterFirst = count;
+  // A repeat of the same search is answered from the recorded gap.
+  assert.equal(await ddgSearch('latest widget release citations', { fetchImpl }), out);
+  assert.equal(count, afterFirst);
+  // The scripted model writes the deliverable with the gap stated;
+  // the citation gate accepts that instead of forcing fake sources.
+  const flow = createStageFlow('research the latest widget release with citations, save it as research.md', { outputFile: 'research.md' });
+  recordStageEvidence(flow, { kind: 'search-unavailable', value: { query: 'latest widget release citations', tried: searchStatus().tried } });
+  const deliverable = '# Widget\n\nKnown from prior knowledge. Search unavailable; no sources were retrieved, so current details are unverified.';
+  assert.equal(citationsInText(flow, deliverable).ok, true);
+  assert.deepEqual(searchStatus().tried, ['DuckDuckGo', 'Bing', 'text reader']);
+});
+
+test('a results page about captcha is results, not a wall; bad entities cannot crash decode', async () => {
+  resetSearchState();
+  const ddg = '<a class="result__a" href="https://example.com/captcha-guide">Captcha &#999999999; guide &#x110000;</a>' +
+    '<a class="result__snippet" href="https://example.com/captcha-guide">How captcha verification works &#8212; explained.</a>';
+  const out = await ddgSearch('captcha verification guide', { fetchImpl: async () => new Response(ddg) });
+  assert.match(out, /1\. Captcha guide/);
+  assert.match(out, /How captcha verification works — explained\./);
+  assert.equal(isSearchSuccess(out), true);
+});
+
+test('cached gap refreshes search status after an intervening success', async () => {
+  resetSearchState();
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    calls++;
+    if (String(url).includes('api.stackexchange.com')) {
+      return Response.json({ items: [{ title: 'Widget API error fix', link: 'https://stackoverflow.com/questions/2/y', is_answered: true, tags: ['widget'] }] });
+    }
+    return new Response('verify you are human', { status: 202 });
+  };
+  const gap = await ddgSearch('blocked topic', { fetchImpl });
+  assert.match(gap, /^Search unavailable/);
+  const ok = await ddgSearch('widget api error', { fetchImpl });
+  assert.match(ok, /Widget API error fix/);
+  assert.equal(searchStatus().ok, true);
+  const before = calls;
+  assert.equal(await ddgSearch('blocked topic', { fetchImpl }), gap);
+  assert.equal(calls, before, 'cached gap must not re-walk routes');
+  assert.equal(searchStatus().ok, false);
+  assert.equal(searchStatus().query, 'blocked topic');
+  assert.deepEqual(searchStatus().tried, ['DuckDuckGo', 'Bing', 'text reader']);
+});
+
+test('Stack Exchange 400 throttle parks that backend; walk continues', async () => {
+  resetSearchState();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('api.stackexchange.com')) {
+      return Response.json({ error_id: 502, error_message: 'too many requests from this IP' }, { status: 400 });
+    }
+    if (String(url).startsWith('https://r.jina.ai/')) {
+      return new Response('[Widget API docs](https://example.com/widget-api)\nWidget API reference and examples for developers.\n');
+    }
+    return new Response('verify you are human', { status: 202 });
+  };
+  const out = await ddgSearch('widget api error', { fetchImpl });
+  assert.match(out, /1\. Widget API docs/);
+  assert.equal(searchStatus().backend, 'text reader');
+  assert.ok(searchStatus().failures.some((f) => /Stack Exchange: HTTP 400 \(rate limited\)/.test(f)));
+  const seCalls = calls.filter((u) => u.includes('api.stackexchange.com')).length;
+  await ddgSearch('widget api timeout', { fetchImpl });
+  assert.equal(calls.filter((u) => u.includes('api.stackexchange.com')).length, seCalls, 'throttled backend stays parked');
 });

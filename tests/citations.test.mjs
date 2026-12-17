@@ -175,3 +175,27 @@ test('citedUrlsInText extracts canonical citations, deduped', () => {
   );
   assert.equal(checkCitations([], 'anything', { required: false }).ok, true);
 });
+
+test('search unavailable: honest gap passes, invented silence does not', () => {
+  const flow = researchFlow();
+  recordStageEvidence(flow, { kind: 'search-unavailable', value: { query: 'latest release', tried: ['DuckDuckGo', 'Bing'] } });
+  // No fetched source exists to cite: stating the gap is the bar.
+  assert.equal(citationsInText(flow, 'Findings from prior knowledge. Search unavailable; no sources were retrieved.').ok, true);
+  const silent = citationsInText(flow, 'Findings presented as researched fact.');
+  assert.equal(silent.ok, false);
+  assert.equal(silent.searchUnavailable, true);
+  const nudge = citationNudge(silent);
+  assert.match(nudge, /nothing to cite/);
+  assert.match(nudge, /do not invent sources or citations/);
+  // Once a page was fetched directly, the normal citation bar returns.
+  fetched(flow, 'https://example.com/guide');
+  assert.equal(citationsInText(flow, 'Search unavailable; no sources were retrieved.').ok, false);
+  assert.equal(citationsInText(flow, 'Guide: https://example.com/guide').ok, true);
+});
+
+test('chat answer with search unavailable states the gap instead of citing air', () => {
+  const chat = createStageFlow('what is the latest Node.js version?');
+  recordStageEvidence(chat, { kind: 'search-unavailable', value: { query: 'node version', tried: ['DuckDuckGo'] } });
+  assert.equal(chatCitationsInText(chat, 'Search unavailable, so I could not verify the current version.').ok, true);
+  assert.equal(chatCitationsInText(chat, 'It is 99.').ok, false);
+});

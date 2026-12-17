@@ -106,7 +106,7 @@ import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge,
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
-import { isSearchSuccess } from '../lib/web.mjs';
+import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames } from '../lib/tool-availability.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills } from '../lib/skills.mjs';
@@ -1061,7 +1061,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [] });
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null });
   delete metrics.hordePause;
   delete metrics.verifyBlocker;
   delete metrics.remainingDeliverables;
@@ -2517,7 +2517,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const fakeKeys = findings.filter((f) => f.kind !== 'integration');
           const researched = (flow.searches > 0 && flow.fetches > 0) ||
             flow.fetchedUrls.some((u) => isDocsUrl(u));
+          // Search genuinely down (every route blocked, recorded on
+          // the flow) is not guessing by choice: the task proceeds
+          // with what is known and states the gap, instead of dying
+          // at the gate or inventing research. Fake keys still block.
           const guessed = findings.some((f) => f.kind === 'integration') && !researched &&
+            !flow.searchUnavailable &&
             observedCheck !== 'passed' && metrics.verification !== 'passed';
           if (fakeKeys.length || guessed) {
             if (researchNudges < MAX_RESEARCH_NUDGES && claimFinishNudge()) {
@@ -3820,6 +3825,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // search (verification page, 429) recorded as 'searched' let
         // a guessed integration conclude as researched.
         if (call.name === 'web_search' && isSearchSuccess(result)) recordStageEvidence(flow, { kind: 'searched', value: String(call.args?.query ?? '') });
+        else if (call.name === 'web_search' && isSearchUnavailable(result)) {
+          // Recorded for the citation gate (honest gap, no invented
+          // citations) and the full report (backends tried).
+          const status = searchStatus();
+          recordStageEvidence(flow, { kind: 'search-unavailable', value: { query: String(call.args?.query ?? ''), tried: status?.tried ?? [] } });
+          metrics.searchGap = { query: String(call.args?.query ?? ''), tried: status?.tried ?? [] };
+        }
         else if (call.name === 'fetch_url' &&
             /^HTTP 2\d{2} https?:\/\/[^\r\n]+\r?\n\s*\S/.test(String(result ?? '')) &&
             !String(result ?? '').split('\n', 1)[0].includes(' returned no readable text:')) {
@@ -6528,7 +6540,7 @@ async function main(workspaceOverride = null) {
         // hint names the way to skip it (a brief file in the workspace).
         answer = brandQuestions;
         reasoning = { effort: 'local', maxSteps: 0 };
-        Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'awaiting_brand_brief', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false });
+        Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'awaiting_brand_brief', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, searchGap: null });
         messages.push({ role: 'assistant', content: answer });
         if (headlessStream) headlessStream.assistant(answer);
         console.log(C.dim('  Put the five answers in brief.md to have them used automatically in a one-shot run.'));
