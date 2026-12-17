@@ -19,7 +19,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
-import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks, taskSummaryLines, taskSummaryTitle } from '../lib/task-summary.mjs';
+import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
+import { recordReportStep, recordReportRoute, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
@@ -1111,8 +1112,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false });
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now() });
   delete metrics.hordePause;
+  delete metrics.verifyBlocker;
+  delete metrics.remainingDeliverables;
+  delete metrics.reportPath;
   delete metrics.verifiedWithOpenTodos;
   delete metrics.hordePauseRecovery;
   const currentRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
@@ -1290,6 +1294,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (event.type === 'route-failed') {
       const kind = providerFailureKind(event.error);
+      recordReportRoute(metrics.reportRoutes, route, kind === 'quota/rate limit' || kind === 'IP access block' ? 'parked' : 'failed', kind);
       providerLastFailure = { route, kind };
       // The quota line in runFailoverTurn already names this one.
       if (kind === 'IP access block') {
@@ -1315,6 +1320,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (event.type === 'route-skipped') {
       const reason = event.reason || 'skipped';
+      recordReportRoute(metrics.reportRoutes, route, 'parked',
+        reason === 'quota' ? 'quota/rate limit — parked for this walk'
+          : reason === 'horde-network' ? 'Horde API route unreachable this turn — parked'
+            : 'Horde queue congested — parked for this walk');
       if (!providerSkipsNoted.has(reason)) {
         providerSkipsNoted.add(reason);
         narration.note(reason === 'quota'
@@ -1327,6 +1336,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return;
     }
     if (event.type === 'retry') {
+      recordReportRoute(metrics.reportRoutes, route, 'failed', event.reason || 'failed, retrying');
       const delay = event.delayMs >= 1000
         ? `${(event.delayMs / 1000).toFixed(event.delayMs % 1000 ? 1 : 0)}s`
         : `${event.delayMs}ms`;
@@ -1416,6 +1426,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Strip mode/skill notes the CLI appends to the user message so their
   // generic "implement … and verify" wording cannot fabricate a plan need.
   const requestText = turnText.split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
+  // The full report prints the user's own prompt verbatim: the request
+  // text with only the CLI-appended mode/skill notes stripped, or the
+  // stored original task on a resumed continuation.
+  metrics.reportPrompt = resumedContinuation || resumedResearch ? originalRequest : requestText;
   const multiStepRequest = requestNeedsTodos(resumedContinuation ? originalRequest : requestText);
   const referencePlan = agent.qualityGates && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding && !resumedContinuation
     ? designReferencePlan(requestText) : null;
@@ -2045,6 +2059,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           narration.note(`Using ${sanitizeNarrationText(`${route.provider}/${route.id}`, { max: 90 })}`);
         }
         metrics.lastResponseRoute = route;
+        recordReportRoute(metrics.reportRoutes, `${route.provider}/${route.id}`, 'used');
+      } else if (reply) {
+        recordReportRoute(metrics.reportRoutes, `${model.provider}/${model.id}`, 'used');
       }
       // Provider-reported usage, for /cost. Rough on purpose: a gateway or a
       // text-only route may report none, and only real answers are counted.
@@ -2345,6 +2362,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
         metrics.stopReason = progress.blocked ? 'task_blocked' : failed ? 'local_check_failed' : 'local_check_stale';
+        metrics.verifyBlocker = {
+          check: remaining,
+          reason: failed
+            ? 'it ran and failed, and the repair round did not make it pass'
+            : 'it passed, then an edit landed after it, so the pass covered the old files; the finish rerun did not settle it',
+          next: failed
+            ? `fix what it reports, then rerun: ${remaining} (or say "continue")`
+            : `rerun it on the final files: ${remaining} (or say "continue")`,
+        };
         await reportTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
         return null;
@@ -2375,6 +2401,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const failed = [...incompleteLocalChecks.values()].includes('failed');
         metrics.verification = failed ? 'failed' : 'runner_error';
         metrics.stopReason = failed ? 'local_check_failed' : 'verification_runner_error';
+        metrics.verifyBlocker = {
+          check: [...incompleteLocalChecks.keys()].map((c) => c || agent.verify?.command || 'the project check').join(', '),
+          reason: failed
+            ? 'it ran and failed, and no later run made it pass'
+            : 'it could not run to completion (the runner stopped it), so there is no result',
+          next: 'rerun it with run_tests, or say "continue" to resume',
+        };
         const names = [...incompleteLocalChecks.keys()].map((c) => c || 'the project check').join(', ');
         const note = failed
           ? `Local check still failing: ${names}. Fix that failure, then rerun it (or say continue to resume). Task completion is not verified.`
@@ -2503,6 +2536,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 console.log(C.red(`\n  [verify] still failing after ${limit} fix attempts. Stopping here so you can take a look.`));
                 metrics.verification = 'failed';
                 metrics.stopReason = 'verification_failed';
+                metrics.verifyBlocker = {
+                  check: syntax.failures.map((f) => f.command).join(', ') || 'syntax check',
+                  reason: `the changed files still fail the syntax check after ${limit} fix attempts`,
+                  next: 'fix the syntax error named above, then rerun the check (or say "continue")',
+                };
                 return null;
               }
               verifyAttempts += 1;
@@ -2588,6 +2626,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [todos] ' + note));
         metrics.stopReason = 'todos_open';
+        metrics.remainingDeliverables = todoGate.open.map((i) => i.content);
         await reportTaskCheckpoint('todos_open');
         if (agent.checkpoint) await agent.checkpoint();
         return null;
@@ -2667,6 +2706,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [artifact] ' + note));
         metrics.stopReason = 'output_file_unwritten';
+        metrics.remainingDeliverables = [`${progress.outputFile} was never saved`];
         await reportTaskCheckpoint('output_file_unwritten');
         if (agent.checkpoint) await agent.checkpoint();
         return null;
@@ -2740,6 +2780,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           console.log(C.amber('  [spec] ' + note));
           metrics.stopReason = 'spec_drift_unresolved';
+          metrics.remainingDeliverables = deficiencies;
+          metrics.verifyBlocker = {
+            check: observedCheckCommand || agent.verify?.command || 'the project check',
+            reason: `spec gaps remain after two re-anchor nudges: ${deficiencies.join('; ')}`,
+            next: 'say "continue" to resume and finish the remaining deliverables above, then rerun the check',
+          };
           await reportTaskCheckpoint('spec_drift_unresolved');
           if (agent.checkpoint) await agent.checkpoint();
           return null;
@@ -2930,6 +2976,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';
+          metrics.verifyBlocker = v?.enabled === false
+            ? {
+              check: v.command || 'the project check',
+              reason: 'automatic verification is off for this session, so no check ran after the last edit',
+              next: v.command ? `/verify on, then run: ${v.command} (or say "continue")` : '/verify on, then say "continue"',
+            }
+            : {
+              check: 'no check was found for the changed files',
+              reason: 'no local check command exists for these files, so nothing ran to prove them',
+              next: 'name a check and run it (run_tests with a command, or bash), or say "continue"',
+            };
           console.log(C.amber(v?.enabled === false
             ? '  [verify] Automatic verification is off for this session (/verify on re-enables it): changes are unverified. Model summary follows.'
             : '  [verify] No local check found for the changed files, so nothing ran: changes are unverified. Run the check explicitly with run_tests {"command": "..."} or bash. Model summary follows.'));
@@ -2943,6 +3000,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (verifyAttempts >= verifyLimit) {
         console.log(C.red(`\n  [verify] still failing after ${verifyLimit} fix attempts. Stopping here so you can take a look.`));
         metrics.stopReason = 'verification_failed';
+        metrics.verifyBlocker = {
+          check: v.command,
+          reason: `it kept failing through ${verifyLimit} fix attempts, so the turn stopped instead of looping`,
+          next: `fix what it reports, then rerun: ${v.command} (or say "continue")`,
+        };
         return null;
       }
       // Auto-verify: under auto-approve (bypass, the default) the
@@ -2970,6 +3032,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.dim('  [verify] off for this session. /verify on to re-enable.'));
           metrics.verification = 'declined';
           metrics.stopReason = 'verification_declined';
+          metrics.verifyBlocker = {
+            check: v.command,
+            reason: approvalMode === 'deny'
+              ? 'running it needed interactive approval, which a one-shot run cannot give, so it never ran'
+              : 'approval to run it was declined, so it never ran',
+            next: `run it yourself: ${v.command} — or /verify on and say "continue"`,
+          };
           const unavailable = approvalMode === 'deny';
           if (unavailable) metrics.verificationApproval = 'unavailable_in_one_shot';
           const explanation = unavailable
@@ -3025,6 +3094,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (timedOut || runnerError) {
         metrics.verification = timedOut ? 'timed_out' : 'runner_error';
         metrics.stopReason = timedOut ? 'verification_timeout' : 'verification_runner_error';
+        metrics.verifyBlocker = {
+          check: v.command,
+          reason: timedOut
+            ? 'it timed out instead of finishing, so it proved nothing either way; the edits are still on disk'
+            : 'the check could not run to completion (the runner stopped it), so there is no result; the edits are still on disk',
+          next: `rerun it, or run a narrower check first: ${v.command} (or say "continue")`,
+        };
         const note = timedOut
           ? 'Project verification timed out. Edits are still on disk, but the task is unverified.'
           : 'The project check could not finish. Edits are still on disk, but the task is unverified.';
@@ -3840,6 +3916,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.
       if (ok && isToolErrorResult(result)) ok = false;
+      // Full-report step record: tool, safe target, one plain result
+      // line, in the order the calls ran. Recorded facts only.
+      recordReportStep(metrics.reportSteps, call, result, ok);
       console.log(toolResult(result, { ok: ok && !/WARNING:/.test(String(result)) }));
       if (call.name === 'task') narration.note(`Side task finished in ${formatElapsed(Date.now() - toolStarted)}`);
       // A rejected-arguments repair is not progress by itself: if the model
@@ -4154,6 +4233,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const note = 'Turn incomplete: spec drift unresolved after two re-anchor nudges.';
         console.log(C.amber('  [spec] ' + note));
         metrics.stopReason = 'spec_drift_unresolved';
+        metrics.remainingDeliverables = deficiencies;
+        metrics.verifyBlocker = {
+          check: observedCheckCommand || agent.verify?.command || 'the project check',
+          reason: `a check passed, but spec gaps remain after two re-anchor nudges: ${deficiencies.join('; ')}`,
+          next: 'say "continue" to resume and finish the remaining deliverables above, then rerun the check',
+        };
         await reportTaskCheckpoint('spec_drift_unresolved');
         if (agent.checkpoint) await agent.checkpoint();
         return null;
@@ -4342,23 +4427,49 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // checkpoint write, a hook, something unforeseen) is reported in one plain
   // line and the REPL survives. A caller-requested abort still propagates:
   // that is a deliberate cancellation, not an internal failure.
-  // End-of-task summary, printed once here so every ending gets it:
-  // verified, unverified, blocked, provider-dead, internal error.
-  // Output only — it never changes when or how the run concluded.
-  // Sub-agents and autopilot cycles stay quiet; the parent reports.
-  const printTaskSummary = () => {
+  // Full end-of-task report, printed once here so every ending gets
+  // it: verified, unverified, blocked, provider-dead, internal
+  // error. Not a glimpse: the verbatim prompt, every recorded step,
+  // files, checks, routes and what remains (lib/task-report.mjs),
+  // saved to .termux-code/last-report.md for /report. A plain chat
+  // answer with no tool work prints nothing. Output only — it never
+  // changes when or how the run concluded. Sub-agents and autopilot
+  // cycles stay quiet; the parent reports.
+  const printTaskSummary = async () => {
     const metrics = agent.metrics;
     if (!metrics || metrics.summaryPrinted || agent.isSubagent || agent.suppressSummary) return;
     try {
-      const lines = taskSummaryLines(metrics, { verifyCommand: agent.verify?.command ?? null });
-      if (!lines.length) return;
+      if (!hasTaskReport(metrics)) return;
       metrics.summaryPrinted = true;
-      const title = taskSummaryTitle(metrics);
-      const colour = title === 'paused work' ? C.amber
-        : metrics.verification === 'passed' ? C.green : C.sky;
-      const w = width();
-      console.log('\n' + box(lines.flatMap((line) => wrap(line, w - 4)), { title, colour, w }));
-    } catch { /* a summary is optional; never break the turn for it */ }
+      // Final line counts from disk, so edited files report their
+      // real size now, not only what a write tool claimed.
+      if (root && Array.isArray(metrics.summaryFiles)) {
+        for (const file of metrics.summaryFiles) {
+          if (file.action === 'deleted' || file.path === '(project files)') continue;
+          try {
+            const target = path.resolve(root, file.path);
+            if (!target.startsWith(path.resolve(root) + path.sep)) continue;
+            const stat = await fs.stat(target);
+            if (!stat.isFile() || stat.size > 2_000_000) continue;
+            const text = await fs.readFile(target, 'utf8');
+            file.lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+          } catch { /* gone or unreadable: the recorded detail stands */ }
+        }
+      }
+      const reportPath = root ? path.join(root, REPORT_REL_PATH) : null;
+      const text = taskReportText(metrics, {
+        verifyCommand: agent.verify?.command ?? null,
+        reportPath,
+      });
+      if (reportPath) {
+        try {
+          await fs.mkdir(path.dirname(reportPath), { recursive: true });
+          await fs.writeFile(reportPath, text + '\n', 'utf8');
+          metrics.reportPath = reportPath;
+        } catch { /* the printed report still stands */ }
+      }
+      console.log('\n' + text);
+    } catch { /* a report is optional; never break the turn for it */ }
   };
   let answer;
   try {
@@ -4371,7 +4482,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
     console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
     if (agent.metrics) agent.metrics.stopReason = 'internal_error';
-    printTaskSummary();
+    await printTaskSummary();
     return null;
   }
   agent.narrationController?.stop();
@@ -4404,7 +4515,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
     await clearTaskCheckpoint(root, sessionId);
   }
-  printTaskSummary();
+  await printTaskSummary();
   return answer;
 }
 
@@ -4467,6 +4578,7 @@ export const HELP = [
   ['/checkpoints [prune [n]]', 'list rewind checkpoints, or prune old ones'],
   ['/permissions [mode]', 'show or switch permission mode (default, acceptEdits, plan, bypass)'],
   ['/todos', 'show the session todo list'],
+  ['/report', 'reprint the full report of the last task (prompt, every step, files, checks, routes)'],
   ['/diff [--stat]', 'show pending changes for this session and the working tree'],
   ['/commit [--include-dirty] [--yes]', 'stage and commit only files this session changed'],
   ['/pr [base]', 'open a GitHub PR for the session commits with gh'],
@@ -5956,7 +6068,7 @@ async function main(workspaceOverride = null) {
           durationMs,
           turns: numTurns,
           costUsd,
-          execution: autopilot ? null : metrics,
+          execution: autopilot ? null : { ...metrics, reportPrompt: undefined },
           outcome,
           reasoning: reasoning.effort,
           savedSession: session.meta.id || null,
@@ -7156,6 +7268,15 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/report') {
+      const reportFile = path.join(root, REPORT_REL_PATH);
+      try {
+        console.log('\n' + (await fs.readFile(reportFile, 'utf8')).trimEnd() + '\n');
+      } catch {
+        console.log(C.dim('  No task report yet in this workspace. It is saved after a task turn to ' + REPORT_REL_PATH + '.\n'));
+      }
+      continue;
+    }
     if (input === '/todos') {
       console.log('\n' + box(renderTodos(todos).split('\n').flatMap((l) => wrap(l, width() - 4)), { title: 'todos' }) + '\n');
       continue;

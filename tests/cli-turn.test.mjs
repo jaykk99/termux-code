@@ -762,7 +762,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const report = lines.find(line => line.includes('paused work'));
       assert.match(report ?? '', /todo\.js/);
       assert.match(report, /Checks: none run/);
-      assert.match(report, /Task is not verified/);
+      // Exact, never vague: check, why, next step.
+      assert.match(report, /Not verified — check: npm test \(never ran\)\. Why: every provider route failed/);
+      assert.match(report, /Next: say "continue" when a provider is available/);
+      assert.doesNotMatch(report, /Task is not verified/);
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
       assert.equal((await readTaskCheckpoint(root, 'paused-coding')).stopReason, 'provider_error');
       assert.equal(calls, 2);
@@ -793,7 +796,9 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const report = lines.find(line => line.includes('paused work'));
       assert.match(report ?? '', /Checks: npm run lint failed/);
       assert.doesNotMatch(report, /A local check passed/);
-      assert.match(report, /Task is not verified/);
+      assert.match(report, /Not verified — check: npm run lint\. Why: it ran and failed/);
+      assert.match(report, /Next: fix what it reports, then rerun: npm run lint/);
+      assert.doesNotMatch(report, /Task is not verified/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -2076,7 +2081,9 @@ describe('turn() — one-shot answer printed once', () => {
     const { out, lines } = await run([preamble, textReply('pong')], { oneShot: true });
     assert.equal(out, 'pong');
     assert.ok(lines.some((line) => line.includes('Looking first.')), 'preamble is progress');
-    assert.ok(!lines.some((line) => line.includes('pong')), 'final answer held for stdout');
+    // The full report echoes the prompt verbatim (which names pong);
+    // outside that one report block the answer itself stays held.
+    assert.ok(!lines.some((line) => !line.includes('# Full task report') && line.includes('pong')), 'final answer held for stdout');
   });
 
   it('holds a refusal as a notice, never as the answer', async () => {
