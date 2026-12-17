@@ -22,7 +22,8 @@ import {
 import { startStallBudget, queueStatusIsProgress, DEFAULT_STALL_MS } from '../lib/stall.mjs';
 import { createOutageSurvivor, outageFailureKind } from '../lib/outage.mjs';
 import { ProviderWaitLimitError } from '../lib/timeouts.mjs';
-import { autoContinueMessage } from '../lib/not-done.mjs';
+import { autoContinueMessage, autoContinueDecision, MAX_RESEARCH_GATE_CONTINUATIONS } from '../lib/not-done.mjs';
+import { researchDeliverableCapReached, RESEARCH_DELIVERABLE_CAP_TURNS } from '../lib/natural-stop.mjs';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
 import { getProxyRuntime, setProxyRuntime, ProxyRuntime } from '../lib/proxy.mjs';
@@ -290,6 +291,73 @@ describe('scripted research turn ordering', () => {
       assert.ok((metrics.remainingDeliverables || []).some((d) => /cite only fetched URLs verbatim/.test(d)),
         JSON.stringify(metrics.remainingDeliverables));
       assert.ok(!lines.some((l) => /\[verify\] (Running|Rerunning) npm test/.test(l)), lines.join('\n'));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('research deliverable cap (live thrash 2026-12-17)', () => {
+  it('cap fires for research deliverables regardless of writes, never when verified', () => {
+    assert.equal(researchDeliverableCapReached({
+      researchTurns: RESEARCH_DELIVERABLE_CAP_TURNS, researchDeliverable: true,
+    }), true);
+    assert.equal(researchDeliverableCapReached({
+      researchTurns: RESEARCH_DELIVERABLE_CAP_TURNS - 1, researchDeliverable: true,
+    }), false);
+    assert.equal(researchDeliverableCapReached({
+      researchTurns: 99, researchDeliverable: false,
+    }), false);
+    assert.equal(researchDeliverableCapReached({
+      researchTurns: 99, researchDeliverable: true, researchVerified: true,
+    }), false);
+  });
+
+  it('auto-continue repair budget for research gate failures is bounded', () => {
+    const metrics = {
+      stopReason: 'research_unverified',
+      remainingDeliverables: ['codename "Zebra" is not in any fetched source'],
+      changedFiles: ['research.md'],
+    };
+    assert.equal(autoContinueDecision(metrics, { continuations: 0 }).action, 'continue');
+    const stop = autoContinueDecision(metrics, { continuations: MAX_RESEARCH_GATE_CONTINUATIONS });
+    assert.equal(stop.action, 'stop');
+    assert.match(stop.reason, /research gate repair budget spent/);
+  });
+
+  it('model that writes wrong file then gathers forever is judged at the cap, honest incomplete', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-research-cap-'));
+    try {
+      const request = 'Research the latest Node.js LTS with citations. Save it as research.md.';
+      responder = () => new Response('v24 Krypton LTS end of life 2028-04-30.', { status: 200 });
+      let fetches = 0;
+      const metrics = {};
+      const { out, lines } = await captureLog(() => turn(fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: request }],
+        null, root, async () => {
+          fetches += 1;
+          if (fetches === 1) return call('fetch_url', { url: 'https://nodejs.org/en/about/releases/' });
+          if (fetches === 2) return call('fetch_url', { url: 'https://github.com/nodejs/LTS' });
+          if (fetches === 3) return call('write_file', { path: 'research.md', content: [
+            '# Node.js LTS',
+            'Current LTS is Node.js 24 (codename "Zebra").',
+            'Sources:',
+            '- https://nodejs.org/en/about/releases/',
+            '- https://github.com/nodejs/LTS',
+            '',
+          ].join('\n') });
+          // Never claims finish; keeps gathering distinct pages.
+          return call('fetch_url', { url: `https://nodejs.org/en/about/releases/page-${fetches}` });
+        }, {}, {
+          maxSteps: 40, autoContinue: false, qualityGates: true, metrics,
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        }));
+      assert.equal(out, null, lines.join('\n'));
+      assert.equal(metrics.stopReason, 'research_unverified', lines.join('\n'));
+      assert.ok(lines.some((l) => /research cap reached/.test(l)), lines.join('\n'));
+      assert.ok((metrics.remainingDeliverables || []).some((d) => /Zebra|cite only fetched/.test(d)),
+        JSON.stringify(metrics.remainingDeliverables));
+      // Bounded: cap is 10 research calls, so the turn ends near there,
+      // not at the 40-step budget.
+      assert.ok(fetches <= RESEARCH_DELIVERABLE_CAP_TURNS + 4, `fetches=${fetches}`);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
