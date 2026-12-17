@@ -536,7 +536,11 @@ test('fallback: proxy failure falls back direct with narration, credentials reda
   rt.setActive('http://user:topsecret@127.0.0.1:1');
   const res = await rt.fetch('http://example.com/');
   assert.equal(await res.text(), 'direct-body');
+  // A dead proxy fails every call; the warning shows once, not per call.
+  await rt.fetch('http://example.com/');
+  await rt.fetch('http://example.com/');
   assert.equal(lines.length, 1);
+  assert.equal(rt.fallbackCount, 3);
   assert.match(lines[0], /falling back direct/);
   assert.doesNotMatch(lines.join(' ') + rt.describe(), /topsecret/);
   assert.match(rt.describe(), /user:\*\*\*\*@127\.0\.0\.1:1/);
