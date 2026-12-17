@@ -289,7 +289,7 @@ describe('complete() — Anthropic dispatch', () => {
 
 describe('complete() — Venice guest dispatch', () => {
   const guestModel = { id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest', providerLabel: 'Venice Guest', auth: 'venice-guest', url: null };
-  const env = { VENICE_GUEST_ENDPOINT: 'https://venice-guest.example.workers.dev' };
+  const env = { VENICE_GUEST_ENDPOINT: 'https://venice-guest.example.workers.dev', VENICE_GUEST_STATE_FILE: 'off' };
 
   it('posts the rendered prompt to the endpoint and returns the reply text', async () => {
     seen = [];
@@ -341,7 +341,7 @@ describe('complete() — Venice guest dispatch', () => {
     seen = [];
     responder = () => jsonRes({ ok: true, text: 'ok', model: 'deepseek-v4-1-flash-uncensored' });
     const defaultModel = { ...guestModel, url: 'https://venice-guest.jayomer1234.workers.dev' };
-    const reply = await complete(defaultModel, [{ role: 'user', content: 'hi' }], {});
+    const reply = await complete(defaultModel, [{ role: 'user', content: 'hi' }], { VENICE_GUEST_STATE_FILE: 'off' });
     assert.equal(reply.text, 'ok');
     assert.equal(seen[0].url, 'https://venice-guest.jayomer1234.workers.dev');
   });

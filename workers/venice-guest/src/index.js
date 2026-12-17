@@ -33,6 +33,12 @@ const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const MAX_PROMPT_CHARS = 12000;
 const BOOT_WAIT_MS = 25000;
 const REPLY_WAIT_MS = 120000;
+const POLL_MS = 2000;
+// Reply is done when the extracted text stops changing for this many
+// consecutive polls. Breaking on the first page growth (the old rule)
+// fired on the user prompt landing in the chat, before any reply, and
+// returned empty/partial text after the credit was spent.
+const STABLE_POLLS = 3;
 
 const CHROME_LINES = new Set([
   "Get Pro Access", "Ask anything privately...", "Sub-agent",
@@ -48,27 +54,46 @@ function json(obj, status = 200) {
   });
 }
 
+const CAP_RE =
+  /daily limit reached|daily (?:guest )?(?:limit|allowance)|out of credits|credits? (?:are )?(?:exhausted|spent|used up)|(?:used|spent) all (?:your |the )?(?:guest )?credits|no credits? (?:remaining|left)|insufficient credits/i;
+
+function cappedResult() {
+  return { ok: false, capped: true, error: "Daily limit reached: the Venice guest budget on this egress IP is spent. Come back tomorrow or use another backend." };
+}
+
 function cleanReply(bodyText, prompt) {
-  const lines = String(bodyText || "").split("\n").map((l) => l.trim()).filter(Boolean);
-  // The user message is its own line(s) in the chat; the reply is the
-  // lines after it. Match on whole lines, never substrings: a short
-  // prompt like "hi" is inside "anything", and a substring match cuts
-  // that line in half (seen live: "ng privately...").
-  const promptLines = String(prompt).split("\n").map((l) => l.trim()).filter(Boolean);
-  const lastPromptLine = promptLines[promptLines.length - 1];
+  // Preserve the reply's own lines exactly (indentation is code, and a
+  // <tool_call> write_file body trimmed line-by-line is broken Python).
+  // Only page chrome and the prompt itself are dropped.
+  const lines = String(bodyText || "").split("\n");
+  const promptLines = new Set(
+    String(prompt).split("\n").map((l) => l.trim()).filter((l) => l.length >= 20),
+  );
+  const lastPromptLine = String(prompt).split("\n").map((l) => l.trim()).filter(Boolean).pop();
+  // The reply follows the rendered user message. Anchor on the last
+  // prompt line when it rendered whole; fall back to the last long
+  // prompt line that appears (the page may collapse the message).
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i] === lastPromptLine) { start = i; break; }
+    if (lines[i].trim() === lastPromptLine) { start = i; break; }
+  }
+  if (start === -1) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (promptLines.has(lines[i].trim())) { start = i; break; }
+    }
   }
   const after = start === -1 ? lines : lines.slice(start + 1);
   const kept = [];
   for (const line of after) {
-    if (CHROME_LINES.has(line)) continue;
-    if (/^Worked for .*· \d+ steps?$/.test(line)) continue;
-    if (/^Worked for < 1s/.test(line)) continue;
-    kept.push(line);
+    const trimmed = line.trim();
+    if (CHROME_LINES.has(trimmed)) continue;
+    if (start === -1 && promptLines.has(trimmed)) continue; // anchor missed: at least drop the prompt itself
+    if (/^Worked for .*· \d+ steps?$/.test(trimmed)) continue;
+    if (/^Worked for < 1s/.test(trimmed)) continue;
+    if (/^(?:Thinking|Working|Generating)[.…]*$/.test(trimmed)) continue;
+    kept.push(line.replace(/\s+$/, ""));
   }
-  return kept.join("\n").trim();
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 async function chat(prompt, env) {
@@ -82,9 +107,7 @@ async function chat(prompt, env) {
     await new Promise((r) => setTimeout(r, BOOT_WAIT_MS));
 
     let text = await page.evaluate(() => document.body.innerText || "");
-    if (text.includes("Daily limit reached")) {
-      return { ok: false, capped: true, error: "Daily limit reached: the Venice guest budget on this egress IP is spent. Come back tomorrow or use another backend." };
-    }
+    if (CAP_RE.test(text)) return cappedResult();
     const ta = await page.$("textarea");
     if (!ta) return { ok: false, error: "Venice chat input not found (page layout changed?)" };
 
@@ -99,15 +122,28 @@ async function chat(prompt, env) {
     await ta.click();
     await page.keyboard.press("Enter");
 
-    const beforeLen = text.length;
-    let after = text;
+    // Wait for a finished reply, not the first page change: sending
+    // grows the page instantly (the prompt itself), then the reply
+    // streams. Poll the extracted reply until it is non-empty and
+    // unchanged for STABLE_POLLS polls. The cap is checked on every
+    // poll too — the prompt that spends the last credit shows the cap
+    // notice instead of a reply, and that must not come back as text.
+    let reply = "";
+    let stable = 0;
     const started = Date.now();
     while (Date.now() - started < REPLY_WAIT_MS) {
-      await new Promise((r) => setTimeout(r, 2000));
-      after = await page.evaluate(() => document.body.innerText || "");
-      if (after.length > beforeLen + 10) break;
+      await new Promise((r) => setTimeout(r, POLL_MS));
+      const after = await page.evaluate(() => document.body.innerText || "");
+      const candidate = cleanReply(after, prompt);
+      if (CAP_RE.test(candidate) && candidate.length <= 600) return cappedResult();
+      if (candidate && candidate === reply) {
+        stable += 1;
+        if (stable >= STABLE_POLLS) break;
+      } else {
+        reply = candidate;
+        stable = 0;
+      }
     }
-    const reply = cleanReply(after, prompt);
     if (!reply) return { ok: false, error: "Venice returned no reply text" };
     if (reply.startsWith("An unexpected error occurred")) {
       return { ok: false, error: "Venice returned an unexpected error; retry or use another backend" };

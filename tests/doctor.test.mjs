@@ -96,7 +96,7 @@ describe('doctorChecks — provider reachability only with a key', () => {
       hordeModels: async () => [{ workers: 3 }, { workers: 2 }],
     });
     assert.ok(report.rows.some((r) => r.level === 'ok' && r.label.includes('AI Horde alive: 2 uncensored models, 5 workers')));
-    assert.ok(report.rows.some((r) => r.label.includes('venice-guest not probed')));
+    assert.ok(report.rows.some((r) => r.label.includes('venice-guest') && r.label.includes('not probed')));
     const dead = await doctorChecks({
       root: dir, home: dir, env: {}, keys: [], run: gitOk,
       hordeModels: async () => { throw new Error('down'); },

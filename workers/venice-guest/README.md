@@ -10,21 +10,22 @@ Browser Rendering and chats on the page.
 ## Use
 
 ```
-GET  /   -> { ok, service: "vint", model }
+GET  /   -> { ok, service: "venice-guest", model }
 POST /   { "prompt": "..." } -> { ok, text, model } or { ok: false, error, capped }
 ```
 
 ## Deploy
 
 ```
-cd workers/vint
+cd workers/venice-guest
 npm install
 npx wrangler deploy
 ```
 
-Needs the Cloudflare account that owns the `vint` Worker (same account as
-termux-code Pages). The Worker URL goes in the CLI as `VENICE_GUEST_ENDPOINT`
-(no default is baked into the repo; the provider stays off without it).
+Needs the Cloudflare account that owns the `venice-guest` Worker (same account
+as termux-code Pages). The CLI has the deployed Worker URL baked in as the
+default; `VENICE_GUEST_ENDPOINT` overrides it. Worker changes only go live
+on `wrangler deploy` — merging the repo does not deploy this Worker.
 
 Optional access gate: `npx wrangler secret put VENICE_GUEST_ACCESS_CODE`, then the
 caller must send `Authorization: Bearer <code>`. The CLI sends
@@ -34,7 +35,10 @@ caller must send `Authorization: Bearer <code>`. The CLI sends
 
 - About **8 text prompts/day** on the Worker's egress IP. When spent the
   endpoint answers `{ ok: false, capped: true }` so the caller fails over.
-  No identity rotation: one egress IP, one budget, a cap is a cap.
+  No identity rotation: one egress IP, one budget, a cap is a cap. The CLI
+  parks the route until the next UTC day on a cap (state in
+  `~/.termux-code/venice-guest.json`, timestamps only) and Horde carries on;
+  `/doctor` and `/failover` show ready/capped/broken without probing.
 - Browser launches are rate-limited (429 if too frequent); space calls at
   least a minute apart.
 - One call takes roughly a minute (page boot + reply). Last-resort route,

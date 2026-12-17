@@ -37,6 +37,7 @@ import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
 import { RepeatGuard, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
+import { readVeniceGuestState, veniceGuestStatusLine, veniceGuestParkRemainingMs } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
@@ -5172,6 +5173,13 @@ async function main(workspaceOverride = null) {
     }
   };
   const tracker = new FailureTracker();
+  // A spent Venice guest budget parks across restarts (state file holds
+  // only the recheck timestamp): seed the session tracker so the plan
+  // walks past venice-guest to Horde without sending anything.
+  {
+    const veniceParkMs = veniceGuestParkRemainingMs(readVeniceGuestState());
+    if (veniceParkMs > 0) tracker.parkProvider('venice-guest', veniceParkMs);
+  }
   // Models a provider rejected as unknown (BAD_MODEL) this session,
   // keyed "provider/id" -> blacklist expiry. completeWithFailover adds
   // to this map on each rejection and skips unexpired entries without
@@ -6730,6 +6738,7 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/failover') {
+      console.log(C.dim('  ' + veniceGuestStatusLine(readVeniceGuestState()) + '\n'));
       const summary = tracker.summary();
       if (!summary.length && liveBadModels().length === 0) {
         console.log(C.dim('  No provider failures recorded this run. Failover is on.\n'));
