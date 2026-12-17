@@ -112,6 +112,7 @@ import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
+import { LoopDetector, stepSignature, loopSwitchNote, stallNarrationLine } from '../lib/stall.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames } from '../lib/tool-availability.mjs';
@@ -1103,6 +1104,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     timeouts: opts.timeouts,
     onRetry: opts.onRetry,
     onEvent: opts.onEvent,
+    onStallCheckpoint: opts.onStallCheckpoint,
     stopOnFailure: opts.stopOnFailure,
     accessBlocks: opts.accessBlocks,
     gatewayBadModels: opts.gatewayBadModels,
@@ -1417,6 +1419,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   metrics.deliverables = anchor.deliverables;
   metrics.drift = { reanchors: 0, sideWork: [] };
   let driftStreak = 0;
+  // Stall watchdog state for this turn (lib/stall.mjs): turn-level
+  // elapsed for the wait line, repeated-shape loop detection, and
+  // one stuck narration per route per step.
+  const turnStartedAt = Date.now();
+  const loopDetector = new LoopDetector();
+  let stallNotedRoutes = new Set();
   if (anchor.goal && (progress.coding || anchor.deliverables.length)) {
     narration.note(`Task: ${anchor.goal}`);
   }
@@ -1456,8 +1464,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const wait = workWaitText({
       goal: originalRequest,
       planItems: todoItems.length ? todoItems : planSteps,
+      switchAfterMs: agent.timeouts?.stallMs ?? 0,
     });
-    narration.start(wait.label, wait.detail, { keepElapsed: true });
+    // One wait line: goal + turn elapsed + next switch if no progress.
+    narration.start(wait.label, wait.detail, { keepElapsed: true, startedAt: turnStartedAt });
   };
   // Provider-walk narration state for one model step. Reset before each
   // completion call; the failover chain reports route starts, failures,
@@ -1470,6 +1480,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let providerLastFailure = null;
   const resetProviderNarration = () => {
     providerWaitStartedAt = Date.now();
+    stallNotedRoutes = new Set();
     providerSkipsNoted = new Set();
     providerProcessingNoted = new Set();
     providerSubmittedNoted = new Set();
@@ -1482,6 +1493,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (!event || typeof event !== 'object') return;
     // A new attempt must not paint a refusing rung's stream either way.
     if (event.type === 'route-start') resetStreamGate();
+    if (event.type === 'route-stalled') {
+      // The one provider event the default screen always shows: a
+      // stuck route was cancelled and the same step resumes on the
+      // next route. Once per route per step, never a pile.
+      const key = routeLabel(event);
+      if (!stallNotedRoutes.has(key)) {
+        stallNotedRoutes.add(key);
+        metrics.stallSwitches = (metrics.stallSwitches || 0) + 1;
+        narration.note(stallNarrationLine({ routeLabel: key, idleMs: event.idleMs }));
+      }
+      startWorkWait();
+      return;
+    }
     if (!agent.verbose) {
       // No trying/passed/failed/skipping/parked/queue stream: refresh
       // the one quiet work line (elapsed keeps counting) and stop.
@@ -2388,7 +2412,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (;;) {
           metrics.completionCalls++;
           try {
-            reply = await completeFn({ onProviderEvent, narration });
+            reply = await completeFn({
+              onProviderEvent, narration,
+              // Stall watchdog: checkpoint the step BEFORE the stuck
+              // route is cancelled, so the next route resumes exactly
+              // here and a killed process still resumes with continue.
+              onStallCheckpoint: () => { saveTaskCheckpoint('stall_switch').catch(() => null); },
+            });
             outage.noteSuccess();
             break;
           } catch (err) {
@@ -5072,6 +5102,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
+    // Repeated thinking/tool loop (lib/stall.mjs): same step shape
+    // three times with no write/check progress = stuck approach,
+    // even when exact args vary (varied verify commands on one file
+    // evaded the repeat guard, 2026-12-17 research run). Switch
+    // strategy: escalate route, tell the model to change approach,
+    // narrate once. Progress resets it — debugging after an edit
+    // is not a loop.
+    const loopStep = loopDetector.note({
+      signature: stepSignature(reply?.toolCalls, reply?.text),
+      progressed: stepWrote || changed.size > changedBefore,
+    });
+    if (loopStep.loop && agent.qualityGates) {
+      metrics.loopSwitches = (metrics.loopSwitches || 0) + 1;
+      agent.escalateRoute?.();
+      narration.note('Same step shape repeated with no progress — switching strategy and route');
+      console.log(C.amber(`  [stall] Same step shape ${loopStep.count} times with no progress; switching strategy and escalating the route.`));
+      messages.push({ role: 'user', content: loopSwitchNote(loopStep.count) });
+      if (agent.checkpoint) await agent.checkpoint();
+      stillWorking = true;
+      continue;
+    }
+
     // No-write thrash: many tool steps, no file written. A write (tool
     // or shell, seen via the changed set growing) resets the streak;
     // nudge once, escalate the route once, then conclude incomplete
@@ -6774,7 +6826,7 @@ async function main(workspaceOverride = null) {
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: timeouts.firstTokenMs, timeouts,
+      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: timeouts.firstTokenMs, timeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint,
     };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
@@ -6831,7 +6883,7 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           retryFor(m)(info);
-        }, onProviderStatus: extra?.onProviderStatus, onDelta: activeStreamDelta ? chunk => { if (!signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } } : undefined, onToolDelta: activeToolDelta ? delta => { if (!signal.aborted) { outputStarted(); activeToolDelta?.(delta); } } : undefined, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
+        }, onProviderStatus: extra?.onProviderStatus, onDelta: chunk => { extra?.onProgress?.(); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.(); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );
@@ -6919,7 +6971,7 @@ async function main(workspaceOverride = null) {
             beforeRetry: async () => { await refreshCatalogueIfStale(); },
           },
         ),
-        { ms: timeouts.providerWaitMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
+        { ms: timeouts.providerWaitMs, ceilingMs: timeouts.stepCeilingMs, parentSignal: activeTurnSignal ?? activeTurnAbort?.signal },
       );
     } catch (err) {
       // The outer wait timer can fire before an in-flight attempt hands back a

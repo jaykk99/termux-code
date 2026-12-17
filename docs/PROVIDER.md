@@ -76,4 +76,8 @@ venice-guest deliberately unprobed to save its cap, exact fix lines.
 `VENICE_GUEST_ENDPOINT` (Worker URL; dead-local `http://127.0.0.1:9` in
 tests), `AIHORDE_API_KEY` (optional, raises Horde priority),
 `TERMUX_CODE_OUTAGE_WAIT_MS` (0 disables outage waiting),
+`TERMUX_CODE_STALL_MS` (no token/tool/queue progress before a route is
+cancelled as stuck and the same step resumes on the next route; default
+105s, venice-guest exempt), `TERMUX_CODE_STEP_CEILING_MS` (hard cap for
+one model step even while output trickles; default 600s),
 `TERMUX_MAX_TOKENS` (reply ceiling).
