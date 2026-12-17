@@ -763,7 +763,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(report ?? '', /todo\.js/);
       assert.match(report, /Checks: none run/);
       // Exact, never vague: check, why, next step.
-      assert.match(report, /Not verified — check: npm test \(never ran\)\. Why: every provider route failed/);
+      assert.match(report, /Check still to pass: npm test \(never ran\)\. Why: every provider route failed/);
       assert.match(report, /Next: say "continue" when a provider is available/);
       assert.doesNotMatch(report, /Task is not verified/);
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
@@ -796,7 +796,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const report = lines.find(line => line.includes('paused work'));
       assert.match(report ?? '', /Checks: npm run lint failed/);
       assert.doesNotMatch(report, /A local check passed/);
-      assert.match(report, /Not verified — check: npm run lint\. Why: it ran and failed/);
+      assert.match(report, /Check still to pass: npm run lint\. Why: it ran and failed/);
       assert.match(report, /Next: fix what it reports, then rerun: npm run lint/);
       assert.doesNotMatch(report, /Task is not verified/);
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -892,8 +892,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(seen[3].result, /^exit 0\b/);
       assert.match(await readFile(path.join(root,'math.mjs'),'utf8'), /a \+ b/);
       assert.ok(lines.some(line=>line.includes('one repair attempt')));
-      assert.equal(metrics.verification, 'not_run');
-      assert.equal(metrics.stopReason, 'unverified_changes');
+      // Focused test passed after the edit and the obvious syntax
+      // check confirms the final file: verified (J 2026-12-17).
+      assert.equal(metrics.verification, 'passed');
+      assert.equal(metrics.stopReason, 'verified_answer');
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 
@@ -1732,7 +1734,7 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
     try {
       const replies = [
         todoPlan(),
-        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        call('write_file', { path: 'payment_handler.cjs', content: 'module.exports = { ok: true };\n' }),
         plainAnswer('Done.'),
         plainAnswer('Done.'),
       ];
@@ -1760,7 +1762,7 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
         call('write_file', { path: 'server.js', content: 'export const x = ;\n' }),
         plainAnswer('Done.'),
         plainAnswer('Done.'),
-        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        call('write_file', { path: 'server.js', content: 'export const x = 1;\n' }),
         plainAnswer('Done.'),
       ];
       const { out, lines } = await captureLog(() => turn(
@@ -1788,7 +1790,7 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
     try {
       const replies = [
         todoPlan(),
-        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        call('write_file', { path: 'payment_handler.cjs', content: 'module.exports = { ok: true };\n' }),
         todoDone(),
         plainAnswer('Done.'),
       ];
@@ -1808,14 +1810,14 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('does not auto-verify when verify is disabled, preserving unverified_changes', async () => {
+  it('obvious check still runs after last edit even when verify is off (.cjs, J phone)', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-off-'));
     const metrics = {};
     const messages = codingMessages();
     try {
       const replies = [
         todoPlan(),
-        call('write_file', { path: 'server.js', content: 'module.exports = { ok: true };\n' }),
+        call('write_file', { path: 'payment_handler.cjs', content: 'module.exports = { ok: true };\n' }),
         todoDone(),
         plainAnswer('Done.'),
         plainAnswer('Done.'),
@@ -1828,9 +1830,10 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
         },
       ));
       assert.equal(out, 'Done.');
-      assert.equal(metrics.stopReason, 'unverified_changes');
-      assert.notEqual(metrics.verification, 'passed');
-      assert.ok(!lines.some((line) => line.includes('Syntax check passed')));
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(lines.some((line) => line.includes('node --check payment_handler.cjs')), lines.join('\n'));
+      assert.ok(!lines.some((line) => line.includes('Verified: nothing')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

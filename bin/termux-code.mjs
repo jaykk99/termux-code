@@ -1963,11 +1963,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const toolName = sanitizeNarrationText(delta.name || 'tool', { max: 60 }) || 'tool';
         // Append once per tool, never repaint in place: a redrawn
         // line yanks a scrolled-up reader back to the bottom.
-        const paintKey = `${toolName}:${delta.waiting ? 'waiting' : 'preparing'}`;
-        if (paintKey !== lastToolPaintKey) {
-          lastToolPaintKey = paintKey;
-          process.stderr.write(C.dim(`  [tool] ${toolName}${delta.waiting ? ' … waiting for arguments' : ' … preparing'}`) + '\n');
-        }
+        // No appended waiting/preparing lines (J 2026-12-17: wait
+        // for response, repeated). The one live wait line carries
+        // goal/step/elapsed; the tool header prints when it runs.
+        void toolName; void lastToolPaintKey;
         toolDeltaVisible = true;
       };
     }
@@ -3046,6 +3045,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.dim('  [verify] A project check passed after the last edit.'));
           printAnswer(reply.text);
           return reply.text;
+        }
+        if (changed.size && root) {
+          // Last-resort obvious check (J phone 2026-12-17: edit_file
+          // payment_handler.cjs ended "Verified: nothing"): whatever
+          // gate let the turn reach here without a passing check, run
+          // the syntax check on the changed files now. node --check
+          // for .cjs/.mjs/.js, py_compile, sh -n, json parse.
+          const syntax = await syntaxCheckChangedFiles(root, [...changed]).catch(() => null);
+          if (syntax?.checked.length && !syntax.failures.length) {
+            for (const check of syntax.checked) recordSummaryCheck(metrics.summaryChecks, check.command, 'passed');
+            metrics.verification = 'passed';
+            metrics.stopReason = 'verified_answer';
+            console.log(C.dim(`  [verify] Check passed after the last edit: ${syntax.checked.map((c) => c.command).join(', ')}`));
+            printAnswer(reply.text);
+            return reply.text;
+          }
+          if (syntax?.failures.length) {
+            for (const f of syntax.failures) recordSummaryCheck(metrics.summaryChecks, f.command, 'failed');
+            metrics.verification = 'failed';
+            metrics.stopReason = 'verification_failed';
+            metrics.verifyBlocker = {
+              check: syntax.failures.map((f) => f.command).join(', '),
+              reason: `it ran after the last edit and failed: ${syntax.failures.map((f) => f.error).join('; ')}`,
+              next: 'fix the error named above, then say "continue"',
+            };
+            console.log(C.red(`  [verify] Check failed: ${metrics.verifyBlocker.check} — ${syntax.failures.map((f) => f.error).join('; ')}`));
+            printAnswer(reply.text);
+            return reply.text;
+          }
         }
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';

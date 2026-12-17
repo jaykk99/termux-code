@@ -75,7 +75,7 @@ test('blocked ending says what got done, what remains, and is not verified', () 
   assert.match(text, /Checks: node http\.test\.js failed/);
   assert.match(text, /Plan: 1\/2 done · still open: make POST \/upper pass/);
   // Exact, never vague: the check, why it does not count, the next step.
-  assert.match(text, /Not verified — check: node http\.test\.js\. Why: it ran and failed/);
+  assert.match(text, /Check still to pass: node http\.test\.js\. Why: it ran and failed/);
   assert.match(text, /Next: fix what it reports, then rerun: node http\.test\.js/);
   assert.doesNotMatch(text, /Task is not verified\./);
   assert.equal(taskSummaryTitle({ stopReason: 'provider_wait_limit' }), 'paused work');
@@ -86,7 +86,7 @@ test('provider-dead ending with no work still reports where things stand', () =>
   const text = lines.join('\n');
   assert.match(text, /Stopped: model provider failed/);
   assert.match(text, /No files changed\./);
-  assert.match(text, /Not verified — check: no check ran\. Why: every provider route failed/);
+  assert.match(text, /Check still to pass: no check ran\. Why: every provider route failed/);
   assert.match(text, /Next: say "continue" when a provider is available/);
   assert.doesNotMatch(text, /Task is not verified\./);
 });

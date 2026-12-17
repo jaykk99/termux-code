@@ -107,7 +107,7 @@ while time.time() < end:
 print(json.dumps({'out': out.decode('utf-8', 'replace')}))
 `;
 
-test('narration at phone width is append-only: scrollback intact, no clear sequences', { skip: !available }, () => {
+test('narration at phone width: scrollback intact, wait line in place, no screen clears', { skip: !available }, () => {
   const script = [
     'import { createNarration } from "./lib/narration.mjs";',
     'const n = createNarration({ heartbeatMs: 300 });',
@@ -126,7 +126,9 @@ test('narration at phone width is append-only: scrollback intact, no clear seque
   const text = JSON.parse(out.stdout).out;
   assert.equal((text.match(/earlier chat line/g) || []).length, 40, 'earlier chat stays in scrollback');
   assert.ok((text.match(/\[wait\]/g) || []).length <= 2, `one quiet wait line, got: ${text}`);
-  assert.doesNotMatch(text, /\x1b\[2J|\x1b\[3J|\x1b\[2K|\x1b\[H|\x1b\[\?1049/,
-    'no clear-screen, clear-scrollback, clear-line, cursor-home or alternate-screen during the run');
+  assert.doesNotMatch(text, /\x1b\[2J|\x1b\[3J|\x1b\[H|\x1b\[\?1049/,
+    'no clear-screen, clear-scrollback, cursor-home or alternate-screen during the run');
+  // Wait updates rewrite one live line (J 2026-12-17), never a pile.
+  assert.equal(text.split('\n').filter((l) => l.includes('[wait]')).length, 1);
   assert.match(text, /Writing src\/store\.mjs/);
 });
