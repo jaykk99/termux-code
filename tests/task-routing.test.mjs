@@ -17,6 +17,9 @@ import {
   completeWithFailover,
 } from '../lib/failover.mjs';
 import { runFailoverTurn } from '../bin/termux-code.mjs';
+import { pickModel } from '../lib/cli-args.mjs';
+import { directModels } from '../lib/models.mjs';
+import { complete } from '../lib/agent.mjs';
 
 // Fixtures are uncensored-lineage by label marker, like failover.test.mjs:
 // the plan is uncensored-only, so a neutral fixture would be filtered out.
@@ -68,6 +71,22 @@ describe('classifyTaskRoute()', () => {
     assert.equal(classifyTaskRoute('Research the best caching approach for this').routeClass, 'heavy');
     assert.equal(classifyTaskRoute('Fix the bug where login fails').routeClass, 'heavy');
     assert.equal(classifyTaskRoute('Fix the syntax error on line 12').routeClass, 'fast');
+  });
+
+  it('ordinary coding/research steps route heavy, not balanced/fast', () => {
+    // These fell to balanced/fast, where weak-rung deferral does
+    // not apply, so a weak rung could answer a coding step while a
+    // flagship sat in the chain (audited 2026-12-17).
+    for (const prompt of [
+      'Update the parser to handle empty input',
+      'Write a function that sorts jobs by date',
+      'Change the retry logic in failover.mjs',
+      'Add tests for the store module',
+      'Edit src/store.mjs to add deleteJob',
+      'Look into why saves disappear',
+    ]) assert.equal(classifyTaskRoute(prompt).routeClass, 'heavy', prompt);
+    assert.equal(classifyTaskRoute('hello').routeClass, 'fast');
+    assert.equal(classifyTaskRoute('Write me a story about a pirate crew').routeClass, 'balanced');
   });
 
   it('falls back to the effort classification when no pattern matches', () => {
@@ -236,26 +255,33 @@ describe('completeWithFailover() with a route class', () => {
     assert.deepEqual(routed, [strongKeyed.id]);
   });
 
-  it('a preferred route being down falls through once weak deferral is spent', async () => {
+  it('a flagship being down never falls through to a weak rung on heavy work', async () => {
     const tried = [];
     const tracker = new FailureTracker();
-    tracker.heavyWeakDeferrals = 2; // strong rungs already retried twice
-    const { model, attempts } = await completeWithFailover(
-      [smallKeyless, strongKeyed], msg,
-      async (m) => {
-        tried.push(m.id);
-        if (m.id === strongKeyed.id) throw new Error('503 upstream down');
-        return replyFor(m);
-      },
-      tracker, { routeClass: 'heavy' },
+    tracker.heavyWeakDeferrals = 99; // no deferral budget to spend: weak stays out
+    await assert.rejects(
+      completeWithFailover(
+        [smallKeyless, strongKeyed], msg,
+        async (m) => {
+          tried.push(m.id);
+          if (m.id === strongKeyed.id) throw new Error('503 upstream down');
+          return replyFor(m);
+        },
+        tracker, { routeClass: 'heavy' },
+      ),
+      (err) => err.weakRungsDeferred === true,
     );
-    assert.deepEqual(tried, [strongKeyed.id, strongKeyed.id, smallKeyless.id]);
-    // A 503 is transient, so the route gets its one in-route retry before
-    // the walk moves on; the point is the walk reaches the next route and
-    // the attempt log stays honest about the one failed route.
-    assert.equal(tried[0], strongKeyed.id);
+    assert.ok(!tried.includes(smallKeyless.id),
+      `weak rung must not answer while a flagship exists, tried ${tried}`);
+    // Once the flagship is parked out of the plan (real collapse),
+    // the weak rung answers again instead of a dead stop.
+    const parked = new FailureTracker();
+    parked.parkProvider(strongKeyed.provider, 60_000);
+    const { model } = await completeWithFailover(
+      [smallKeyless, strongKeyed], msg,
+      async (m) => replyFor(m), parked, { routeClass: 'heavy' },
+    );
     assert.equal(model.id, smallKeyless.id);
-    assert.equal(attempts.filter((a) => !a.ok && !a.skipped).length, 1);
   });
 
   it('a manual pin always wins over routing', async () => {
@@ -316,7 +342,7 @@ describe('heavy weak-rung deferral', () => {
     assert.equal(modelTier(M('Magnum-72B-uncensored', 'horde', 'horde')), 2); // capped: older RP lineage
   });
 
-  it('holds weak rungs out of the first two failed heavy walks, then lets them answer', async () => {
+  it('holds weak rungs out of every heavy walk while a strong rung exists', async () => {
     const tracker = new FailureTracker();
     const tried = [];
     const completeFn = async (model) => {
@@ -324,13 +350,15 @@ describe('heavy weak-rung deferral', () => {
       if (model.id === strong.id) throw new Error('socket hang up');
       return { text: 'weak answer', toolCalls: [] };
     };
-    for (let walk = 0; walk < 2; walk++) {
+    for (let walk = 0; walk < 4; walk++) {
       await assert.rejects(
         completeWithFailover([strong, weak], msg, completeFn, tracker, { routeClass: 'heavy' }),
         (err) => err.weakRungsDeferred === true,
       );
     }
-    assert.ok(!tried.includes(weak.id), 'weak rung never tried while deferred');
+    assert.ok(!tried.includes(weak.id), 'weak rung never tried while a strong rung exists');
+    // Strong rung parked out of the plan: weak answers (collapse).
+    tracker.parkProvider(strong.provider, 60_000);
     const result = await completeWithFailover([strong, weak], msg, completeFn, tracker, { routeClass: 'heavy' });
     assert.equal(result.model.id, weak.id);
   });
@@ -346,5 +374,95 @@ describe('heavy weak-rung deferral', () => {
     };
     const result = await completeWithFailover([strong, weak], msg, completeFn, new FailureTracker(), { routeClass: 'balanced' });
     assert.equal(result.model.id, weak.id);
+  });
+});
+
+describe('weak seat/stickiness cannot jump a flagship', () => {
+  const weak = M('koboldcpp/L3-8B-Stheno-v3.2', 'horde', 'horde', { free: true });
+  const flagship = M('dealignai-deepseek-v4.1-flash-uncensored-fp8:free', 'oneai', 'bearer',
+    { free: true, tools: true, ctx: 1_000_000 });
+  const replyFor = () => ({ text: 'ok', toolCalls: [] });
+
+  it('a weak sticky rung does not lead a balanced step over a flagship', async () => {
+    const tracker = new FailureTracker();
+    tracker.recordSuccess(weak.provider, weak.id, 'direct', 1);
+    const tried = [];
+    const { model } = await completeWithFailover(
+      [weak, flagship], msg,
+      async (m) => { tried.push(m.id); return replyFor(); },
+      tracker, { routeClass: 'balanced' },
+    );
+    assert.equal(model.id, flagship.id, `tried ${tried}`);
+  });
+
+  it('a weak default seat does not lead over a flagship; fast work may', async () => {
+    const tried = [];
+    const { model } = await completeWithFailover(
+      [weak, flagship], msg,
+      async (m) => { tried.push(m.id); return replyFor(); },
+      new FailureTracker(), { seatFirst: weak },
+    );
+    assert.equal(model.id, flagship.id, `tried ${tried}`);
+    const fast = await completeWithFailover(
+      [weak, flagship], msg, async () => replyFor(),
+      new FailureTracker(), { seatFirst: weak, routeClass: 'fast' },
+    );
+    assert.equal(fast.model.id, weak.id);
+  });
+});
+
+describe('explicit Venice pin, dead-local endpoint (no live probes)', () => {
+  // VENICE_GUEST_ENDPOINT points at a dead local port: the pin must
+  // choose the venice-guest route and fail honestly there, never
+  // silently substitute the weak Horde rung beside it.
+  const env = { VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9/dead', VENICE_GUEST_STATE_FILE: 'off' };
+  const horde = M('koboldcpp/L3-8B-Stheno-v3.2', 'horde', 'horde', { free: true });
+
+  it('all spellings pin venice-guest exactly and fail there, not on Horde', async () => {
+    const catalogue = directModels(env);
+    const venice = catalogue.find((m) => m.provider === 'venice-guest');
+    assert.ok(venice, 'venice-guest route in catalogue');
+    const pool = [horde, venice];
+    for (const spelling of ['venice-guest', 'Venice guest', 'venice guest']) {
+      const pinned = pickModel(pool, spelling);
+      assert.equal(pinned.provider, 'venice-guest', spelling);
+      const tried = [];
+      await assert.rejects(
+        runFailoverTurn(pinned, pool, msg, new FailureTracker(),
+          async (m, context) => {
+            tried.push(m.provider);
+            return complete(m, context, env, []);
+          },
+          new Set(), { manualModel: true }),
+        (err) => {
+          assert.match(err.message, /Pinned model venice-guest\/deepseek-v4-1-flash-uncensored failed/);
+          assert.match(err.message, /no other provider was substituted/);
+          assert.deepEqual(err.attempts.map((a) => a.provider), ['venice-guest']);
+          return true;
+        },
+        spelling,
+      );
+      assert.deepEqual(tried, ['venice-guest'], `${spelling}: Horde must not be tried`);
+    }
+  });
+
+  it('a parked venice-guest pin fails plainly instead of answering from Horde', async () => {
+    const catalogue = directModels(env);
+    const venice = catalogue.find((m) => m.provider === 'venice-guest');
+    const tracker = new FailureTracker();
+    tracker.parkProvider('venice-guest', 762_000);
+    const tried = [];
+    await assert.rejects(
+      runFailoverTurn(venice, [horde, venice], msg, tracker,
+        async (m) => { tried.push(m.provider); return { text: 'horde answer', toolCalls: [] }; },
+        new Set(), { manualModel: true }),
+      (err) => {
+        assert.match(err.message, /Pinned model venice-guest\/.*parked/);
+        assert.match(err.message, /no other provider was substituted/);
+        assert.ok(err.retryWaitMs > 0, 'reopening carried for outage survival');
+        return true;
+      },
+    );
+    assert.deepEqual(tried, [], 'no request sent to a substitute');
   });
 });

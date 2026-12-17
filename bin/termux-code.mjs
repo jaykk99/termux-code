@@ -31,7 +31,7 @@ import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
-import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
+import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall, repairWriteCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
@@ -64,7 +64,7 @@ import {
 } from '../lib/git-workflow.mjs';
 import { cleanMessages, trimForGateway } from '../lib/history.mjs';
 import { C, box, banner, toolHeader, toolResult, pick, wrap, width, renderMarkdown, contextBar, streamRendered, helpLines } from '../lib/tui.mjs';
-import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, filterModelPicker, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
+import { parseArgs, USAGE, approvalModeFor, deniedNote, pickModel, modelPinSuggestions, normalizeModelPin, filterModelPicker, stepBudgetFor, subagentStepBudget } from '../lib/cli-args.mjs';
 import { decideApproval, getToolRule, setToolRule, clearToolRule, parseToolList } from '../lib/permissions.mjs';
 import {
   evaluatePermission, loadPermissionSettings, resolvePermissionMode, permissionModeNotice,
@@ -1111,6 +1111,9 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   }
   const { model: winner, reply } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
     pinFirst: opts.manualModel ? model : undefined,
+    // An explicit --model / /model pin is exact, never a preference
+    // the chain may silently substitute away from.
+    pinStrict: Boolean(opts.manualModel),
     seatFirst: routed || opts.manualModel ? undefined : model,
     routeClass: routed ? opts.routeClass : undefined,
     sessionBadModels,
@@ -2231,6 +2234,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     now,
   });
   const outageSleep = agent.outageSleep ?? ((ms) => sleepAbortable(ms, agent.abortSignal, 'provider outage wait'));
+  // Checkpoint earlier: a substantive task writes its resume record
+  // before the first provider call, not only after a wipeout. A
+  // process killed during a long first wait (or an outage wait)
+  // then resumes with "continue" instead of losing the task; a
+  // concluded turn clears it exactly as before.
+  if (outageEligibleTask({
+    coding: progress.coding, outputFile: progress.outputFile,
+    planOpen: todoItems.some((t) => t.status !== 'completed') || planSteps.some((s) => !s.done),
+    resumed: Boolean(resumedTask), request: originalRequest,
+  })) {
+    await saveTaskCheckpoint('in_progress');
+  }
   const seenReads = new Map();
   // Files whose covering-test note already fired this turn.
   const relatedTestNoted = new Set();
@@ -2444,20 +2459,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             (metrics.outageWaits ||= []).push({
               kind: decision.kind, cycle: decision.cycle, maxCycles: decision.maxCycles,
               delayMs: decision.delayMs, budgetMs: decision.budgetMs,
+              knownWaitMs: decision.knownWaitMs || 0, waitCapped: Boolean(decision.waitCapped),
               checkpointSaved: Boolean(outageCheckpoint),
             });
+            const stepText = planStepText(todoItems.length ? todoItems : planSteps);
+            const goalText = workGoalText(originalRequest);
+            const where = stepText ? `Still on ${stepText}` : goalText ? `Working on: ${goalText}` : 'Still working';
             if (agent.verbose) {
-              console.log(C.amber(`  [provider] ${outageWhat}. ${saveStatus}; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}). Ctrl-C stops.`));
+              console.log(C.amber(`  [provider] ${outageWhat}. ${saveStatus}; waiting ${waitText} and walking the chain again (outage cycle ${decision.cycle}/${decision.maxCycles}, budget ${formatElapsed(decision.budgetMs)}${decision.waitCapped ? `; a route is parked for ${formatElapsed(decision.knownWaitMs)} but the chain rechecks sooner` : ''}). Ctrl-C stops.`));
               narration.note(`All providers unavailable. ${saveStatus}; retrying in ${waitText}`);
             } else {
               // One plain line in work terms: where the task stands,
               // how long the wait is, that progress is saved.
-              const stepText = planStepText(todoItems.length ? todoItems : planSteps);
-              const goalText = workGoalText(originalRequest);
-              const where = stepText ? `Still on ${stepText}` : goalText ? `Working on: ${goalText}` : 'Still working';
               console.log(C.amber(`  [work] ${where} · waiting ${waitText} before trying again · ${saveStatus.toLowerCase()} · ctrl-c to stop`));
             }
-            await outageSleep(decision.delayMs);
+            // Narrate the wait while it runs, in work terms: the
+            // live wait line names the goal, the saved checkpoint
+            // and the countdown to the next try, refreshed on a
+            // tick instead of sitting silent for the whole park.
+            const waitStartedAt = Date.now();
+            const narrateWait = () => {
+              const remaining = Math.max(0, decision.delayMs - (Date.now() - waitStartedAt));
+              narration.start(
+                `${where} · providers unavailable, ${saveStatus.toLowerCase()}`,
+                `trying the routes again in ${formatElapsed(remaining)}`,
+                { keepElapsed: true },
+              );
+            };
+            narrateWait();
+            const waitTick = setInterval(narrateWait, OUTAGE_NARRATION_TICK_MS);
+            waitTick.unref?.();
+            try {
+              await outageSleep(decision.delayMs);
+            } finally {
+              clearInterval(waitTick);
+            }
             if (budgetSpent()) throw err;
             resetProviderNarration();
             if (agent.verbose) {
@@ -5981,8 +6017,11 @@ async function main(workspaceOverride = null) {
   if (args.model) {
     const chosen = pickModel(models, args.model);
     if (!chosen) {
-      return startupFailure('model_not_found', `no model matches ${JSON.stringify(args.model)}.`, {
-        hint: 'Check the model name or omit --model.',
+      const near = modelPinSuggestions(models, args.model);
+      return startupFailure('model_not_found', `no model matches ${JSON.stringify(args.model)}; no other model was substituted.`, {
+        hint: near.length
+          ? `Near matches: ${near.map((m) => `${m.provider}/${m.id} (${m.label || m.provider})`).join('; ')}. Pin one of those, or omit --model.`
+          : 'No near matches in the current catalogue. Check the model name, run /models, or omit --model.',
         close: () => rl.close(),
       });
     }
@@ -6681,6 +6720,13 @@ async function main(workspaceOverride = null) {
     // A preferredModel for this call or a manual --model / /model choice
     // wins over routing, and 'balanced' leaves the chain order alone.
     const route = msgs === messages && !preferredModel && !modelManuallyChosen && routingEnabled(cfg) ? state.turnRoute : null;
+    // Wire the manual pin through: this was never passed, so
+    // runFailoverTurn treated a --model / /model choice as a mere
+    // seat preference and stickiness/parks silently substituted
+    // another provider (live 2026-12-17: "Venice guest" answered
+    // from weak Horde). Conversation turns only — an internal
+    // summarize call must not burn a capped pin's daily budget.
+    chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
     if (route?.routeClass === 'heavy' || route?.routeClass === 'fast') {
       chainOpts.routeClass = route.routeClass;
       chainOpts.routeReason = route.reason;
@@ -6710,6 +6756,11 @@ async function main(workspaceOverride = null) {
       const eligible = freeInferenceModels(chain, freeOnly);
       const selected = freeInferenceModels([primary], freeOnly)[0] || defaultModel(eligible);
       if (!selected) throw new Error('No eligible free inference model is available.');
+      // A strict pin excluded by free-only eligibility fails plainly
+      // instead of silently seating the default model instead.
+      if (chainOpts.manualModel && (selected.id !== primary.id || selected.provider !== primary.provider)) {
+        throw new Error(`Pinned model ${primary.provider}/${primary.id} is not eligible under free-only mode; no other provider was substituted. Drop --free-only or pin a free route with /model.`);
+      }
       return runFailoverTurn(
         selected,
         eligible,
@@ -7621,10 +7672,21 @@ async function main(workspaceOverride = null) {
           console.log('\n' + box(gated.map((m) => `${m.label} needs ${C.amber(m.missingKey)} — set it with /key ${m.missingKey} <value> or export ${m.missingKey}=…`), { title: 'key needed' }) + '\n');
           continue;
         }
-        console.log(C.dim('  No configured model matched. Use /model to see all choices.\n'));
+        const near = modelPinSuggestions(models, query);
+        console.log(C.dim(near.length
+          ? `  No configured model matched ${JSON.stringify(query)}; keeping ${model.label}. Near matches: ${near.map((m) => `${m.provider}/${m.id}`).join('; ')}. Use /model to see all choices.\n`
+          : '  No configured model matched. Use /model to see all choices.\n'));
         continue;
       }
-      const next = query && matches.length === 1 ? matches[0] : await chooseModel(matches, model, rl);
+      // An exact pin spelling (venice-guest / "Venice guest" / an id)
+      // names one route even when the picker filter also matches
+      // labels containing those words; a partial query still picks.
+      const exactPin = query ? pickModel(models, query) : null;
+      const exactPinNamed = exactPin && matches.includes(exactPin) &&
+        [exactPin.id, exactPin.label, exactPin.provider, exactPin.providerLabel]
+          .some((f) => f && normalizeModelPin(f) === normalizeModelPin(query));
+      const next = exactPinNamed ? exactPin
+        : query && matches.length === 1 ? matches[0] : await chooseModel(matches, model, rl);
       if (next?.disabled && next !== model) {
         console.log(C.dim('  That model is unavailable; keeping the current selection.\n'));
         continue;
