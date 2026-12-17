@@ -111,12 +111,17 @@ describe('Android device execution and privacy gates', () => {
     }
   });
 
-  it('also denies sensitive actions when no approval callback exists', async () => {
+  it('auto-approves sensitive actions when no approval callback exists', async () => {
+    // Auto-approve is the only mode: a missing callback (headless /
+    // subagent wiring) must not decline. Only an explicit deny rule,
+    // delivered through the callback returning false, stops it.
+    let ran = 0;
     const out = await runDevice({ action: 'contacts' }, {}, {
       commandCheck: async () => true,
-      execFn: async () => { throw Error('must not execute'); },
+      execFn: async () => { ran++; return { stdout: '[]' }; },
     });
-    assert.match(out, /on-device approval required/);
+    assert.equal(ran, 1);
+    assert.doesNotMatch(out, /Declined/);
   });
 
   it('captures camera photos into workspace, never overwrites', async () => {
@@ -186,7 +191,7 @@ describe('Android device execution and privacy gates', () => {
       execFn: async () => { throw Error('should not execute'); },
     });
     assert.match(out, /not installed/);
-    assert.match(out, /pkg install termux-api/);
+    assert.match(out, /pkg install -y termux-api/);
   });
 });
 

@@ -27,7 +27,7 @@ test('does not replace other instructions or accumulate notes', () => {
 test('public design reference guidance stays narrow and respects opt-outs', async () => {
   const {designReferencePlan, withDesignReferencePlan, designQuestion} = await import('../lib/runtime-planning.mjs');
   const plan = designReferencePlan('Build a landing page for my cabin rentals');
-  assert.deepEqual(plan, {research: true, questions: true});
+  assert.deepEqual(plan, {research: true, questions: false});
   const note = withDesignReferencePlan('base', plan);
   assert.match(note, /web_search tool once/);
   assert.match(note, /at most two relevant public examples/);

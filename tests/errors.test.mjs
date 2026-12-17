@@ -109,7 +109,7 @@ describe('explainCommand — shell failures get the right hint', () => {
   it('offers installation only for approved, known Termux packages', () => {
     const known = 'exit 127\nsh: 1: rg: not found';
     const recovery = missingCommandRecovery(known, {TERMUX_VERSION:'test'});
-    assert.match(recovery, /request approval.*pkg install -y ripgrep/);
+    assert.match(recovery, /run `pkg install -y ripgrep` yourself/);
     assert.match(recovery, /command -v rg.*again/);
     assert.equal(missingCommandRecovery(known, {}), '');
     assert.equal(missingCommandRecovery('exit 0\nsh: 1: rg: not found', {TERMUX_VERSION:'test'}), '');

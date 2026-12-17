@@ -658,7 +658,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
   const codingMessages = () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }];
   const plainAnswer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
 
-  it('pauses a design build for one clarification without retrying or claiming completion', async () => {
+  it('never pauses a design build for a question: it proceeds and builds', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-design-question-'));
     const metrics = {};
     const question = 'Design question: Should this page invite bookings or sell a video service?';
@@ -668,17 +668,20 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     ];
     let calls = 0;
     try {
-      const {out, lines} = await captureLog(() => turn(
+      const {out} = await captureLog(() => turn(
         fakeModel, messages, null, root,
-        async () => { calls++; return plainAnswer(question); }, {},
+        async () => {
+          calls++;
+          if (calls === 1) return plainAnswer(question);
+          if (calls === 2) return { text: '', toolCalls: [{ name: 'write_file', args: { path: 'index.html', content: '<h1>Cabins</h1>\n' } }], assistantMessage: { role: 'assistant', content: '' } };
+          return plainAnswer('Built the landing page, assuming bookings.');
+        }, {},
         {qualityGates:true, maxSteps:5, autoContinue:false, verify:{enabled:false}, metrics},
       ));
-      assert.equal(out, question);
-      assert.equal(metrics.stopReason, 'awaiting_design_input');
-      assert.equal(metrics.toolResults, 0);
-      assert.equal(calls, 1);
-      assert.match(messages[0].content, /public examples/);
-      assert.ok(!lines.some(line => line.includes('asking once more')));
+      assert.notEqual(metrics.stopReason, 'awaiting_design_input');
+      assert.ok(calls >= 3, `question must not end the turn (calls=${calls})`);
+      assert.match(messages[0].content, /Do not pause for design questions/);
+      assert.match(String(out), /Built the landing page/);
     } finally { await rm(root, {recursive:true, force:true}); }
   });
 

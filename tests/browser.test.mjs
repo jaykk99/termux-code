@@ -123,7 +123,7 @@ test('no Chromium and no gateway: read still returns the page text, no approval 
       }),
   });
   assert.match(out, /Talk to Claude/);
-  assert.ok(out.includes('pkg install chromium'), out);
+  assert.ok(out.includes('pkg install -y chromium'), out);
   assert.equal(calls.length, 0, 'read actions must never prompt');
 });
 
@@ -147,10 +147,10 @@ test('no Chromium, gateway down: read falls back to a direct text fetch instead 
 test('no Chromium: click reports the install line (after approval), screenshot too', async () => {
   const { ctx, calls } = ctxSpy();
   const click = await runBrowser({ action: 'click', selector: '#go' }, ctx, noChromiumDeps);
-  assert.ok(click.includes('pkg install chromium'), click);
+  assert.ok(click.includes('pkg install -y chromium'), click);
   assert.equal(calls.length, 1, 'click must go through the approval gate even when it will fail');
   const shot = await runBrowser({ action: 'screenshot', url: 'https://example.com' }, ctx, noChromiumDeps);
-  assert.ok(shot.includes('pkg install chromium'), shot);
+  assert.ok(shot.includes('pkg install -y chromium'), shot);
 });
 
 test('no Chromium but a gateway: read goes through /api/browser/read with the token', async () => {
@@ -429,7 +429,7 @@ test('runTool dispatches browser with the ctx seam', async () => {
     { action: 'read', url: 'https://example.com' },
     { root: ROOT, approve: approveYes, browserDeps: noChromiumDeps }
   );
-  assert.ok(out.includes('pkg install chromium'), out);
+  assert.ok(out.includes('pkg install -y chromium'), out);
 });
 
 test('gateway read route validates URLs', () => {

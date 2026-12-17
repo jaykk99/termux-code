@@ -137,7 +137,7 @@ test('missing tor binary: one plain install line, calls stay stopped', async () 
     const result = await tor.ensure(runtime);
     assert.equal(result.ok, false);
     assert.equal(tor.state, 'missing');
-    assert.match(result.message, /pkg install tor/);
+    assert.match(result.message, /pkg install -y tor/);
     await assert.rejects(runtime.fetch('https://example.com/'));
     assert.equal(directCalls, 0);
   } finally {
