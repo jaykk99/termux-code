@@ -173,28 +173,40 @@ The agent can route its web and model calls through a proxy you control, so
 its traffic comes from a different location. Proxies are user-supplied only:
 there is no proxy list to fetch, no free-proxy source and no rotation.
 
+Once configured, the proxy is **fully enabled at all times**: it turns on at
+every startup, survives restarts, and a saved local proxy respawns itself if
+it died. Only `/proxy off` turns it off, and that choice is saved too.
+
 ```
-/proxy set http://user:pass@proxy.example.com:8080   route through it
-/proxy add http://proxy.example.com:3128            save one for later
-/proxy list                                          what is configured
-/proxy clear                                         back to direct
-/proxy spawn [port] [upstream-url]                   start a local proxy on 127.0.0.1:8899
-/proxy stop                                          stop the local proxy
+/proxy set http://user:pass@proxy.example.com:8080   route through it, stays on
+/proxy on [url]                                      enable (saved proxy if no url)
+/proxy off                                           direct until /proxy on
+/proxy require on                                    always mode: never fall back direct
+/proxy require off                                   proxy failure falls back direct, with a warning
+/proxy add http://proxy.example.com:3128            save one (first saved turns on)
+/proxy status                                        on/off, coverage, saved proxies
+/proxy spawn [port] [upstream-url]                   local proxy on 127.0.0.1:8899, auto-starts
+/proxy stop                                          stop local proxy and turn proxy off
 /proxy test [url]                                    fetch a page through the active proxy
 ```
 
+Coverage: model calls (gateway, direct Horde, venice-guest), model
+catalogue, research search/fetch, MCP http and recon http. Loopback
+(local gateway and recon backend) and `NO_PROXY` hosts go direct by design.
+Shell commands and other apps are not covered; that needs a VPN.
+
 Env vars work too: `TERMUX_CODE_PROXY` wins, then `HTTPS_PROXY`, then
-`HTTP_PROXY`. `NO_PROXY` hosts always go direct. The active proxy is saved
-in `~/.termux-code/config.json` under `proxy`. The agent has a `proxy` tool
-with the same actions (`list`, `status`, `add`, `remove`, `use`, `clear`,
-`test`); switching proxies asks first, listing and testing do not.
+`HTTP_PROXY`. `TERMUX_CODE_PROXY_REQUIRE=1` forces always mode. The proxy
+setting is saved in `~/.termux-code/config.json` under `proxy`. With no
+proxy configured, startup and `/doctor` say so and print the one-line setup.
+The agent has a `proxy` tool with the same actions.
 
 The optional upstream on `/proxy spawn` chains the local proxy through
 another proxy (for a network where only that upstream reaches the internet):
 `/proxy spawn 8899 http://user:pass@upstream.example.com:3128`.
 
 One honest limit: `/proxy spawn` starts a forward proxy on this machine, so
-it does NOT change geolocation — traffic still leaves from here. To change
+it does NOT change geolocation. Traffic still leaves from here. To change
 location, give it a remote proxy URL in the location you want and route
 through that.
 
