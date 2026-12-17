@@ -194,6 +194,19 @@ Coverage: model calls (gateway, direct Horde, venice-guest), model
 catalogue, research search/fetch, MCP http and recon http. Loopback
 (local gateway and recon backend) and `NO_PROXY` hosts go direct by design.
 Shell commands and other apps are not covered; that needs a VPN.
+SOCKS5 proxies work too, including Tor: `/proxy set socks5h://127.0.0.1:9050`
+(socks5h resolves DNS through the proxy).
+
+### Untrackable mode
+
+`/untrackable on` (or `--untrackable`): nothing identifying leaves the
+phone directly. Every covered route goes through the configured
+proxy/Tor fail-closed with no direct fallback, shell commands get
+proxy env, cookies are dropped, and outbound headers present a
+generic random device identity, fresh each session. Sites see only
+the proxy/Tor exit IP. With no proxy configured it says plainly that
+identity is not hidden yet and calls stop instead of going direct.
+Full details and honest limits: [docs/UNTRACKABLE.md](docs/UNTRACKABLE.md).
 
 Env vars work too: `TERMUX_CODE_PROXY` wins, then `HTTPS_PROXY`, then
 `HTTP_PROXY`. `TERMUX_CODE_PROXY_REQUIRE=1` forces always mode. The proxy

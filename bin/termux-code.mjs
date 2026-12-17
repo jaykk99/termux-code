@@ -88,6 +88,7 @@ import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resol
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
 import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
 import { ProxyRuntime, setProxyRuntime, proxyFetch, spawnLocalProxy, stopLocalProxy, localProxyStatus, ensureLocalProxy, maskProxyUrl, parseProxyUrl, proxyEnvError, PROXY_SETUP_LINE } from '../lib/proxy.mjs';
+import { isUntrackable, setUntrackable, untrackableFromEnv, untrackableStatusLines, scrubAppIdentifiers, TOR_SETUP } from '../lib/untrackable.mjs';
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
@@ -4435,7 +4436,8 @@ export const HELP = [
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'always allow this tool, even under --ask (saved)'],
   ['/approve [off|status]', 'auto-approve all tool calls (default on); /approve off asks again'],
-  ['/proxy [on|off|require|set|add|remove|spawn|stop|test|status]', 'proxy you supply, on every startup; require = no direct fallback'],
+['/proxy [on|off|require|set|add|remove|spawn|stop|test|status]', 'proxy you supply, on every startup; require = no direct fallback'],
+  ['/untrackable [on|off|status]', 'nothing identifying leaves the phone: fail-closed proxy/Tor, random device identity'],
   ['/deny <tool>', 'never run this tool, even under --yes (saved)'],
   ['/unpermit <tool>', 'clear a per-tool rule'],
   ['/permits', 'list per-tool rules'],
@@ -4495,7 +4497,7 @@ export const HELP_GROUPS = [
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
   ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor']],
-  ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/keymap', '/mcp', '/recon', '/browser', '/device']],
+  ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/mcp', '/recon', '/browser', '/device']],
 ];
 
 export function groupedHelp() {
@@ -4711,6 +4713,16 @@ async function main(workspaceOverride = null) {
   });
   setProxyRuntime(proxyRuntime);
   setDefaultFetch(proxyFetch);
+  // Untrackable mode: --untrackable > TERMUX_CODE_UNTRACKABLE > config.
+  // Identifier stripping is always on regardless; this mode adds
+  // fail-closed routing, no cookies, and a random device identity.
+  setUntrackable(args.untrackable === true || untrackableFromEnv(process.env) || cfg.untrackable === true);
+  if (isUntrackable()) {
+    for (const line of untrackableStatusLines(proxyRuntime)) {
+      console.log((line.includes('NOT hidden') ? C.amber : C.dim)('  ' + line));
+    }
+    console.log('');
+  }
   const proxyEnvProblem = proxyEnvError(process.env);
   if (proxyEnvProblem) console.log(C.amber(`  [proxy] env proxy ignored: ${proxyEnvProblem}\n`));
   // Always-on: a configured proxy is enabled at every startup, and a
@@ -5394,7 +5406,9 @@ async function main(workspaceOverride = null) {
     }
     const excerpts = msgs === messages ? chatContinuity : [];
     const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
-      ? { ...msg, content: withChatContinuity(msg.content, excerpts) + '\n\n' + effortInstruction(effort) }
+      ? { ...msg, content: (isUntrackable()
+          ? scrubAppIdentifiers(withChatContinuity(msg.content, excerpts), { home: os.homedir(), root })
+          : withChatContinuity(msg.content, excerpts)) + '\n\n' + effortInstruction(effort) }
       : msg);
     const gatewayCompletion = (candidate, context, policy = timeouts) =>
       completeViaGateway(cfg.gateway, candidate, prepareMessages(context), cfg.gatewayToken, {
@@ -5551,10 +5565,10 @@ async function main(workspaceOverride = null) {
       console.log('  ' + sessionHeadline(session));
     }
     console.log(C.dim('  /help commands · /sessions old chats · ctrl-c quit\n'));
-    if (!args.noUpdateCheck) {
+    if (!args.noUpdateCheck && !isUntrackable()) {
       const update = await checkForUpdate({
         disabled: false,
-        fetchImpl: (url, opts = {}) => fetch(url, { ...opts, signal: AbortSignal.timeout(2_000) }),
+        fetchImpl: (url, opts = {}) => proxyFetch(url, { ...opts, signal: AbortSignal.timeout(2_000) }),
       }).catch(() => null);
       const line = update ? formatUpdateLine(update) : '';
       if (line) console.log(C.amber(`  ${line}\n`));
@@ -6935,6 +6949,24 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    // /untrackable: nothing identifying leaves the phone directly.
+    if (input === '/untrackable' || input.startsWith('/untrackable ')) {
+      const sub = input.slice('/untrackable'.length).trim().toLowerCase();
+      if (sub === 'on' || sub === 'off') {
+        setUntrackable(sub === 'on');
+        cfg.untrackable = sub === 'on';
+        await saveConfig(cfg).catch(() => {});
+        console.log('\n' + box(untrackableStatusLines(proxyRuntime), { title: 'untrackable' }) + '\n');
+        continue;
+      }
+      if (!sub || sub === 'status') {
+        console.log('\n' + box([...untrackableStatusLines(proxyRuntime), '', ...TOR_SETUP.split('\n')], { title: 'untrackable' }) + '\n');
+        continue;
+      }
+      console.log(C.dim('  Usage: /untrackable [on|off|status]\n'));
+      continue;
+    }
+
     // /proxy: route web and model calls through a proxy Rocket supplies.
     // A local spawned proxy does NOT change geolocation — it forwards from
     // this machine. Only a remote proxy in another location does that.
@@ -6956,6 +6988,10 @@ async function main(workspaceOverride = null) {
           C.dim('       /proxy add <url> · /proxy remove <url> · /proxy spawn [port] [upstream-url] · /proxy stop · /proxy test [url]'),
           C.dim('Proxies are user-supplied only. A local proxy does not change location;'),
           C.dim('a remote proxy in another location does. Env: TERMUX_CODE_PROXY, HTTPS_PROXY, HTTP_PROXY.'),
+          '',
+          ...untrackableStatusLines(proxyRuntime),
+          '',
+          ...TOR_SETUP.split('\n').map((l) => C.dim(l)),
         ];
         console.log('\n' + box(lines, { title: 'proxy' }) + '\n');
         continue;

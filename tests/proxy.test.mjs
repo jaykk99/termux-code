@@ -99,12 +99,12 @@ test('parseProxyUrl: http and https with defaults, auth and explicit ports', () 
   assert.equal(auth.proxy.url, 'http://user:s3cret@proxy.example.com:3128');
 });
 
-test('parseProxyUrl: rejects non-http schemes, paths, queries and bad ports', () => {
+test('parseProxyUrl: rejects unsupported schemes, paths, queries and bad ports', () => {
   for (const bad of [
     '',
     'not a url',
     'ftp://proxy.example.com',
-    'socks5://proxy.example.com:1080',
+    'socks4://proxy.example.com:1080',
     'http://proxy.example.com/some/path',
     'http://proxy.example.com?x=1',
     'http://proxy.example.com#frag',
@@ -129,7 +129,7 @@ test('proxyFromEnv precedence: TERMUX_CODE_PROXY, then HTTPS_PROXY, then HTTP_PR
   assert.equal(proxyFromEnv({ TERMUX_CODE_PROXY: 'http://c:3333', HTTPS_PROXY: 'http://b:2222' }).host, 'c');
   assert.equal(proxyFromEnv({ https_proxy: 'http://d:4444' }).host, 'd');
   assert.equal(proxyFromEnv({ TERMUX_CODE_PROXY: 'ftp://nope' }), null);
-  assert.equal(proxyEnvError({ TERMUX_CODE_PROXY: 'ftp://nope' }), 'proxy must be http:// or https://, got ftp:');
+  assert.equal(proxyEnvError({ TERMUX_CODE_PROXY: 'ftp://nope' }), 'proxy must be http://, https://, socks5:// or socks5h://, got ftp:');
   assert.equal(proxyEnvError({}), null);
 });
 
@@ -435,10 +435,11 @@ test('proxy spawner: spawn with upstream chains through it', async (t) => {
   assert.equal(await res.text(), 'spawned-chain-body');
 
   await stopLocalProxy({ home });
-  // A bad upstream URL is refused before anything spawns.
+  // SOCKS5 is a valid proxy now, but the spawned local proxy cannot
+  // chain through it; that is refused plainly before anything spawns.
   const bad = await spawnLocalProxy({ port: await freePort(), home, upstream: 'socks5://127.0.0.1:1080' });
   assert.equal(bad.ok, false);
-  assert.match(bad.reason, /bad upstream proxy/);
+  assert.match(bad.reason, /cannot chain through SOCKS5/);
 });
 
 test('proxy tool dispatch: list/add/use/test/clear through runTool', async (t) => {
