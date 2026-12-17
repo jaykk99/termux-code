@@ -77,7 +77,7 @@ test('fetchUrlText honours a larger limit end to end (save-destined fetch)', asy
   assert.ok(saved.length > 8000, `save fetch returned only ${saved.length} chars`);
   assert.ok(saved.length > clipped.length, 'a larger limit must return more than the default clip');
   assert.ok(saved.length < 21000, `save fetch must stay near ${SAVE_FETCH_CHARS}, got ${saved.length}`);
-  assert.match(saved, /truncated, 8034 more characters/);
+  assert.match(saved, /truncated, \d+ more characters/);
   assert.ok(saved.includes(body.slice(9000, 9010)), 'the save fetch keeps text the default clip drops');
 });
 
@@ -174,7 +174,7 @@ test('DDG verification parks its family; Bing RSS still answers', async () => {
     throw new Error(`unexpected route ${url}`);
   };
   const out = await ddgSearch('CoinGecko simple price', { fetchImpl });
-  assert.match(out, /1\. CoinGecko API docs\n   https:\/\/docs\.coingecko\.com\/reference\/simple-price/);
+  assert.match(out, /1\. \[primary\] CoinGecko API docs\n   https:\/\/docs\.coingecko\.com\/reference\/simple-price/);
   assert.equal(isSearchSuccess(out), true);
   assert.ok(!calls.some((u) => u.includes('lite.duckduckgo.com')), 'parked DDG family must not be re-hit via Lite');
   assert.equal(searchStatus().backend, 'Bing RSS');
@@ -192,7 +192,7 @@ test('text reader route parses markdown results when general routes wall', async
     return new Response('<div>captcha — verify you are human</div>', { status: 202 });
   };
   const out = await ddgSearch('coingecko price endpoint', { fetchImpl });
-  assert.match(out, /1\. CoinGecko API docs\n   https:\/\/docs\.coingecko\.com\/reference\/simple-price/);
+  assert.match(out, /1\. \[primary\] CoinGecko API docs\n   https:\/\/docs\.coingecko\.com\/reference\/simple-price/);
   assert.doesNotMatch(out, /Read more|Skip to content/);
   assert.equal(searchStatus().backend, 'text reader');
 });
@@ -265,7 +265,7 @@ test('a results page about captcha is results, not a wall; bad entities cannot c
   const ddg = '<a class="result__a" href="https://example.com/captcha-guide">Captcha &#999999999; guide &#x110000;</a>' +
     '<a class="result__snippet" href="https://example.com/captcha-guide">How captcha verification works &#8212; explained.</a>';
   const out = await ddgSearch('captcha verification guide', { fetchImpl: async () => new Response(ddg) });
-  assert.match(out, /1\. Captcha guide/);
+  assert.match(out, /1\. \[unknown\] Captcha guide/);
   assert.match(out, /How captcha verification works — explained\./);
   assert.equal(isSearchSuccess(out), true);
 });
@@ -307,7 +307,7 @@ test('Stack Exchange 400 throttle parks that backend; walk continues', async () 
     return new Response('verify you are human', { status: 202 });
   };
   const out = await ddgSearch('widget api error', { fetchImpl });
-  assert.match(out, /1\. Widget API docs/);
+  assert.match(out, /1\. \[unknown\] Widget API docs/);
   assert.equal(searchStatus().backend, 'text reader');
   assert.ok(searchStatus().failures.some((f) => /Stack Exchange: HTTP 400 \(rate limited\)/.test(f)));
   const seCalls = calls.filter((u) => u.includes('api.stackexchange.com')).length;

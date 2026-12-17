@@ -108,6 +108,7 @@ import { detectBigBuild, bigBuildNote } from '../lib/big-build.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
+import { assessSimulationFlow } from '../lib/evidence.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
@@ -3065,6 +3066,44 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
+      // Simulation-then-real gate (J 2026-12-17): an explicit
+      // simulation test is allowed only labelled SIMULATION and
+      // followed by a real test against real data before any
+      // verified claim. A sim result alone never finishes verified.
+      if (agent.qualityGates && changed.size && !progress.blocked &&
+          simulationRequested(originalRequest)) {
+        const simTexts = [String(reply.text ?? '')];
+        for (const file of [...changed].slice(0, 20)) {
+          try { simTexts.push(await fs.readFile(path.join(root, file), 'utf8')); } catch { /* unreadable: reply text still judged */ }
+        }
+        const flowCheck = assessSimulationFlow({
+          requested: true, texts: simTexts,
+          checks: [
+            ...(metrics.summaryChecks || []),
+            ...(metrics.reportSteps || [])
+              .filter((step) => step.ok && ['bash', 'run_tests'].includes(step.tool))
+              .map((step) => ({ command: step.target || step.tool, status: 'passed' })),
+          ],
+        });
+        if (flowCheck.hasSimulation && !flowCheck.ok) {
+          if (simulationNudges < MAX_SIMULATION_NUDGES && claimFinishNudge()) {
+            simulationNudges += 1;
+            console.log(C.amber('  [simulation] Labelled SIMULATION + real test required before finishing.'));
+            messages.push({ role: 'user', content: `[Simulation then real] ${flowCheck.issues.join('; ')}. Label every simulated number SIMULATION, then run a real test against real data (live source / real file / live chain read), report it under a "Real test:" line, and only then finish. Simulation never counts as real proof and simulated balances never enter a real total.` });
+            stillWorking = true;
+            continue;
+          }
+          const note = `Turn incomplete: simulation without labelled SIMULATION + real test (${flowCheck.issues.join('; ')}).`;
+          noteUnverified('real test after simulation', flowCheck.issues.join('; '), 'label the simulation SIMULATION, run the real test, then say continue');
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.amber('  [simulation] ' + note));
+          metrics.verification = 'failed';
+          metrics.stopReason = 'simulation_unresolved';
+          await reportTaskCheckpoint('simulation_unresolved');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
+      }
       // No-simulation gate (Dec 12, owner's standing rule): changed
       // files carrying simulation markers the user did not ask for may
       // not finish as done. Placed before the verify gates on purpose:
@@ -4506,6 +4545,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // A real assertion or syntax error can contain "Error:"; that is not
       // a permission denial. Retain the full output in the tool transcript.
       observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : shownResult);
+      if (ok && call.name === 'money' && call.args?.action === 'check_address') {
+        const m = /^(0x[0-9a-fA-F]{40}) \([^)]*\) chainId (\d+) block (\d+): balance ([0-9.]+).*?Source (\S+) @ (\S+?)(?:\. Explorer: (\S+))? /.exec(String(result ?? ''));
+        if (m && [1, 137, 56, 42161, 8453, 10].includes(Number(m[2]))) {
+          metrics.wealthEvidence = [...(metrics.wealthEvidence || []), {
+            kind: 'wallet-balance', address: m[1], amount: m[4], asset: 'native',
+            block: Number(m[3]), checkedAt: m[6], evidenceUrl: m[7] || m[5], source: m[5],
+          }];
+        }
+      }
+      if (ok && call.name === 'money' && call.args?.action === 'wealth_report') {
+        if (Array.isArray(call.args.realEvidence)) metrics.wealthEvidence = [...(metrics.wealthEvidence || []), ...call.args.realEvidence];
+        if (Array.isArray(call.args.paperEvidence)) metrics.paperEvidence = [...(metrics.paperEvidence || []), ...call.args.paperEvidence];
+      }
       // Multi-stage flow evidence: what this call proved. Advancing is
       // best-effort and silent; the finish path enforces the stages.
       if (ok) {
