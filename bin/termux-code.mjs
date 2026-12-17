@@ -20,7 +20,7 @@ import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks, taskSummaryLines, taskSummaryTitle } from '../lib/task-summary.mjs';
-import { detectVerifyCommand, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
@@ -1096,6 +1096,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // diagnosis; the second timeout stays terminal.
   let verifyTimeoutDiagnosed = false;
   let observedCheck = null;
+  let observedCheckCommand = null;
   // Explicit local test requests are independent: an exit 0 on one command
   // does not resolve another command's failed result.
   const incompleteLocalChecks = new Map();
@@ -1689,7 +1690,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // unwritten, plan steps are open, or failed project checks are
   // still pending. Each shortcut used to re-derive a weaker version
   // inline, so the weakest one decided what "Done" meant.
-  const verifiedDoneNow = () => verifiedDone({
+  const verifiedDoneNow = (allowOpenTodos = false) => verifiedDone({
     observedCheck,
     verification: metrics.verification,
     changedSize: changed.size,
@@ -1698,7 +1699,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     outputWritten: progress.outputWritten,
     outputReadback: Boolean(progress.outputFile &&
       flow.evidence.inspected.some((v) => String(v).includes(progress.outputFile))),
-    planOpen: planSteps.some((step) => !step.done || step.blocked),
+    // planSteps mirrors the todo list; allowOpenTodos is only for the
+    // post-check stop where escalation already happened (see below).
+    planOpen: !allowOpenTodos && planSteps.some((step) => !step.done || step.blocked),
     pendingChecks: pendingProjectChecks.size,
   });
   // Honest verified conclusion for grind stops (step budget, repeated
@@ -1715,9 +1718,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     return specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
   };
-  const concludeVerifiedIfDone = async (why) => {
-    if (!verifiedDoneNow()) return null;
-    if (openTodoGate()) return null;
+  const concludeVerifiedIfDone = async (why, { allowOpenTodos = false } = {}) => {
+    if (!verifiedDoneNow(allowOpenTodos)) return null;
+    if (openTodoGate() && !allowOpenTodos) return null;
     // A passing check is not spec coverage: live 2026-12-16 ca-build
     // finished verified here with UUID ids and complete-instead-of-
     // done, bypassing every finish spec gate. Open deficiencies mean
@@ -1737,6 +1740,66 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
     }
     return summary;
+  };
+  // Local-check reruns at finish (auto-approve): a check that already
+  // ran through the tool gate may be rerun once against the final
+  // state, but never past an explicit deny rule, a per-tool deny, plan
+  // mode, or a project command block. Deny rules J set still win.
+  const checkRerunAllowed = (command) => {
+    if (!root || !command || activePermissionMode !== 'bypass') return false;
+    if (agent.planMode?.()) return false;
+    if (getToolRule(toolRules, 'run_tests') === 'deny' || getToolRule(toolRules, 'bash') === 'deny') return false;
+    for (const name of ['run_tests', 'bash']) {
+      const decision = evaluatePermission({
+        mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
+        toolRules, name, args: { command }, isTTY,
+      });
+      if (decision.decision === 'deny') return false;
+    }
+    if (commandBlockReason(agent.projectConfig, { name: 'bash', args: { command } })) return false;
+    if (destructiveShellReason(command)) return false;
+    return true;
+  };
+  // Run one check command, with the runner-problem fallbacks (pytest
+  // missing, python absent) tried before calling it failed.
+  const runCheckWithFallback = async (command) => {
+    const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
+    if (exitCodeOf(output) === 0 && observedCheckStatus(command, output) !== 'failed' && !/Ran 0 tests/.test(output)) {
+      return { command, output, passed: true };
+    }
+    for (const fallback of verifyFallbackCommands(command, output, [...changed])) {
+      console.log(C.dim(`  [verify] \`${command}\` could not run here; trying fallback \`${fallback}\`.`));
+      const fb = await (agent.verifyRunner ?? runCommand)(fallback, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
+      if (exitCodeOf(fb) === 0 && !/Ran 0 tests/.test(fb)) {
+        recordSummaryCheck(metrics.summaryChecks, fallback, 'passed');
+        return { command: fallback, output: fb, passed: true };
+      }
+    }
+    return { command, output, passed: false };
+  };
+  // The verify command was detected once at session start; a project
+  // created during the session (paygate/config.py + st.py, live
+  // 2026-12-16) left it null all session, so auto-verify never ran.
+  // Re-detect against the changed files before any finish gate that
+  // depends on it.
+  const refreshVerifyCommand = async ({ skipSyntaxEquivalent = false } = {}) => {
+    const v = agent.verify;
+    // Only under auto-approve: inventing a command in --ask mode would
+    // just manufacture an approval prompt the user never configured.
+    if (!v || v.enabled === false || v.command || !root || !changed.size ||
+      activePermissionMode !== 'bypass') return;
+    const detected = await detectVerifyCommand(root, [...changed]).catch(() => null);
+    // Before the finish gates, a syntax-equivalent command
+    // (node --check / sh -n / py_compile) is left to the syntax
+    // pre-check, which covers every changed file at once and sends
+    // failures back with the syntax message. The final verify section
+    // refreshes without this skip, so auto-verify still runs the
+    // obvious check when the stage gate did not fire.
+    if (skipSyntaxEquivalent && /^(?:node --check|sh -n|python -m py_compile)\b/.test(detected || '')) return;
+    if (detected) {
+      v.command = detected;
+      console.log(C.dim(`  [verify] Local check for the changed files: ${detected}`));
+    }
   };
   let lastToolFailure = null;
   // Provider-outage survival (lib/outage.mjs): a task turn whose every
@@ -2239,19 +2302,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Twice, not once: a last-file write (README) after the first
         // rerun stales the check again (live ca rerun-s 2026-12-16:
         // deliverable perfect 6/6, exit 1 needs-rerun).
-        if (pendingProjectChecks.size && finishCheckReruns < 2 && !progress.blocked &&
-          activePermissionMode === 'bypass' && root) {
+        if (pendingProjectChecks.size && finishCheckReruns < 2 && !progress.blocked && root &&
+          agent.verify?.enabled !== false) {
         // The check already ran through the tool gate once; the fix
         // may have landed after its last run (live 2026-12-16: tests
         // green on disk, turn ended incomplete on a stale failure).
-        // Rerun the exact pending commands once here instead of
-        // spending a provider round trip asking the model to.
+        // Rerun the exact pending commands here instead of spending a
+        // provider round trip asking the model to. Auto-approve only,
+        // and never past an explicit deny rule or plan mode.
         finishCheckReruns += 1;
         for (const command of [...pendingProjectChecks.keys()]) {
+          if (!checkRerunAllowed(command)) continue;
           console.log(C.dim(`  [verify] Rerunning ${command} to check the final state.`));
-          const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-          if (exitCodeOf(output) === 0) {
+          const rerun = await runCheckWithFallback(command);
+          if (rerun.passed) {
             pendingProjectChecks.delete(command);
+            incompleteLocalChecks.delete(command);
             recordSummaryCheck(metrics.summaryChecks, command, 'passed');
           }
         }
@@ -2271,8 +2337,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const failed = [...pendingProjectChecks.values()].includes('failed');
         if (failed) metrics.verification = 'failed';
         const note = failed
-          ? `Local project checks still failing or needing a rerun: ${remaining}. Work is incomplete.`
-          : `Local project checks need a rerun after later edits: ${remaining}. Work is incomplete.`;
+          ? `Local check still failing or needing a rerun: ${remaining}. Fix that failure, then rerun it (or say continue to resume). Work is incomplete.`
+          : `Local checks need a rerun after later edits: ${remaining}. Rerun it to verify the final state (or say continue to resume). Work is incomplete.`;
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
         metrics.stopReason = progress.blocked ? 'task_blocked' : failed ? 'local_check_failed' : 'local_check_stale';
@@ -2280,13 +2346,36 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
+      if (incompleteLocalChecks.size && finishCheckReruns < 2 && !progress.blocked && root &&
+        agent.verify?.enabled !== false) {
+        // Same final-state rerun as pending checks: a run_tests that
+        // failed or could not finish earlier may pass now that the fix
+        // landed, and a no-command entry resolves to the check the
+        // changed files imply. Ending "blocked / not verified" here
+        // without rerunning was the live 2026-12-17 complaint.
+        finishCheckReruns += 1;
+        await refreshVerifyCommand();
+        for (const command of [...incompleteLocalChecks.keys()]) {
+          const target = command || agent.verify?.command || null;
+          if (!target || !checkRerunAllowed(target)) continue;
+          console.log(C.dim(`  [verify] Rerunning ${target} to check the final state.`));
+          const rerun = await runCheckWithFallback(target);
+          if (rerun.passed) {
+            incompleteLocalChecks.delete(command);
+            pendingProjectChecks.delete(target);
+            recordSummaryCheck(metrics.summaryChecks, target, 'passed');
+          }
+        }
+        if (!incompleteLocalChecks.size && !pendingProjectChecks.size) metrics.verification = 'passed';
+      }
       if (incompleteLocalChecks.size) {
         const failed = [...incompleteLocalChecks.values()].includes('failed');
         metrics.verification = failed ? 'failed' : 'runner_error';
         metrics.stopReason = failed ? 'local_check_failed' : 'verification_runner_error';
+        const names = [...incompleteLocalChecks.keys()].map((c) => c || 'the project check').join(', ');
         const note = failed
-          ? 'A requested local check still has a failing result. Task completion is not verified.'
-          : 'A requested local check could not finish. Task completion is not verified.';
+          ? `Local check still failing: ${names}. Fix that failure, then rerun it (or say continue to resume). Task completion is not verified.`
+          : `Local check could not finish: ${names}. Rerun it with run_tests, or say continue to resume. Task completion is not verified.`;
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
         await reportTaskCheckpoint(metrics.stopReason);
@@ -2365,6 +2454,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
       }
+      await refreshVerifyCommand({ skipSyntaxEquivalent: true });
       // Verify before finish: an artifact-producing task may not end on the
       // model's word alone when no check has passed. Auto-detection runs a
       // real command when it can; when it cannot, the model gets one explicit
@@ -2756,6 +2846,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      await refreshVerifyCommand();
       const v = agent.verify;
       const repairCoversConfiguredCheck = !v?.enabled || !v.command || repairedProjectChecks.has(v.command.trim());
       const repairedFullCheck = [...repairedProjectChecks].some(command => observedCheckStatus(command, 'exit 0'));
@@ -2811,7 +2902,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Every exit below returns the final answer so a one-shot run can
       // report it (and set its exit code); null means the turn failed.
-      if (!changed.size || !v?.enabled || !v.command) {
+      // An observed passing check also covers a freshly detected
+      // syntax-equivalent command (node --check / py_compile / sh -n)
+      // or the same command: re-running it through the approval prompt
+      // turned a verified localhost probe into a blocked finish
+      // (2026-12-17). A broader configured check still runs below.
+      const observedCoversVerify = changed.size && observedCheck === 'passed' && v?.enabled &&
+        (/^(?:node --check|sh -n|python -m py_compile)\b/.test(v.command || '') ||
+          (observedCheckCommand && v.command === observedCheckCommand));
+      if (!changed.size || !v?.enabled || !v.command || observedCoversVerify) {
         metrics.stopReason = reply.text?.trim() ? 'model_answer' : 'empty_answer';
         if (!reply.text?.trim()) return null;
         // A recognized check that passed after the last edit is verification
@@ -2828,7 +2927,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';
-          console.log(C.amber('  [verify] Automatic verification not run: changes are unverified. Model summary follows.'));
+          console.log(C.amber(v?.enabled === false
+            ? '  [verify] Automatic verification is off for this session (/verify on re-enables it): changes are unverified. Model summary follows.'
+            : '  [verify] No local check found for the changed files, so nothing ran: changes are unverified. Run the check explicitly with run_tests {"command": "..."} or bash. Model summary follows.'));
           if (observedCheck) console.log(C.dim(`  [verify] Last recognized shell check since edits: ${observedCheck}. Not a substitute for project verification.`));
           else if (repairedProjectChecks.size) console.log(C.dim('  [verify] Focused test passed after repair; broader project checks were not run.'));
         }
@@ -2841,17 +2942,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = 'verification_failed';
         return null;
       }
-      // Auto-verify (Dec 11): when the stage gate fired for this run,
-      // the project's own check runs once without the once-per-session
-      // approval prompt, under the standing run-commands-always-approve
-      // rule. Computed fresh here so a stale flag can never bypass it:
-      // it only applies to a quality-gated coding run that changed
-      // files, is not blocked, and has no passing check yet.
+      // Auto-verify: under auto-approve (bypass, the default) the
+      // project's own check runs without a prompt, full stop — the
+      // old stage-gate condition meant a run whose flow already had
+      // check evidence fell back to the once-per-session prompt, and
+      // in a one-shot that prompt auto-declined (live 2026-12-17
+      // "local shit is blocked... no tests were verified"). Explicit
+      // deny rules and plan mode still win via checkRerunAllowed.
+      // Outside bypass the Dec 11 stage-gate path is unchanged.
+      const verifyDenied = getToolRule(toolRules, 'run_tests') === 'deny' ||
+        getToolRule(toolRules, 'bash') === 'deny' ||
+        ['run_tests', 'bash'].some((name) => evaluatePermission({
+          mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
+          toolRules, name, args: { command: v.command }, isTTY,
+        }).decision === 'deny');
       const autoVerifyApplies = agent.qualityGates && progress.coding && hasImplementationChange(changed) &&
-        !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
-        agent.verify?.enabled !== false && finishStageGate(flow) !== null;
+        !progress.blocked && metrics.verification !== 'passed' &&
+        agent.verify?.enabled !== false && !verifyDenied &&
+        (activePermissionMode === 'bypass' ? checkRerunAllowed(v.command) : finishStageGate(flow) !== null);
       if (!v.approved && !autoVerifyApplies) {
-        v.approved = await approve(rl, `Verify changes: run \`${v.command}\` (asked once per session)`, v.command);
+        v.approved = await approve(rl, `Verify changes: run \`${v.command}\` (asked once per session)`, v.command, 'run_tests');
         if (!v.approved) {
           v.enabled = false;
           console.log(C.dim('  [verify] off for this session. /verify on to re-enable.'));
@@ -2879,13 +2989,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log('\n' + toolHeader('verify', sanitizeNarrationText(v.command, { max: 140 })));
       narration.note(`Running check: ${sanitizeNarrationText(v.command, { max: 110 })}`);
       narration.start('Running check', sanitizeNarrationText(v.command, { max: 110 }));
-      const output = await (agent.verifyRunner ?? runCommand)(v.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS)
-        .finally(() => narration.stop());
-      recordSummaryCheck(metrics.summaryChecks, v.command,
-        exitCodeOf(output) === 0 ? 'passed'
+      const verifyRun = await runCheckWithFallback(v.command).finally(() => narration.stop());
+      const output = verifyRun.output;
+      recordSummaryCheck(metrics.summaryChecks, verifyRun.command,
+        verifyRun.passed ? 'passed'
           : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
           : /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output) ? 'runner_error' : 'failed');
-      if (exitCodeOf(output) === 0) {
+      if (verifyRun.passed) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
         console.log(toolResult(`passed (${sanitizeNarrationText(v.command, { max: 140 })})`, { ok: true }));
@@ -3319,7 +3429,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Snapshot the same default the runner is about to select. Match
           // evidence by command, not whether the model named it explicitly.
           if (root && !progress.recon && call.name === 'run_tests' && call.args.command === undefined) {
-            defaultTestCommand = await detectVerifyCommand(root);
+            defaultTestCommand = await detectVerifyCommand(root, [...changed]);
             if (defaultTestCommand) {
               narration.setDetail(`check: ${sanitizeNarrationText(defaultTestCommand, { max: 100 })}`);
             }
@@ -3331,6 +3441,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // A save-destined task keeps more of each fetched page so the
             // model can cite and save real content instead of an excerpt.
             saveFetchChars: Boolean(progress.outputFile),
+            changedFiles: [...changed],
             // The read_resource tool resolves server + URI against the same live
             // list the namespaced MCP tools use.
             mcpServers: agent.mcpServers || [],
@@ -3431,9 +3542,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : '';
         const configured = agent.verify?.command?.trim();
+        // Any recognized local check counts, whichever tool ran it:
+        // bash `python st.py`, `python -m unittest`, a loopback curl
+        // probe. Restricting bash to the configured/default command
+        // (or node --test) meant a passing script check was invisible
+        // to verification (live 2026-12-16/17 paygate).
         const command = call.name === 'run_tests'
           ? (call.args.command === undefined ? defaultTestCommand : given)
-          : call.name === 'bash' && (given === configured || given === defaultTestCommand || /^node --test\b/.test(given)) ? given : '';
+          : call.name === 'bash' ? given : '';
         const full = observedCheckStatus(command, result);
         const focused = !full && (call.name === 'run_tests' || call.name === 'bash') && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
@@ -3450,12 +3566,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // verification disabled or a broader configured check, a
         // focused pass stays focused (pinned cli-turn contract).
         const checkIsNodeTest = agent.verify?.enabled &&
-          /^node --test\b/.test(configured || defaultTestCommand || '');
+          (!configured && !defaultTestCommand || /^node --test\b/.test(configured || defaultTestCommand || ''));
         const wholeProject = focused && focusedTarget && checkIsNodeTest
           ? await focusedIsWholeProject(root, command)
           : false;
         // Time limits and signal exits are not failing tests to repair.
-        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) && !wholeProject };
+        // Pending (must pass before finish) only for an explicit
+        // run_tests, the configured/default check, a node --test, or a
+        // plain local script/probe check. A generic bash `npm test`
+        // stays observed evidence only (pinned contract).
+        const pendingEligible = call.name === 'run_tests' || command === configured ||
+          command === defaultTestCommand || /^node --test\b/.test(command || '') ||
+          Boolean(localCheckStatus(command, result));
+        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) && !wholeProject, pendingEligible };
         if (projectCheck) recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
         else if (call.name === 'bash') { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
         else if (call.name === 'run_tests') { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
@@ -3464,14 +3587,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
         const key = call.name === 'run_tests' ? given ?? defaultTestCommand : projectCheck?.command;
         const output = String(result ?? '');
-        if (/^exit 0\r?(?:\n|$)/.test(output)) {
+        const passedHere = /^exit 0\r?(?:\n|$)/.test(output) &&
+          observedCheckStatus(key || given || '', output) !== 'failed' && !/Ran 0 tests/.test(output);
+        if (passedHere) {
           incompleteLocalChecks.delete(key);
           if (call.name === 'run_tests' && call.args.command === undefined) incompleteLocalChecks.delete(null);
+          // A passing recognized check also resolves a no-command
+          // entry: that entry meant "no check ran", not "this
+          // specific check failed". An explicitly failing or timed-out
+          // check is only cleared by its own fresh pass (pinned
+          // contract: an unrelated passing check does not resolve it).
+          if (projectCheck?.status === 'passed' || call.name === 'run_tests') {
+            incompleteLocalChecks.delete(null);
+          }
         } else if (call.name === 'run_tests' && !projectCheck) {
           if (/^exit [1-9]\d*\r?(?:\n|$)/.test(output)) incompleteLocalChecks.set(key, 'failed');
-          else if (/^(?:No test command found|Command (?:not started|stopped:|terminated by |timed out ))/.test(output)) {
+          else if (/^Command (?:not started|stopped:|terminated by |timed out )/.test(output)) {
             incompleteLocalChecks.set(key, 'runner_error');
           }
+          // "No test command found" is not recorded: nothing ran and
+          // nothing failed. Recording it made the finish end blocked
+          // even after a later bash check passed (live 2026-12-17).
         }
       }
       // A real assertion or syntax error can contain "Error:"; that is not
@@ -3531,6 +3667,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           /(^|[\s;&|])(?:sed\s+-i|tee|mv|rm|cp|chmod|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?/.test(shellText);
         if (wroteFiles(call.name, result) || shellWrite) {
           observedCheck = null;
+          observedCheckCommand = null;
           // The recorded verification pass covered the pre-edit bytes.
           // Clear it with the observed check, or verifiedDone and the
           // summary keep claiming "check passed after the last edit"
@@ -3539,7 +3676,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           staleSummaryChecks(metrics.summaryChecks);
         } else {
           const next = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
-          if (next) observedCheck = next;
+          if (next) {
+            observedCheck = next;
+            observedCheckCommand = projectCheck?.command || String(call.args.command ?? '').trim() || null;
+          }
         }
         // A test file written after the verify nudge re-arms it: live
         // 2026-12-10 the T9 run got the "run your check" nudge before
@@ -3561,7 +3701,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const command of repairedProjectChecks) pendingProjectChecks.set(command, 'stale');
         repairedProjectChecks.clear();
       }
-      if (projectCheck?.status === 'failed' && projectCheck.command) {
+      if (projectCheck?.status === 'failed' && projectCheck.command && projectCheck.pendingEligible) {
         pendingProjectChecks.set(projectCheck.command, 'failed');
         repairedProjectChecks.delete(projectCheck.command);
       }
@@ -3755,6 +3895,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Check it now, not only at the end of the turn, and give the
           // failure back for one repair attempt.
           const newlyDone = steps.filter((s, i) => s.done && !before[i]?.done).length;
+          await refreshVerifyCommand();
           const vf = agent.verify;
           if (newlyDone > 0 && vf?.enabled && vf.command && hasImplementationChange(changed) && root) {
             const attemptKey = planKey(steps);
@@ -3762,16 +3903,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const used = attempts[attemptKey] || 0;
             if (used < 2) {
               attempts[attemptKey] = used + 1;
+              if (!vf.approved && checkRerunAllowed(vf.command)) vf.approved = true;
               if (!vf.approved) {
-                vf.approved = await approve(rl, `Verify the completed step: run \`${vf.command}\` (asked once per session)`, vf.command);
+                vf.approved = await approve(rl, `Verify the completed step: run \`${vf.command}\` (asked once per session)`, vf.command, 'run_tests');
               }
               if (vf.approved) {
                 console.log('\n' + toolHeader('verify-step', sanitizeNarrationText(vf.command, { max: 140 })));
                 narration.note(`Checking this step: ${sanitizeNarrationText(vf.command, { max: 110 })}`);
                 narration.start('Checking this step', sanitizeNarrationText(vf.command, { max: 110 }));
-                const stepOutput = await (agent.verifyRunner ?? runCommand)(vf.command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS)
-                  .finally(() => narration.stop());
-                const stepPassed = exitCodeOf(stepOutput) === 0;
+                const stepRun = await runCheckWithFallback(vf.command).finally(() => narration.stop());
+                const stepOutput = stepRun.output;
+                const stepPassed = stepRun.passed;
                 console.log(toolResult(stepPassed ? `step check passed (${sanitizeNarrationText(vf.command, { max: 140 })})` : stepOutput.split('\n').slice(-12).join('\n'), { ok: stepPassed }));
                 metrics.verification = stepPassed ? 'passed' : 'failed';
                 if (!stepPassed) {
@@ -4016,6 +4158,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (postCheck === 'stop') {
       const open = openTodoGate()?.open ?? [];
+      // Live 2026-12-17 localhost server: /health answered 200
+      // {"ok":true}, verification passed, but the model never ticked
+      // its 5 todos and the turn died todos_open ("completion was not
+      // verified"). The escalation already asked about the remaining
+      // parts and nothing changed since; when the spec is clean the
+      // passing check outranks the bookkeeping, same as the finish
+      // gate. Open spec gaps still stop incomplete below.
+      const summary = await concludeVerifiedIfDone('instead of dying on unticked todos', { allowOpenTodos: true });
+      if (summary) {
+        metrics.verifiedWithOpenTodos = open.length;
+        return summary;
+      }
       const note = `Turn incomplete: a check passed, but ${open.length} todo item(s) are still open and the last ${postCheckStreak} steps changed nothing.`;
       console.log(C.amber('  [todos] ' + note));
       metrics.stopReason = 'todos_open';
