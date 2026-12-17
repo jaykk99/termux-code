@@ -25,7 +25,7 @@ async function makeCheckout(repo, files = COMPLETE) {
 /**
  * Spawn stand-in: records calls, emits spawn+close for install steps, and
  * creates the venv python when asked to make a venv. The uvicorn launch
- * only emits spawn (it is detached and long-lived).
+ * only emits spawn (it is a same-session child, long-lived).
  */
 function recordingSpawn(pid = 43210) {
   const calls = [];
@@ -332,7 +332,7 @@ describe('explicit local ReconAnything startup and status', () => {
       const missing = await getReconStatus(LOCAL, {}, { home, probe: async () => false });
       assert.match(missing.text, /^Recon ready: built-in plugins/);
       assert.match(missing.text, /not installed yet\. The first recon call installs it from git/);
-      assert.match(missing.text, /\/recon start installs and launches it now/);
+      assert.match(missing.text, /\/recon start installs and launches it here now/);
       assert.match(missing.text, /concurrency=8 rps=20 workers=16/);
       assert.match(missing.text, /\/recon config preset phone\|balanced\|fast/);
       assert.doesNotMatch(missing.text, /unavailable/);
@@ -343,7 +343,7 @@ describe('explicit local ReconAnything startup and status', () => {
       assert.match(installed.text, /installed at .*not running yet/);
 
       const running = await getReconStatus(LOCAL, {}, { home, probe: async () => true });
-      assert.match(running.text, /running at http:\/\/127\.0\.0\.1:8000/);
+      assert.match(running.text, /running (in this session )?at http:\/\/127\.0\.0\.1:8000/);
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 

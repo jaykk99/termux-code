@@ -139,11 +139,12 @@ test('untrackable with no proxy fails closed, never direct', async () => {
   try {
     let directCalled = false;
     const rt = new ProxyRuntime({ env: {}, directFetch: async () => { directCalled = true; return new Response('x'); } });
-    await assert.rejects(() => rt.fetch('https://example.com/'), /Untrackable mode: no proxy or Tor/);
+    await assert.rejects(() => rt.fetch('https://example.com/'), /Untrackable mode: Tor is not running in this session/);
     assert.equal(directCalled, false);
     const lines = untrackableStatusLines(rt).join('\n');
     assert.match(lines, /network identity is NOT hidden yet/);
-    assert.match(lines, /socks5h:\/\/127\.0\.0\.1:9050/);
+    assert.match(lines, /pkg install tor/);
+    assert.match(lines, /starts Tor in this session/);
     assert.match(lines, /Prompt text still reaches the model provider/);
   } finally { setUntrackable(false); }
 });

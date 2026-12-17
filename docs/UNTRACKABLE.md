@@ -14,24 +14,51 @@ running Termux, and its real IP never comes back to it.
 Also: `--untrackable`, config `"untrackable": true`, or
 `TERMUX_CODE_UNTRACKABLE=1`.
 
-## Tor setup (Termux)
+## Tor setup (Termux): same session, no separate terminal
 
 ```
-pkg install tor
-tor &            (leave it running; SOCKS5 on 127.0.0.1:9050)
-/proxy set socks5h://127.0.0.1:9050
+pkg install tor   (once)
 /untrackable on
 ```
 
-`socks5h://` resolves DNS through Tor too, so there is no local DNS
-leak. Or supply any proxy you control:
+That is all. termux-code starts Tor itself as a child of the same
+session, on a free loopback SOCKS port with a private temp data
+directory, narrates bootstrap, and routes through it fail-closed
+the whole time: a covered call during bootstrap stops instead of
+going direct. If Tor dies mid-session it is narrated, calls stop
+fail-closed, and Tor respawns once on the same port. `/untrackable
+off` and session exit stop the Tor termux-code started. A Tor that
+was already running is reused and never stopped by termux-code.
+Untrackable persisted on auto-starts Tor at startup the same way,
+before any covered call.
+
+`socks5h` resolves DNS through Tor too, so there is no local DNS
+leak. Or supply any proxy you control; a user-supplied proxy always
+wins and Tor is not started:
 `/proxy set http://user:pass@your-proxy-host:8080`.
 `socks5://` (no h) resolves DNS locally outside require/untrackable
 mode; in untrackable mode DNS always goes through the proxy.
 
-With no proxy or Tor configured, untrackable mode says plainly at
-startup and in status that network identity is NOT hidden yet, and
-covered calls stop instead of going direct. It never fakes it.
+If the `tor` binary is missing, one plain line names the install
+command and covered calls stay stopped. It never fakes it.
+
+## ReconAnything in the same session
+
+Same rule: when a recon call needs the full backend, termux-code
+installs it from git if needed and starts it as a child of this
+session, waits for health, and stops it on exit. No separate
+terminal, no detached orphan. A backend already running is reused
+and never stopped by termux-code. The local forward proxy is a
+session child the same way. `/untrackable status` and `/doctor`
+show all three in one block.
+
+In untrackable mode, scans on the local backend refuse plainly:
+its plugins resolve DNS and open sockets directly, and proxy env
+only covers httpx-style traffic, so routing them through Tor
+cannot be claimed honestly. Built-in plugins refuse for the same
+reason. Loopback health/plugin listing still works, and a remote
+ReconAnything backend reached through the proxy can scan, because
+that traffic originates on the remote server.
 
 ## What it does
 

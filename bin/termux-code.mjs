@@ -105,7 +105,9 @@ import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { runBenchCommand } from '../lib/bench-live.mjs';
 import { exportSession } from '../lib/session-export.mjs';
-import { LOCAL_RECON_URL, RECON_CONFIG_PRESETS, ensureReconBackendInBackground, getReconStatus, reconBackendConfig, startLocalRecon } from '../lib/recon-service.mjs';
+import { LOCAL_RECON_URL, RECON_CONFIG_PRESETS, ensureReconBackendInBackground, getReconStatus, reconBackendConfig, reconSessionLine, startLocalRecon, stopLocalRecon } from '../lib/recon-service.mjs';
+import { getTorManager } from '../lib/tor.mjs';
+import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, safeUrlLabel, sanitizeNarrationText } from '../lib/narration.mjs';
 
@@ -4717,8 +4719,19 @@ async function main(workspaceOverride = null) {
   // Identifier stripping is always on regardless; this mode adds
   // fail-closed routing, no cookies, and a random device identity.
   setUntrackable(args.untrackable === true || untrackableFromEnv(process.env) || cfg.untrackable === true);
+  // Tor in the same session: untrackable persisted on auto-starts Tor
+  // here before any covered call, unless a user proxy wins. No
+  // separate terminal, fail-closed while it bootstraps.
+  const torManager = getTorManager({
+    onProgress: (message) => console.log(C.dim('  [tor] ' + message)),
+  });
+  const inSessionLines = () => sessionChildrenStatusLines({
+    tor: torManager.statusLine(),
+    recon: reconSessionLine(),
+  });
   if (isUntrackable()) {
-    for (const line of untrackableStatusLines(proxyRuntime)) {
+    await torManager.ensure(proxyRuntime).catch((err) => ({ ok: false, message: String(err?.message || err) }));
+    for (const line of untrackableStatusLines(proxyRuntime, inSessionLines())) {
       console.log((line.includes('NOT hidden') ? C.amber : C.dim)('  ' + line));
     }
     console.log('');
@@ -5991,6 +6004,7 @@ async function main(workspaceOverride = null) {
       }
     }
     if (!ok && process.exitCode !== 130) process.exitCode = 1;
+    await stopAllSessionChildren().catch(() => {});
     if (rl.close) rl.close();
     return;
   }
@@ -6956,11 +6970,17 @@ async function main(workspaceOverride = null) {
         setUntrackable(sub === 'on');
         cfg.untrackable = sub === 'on';
         await saveConfig(cfg).catch(() => {});
-        console.log('\n' + box(untrackableStatusLines(proxyRuntime), { title: 'untrackable' }) + '\n');
+        if (sub === 'on') {
+          // Same session: start Tor here when no user proxy wins.
+          await torManager.ensure(proxyRuntime).catch((err) => ({ ok: false, message: String(err?.message || err) }));
+        } else {
+          await torManager.stop().catch(() => {});
+        }
+        console.log('\n' + box(untrackableStatusLines(proxyRuntime, inSessionLines()), { title: 'untrackable' }) + '\n');
         continue;
       }
       if (!sub || sub === 'status') {
-        console.log('\n' + box([...untrackableStatusLines(proxyRuntime), '', ...TOR_SETUP.split('\n')], { title: 'untrackable' }) + '\n');
+        console.log('\n' + box([...untrackableStatusLines(proxyRuntime, inSessionLines()), '', ...TOR_SETUP.split('\n')], { title: 'untrackable' }) + '\n');
         continue;
       }
       console.log(C.dim('  Usage: /untrackable [on|off|status]\n'));
@@ -6989,7 +7009,7 @@ async function main(workspaceOverride = null) {
           C.dim('Proxies are user-supplied only. A local proxy does not change location;'),
           C.dim('a remote proxy in another location does. Env: TERMUX_CODE_PROXY, HTTPS_PROXY, HTTP_PROXY.'),
           '',
-          ...untrackableStatusLines(proxyRuntime),
+          ...untrackableStatusLines(proxyRuntime, inSessionLines()),
           '',
           ...TOR_SETUP.split('\n').map((l) => C.dim(l)),
         ];
@@ -7002,6 +7022,7 @@ async function main(workspaceOverride = null) {
           console.log(C.red(`  bad proxy URL: ${parsed.reason}\n`));
           continue;
         }
+        await torManager.stop().catch(() => {});
         if (sub === 'add') {
           const res = proxyRuntime.add(arg);
           if (!res.ok) { console.log(C.amber(`  ${res.reason}\n`)); continue; }
@@ -7022,6 +7043,7 @@ async function main(workspaceOverride = null) {
         continue;
       }
       if (sub === 'on' || sub === 'enable') {
+        if (arg) await torManager.stop().catch(() => {});
         const res = proxyRuntime.on(arg);
         if (!res.ok) { console.log(C.red(`  bad proxy URL: ${res.reason}\n`)); continue; }
         const ensured = await ensureLocalProxy(proxyRuntime).catch((err) => ({ ok: false, reason: err?.message || String(err) }));
@@ -7043,6 +7065,7 @@ async function main(workspaceOverride = null) {
         continue;
       }
       if (sub === 'clear' || sub === 'off' || sub === 'disable') {
+        await torManager.stop().catch(() => {});
         proxyRuntime.off();
         await persistProxy();
         console.log(C.dim('  proxy OFF. Calls go direct, including any env proxy, until /proxy on. Saved proxy kept.\n'));
@@ -7060,6 +7083,7 @@ async function main(workspaceOverride = null) {
           console.log(C.red(`  could not spawn local proxy: ${spawned.reason}\n`));
           continue;
         }
+        await torManager.stop().catch(() => {});
         proxyRuntime.setLocal({ port: spawned.port, upstream: spawned.upstream, autoStart: true });
         await persistProxy();
         console.log(C.green(`  local proxy running on ${spawned.url} (pid ${spawned.pid})${spawned.upstream ? `, chaining through ${maskProxyUrl(spawned.upstream)}` : ''} and set active.\n`) +
@@ -7453,7 +7477,10 @@ async function main(workspaceOverride = null) {
         }
       } else if (command === 'on' || command === 'off') {
         cfg.reconDisabled = command === 'off';
-        if (cfg.reconDisabled) reconActiveOverride = false;
+        if (cfg.reconDisabled) {
+          reconActiveOverride = false;
+          await stopLocalRecon().catch(() => {});
+        }
         reconSession.health = null;
         await saveConfig(cfg);
         console.log(C.dim('  ReconAnything ' + (cfg.reconDisabled ? 'disabled' : 'enabled') + '.\n'));
@@ -7832,6 +7859,7 @@ async function main(workspaceOverride = null) {
 
   await persist();
   await saveHistory(rl);
+  await stopAllSessionChildren().catch(() => {});
   rl.close();
 }
 
