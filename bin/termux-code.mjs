@@ -4091,7 +4091,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Full-report step record: tool, safe target, one plain result
       // line, in the order the calls ran. Recorded facts only.
       recordReportStep(metrics.reportSteps, call, result, ok);
-      console.log(toolResult(result, { ok: ok && !/WARNING:/.test(String(result)) }));
       // Path misses: count every one, record each once in metrics
       // for the end-of-task report, and keep the default screen to
       // one work-narration line per streak instead of a pile of raw
