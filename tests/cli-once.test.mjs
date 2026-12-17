@@ -1050,7 +1050,7 @@ describe('local test evidence in the real CLI', () => {
   }
 });
 
-it('distinguishes a one-shot approval blocker from a declined verification', async () => {
+it('counts an already-run approved check as verification without an automatic rerun', async () => {
   const call = (name, args) => ({ text: '', toolCalls: [{ name, args }] });
   const stub = await stubGateway([
     call('write_file', { path: 'math.mjs', content: 'export const value = 3;\n' }),
@@ -1067,11 +1067,12 @@ it('distinguishes a one-shot approval blocker from a declined verification', asy
       'Edit math.mjs to export value 3 and run the declared local test.'], ctx);
     assert.equal(result.code, 0, result.stderr);
     const payload = JSON.parse(result.stdout);
-    assert.equal(payload.outcome.status, 'unverified');
-    assert.equal(payload.outcome.reason, 'verification_declined');
-    assert.equal(payload.execution.verificationApproval, 'unavailable_in_one_shot');
-    assert.match(payload.outcome.label, /needs interactive approval/i);
-    assert.match(result.stderr, /Verification needs interactive approval/);
+    // The check already ran through the approval gate and passed, so
+    // it is verification; no second approval prompt is manufactured
+    // for an automatic rerun (live 2026-12-17 blocked/not-verified).
+    assert.equal(payload.outcome.status, 'verified');
+    assert.equal(payload.outcome.reason, 'verified_answer');
+    assert.doesNotMatch(result.stderr, /Verification needs interactive approval/);
     // The explicitly allowed tool ran once; no automatic rerun gained approval.
     assert.equal(await fs.readFile(path.join(ctx.project, 'checked.txt'), 'utf8'), 'once\n');
   } finally {
