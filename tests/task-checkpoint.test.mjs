@@ -569,3 +569,36 @@ test('a "continue" resume that writes the recorded file keeps it recorded', asyn
   assert.equal(saved.outputFile, 'poem.txt');
   assert.equal(saved.outputWritten, true);
 });
+
+test('exact resume state round-trips: files, checks, parked routes, unverified', async () => {
+  const root = await workspace();
+  const snapshot = checkpointSnapshot(progress({ changed: true, tested: true }), {
+    prompt: 'fix st.py', stopReason: 'provider_error',
+    changedFiles: ['st.py', 'config.py', 'st.py'],
+    checks: [{ command: 'python3 st.py', status: 'passed' }, { command: 'npm test', status: 'stale' }, { command: 'x', status: 'bogus' }],
+    verification: 'stale', observedCheck: 'passed',
+    parkedRoutes: ['horde', 'venice-guest'],
+    unverified: { check: 'npm test', reason: 'check pending after later edits', nextStep: 'say continue to rerun npm test' },
+    modules: [{ path: 'st.py', lines: 42 }],
+    toolResults: 7,
+  });
+  await writeTaskCheckpoint(root, snapshot);
+  const record = await readTaskCheckpoint(root);
+  assert.deepEqual(record.changedFiles, ['st.py', 'config.py']);
+  assert.deepEqual(record.checks, [
+    { command: 'python3 st.py', status: 'passed' },
+    { command: 'npm test', status: 'stale' },
+    { command: 'x', status: 'not_run' },
+  ]);
+  assert.equal(record.verification, 'stale');
+  assert.deepEqual(record.parkedRoutes, ['horde', 'venice-guest']);
+  assert.deepEqual(record.unverified, snapshot.unverified);
+  assert.deepEqual(record.modules, [{ path: 'st.py', lines: 42 }], 'big-build modules union with exact resume state');
+  assert.equal(record.toolResults, 7);
+  const note = recoveryInstruction(record);
+  assert.match(note, /Modules already landed before the interruption \(42 lines total\): st\.py \(42 lines\)/);
+  assert.match(note, /Files changed before the stop: st\.py, config\.py/);
+  assert.match(note, /npm test \(check pending, rerun it before finishing\)/);
+  assert.match(note, /Exact unverified state: check npm test/);
+  assert.match(note, /Routes parked when it stopped.*horde, venice-guest/);
+});

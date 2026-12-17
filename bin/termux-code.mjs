@@ -20,7 +20,7 @@ import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
-import { recordReportStep, recordReportRoute, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
+import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
@@ -109,6 +109,7 @@ import { moneyNote, redactSecrets } from '../lib/money.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
+import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames } from '../lib/tool-availability.mjs';
@@ -1072,6 +1073,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   delete metrics.reportPath;
   delete metrics.verifiedWithOpenTodos;
   delete metrics.hordePauseRecovery;
+  delete metrics.unverified;
+  delete metrics.parkedRoutes;
+  delete metrics.bigBuild;
+  // Exact unverified state for every non-verified ending (2026-12-17):
+  // the exact check, the exact reason it did not pass/run, and the
+  // exact next step. Recorded in metrics and the checkpoint so the
+  // report and a later "continue" never have to guess, and the user
+  // never gets a vague "not verified" with nothing to act on.
+  const noteUnverified = (check, reason, nextStep) => {
+    metrics.unverified = {
+      check: String(check ?? '').slice(0, 200),
+      reason: String(reason ?? '').slice(0, 240),
+      nextStep: String(nextStep ?? '').slice(0, 240),
+    };
+    return metrics.unverified;
+  };
   const currentRequest = [...messages].reverse().find(m => m?.role === 'user' && typeof m.content === 'string')?.content || '';
   const savedResearchFlow = resumedTask?.outputFile ? createStageFlow(resumedTask.prompt, {
     outputFile: resumedTask.outputFile,
@@ -1169,6 +1186,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     heartbeatMs: agent.timeouts?.heartbeatMs ?? 15_000,
   });
   agent.narrationController = narration;
+  // Task anchor (lib/task-drift.mjs): the verbatim ask, deliverables
+  // and check, pinned into the system message every step instead of
+  // buried under tool output. The goal line also rides the step
+  // counter and narration, so the current task is always visible.
+  const anchor = taskAnchor(resumedContinuation || resumedResearch ? originalRequest : String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0], {
+    outputFile: progress.outputFile,
+    checkCommand: agent.verify?.command ?? null,
+  });
+  metrics.taskGoal = anchor.goal;
+  metrics.deliverables = anchor.deliverables;
+  metrics.drift = { reanchors: 0, sideWork: [] };
+  let driftStreak = 0;
+  if (anchor.goal && (progress.coding || anchor.deliverables.length)) {
+    narration.note(`Task: ${anchor.goal}`);
+  }
   let lastPlanNote = '';
   let recoveryNoticeShown = false;
   const noteRecovery = (detail) => {
@@ -1509,7 +1541,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     progress.outputWritten || progress.tested;
   const saveTaskCheckpoint = async (stopReason) => {
     if (!root || agent.isSubagent) return null;
-    if (agent.statelessOneShot && !statelessProgress()) return null;
+    // A substantive task that died before any tool ran (provider
+    // wipeout on step 1) still leaves a checkpoint: the prompt is the
+    // work to resume. Only plain chat with no progress writes nothing.
+    const substantive = progress.coding || progress.outputFile || planSteps.length ||
+      outageEligibleTask({ request: originalRequest, resumed: Boolean(resumedTask) });
+    if (agent.statelessOneShot && !statelessProgress() && !(substantive && !isContinuationRequest(originalRequest))) return null;
     try {
       // Keep the real task across repeated drops; "continue" is not a task description.
       // Earlier evidence is saved for context only, not used as proof of completion.
@@ -1537,12 +1574,50 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stopReason,
         sessionId: agent.sessionId ?? null,
         plan: planSteps.length ? planSteps : resumedTask?.plan,
-        modules: Object.values(metrics.fileLines || {}),
+        modules: [...new Map([...(resumedTask?.modules ?? []), ...Object.values(metrics.fileLines || {})]
+          .filter((m) => m?.path).map((m) => [m.path, m])).values()],
         citationRequired: citationsRequired(flow),
+        changedFiles: [...new Set([...(resumedTask?.changedFiles ?? []), ...changed])],
+        checks: metrics.summaryChecks?.length ? metrics.summaryChecks : (resumedTask?.checks ?? []),
+        verification: metrics.verification,
+        observedCheck,
+        parkedRoutes: metrics.parkedRoutes ?? resumedTask?.parkedRoutes ?? [],
+        unverified: metrics.unverified ?? resumedTask?.unverified ?? null,
+        toolResults: metrics.toolResults,
       }));
     } catch { return null; }
   };
   const reportTaskCheckpoint = async (reason) => {
+    if (!metrics.unverified) {
+      // Exact ending state, per reason: which check, why it has not
+      // passed, and the next step. No ending gets a vague label.
+      const missing = anchor.deliverables.filter((f) => !changed.has(f));
+      const openSuffix = missing.length ? `; still open: ${missing.join(', ')}` : '';
+      const reasons = {
+        cancelled: 'the turn was cancelled before finishing',
+        budget: 'the time budget ran out before the task finished',
+        simulation_unresolved: 'simulation markers remain in the changed files',
+        research_unresolved: 'integration code was written without the research to ground it',
+        todos_open: 'todo items are still open',
+        output_file_unwritten: `the named output file was never written${openSuffix}`,
+        output_file_uncited: 'the output file lacks the required citations',
+        answer_uncited: 'the answer lacks the required citations',
+        spec_drift_unresolved: `the work drifted from the named deliverables${openSuffix}`,
+        repeated_tool_call: 'the model kept repeating the same tool call',
+        repeated_failures: 'the same check kept failing the same way',
+        research_without_writing: 'research ran without any file being written',
+        verification_failed: 'the check ran and failed; no passing rerun followed',
+        task_blocked: 'the task is blocked',
+        no_implementation_evidence: 'no implementation was observed',
+        no_change_evidence: 'no successful edit was observed',
+      };
+      noteUnverified(observedCheckCommand || agent.verify?.command || 'project check',
+        (reasons[reason] || `turn stopped before finishing (${reason})`) +
+          (missing.length && !reasons[reason]?.includes('still open') ? openSuffix : ''),
+        missing.length
+          ? `say continue to resume and finish ${missing[0]}, then the check runs`
+          : 'say continue to resume from the checkpoint; the check runs before finishing');
+    }
     // Unresolved checks are summary facts: the closing summary (printed
     // once by turn() on every ending) names them instead of a second box.
     for (const [command, state] of pendingProjectChecks) {
@@ -1763,6 +1838,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return null;
     }
     const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
+    delete metrics.unverified;
     metrics.verification = 'passed';
     metrics.stopReason = 'verified_answer';
     console.log(C.dim(`  [verify] Check already passed; finishing verified ${why}.`));
@@ -1830,6 +1906,77 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.dim(`  [verify] Local check for the changed files: ${detected}`));
     }
   };
+  // Why a check cannot rerun automatically, in exact words for the
+  // unverified record. Deny rules and plan mode still win; the reason
+  // names which one, never a vague "blocked".
+  const checkRerunBlockReason = (command) => {
+    if (!command) return 'no check command was found for the changed files';
+    if (agent.verify?.enabled === false) return 'automatic verification is off for this session (/verify on re-enables it)';
+    if (agent.planMode?.()) return 'plan mode is on, so the check cannot run yet';
+    if (activePermissionMode !== 'bypass') return 'rerunning the check needs interactive approval';
+    if (getToolRule(toolRules, 'run_tests') === 'deny' || getToolRule(toolRules, 'bash') === 'deny') return 'a deny rule blocks running checks';
+    if (commandBlockReason(agent.projectConfig, { name: 'bash', args: { command } })) return 'the project config blocks this command';
+    if (destructiveShellReason(command)) return 'the check command looks destructive and was not run';
+    return null;
+  };
+  // Run a runnable check against the final state before any unverified
+  // ending: the configured/detected command, else a syntax parse of the
+  // changed files. Covers the paths that used to end unverified with a
+  // check sitting right there — no verify object, a prompt the coding
+  // classifier missed, a resumed task with no new edits. Auto-approve
+  // only; deny rules and plan mode win via checkRerunAllowed.
+  // Returns 'passed', 'failed', or null (nothing runnable / not allowed).
+  const runFinalCheckIfRunnable = async () => {
+    if (!root || !changed.size || progress.blocked) return null;
+    if (observedCheck === 'passed' || metrics.verification === 'passed') return 'passed';
+    if (agent.verify?.enabled === false) return null;
+    await refreshVerifyCommand();
+    const command = agent.verify?.command || await detectVerifyCommand(root, [...changed]).catch(() => null);
+    if (command && checkRerunAllowed(command)) {
+      console.log(C.dim(`  [verify] Running ${command} to check the final state.`));
+      const run = await runCheckWithFallback(command);
+      recordSummaryCheck(metrics.summaryChecks, run.command, run.passed ? 'passed' : 'failed');
+      if (run.passed) {
+        observedCheck = 'passed';
+        observedCheckCommand = run.command;
+        metrics.observedCheck = 'passed';
+        metrics.verification = 'passed';
+        pendingProjectChecks.delete(command);
+        incompleteLocalChecks.delete(command);
+        return 'passed';
+      }
+      observedCheck = 'failed';
+      metrics.observedCheck = 'failed';
+      metrics.verification = 'failed';
+      noteUnverified(run.command, 'the check ran against the final state and failed',
+        `fix the failure, then rerun ${run.command} (or say continue to resume)`);
+      return 'failed';
+    }
+    if (activePermissionMode === 'bypass' && !agent.planMode?.()) {
+      const syntax = await syntaxCheckChangedFiles(root, [...changed]);
+      if (syntax.failures.length) {
+        recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'failed');
+        metrics.verification = 'failed';
+        noteUnverified(syntax.failures[0].command,
+          `syntax check failed on ${syntax.failures[0].file}: ${syntax.failures[0].error}`,
+          `fix ${syntax.failures[0].file}, then rerun the check (or say continue to resume)`);
+        return 'failed';
+      }
+      if (syntax.checked.length) {
+        recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'passed');
+        observedCheck = 'passed';
+        metrics.observedCheck = 'passed';
+        metrics.verification = 'passed';
+        console.log(C.dim(`  [verify] Syntax check passed on ${syntax.checked.length} changed file(s).`));
+        return 'passed';
+      }
+    }
+    if (command) {
+      noteUnverified(command, checkRerunBlockReason(command) || 'the check did not run',
+        `run ${command} to verify, or say continue to resume`);
+    }
+    return null;
+  };
   let lastToolFailure = null;
   // Provider-outage survival (lib/outage.mjs): a task turn whose every
   // route times out checkpoints and re-walks with backoff instead of
@@ -1859,7 +2006,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (step === 0 && window > 0) {
       console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
     } else if (agent.showStepCounter !== false) {
-      console.log(C.dim(`  [step ${spent + 1}/${stepBudget}]`));
+      console.log(C.dim(`  [step ${spent + 1}/${stepBudget}]` +
+        (anchor.goal && (progress.coding || anchor.deliverables.length) ? ` ${anchor.goal.slice(0, 70)}` : '')));
     }
     notePlanProgress();
     // Adapt local planning to evidence from the current turn. This does not
@@ -1873,7 +2021,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       blocked: progress.blocked,
     });
     if (messages[0]?.role === 'system') {
-      messages[0] = { ...messages[0], content: withRuntimePlanning(messages[0].content, localPlan) };
+      const openStep = planSteps.find((step) => !step.done)?.text ?? null;
+      messages[0] = { ...messages[0], content: withTaskAnchor(
+        withRuntimePlanning(messages[0].content, localPlan),
+        { ...anchor, checkCommand: agent.verify?.command ?? anchor.checkCommand },
+        { doneFiles: [...changed], openPlan: openStep },
+      ) };
     }
     if (localPlan && metrics.runtimePlanning !== localPlan.phase) {
       metrics.runtimePlanning = localPlan.phase;
@@ -2023,6 +2176,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             });
             if (!decision.retry) throw err;
             metrics.outageCycles = decision.cycle;
+            if (err?.parkedRoutes?.length) metrics.parkedRoutes = err.parkedRoutes;
+            noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
+              `every provider route is unavailable right now (${decision.kind || 'outage'}); waiting and re-walking`,
+              'nothing to do: the task resumes itself when a route answers, or say continue later');
             const outageCheckpoint = await saveTaskCheckpoint('provider_outage');
             if (agent.checkpoint) {
               try { await agent.checkpoint(); }
@@ -2140,6 +2297,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the failure counters. The abort signal is the proof — the error
       // text alone ("Upstream timed out") cannot tell them apart.
       if (budgetSpent()) return stopForBudget();
+      if (err?.parkedRoutes?.length) metrics.parkedRoutes = err.parkedRoutes;
+      // A passing check after the last edit is done, whatever killed
+      // the providers next: wait-limit, failover wipeout, plain
+      // transport error. Only the wait-limit path used to conclude
+      // verified; a FailoverError after a passed check ended
+      // provider_error with "Task is not verified" over a correct,
+      // checked deliverable (reproduced 2026-12-17).
+      const verifiedDespiteDeath = await concludeVerifiedIfDone('instead of stopping when the providers died');
+      if (verifiedDespiteDeath) return verifiedDespiteDeath;
       if (err instanceof ProviderWaitLimitError) {
         // Verified work does not need another model turn to be done. Live
         // 2026-12-11 (fresh stress pass T8): the edit landed and the
@@ -2149,19 +2315,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // after the last edit (observedCheck resets on any later write)
         // is a completion signal only when the plan has no remaining
         // work and independently failed checks are not still open.
-        if (verifiedDoneNow() && !openTodoGate()) {
-          const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
-          metrics.verification = 'passed';
-          metrics.stopReason = 'verified_answer';
-          console.log(C.dim('  [verify] Check already passed; finishing verified instead of waiting on a provider.'));
-          printAnswer(summary);
-          if (agent.checkpoint) {
-            try { await agent.checkpoint(); }
-            catch { console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
-          }
-          return summary;
-        }
         metrics.stopReason = 'provider_wait_limit';
+        noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
+          err.emptyRepliesOnly
+            ? 'every completed provider attempt returned no usable reply before the wait limit'
+            : 'every provider route was still busy or down at the wait limit',
+          'say continue to resume from the checkpoint');
         console.log(C.amber('  [provider] ' + err.message));
         if (err.providerFailures?.length) {
           metrics.providerFailures = err.providerFailures;
@@ -2210,7 +2369,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log('  Offline receipt OCR and Excel export: ' + metrics.localAlternative);
       }
       metrics.stopReason = 'provider_error';
-      if (!metrics.hordePause) console.log(C.amber('  [workflow] Task interrupted by provider failure; prior tool results do not verify completion.'));
+      noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
+        'every provider route failed before the task finished',
+        'say "continue" when a provider is available; the task checkpoint is kept');
+      if (!metrics.hordePause) console.log(C.amber('  [workflow] Task interrupted by provider failure; checkpoint saved so continue resumes exactly here.'));
       await reportTaskCheckpoint('provider_error');
       // Also checkpoint on the first completion failure, before any tool
       // result exists. Keep the provider error as the original stop reason.
@@ -2245,11 +2407,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // pieces nudge below owns it.
     if (!reply.toolCalls.length && reply.textProtocolErrors?.length && !reply.truncated) {
       if (protocolRetries >= 2) {
+        const verified = await concludeVerifiedIfDone('instead of stopping on invalid tool calls');
+        if (verified) return verified;
         console.log(C.red('  [tools] Stopped: every model tried returned invalid tool requests, even after correction retries. No tool ran for that reply.'));
         if (metrics.toolResults > 0) {
-          console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Task completion is not verified.`));
+          console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Checkpoint saved; say continue to resume.`));
         }
         metrics.stopReason = 'tool_protocol_error';
+        noteUnverified(observedCheckCommand || agent.verify?.command || 'tool calls',
+          'every model tried returned invalid tool requests, even after correction retries',
+          'say continue to resume from the checkpoint');
         await reportTaskCheckpoint('tool_protocol_error');
         if (agent.checkpoint) {
           try { await agent.checkpoint(); }
@@ -2372,6 +2539,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (referencePlan?.questions && !reply.refused && !reply.truncated && !progress.blocked &&
           !progress.changed && !changed.size && !recoveredCoding?.changed && designQuestion(reply.text)) {
         metrics.stopReason = 'awaiting_design_input';
+        noteUnverified(agent.verify?.command || 'project check',
+          'waiting for a design answer before editing',
+          'answer the design question, then the work and its check continue');
+        await saveTaskCheckpoint('awaiting_design_input');
         printAnswer(reply.text);
         return reply.text;
       }
@@ -2429,8 +2600,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const failed = [...pendingProjectChecks.values()].includes('failed');
         if (failed) metrics.verification = 'failed';
         const note = failed
-          ? `Local check still failing or needing a rerun: ${remaining}. Fix that failure, then rerun it (or say continue to resume). Work is incomplete.`
-          : `Local checks need a rerun after later edits: ${remaining}. Rerun it to verify the final state (or say continue to resume). Work is incomplete.`;
+          ? `Local check still failing: ${remaining}. Fix that failure, then rerun it (or say continue to resume).`
+          : `Check pending after later edits: ${remaining}. It reruns before finishing; say continue to resume and run it now.`;
+        noteUnverified(remaining,
+          failed ? 'the check failed and no passing rerun followed'
+            : checkRerunBlockReason([...pendingProjectChecks.keys()][0]) || 'the check passed before the last edit and has not rerun yet',
+          failed ? `fix the failure, then rerun ${remaining}` : `say continue to rerun ${remaining} against the final state`);
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
         metrics.stopReason = progress.blocked ? 'task_blocked' : failed ? 'local_check_failed' : 'local_check_stale';
@@ -2480,10 +2655,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             : 'it could not run to completion (the runner stopped it), so there is no result',
           next: 'rerun it with run_tests, or say "continue" to resume',
         };
-        const names = [...incompleteLocalChecks.keys()].map((c) => c || 'the project check').join(', ');
+                const detected = agent.verify?.command || await detectVerifyCommand(root, [...changed]).catch(() => null);
+        const names = [...incompleteLocalChecks.keys()].map((c) => c || detected || `a check for ${[...changed].join(', ') || 'the changed files'}`).join(', ');
         const note = failed
-          ? `Local check still failing: ${names}. Fix that failure, then rerun it (or say continue to resume). Task completion is not verified.`
-          : `Local check could not finish: ${names}. Rerun it with run_tests, or say continue to resume. Task completion is not verified.`;
+          ? `Local check still failing: ${names}. Fix that failure, then rerun it (or say continue to resume).`
+          : `Local check could not finish: ${names}. Rerun it with run_tests, or say continue to resume.`;
+        noteUnverified(names,
+          failed ? 'the check ran and failed; no passing rerun followed'
+            : checkRerunBlockReason(detected) || 'the check could not finish (runner error or timeout)',
+          `rerun ${names} with run_tests, or say continue to resume`);
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         console.log(C.amber('  [verify] ' + note));
         await reportTaskCheckpoint(metrics.stopReason);
@@ -2511,7 +2691,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
-          const note = `Turn incomplete: simulation markers remain in changed files (${simulation.map((f) => `${f.path}:${f.line}`).join(', ')}). The work is not real yet, so it is not verified.`;
+          const note = `Turn incomplete: simulation markers remain in changed files (${simulation.map((f) => `${f.path}:${f.line}`).join(', ')}). Replace them with the real implementation, then run the check.`;
+          noteUnverified(agent.verify?.command || 'project check',
+            `simulation markers remain at ${simulation.map((f) => `${f.path}:${f.line}`).join(', ')}`,
+            'replace the simulation with the real implementation, then say continue');
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           console.log(C.amber('  [no-simulation] ' + note));
           metrics.verification = 'failed';
@@ -2556,7 +2739,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             const note = fakeKeys.length
               ? `Turn incomplete: an API key literal remains in changed files (${fakeKeys.map((f) => `${f.path}:${f.line}`).join(', ')}). Use the keyless tier or an env key by name; a hardcoded or placeholder key is not done.`
-              : `Turn incomplete: integration code for ${need.topic} was written with no successful research this turn, so it is guessed, not verified.`;
+              : `Turn incomplete: integration code for ${need.topic} was written with no successful research this turn, so it is guessed. Research the docs, fix the integration, then run the check.`;
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             console.log(C.amber('  [research] ' + note));
             metrics.verification = 'failed';
@@ -2618,6 +2801,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                   reason: `the changed files still fail the syntax check after ${limit} fix attempts`,
                   next: 'fix the syntax error named above, then rerun the check (or say "continue")',
                 };
+                noteUnverified(syntax.failures[0]?.command || 'syntax check',
+                  `syntax check still failing after ${limit} fix attempts on ${syntax.failures.map((f) => f.file).join(', ')}`,
+                  'fix the syntax error, then say continue to resume');
+                await reportTaskCheckpoint('verification_failed');
+                if (agent.checkpoint) await agent.checkpoint();
                 return null;
               }
               verifyAttempts += 1;
@@ -2762,8 +2950,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       if (continuationInstruction(progress) && claimFinishNudge() && requestContinuation(progress, messages)) {
-        noteRecovery('Continuing: task has unverified steps.');
-        await saveTaskCheckpoint('unverified_steps');
+        noteRecovery('Continuing: check pending; it runs before finishing.');
+        await saveTaskCheckpoint('check_pending');
         if (agent.checkpoint) await agent.checkpoint();
         if (localAdaptiveWork) stillWorking = true;
         continue;
@@ -2986,18 +3174,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (recoveredCoding) {
         const newEdits = hasImplementationChange(changed);
-        const checkedEdits = (newEdits || recoveredCoding.changed) && observedCheck === 'passed';
+        if (!progress.blocked && observedCheck !== 'passed' && metrics.verification !== 'passed' &&
+            !(newEdits && v?.enabled && v.command)) {
+          // No new edits, or no configured command: a runnable check
+          // still exists (detected command / syntax parse). Run it
+          // against the final state instead of ending resume_unverified
+          // with the check sitting right there.
+          await runFinalCheckIfRunnable();
+        }
+        const checkedEdits = (newEdits || recoveredCoding.changed || changed.size) &&
+          (observedCheck === 'passed' || metrics.verification === 'passed');
         const willVerify = newEdits && v?.enabled && v.command;
         if (!willVerify || progress.blocked) {
-          if (!progress.blocked && checkedEdits && reply.text?.trim()) {
+          if (!progress.blocked && checkedEdits) {
             metrics.stopReason = 'verified_answer';
+            metrics.verification = 'passed';
+            delete metrics.unverified;
             console.log(C.dim('  [recovery] A project check passed in this turn.'));
-            printAnswer(reply.text);
-            return reply.text;
+            const text = reply.text?.trim() ? reply.text
+              : `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ') || 'the resumed files'}.`;
+            printAnswer(text);
+            return text;
           }
           const note = progress.blocked
             ? 'Resumed coding task was blocked. Checkpoint kept.'
-            : 'Resumed coding task is still open: no passing check confirmed the work. Checkpoint kept.';
+            : 'Resumed coding task is still open: no passing check confirmed the work yet. Checkpoint kept; say continue to run the check.';
+          if (!metrics.unverified) noteUnverified(v?.command || observedCheckCommand || 'project check',
+            progress.blocked ? 'the resumed task is blocked' : checkRerunBlockReason(v?.command) || 'no passing check has run against the final state yet',
+            'say continue to resume and run the check');
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           console.log(C.amber('  [recovery] ' + note));
           metrics.stopReason = progress.blocked ? 'task_blocked' : 'resume_unverified';
@@ -3022,9 +3226,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(C.amber(progress.blocked
           ? '  [workflow] Task blocked; no successful implementation was observed.'
           : '  [workflow] No successful implementation was observed; inspection alone does not establish completion.'));
-        if (!progress.blocked) await reportTaskCheckpoint(metrics.stopReason);
+        noteUnverified(agent.verify?.command || 'project check',
+          progress.blocked ? 'the task is blocked and no implementation was observed'
+            : 'inspection alone was observed; no file changed, so there is nothing to check yet',
+          'say continue to resume and make the edit, then the check runs');
+        await reportTaskCheckpoint(metrics.stopReason);
         if (reply.text?.trim()) printAnswer(reply.text);
         return null;
+      }
+      // A runnable check runs before any unverified finish below: no
+      // verify object, no configured command, or a prompt the coding
+      // classifier missed used to end unverified_changes with a
+      // py_compile/syntax check sitting right there.
+      if (changed.size && observedCheck !== 'passed' && metrics.verification !== 'passed' &&
+          (!v?.enabled || !v.command) && v?.enabled !== false) {
+        await runFinalCheckIfRunnable();
       }
       // Every exit below returns the final answer so a one-shot run can
       // report it (and set its exit code); null means the turn failed.
@@ -3036,9 +3252,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const observedCoversVerify = changed.size && observedCheck === 'passed' && v?.enabled &&
         (/^(?:node --check|sh -n|python -m py_compile)\b/.test(v.command || '') ||
           (observedCheckCommand && v.command === observedCheckCommand));
-      if (!changed.size || !v?.enabled || !v.command || observedCoversVerify) {
+      if (!changed.size || !v?.enabled || !v.command || observedCoversVerify ||
+          (changed.size && (observedCheck === 'passed' || metrics.verification === 'passed') && !v?.command)) {
+        if (changed.size && (observedCheck === 'passed' || metrics.verification === 'passed')) {
+          metrics.verification = 'passed';
+          metrics.stopReason = 'verified_answer';
+          delete metrics.unverified;
+          console.log(C.dim('  [verify] A project check passed after the last edit.'));
+          const text = reply.text?.trim() ? reply.text
+            : `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
+          printAnswer(text);
+          return text;
+        }
         metrics.stopReason = reply.text?.trim() ? 'model_answer' : 'empty_answer';
-        if (!reply.text?.trim()) return null;
+        if (!reply.text?.trim()) {
+          if (changed.size || progress.coding) {
+            noteUnverified(v?.command || observedCheckCommand || 'project check',
+              'the model returned an empty final reply before the check passed',
+              'say continue to resume from the checkpoint');
+            await reportTaskCheckpoint('empty_answer');
+          }
+          return null;
+        }
         // A recognized check that passed after the last edit is verification
         // when there is no configured project check to run: live 2026-12-10
         // the T7/T9 workspaces had no package.json, so no verify command
@@ -3082,22 +3317,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';
-          metrics.verifyBlocker = v?.enabled === false
-            ? {
-              check: v.command || 'the project check',
-              reason: 'automatic verification is off for this session, so no check ran after the last edit',
-              next: v.command ? `/verify on, then run: ${v.command} (or say "continue")` : '/verify on, then say "continue"',
-            }
-            : {
-              check: 'no check was found for the changed files',
-              reason: 'no local check command exists for these files, so nothing ran to prove them',
-              next: 'name a check and run it (run_tests with a command, or bash), or say "continue"',
-            };
-          console.log(C.amber(v?.enabled === false
-            ? '  [verify] Automatic verification is off for this session (/verify on re-enables it): changes are unverified. Model summary follows.'
-            : '  [verify] No local check found for the changed files, so nothing ran: changes are unverified. Run the check explicitly with run_tests {"command": "..."} or bash. Model summary follows.'));
-          if (observedCheck) console.log(C.dim(`  [verify] Last recognized shell check since edits: ${observedCheck}. Not a substitute for project verification.`));
+          const detected = v?.command || await detectVerifyCommand(root, [...changed]).catch(() => null);
+          if (!metrics.unverified) noteUnverified(detected || `a check for ${[...changed].join(', ')}`,
+            v?.enabled === false
+              ? 'automatic verification is off for this session (/verify on re-enables it)'
+              : detected ? checkRerunBlockReason(detected) || 'the check did not run'
+              : `no local check was found for the changed files (${[...changed].join(', ')})`,
+            detected ? `run ${detected} to verify, or say continue to resume`
+              : 'run the check explicitly with run_tests {"command": "..."} or bash, or say continue');
+          console.log(C.amber(`  [verify] Check pending: ${metrics.unverified.check}. ${metrics.unverified.reason}. Next: ${metrics.unverified.nextStep}. Model summary follows.`));
+          if (observedCheck) console.log(C.dim(`  [verify] Last recognized shell check since edits: ${observedCheck}.`));
           else if (repairedProjectChecks.size) console.log(C.dim('  [verify] Focused test passed after repair; broader project checks were not run.'));
+          await reportTaskCheckpoint('unverified_changes');
         }
         printAnswer(reply.text);
         return reply.text;
@@ -3111,6 +3342,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           reason: `it kept failing through ${verifyLimit} fix attempts, so the turn stopped instead of looping`,
           next: `fix what it reports, then rerun: ${v.command} (or say "continue")`,
         };
+        noteUnverified(v.command, `the check still failed after ${verifyLimit} fix attempts`,
+          `fix the failure, then rerun ${v.command} (or say continue to resume)`);
+        await reportTaskCheckpoint('verification_failed');
+        if (agent.checkpoint) await agent.checkpoint();
         return null;
       }
       // Auto-verify: under auto-approve (bypass, the default) the
@@ -3127,7 +3362,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
           toolRules, name, args: { command: v.command }, isTTY,
         }).decision === 'deny');
-      const autoVerifyApplies = agent.qualityGates && progress.coding && hasImplementationChange(changed) &&
+      const autoVerifyApplies = (agent.qualityGates || activePermissionMode === 'bypass') &&
+        hasImplementationChange(changed) &&
         !progress.blocked && metrics.verification !== 'passed' &&
         agent.verify?.enabled !== false && !verifyDenied &&
         (activePermissionMode === 'bypass' ? checkRerunAllowed(v.command) : finishStageGate(flow) !== null);
@@ -3154,11 +3390,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const note = explanation + '. The resumed coding task is still open; checkpoint kept.';
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             console.log(C.amber('  [recovery] ' + note));
+            noteUnverified(v.command, explanation.toLowerCase(),
+              `run ${v.command} to verify, or say continue to resume`);
             await reportTaskCheckpoint('verification_declined');
             if (agent.checkpoint) await agent.checkpoint();
             return null;
           }
-          console.log(C.amber('  [verify] ' + explanation + ': changes are unverified. Model summary follows.'));
+          noteUnverified(v.command,
+            unavailable ? 'verification needs interactive approval, which a one-shot run cannot give'
+              : 'verification was declined at the approval prompt',
+            `run ${v.command} to verify, or say continue to resume`);
+          console.log(C.amber(`  [verify] ${explanation}: check pending (${v.command}). Next: run it to verify, or say continue. Model summary follows.`));
+          await reportTaskCheckpoint('verification_declined');
           if (reply.text) printAnswer(reply.text);
           return reply.text ?? '';
         }
@@ -3209,8 +3452,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           next: `rerun it, or run a narrower check first: ${v.command} (or say "continue")`,
         };
         const note = timedOut
-          ? 'Project verification timed out. Edits are still on disk, but the task is unverified.'
-          : 'The project check could not finish. Edits are still on disk, but the task is unverified.';
+          ? `Check timed out: ${v.command}. Edits are still on disk. Next: say continue to resume and rerun it.`
+          : `Check could not finish: ${v.command}. Edits are still on disk. Next: say continue to resume and rerun it.`;
+        noteUnverified(v.command,
+          timedOut ? 'the check timed out before it could pass or fail'
+            : 'the check could not finish (runner error)',
+          `say continue to resume and rerun ${v.command}`);
         if (messages.at(-1) === reply.assistantMessage) {
           messages[messages.length - 1] = { role: 'assistant', content: note };
         }
@@ -3789,7 +4036,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.toolResults++;
       turnTools.push({ name: call.name, calls: 1, durationMs: Date.now() - toolStarted });
       let projectCheck = null;
-      if (ok && !hookPre.blocked && root && (progress.coding || recoveredCoding) && !progress.recon &&
+      if (ok && !hookPre.blocked && root && !progress.recon &&
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : '';
         const configured = agent.verify?.command?.trim();
@@ -4024,7 +4271,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // the task, only on that command.
         let status;
         if (code === null) {
-          status = 'No exit status reported; execution not verified.';
+          status = 'No exit status reported for that command.';
         } else if (code === 0) {
           status = `Command succeeded (exit 0)${silent ? ' with no output' : ''}.`;
         } else {
@@ -4491,6 +4738,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const note = `Turn incomplete: a check passed, but ${open.length} todo item(s) are still open and the last ${postCheckStreak} steps changed nothing.`;
       console.log(C.amber('  [todos] ' + note));
       metrics.stopReason = 'todos_open';
+      noteUnverified(agent.verify?.command || 'project check',
+        `${open.length} todo item(s) still open after a passing check: ${open.slice(0, 3).map((t) => t.text || t).join('; ')}`,
+        'say continue to finish the open items, then the check reruns');
       await reportTaskCheckpoint('todos_open');
       if (agent.checkpoint) await agent.checkpoint();
       return null;
@@ -4540,6 +4790,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const note = `Turn incomplete: ${noWriteStreak} steps since the last file write, so the deliverable never landed. Stopping so the task can be resumed from the checkpoint.`;
       console.log(C.amber('  [workflow] ' + note));
       metrics.stopReason = 'steps_without_writing';
+      noteUnverified(agent.verify?.command || 'project check',
+        `${noWriteStreak} steps since the last file write; the deliverable never landed`,
+        'say continue to resume and write the deliverable, then the check runs');
       await reportTaskCheckpoint('steps_without_writing');
       if (agent.checkpoint) await agent.checkpoint();
       return null;
@@ -4558,6 +4811,36 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages.push({ role: 'user', content: noWriteNote({ streak: noWriteStreak, changedSize: changed.size }) + artifactDoneNote() });
       stillWorking = true;
       continue;
+    }
+
+    // Task-drift guard (lib/task-drift.mjs): a step that served no
+    // named deliverable is side work. One is flagged and recorded;
+    // two in a row re-anchor to the next unfinished deliverable,
+    // and repeated drift escalates the route like thrash does.
+    // Side work is recorded in metrics for the full report either way.
+    const drift = driftStep({
+      calls: reply.toolCalls,
+      anchor,
+      changedFiles: [...changed],
+      researchSteps: progress.researchTurns ?? 0,
+    });
+    if (drift.drift) {
+      driftStreak += 1;
+      metrics.drift.sideWork.push(...drift.sideWork);
+      for (const w of drift.sideWork) recordReportSideWork(metrics.reportSideWork, w.what, w.why);
+      if (driftStreak >= 2) {
+        driftStreak = 0;
+        metrics.drift.reanchors += 1;
+        if (metrics.drift.reanchors >= 2) agent.escalateRoute?.();
+        const missing = anchor.deliverables.filter((f) => !changed.has(f));
+        narration.note(`Back to your task: ${anchor.goal}`);
+        console.log(C.amber(`  [task] Drift capped: back to your task — next deliverable ${missing[0] || 'the check'}.`));
+        messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: drift.sideWork }) });
+        stillWorking = true;
+        continue;
+      }
+    } else if (drift.served) {
+      driftStreak = 0;
     }
       stillWorking = true;
     }
@@ -4579,13 +4862,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const verifiedAtBudget = await concludeVerifiedIfDone('instead of stopping on the step budget');
   if (verifiedAtBudget) return verifiedAtBudget;
   metrics.stopReason = 'step_budget';
+  noteUnverified(agent.verify?.command || 'project check',
+    `model-step budget reached (${spent}/${budget}) before the task finished` +
+      (anchor.deliverables.filter((f) => !changed.has(f)).length
+        ? `; still open: ${anchor.deliverables.filter((f) => !changed.has(f)).join(', ')}` : ''),
+    'say continue to resume from the checkpoint; the check runs before finishing');
   // Say plainly when the budget died with nothing done: a coding turn
   // that ran no tools and changed no files is a failed turn, not a
   // half-finished one.
   const noWorkNote = progress.coding && !changed.size && metrics.toolResults === 0
     ? ' The model made no changes and ran no tools.'
     : '';
-  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. No verified completion.${noWorkNote}`));
+  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. Checkpoint saved; say continue to resume.${noWorkNote}`));
   await reportTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
@@ -4605,7 +4893,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
  * detection still sees the real prompt, and once per request so a retried
  * turn does not repeat it.
  */
-const CONCLUDED = new Set(['model_answer', 'verified_answer', 'unverified_changes', 'verification_declined']);
+// Only a genuinely concluded run clears its checkpoint. An unverified
+// or declined-check ending keeps it: "continue" must resume exactly
+// there and run the check, not start over (2026-12-17).
+const CONCLUDED = new Set(['model_answer', 'verified_answer']);
 
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
   const sessionId = agent.sessionId ?? null;
@@ -4711,12 +5002,49 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     agent.narrationController?.stop();
     if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
     console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
-    if (agent.metrics) agent.metrics.stopReason = 'internal_error';
+    if (agent.metrics) {
+      agent.metrics.stopReason = 'internal_error';
+      agent.metrics.unverified ??= {
+        check: agent.verify?.command || 'project check',
+        reason: 'the turn hit an internal error before finishing',
+        nextStep: 'say continue to resume from the checkpoint',
+      };
+    }
+    // An internal throw must not lose the task: leave a checkpoint
+    // with the prompt and whatever summary facts were recorded, unless
+    // the mid-run save already left one for this session.
+    if (root && !agent.isSubagent) {
+      try {
+        const existing = await readTaskCheckpoint(root, sessionId);
+        if (!existing) {
+          const lastUser = [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+          const progress = createTaskProgress(resumedCheckpoint?.prompt || lastUser);
+          if (progress.coding || progress.outputFile || outageEligibleTask({ request: lastUser })) {
+            await writeTaskCheckpoint(root, checkpointSnapshot(progress, {
+              prompt: resumedCheckpoint?.prompt || lastUser,
+              stopReason: 'internal_error',
+              sessionId,
+              plan: agent.metrics?.summaryPlan ?? resumedCheckpoint?.plan ?? [],
+              modules: [...new Map([...(resumedCheckpoint?.modules ?? []), ...Object.values(agent.metrics?.fileLines || {})]
+                .filter((m) => m?.path).map((m) => [m.path, m])).values()],
+              observedCheck: agent.metrics?.observedCheck ?? null,
+              changedFiles: (agent.metrics?.summaryFiles ?? []).map((f) => f.path).filter(Boolean),
+              checks: agent.metrics?.summaryChecks ?? [],
+              verification: agent.metrics?.verification ?? null,
+              parkedRoutes: agent.metrics?.parkedRoutes ?? [],
+              unverified: agent.metrics?.unverified ?? null,
+              toolResults: agent.metrics?.toolResults ?? 0,
+            }));
+          }
+        }
+      } catch { /* recovery must never break the session */ }
+    }
     await printTaskSummary();
     return null;
   }
   agent.narrationController?.stop();
   const reason = agent.metrics?.stopReason;
+  if (reason === 'verified_answer' || reason === 'model_answer') delete agent.metrics?.unverified;
   // A verified conclusion that outranked unticked todos syncs the
   // session list now: the finished task's items must not stay open
   // and trap the next turn's finish gate. The summary keeps the

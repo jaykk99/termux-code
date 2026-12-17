@@ -342,7 +342,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(replies.length, 0);
       assert.ok(lines.some(line => line.includes('local-marker.txt')));
       assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
-      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Task completion is not verified.')));
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; say continue to resume.')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -501,7 +501,8 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
         {}, {maxSteps:4,autoContinue:false,verify:{enabled:false},metrics,toolRunner:async()=> 'exit 0\n(no output)'},
       ));
       assert.equal(metrics.stopReason,'unverified_changes');
-      assert.ok(lines.some(line=>line.includes('changes are unverified')));
+      assert.ok(lines.some(line=>line.includes('Check pending')));
+      assert.ok(!lines.some(line=>/not verified|changes are unverified/.test(line)));
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 
@@ -763,7 +764,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(report ?? '', /todo\.js/);
       assert.match(report, /Checks: none run/);
       // Exact, never vague: check, why, next step.
-      assert.match(report, /Check still to pass: npm test \(never ran\)\. Why: every provider route failed/);
+      assert.match(report, /Check pending — check: npm test \(never ran\)\. Why: every provider route failed/);
       assert.match(report, /Next: say "continue" when a provider is available/);
       assert.doesNotMatch(report, /Task is not verified/);
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
@@ -796,7 +797,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const report = lines.find(line => line.includes('paused work'));
       assert.match(report ?? '', /Checks: npm run lint failed/);
       assert.doesNotMatch(report, /A local check passed/);
-      assert.match(report, /Check still to pass: npm run lint\. Why: it ran and failed/);
+      assert.match(report, /Check pending — check: npm run lint\. Why: it ran and failed/);
       assert.match(report, /Next: fix what it reports, then rerun: npm run lint/);
       assert.doesNotMatch(report, /Task is not verified/);
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -944,8 +945,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           assert.equal(metrics.stopReason, stale ? 'local_check_stale' : 'local_check_failed');
           assert.equal(metrics.verification, stale ? 'not_run' : 'failed');
           assert.ok(lines.some(line => stale
-            ? line.includes('need a rerun after later edits: npm test')
-            : line.includes('still failing or needing a rerun: npm run lint')));
+            ? line.includes('Check pending after later edits: npm test')
+            : line.includes('still failing: npm run lint')));
           assert.ok(!lines.some(line => line.includes('Both checks passed.')));
           assert.equal((await readTaskCheckpoint(root)).stopReason, metrics.stopReason);
         }
@@ -2176,5 +2177,103 @@ describe('screen narration shows work, not provider plumbing', () => {
     assert.match(screen, /Skipping quota-blocked routes/);
     assert.match(screen, /Queued on Horde for horde\/model-a; queue budget/);
     assert.match(screen, /Using llm7\/fallback/);
+  });
+});
+
+describe('reliability: never dies silently (2026-12-17)', () => {
+  const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
+  const tool = (name, args) => ({ text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' } });
+  const prose = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+
+  it('a passing check concludes verified even when providers then die', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verified-death-'));
+    const metrics = {};
+    const replies = [
+      tool('write_file', { path: 'st.py', content: 'print("ok")\n' }),
+      tool('bash', { command: 'python3 st.py' }),
+      new FailoverError('all down', [{ ok: false, provider: 'kilo', modelId: 'x', error: 'HTTP 503', latencyMs: 5 }]),
+    ];
+    try {
+      const { out, lines } = await captureLog(() => turn(fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'fix the python script st.py and run its check' }],
+        null, root, async () => { const r = replies.shift(); if (r instanceof Error) throw r; return r; },
+        {}, { maxSteps: 6, autoContinue: false, metrics, qualityGates: true,
+          verify: { enabled: true, command: 'python3 -m py_compile st.py', approved: true } }));
+      assert.match(out ?? '', /Done\. A project check passed/);
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.equal(metrics.unverified, undefined);
+      assert.ok(!lines.some((l) => /not verified/i.test(l)), lines.join('\n'));
+      assert.equal(await readTaskCheckpoint(root), null, 'verified conclusion clears the checkpoint');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('an edit after a passing check shows no not-verified wording and ends verified after the auto-rerun', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-pending-check-'));
+    const metrics = {};
+    try {
+      await writeFile(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node unit.mjs' } }));
+      await writeFile(path.join(root, 'unit.mjs'), "import assert from 'node:assert/strict'; import { add } from './math.mjs'; assert.equal(add(2, 3), 5);\n");
+      const replies = [
+        tool('write_file', { path: 'math.mjs', content: 'export const add = (a, b) => a + b;\n' }),
+        tool('run_tests', { command: 'npm test' }),
+        tool('write_file', { path: 'math.mjs', content: '// arithmetic\nexport const add = (a, b) => a + b;\n' }),
+        prose('Done.'),
+        prose('Done.'),
+      ];
+      const { out, lines } = await captureLog(() => turn(fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'fix the arithmetic module and run the tests' }],
+        null, root, async () => replies.shift() ?? prose('Done.'),
+        {}, { maxSteps: 8, autoContinue: false, metrics, qualityGates: true,
+          verify: { enabled: true, command: 'npm test', approved: true },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }) }));
+      assert.equal(metrics.stopReason, 'verified_answer', lines.join('\n'));
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(out);
+      assert.ok(!lines.some((l) => /not verified|unverified/i.test(l)), lines.join('\n'));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('a paygate-style Python project (config.py + st.py) ends verified', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-paygate-'));
+    const metrics = {};
+    const replies = [
+      tool('write_file', { path: 'config.py', content: 'PRICE = 10\n' }),
+      tool('write_file', { path: 'st.py', content: 'from config import PRICE\nprint(PRICE)\n' }),
+      prose('Done, both files written.'),
+      prose('Done, both files written.'),
+    ];
+    try {
+      const { lines } = await captureLog(() => turn(fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'create the paygate python script with config.py and st.py' }],
+        null, root, async () => replies.shift() ?? prose('Done.'),
+        {}, { maxSteps: 8, autoContinue: false, metrics, qualityGates: true,
+          verify: { enabled: true, command: null, approved: false } }));
+      assert.equal(metrics.stopReason, 'verified_answer', lines.join('\n'));
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(!lines.some((l) => /not verified|unverified/i.test(l)), lines.join('\n'));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('a stateless wipeout before any tool work still checkpoints with exact unverified state', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-stateless-wipe-'));
+    const metrics = {};
+    try {
+      const { out } = await captureLog(() => turn(fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'fix the python script st.py and run its check' }],
+        null, root,
+        async () => { throw new FailoverError('all down', [{ ok: false, provider: 'kilo', modelId: 'x', error: 'timeout', latencyMs: 5 }]); },
+        {}, { maxSteps: 4, autoContinue: false, metrics, statelessOneShot: true, oneShot: true,
+          verify: { enabled: true, command: 'python3 -m py_compile st.py' } }));
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'provider_error');
+      assert.equal(metrics.unverified.check, 'python3 -m py_compile st.py');
+      assert.match(metrics.unverified.reason, /every provider route failed/);
+      assert.match(metrics.unverified.nextStep, /continue/);
+      const saved = await readTaskCheckpoint(root);
+      assert.equal(saved?.stopReason, 'provider_error');
+      assert.deepEqual(saved?.unverified, metrics.unverified);
+      assert.match(saved?.prompt ?? '', /st\.py/);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

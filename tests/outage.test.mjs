@@ -272,12 +272,12 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
           }
         ));
         assert.equal(calls, 2);
-        assert.deepEqual(checkpoints, [mode === 'saved' ? 'provider_outage' : null]);
+        assert.deepEqual(checkpoints, [mode === 'blocked' ? null : 'provider_outage']);
         const banner = lines.find(l => l.includes('before trying again'));
         assert.ok(banner, lines.join('\n'));
         assert.doesNotMatch(banner, /outage cycle|parked|route/);
-        if (mode === 'saved') assert.match(banner, /task checkpoint saved/);
-        else assert.match(banner, /no task checkpoint saved/);
+        if (mode === 'blocked') assert.match(banner, /no task checkpoint saved/);
+        else assert.match(banner, /task checkpoint saved/);
       } finally { await rm(root, { recursive: true, force: true }); }
     }
   });
@@ -391,5 +391,43 @@ describe('known park + zero-request cycles (audit item 5a)', () => {
     assert.equal(d1.cycle, 0); assert.equal(d2.cycle, 0);
     const d3 = s.decision(timeoutWalk(), { eligible: true });
     assert.equal(d3.cycle, 1);
+  });
+});
+
+describe('plain errors and empty plans are outage failures (2026-12-17)', () => {
+  it('a plain transport/timeout error waits; auth and bad-model stop', () => {
+    assert.equal(outageFailureKind(new Error('fetch failed: network error')), 'outage');
+    assert.equal(outageFailureKind(new Error('request timed out')), 'outage');
+    assert.equal(outageFailureKind(new Error('503 service unavailable')), 'outage');
+    assert.equal(outageFailureKind(new Error('429 too many requests')), 'parked');
+    assert.equal(outageFailureKind(new Error('401 unauthorized')), null);
+    assert.equal(outageFailureKind(new Error('Unknown model: foo')), null);
+  });
+  it('an empty plan from a bad-model blacklist carries the reopening wait', async () => {
+    const tracker = new FailureTracker();
+    tracker.recordBadModel('horde', 'h1');
+    const model = { id: 'h1', provider: 'horde', auth: 'horde', free: true, label: 'h1 uncensored' };
+    await assert.rejects(
+      completeWithFailover([model], [], async () => ({ text: 'x' }), tracker, {}),
+      (err) => {
+        assert.equal(err.zeroRequests, true);
+        assert.ok(err.retryWaitMs > 0, 'soonest reopening carried');
+        assert.equal(outageFailureKind(err), 'parked');
+        return true;
+      });
+  });
+  it('a failed walk records which routes were parked', async () => {
+    const tracker = new FailureTracker();
+    tracker.parkProvider('kilo', 60_000);
+    const models = [
+      { id: 'a', provider: 'kilo', auth: 'none', free: true, label: 'a uncensored' },
+      { id: 'b', provider: 'horde', auth: 'horde', free: true, label: 'b uncensored' },
+    ];
+    await assert.rejects(
+      completeWithFailover(models, [], async () => { throw new Error('503 service unavailable'); }, tracker, {}),
+      (err) => {
+        assert.ok(err.parkedRoutes.includes('kilo'), JSON.stringify(err.parkedRoutes));
+        return true;
+      });
   });
 });

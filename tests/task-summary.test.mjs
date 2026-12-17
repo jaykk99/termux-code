@@ -54,11 +54,11 @@ test('latest check result wins and failed checks are named', () => {
     summaryChecks: checks,
   });
   const text = lines.join('\n');
-  assert.match(text, /Done, unverified:/);
+  assert.match(text, /Check pending:/);
   assert.match(text, /Checks: npm test passed · npm run lint failed/);
 });
 
-test('blocked ending says what got done, what remains, and is not verified', () => {
+test('blocked ending says what got done, what remains, and the exact next step', () => {
   const lines = taskSummaryLines({
     stopReason: 'provider_wait_limit',
     verification: 'not_run',
@@ -75,7 +75,7 @@ test('blocked ending says what got done, what remains, and is not verified', () 
   assert.match(text, /Checks: node http\.test\.js failed/);
   assert.match(text, /Plan: 1\/2 done · still open: make POST \/upper pass/);
   // Exact, never vague: the check, why it does not count, the next step.
-  assert.match(text, /Check still to pass: node http\.test\.js\. Why: it ran and failed/);
+  assert.match(text, /Check pending — check: node http\.test\.js\. Why: it ran and failed/);
   assert.match(text, /Next: fix what it reports, then rerun: node http\.test\.js/);
   assert.doesNotMatch(text, /Task is not verified\./);
   assert.equal(taskSummaryTitle({ stopReason: 'provider_wait_limit' }), 'paused work');
@@ -86,7 +86,7 @@ test('provider-dead ending with no work still reports where things stand', () =>
   const text = lines.join('\n');
   assert.match(text, /Stopped: model provider failed/);
   assert.match(text, /No files changed\./);
-  assert.match(text, /Check still to pass: no check ran\. Why: every provider route failed/);
+  assert.match(text, /Check pending — check: no check ran\. Why: every provider route failed/);
   assert.match(text, /Next: say "continue" when a provider is available/);
   assert.doesNotMatch(text, /Task is not verified\./);
 });
@@ -133,7 +133,7 @@ test('a later edit marks passed summary checks stale, failures stay failed', () 
     summaryChecks: checks,
     summaryPlan: [],
   });
-  assert.ok(lines.some((l) => /npm test needs rerun/.test(l)), lines.join(' | '));
+  assert.ok(lines.some((l) => /npm test check pending/.test(l)), lines.join(' | '));
   assert.ok(!lines.some((l) => /npm test passed/.test(l)), lines.join(' | '));
 });
 
@@ -166,4 +166,24 @@ test('summary states the search gap plainly with backends tried', () => {
     searchGap: { query: 'latest widget release', tried: ['DuckDuckGo', 'Bing', 'text reader'] },
   });
   assert.match(lines.join('\n'), /Search unavailable for "latest widget release" \(tried DuckDuckGo, Bing, text reader\); no sources were retrieved\./);
+});
+
+test('unverified ending names exact check, reason, next step and recorded side work', () => {
+  const lines = taskSummaryLines({
+    stopReason: 'local_check_stale',
+    verification: 'stale',
+    summaryFiles: [{ path: 'src/store.mjs', action: 'wrote', detail: '' }],
+    summaryChecks: [{ command: 'node --test', status: 'stale' }],
+    unverified: {
+      check: 'node --test',
+      reason: 'the check passed before the last edit and has not rerun yet',
+      nextStep: 'say continue to rerun node --test against the final state',
+    },
+    drift: { reanchors: 2, sideWork: [{ what: 'fs_utils.mjs', why: 'not a deliverable' }] },
+  });
+  const text = lines.join('\n');
+  assert.match(text, /Check pending — check: node --test\. Why: it passed, then an edit landed after it/);
+  assert.match(text, /Next: rerun it on the final files: node --test/);
+  assert.match(text, /Side work recorded \(not part of the task\): fs_utils\.mjs · re-anchored 2x/);
+  assert.doesNotMatch(text, /not verified/i);
 });

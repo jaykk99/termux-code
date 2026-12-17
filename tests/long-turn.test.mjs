@@ -86,7 +86,7 @@ test('diagnostics distinguish actual calls from budget and count returned result
   const {reportStartedAt,reportPath,...rest}=metrics;
   assert.equal(typeof reportStartedAt,'number');
   assert.match(reportPath,/last-report\.md$/);
-  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null,fileLines:{},routesUsed:[]});
+  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null,taskGoal:'List workspace',deliverables:[],drift:{reanchors:0,sideWork:[]},fileLines:{},routesUsed:[]});
 });
 test('empty replies do not count as successful answers', async () => {
   const metrics = {};
@@ -102,7 +102,7 @@ test('shell exit status is not presented as task verification', async (t) => {
   for (const [command, response, expected] of [
     ['echo "message only"', 'exit 0\nmessage only', 'Command succeeded (exit 0).'],
     ['false', 'exit 1\n', 'Command failed (exit 1).'],
-    ['pwd', 'Declined by the user.', 'No exit status reported; execution not verified.'],
+    ['pwd', 'Declined by the user.', 'No exit status reported for that command.'],
   ]) {
     const metrics = {};
     await run([{role:'system',content:'sys'},{role:'user',content:'Check shell status'}],
