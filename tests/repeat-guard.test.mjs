@@ -109,7 +109,7 @@ describe('runTool read/write errors', () => {
         ['write_file', { path: 'afile.txt/sub.txt', content: 'hi' }, /Not a folder \(ENOTDIR\)/],
         ['write_file', { path: 'x.txt', content: 42 }, /content must be a string\. You sent 42/],
         ['edit_file', { path: 'adir', old_string: 'a', new_string: 'b' }, /That is a folder, not a file: adir/],
-        ['edit_file', { path: 'afile.txt', old_string: 'zzz', new_string: 'y' }, /old_string was not found\..*Next: read_file the file, copy one exact line/s],
+        ['edit_file', { path: 'afile.txt', old_string: 'zzz', new_string: 'y' }, /old_string was not found\..*Next: copy one exact line/s],
         ['list_dir', { path: 'missing-dir' }, /directory not found/],
       ];
       for (const [name, args, want] of cases) {
@@ -154,7 +154,7 @@ describe('turn loop repeat breaker', () => {
       assert.equal(calls, 3, 'fail, fail with warning, held repeat stops');
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'repeated_tool_call');
-      assert.ok(lines.some((l) => l.includes('Held repeat read_file')));
+      assert.ok(!lines.some((l) => l.includes('File not found') || l.includes('REPEAT_ERROR')), 'default screen stays narration-only');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

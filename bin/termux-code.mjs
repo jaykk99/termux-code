@@ -33,9 +33,9 @@ import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSp
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
-import { validateCall } from '../lib/tool-schema.mjs';
+import { validateCall, repairWriteCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
-import { RepeatGuard, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
+import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { readVeniceGuestState, veniceGuestStatusLine, veniceGuestParkRemainingMs } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
@@ -1120,7 +1120,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now() });
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [] });
   delete metrics.hordePause;
   delete metrics.verifyBlocker;
   delete metrics.remainingDeliverables;
@@ -1676,6 +1676,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // with checkpoint when the model repeats anyway.
   const repeatGuard = new RepeatGuard();
   let repeatHeldThisStep = false;
+  // Varied path guesses (lib/repeat-guard.mjs PathMissTracker): the
+  // repeat guard only sees the same target; this counts every
+  // read/write miss, coalesces the screen to one narration line per
+  // streak, escalates at 3/6 in a row, and records each miss once
+  // in metrics.pathMisses for the end-of-task report.
+  const pathMisses = new PathMissTracker();
+  // A spelling/path repair inside the tool layer must face the same
+  // excluded-path and deny rules as the path as sent.
+  const guardPathFor = (call, p) =>
+    excludedPathReason(agent.projectConfig, { name: call.name, args: { path: p } }) ||
+    (() => {
+      const verdict = evaluatePermission({
+        mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
+        toolRules, name: call.name, args: { ...call.args, path: p }, isTTY,
+      });
+      return verdict.decision === 'deny' ? verdict.reason : null;
+    })();
   // The user's own hook commands (.termux-code/hooks.json); {} when there are none.
   const hooks = agent.hooks ?? (await loadHooks(root));
   let emptyRetries = 0;
@@ -3209,10 +3226,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
 
     // Schema gate: validate every call's arguments BEFORE anything runs. A
-    // bad argument gets one repair round-trip — the validation error plus a
-    // minimal valid call — instead of ending the turn on a typo. A second
-    // identical failure is reported and skipped, so a stubborn model cannot
-    // loop on it.
+    // bad argument gets a repair ladder — shape repairs first, then
+    // corrections carrying new information (field error, actual file
+    // content, write fallback) — instead of ending the turn on a typo
+    // or dead-ending after one correction.
     const heldResults = new Map();
     repeatHeldThisStep = false;
     if (reply.toolCalls.length) {
@@ -3239,6 +3256,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             call.name = 'bash';
             call.args = { command: shellCommand };
           }
+        }
+        // Write-tool shape conversion: an edit_file carrying full
+        // content is a write_file, a write_file carrying old/new is
+        // an edit_file, several edits on edit_file is multi_edit.
+        // Converted before every gate, so it is judged under its
+        // real name (live 2026-12-17: INVALID_ARGS edit_file dead-end).
+        const converted = repairWriteCall(call);
+        if (converted) {
+          if (!agent.verbose && !agent.debugTools) console.log(C.dim(`  ⎿  Fixing that edit…`));
+          call.name = converted.name;
+          call.args = converted.args;
         }
         if (testsProtected(originalRequest) &&
             ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
@@ -3282,6 +3310,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
         if (verdict.ok) {
           call.args = verdict.value;
+          // A valid call ends its repair ladder: the next malformed
+          // call for this tool starts fresh, not at the dead end.
+          for (const key of [...repairs.keys()]) {
+            if (key.startsWith(`${call.name}:`)) repairs.delete(key);
+          }
+          for (const rec of metrics.argRepairs || []) {
+            if (!rec.recovered && (rec.tool === call.name || ['edit_file', 'multi_edit', 'write_file'].includes(call.name))) {
+              rec.recovered = true;
+              rec.recovery = `valid ${call.name} call followed`;
+            }
+          }
           // Identical failing call, nothing written since: hold it
           // before it runs. Running it again buys the same error
           // (live 2026-12-17: missing-file reads and directory
@@ -3290,22 +3329,84 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (heldRepeat) {
             heldResults.set(call, repeatHoldNote(call, heldRepeat));
             repeatHeldThisStep = true;
-            console.log(C.amber(`  [workflow] Held repeat ${call.name} after ${heldRepeat.count} identical failures; not run again.`));
+            if (agent.verbose || agent.debugTools) console.log(C.amber(`  [workflow] Held repeat ${call.name} after ${heldRepeat.count} identical failures; not run again.`));
           }
           continue;
         }
-        const sig = `${call.name}:${JSON.stringify(call.args ?? {})}`;
-        const used = repairs.get(sig) || 0;
-        if (used < 1) {
-          repairs.set(sig, used + 1);
-          heldResults.set(call, verdict.instruction);
-          console.log(C.amber(`  [args] ${call.name}: ${verdict.errors.join('; ')} — one correction requested.`));
+        // Repair ladder, not a one-correction dead end (live
+        // 2026-12-17, J: "Big error INVALID_ARGS: edit_file: still
+        // invalid after one correction"). Shape repairs already ran
+        // in the schema gate; what reaches here needs the model, and
+        // each attempt carries new information: (1) the specific
+        // field error + its own call + exact schema, (2) the
+        // target's actual content (nearest-match context when an
+        // anchor was sent) to rebuild from, (3) the write_file
+        // full-content fallback, with route escalation internal.
+        // Screen is work narration only; the full cause/recovery is
+        // recorded once in metrics.argRepairs for the report.
+        const argTarget = call.args?.path ?? call.args?.file ?? call.args?.file_path ?? '';
+        const repairKey = `${call.name}:${String(argTarget).toLowerCase()}`;
+        const attempt = (repairs.get(repairKey) || 0) + 1;
+        repairs.set(repairKey, attempt);
+        let instruction = verdict.instruction;
+        if (attempt >= 2) {
+          let context = '';
+          if (root && typeof argTarget === 'string' && argTarget && !guardPathFor(call, argTarget)) {
+            try {
+              const targetFile = await resolveSafe(root, argTarget);
+              const handle = await fs.open(targetFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+              let body = '';
+              try { body = await handle.readFile('utf8'); } finally { await handle.close(); }
+              if (body.length <= 120_000 && !body.slice(0, 8192).includes('\0')) {
+                const lines = body.split('\n');
+                const anchor = String(call.args?.old_string ?? call.args?.old ?? call.args?.old_str ?? '')
+                  .split('\n').map((l) => l.trim()).find(Boolean) || '';
+                let center = 0;
+                if (anchor.length >= 4) {
+                  const want = new Set(anchor.split(/[^A-Za-z0-9_$]+/).filter(Boolean));
+                  let bestScore = 0;
+                  lines.forEach((line, i) => {
+                    const have = new Set(line.split(/[^A-Za-z0-9_$]+/).filter(Boolean));
+                    let shared = 0;
+                    for (const t of want) if (have.has(t)) shared++;
+                    const score = have.size ? shared / Math.max(want.size, have.size) : 0;
+                    if (score > bestScore) { bestScore = score; center = i; }
+                  });
+                }
+                const from = Math.max(0, center - 5);
+                const excerpt = lines.slice(from, from + 30)
+                  .map((l, i) => `${from + i + 1}: ${l.slice(0, 160)}`).join('\n');
+                context = ` Actual content of ${argTarget} (lines ${from + 1}-${Math.min(lines.length, from + 30)} of ${lines.length}):\n${excerpt}\nCopy old_string exactly from this content, with its indentation.`;
+              }
+            } catch { /* missing/unreadable target: the fallback below still stands */ }
+          }
+          if (!context && changed.size) {
+            context = ` Files changed so far this turn: ${[...changed].slice(0, 8).join(', ')}. The path field must name one exact workspace-relative file.`;
+          }
+          instruction += context;
+        }
+        if (attempt >= 3) {
+          instruction += ' If the edit still cannot land safely as an edit, fall back to write_file with the full corrected content: {"name":"write_file","args":{"path":"src/app.mjs","content":"the full corrected file text"}}. Do not resend the same invalid call.';
+          agent.escalateRoute?.();
+        }
+        heldResults.set(call, instruction);
+        const recKey = `${call.name}|${argTarget}|${verdict.errors.join('; ')}`;
+        const existingRec = (metrics.argRepairs ||= []).find((r) => r.key === recKey);
+        if (existingRec) {
+          existingRec.attempts = attempt;
+          existingRec.blocker = verdict.errors.join('; ');
         } else {
-          // Still name the exact valid shape: "report the blocked step"
-          // alone is a dead end for a model that just needs the example
-          // again to send a different, valid call.
-          heldResults.set(call, `INVALID_ARGS: ${call.name}: still invalid after one correction. Nothing ran. Do not repeat this call. Report the blocked step and what was already completed, or send a different call in exactly this shape: ${verdict.instruction}`);
-          console.log(C.red(`  [args] ${call.name}: still invalid after one repair; skipped.`));
+          metrics.argRepairs.push({
+            key: recKey, tool: call.name, path: String(argTarget || ''),
+            cause: verdict.errors.join('; '), attempts: attempt,
+            recovery: 'correction requested with exact schema' + (attempt >= 2 ? ' and actual file content' : ''),
+            blocker: verdict.errors.join('; '), recovered: false,
+          });
+        }
+        if (agent.verbose || agent.debugTools) {
+          console.log(C.amber(`  [args] ${call.name}: ${verdict.errors.join('; ')} — correction ${attempt} requested.`));
+        } else if (attempt === 1) {
+          console.log(C.dim(`  ⎿  ${['edit_file', 'multi_edit'].includes(call.name) ? 'Fixing that edit…' : `Fixing that ${call.name} call…`}`));
         }
       }
     }
@@ -3355,7 +3456,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       narration.start(`Reading ${prefetchCalls.length} things together`, 'read-only calls');
       try {
         prefetched = await runReadsTogether(prefetchCalls, (call) =>
-          (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false }));
+          (agent.toolRunner || runTool)(call.name, call.args ?? {}, { root, approve: async () => false, guardPath: (p) => guardPathFor(call, p) }));
       } finally {
         narration.stop();
       }
@@ -3592,6 +3693,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // Real CLI sessions load a config (defaults require reads); direct
             // turn() callers with no config keep the old tool behavior.
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
+            guardPath: (p) => guardPathFor(call, p),
             // The permission gate above has already approved this call.
             approve: async () => true,
             todoWrite: (todoArgs) => {
@@ -3990,6 +4092,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // line, in the order the calls ran. Recorded facts only.
       recordReportStep(metrics.reportSteps, call, result, ok);
       console.log(toolResult(result, { ok: ok && !/WARNING:/.test(String(result)) }));
+      // Path misses: count every one, record each once in metrics
+      // for the end-of-task report, and keep the default screen to
+      // one work-narration line per streak instead of a pile of raw
+      // not-found/write errors (live 2026-12-17). The full result
+      // still goes to the model, and --verbose/--debug shows it.
+      // Held calls were already counted when they first failed.
+      const miss = heldResults.has(call)
+        ? { misses: [], escalate: false, screenLine: null, note: '' }
+        : pathMisses.record(call, result, { ok });
+      if (miss.misses.length) {
+        const snap = pathMisses.snapshot();
+        metrics.pathMisses = snap.misses;
+        metrics.pathMissCount = snap.count;
+      }
+      const unrecoveredMiss = !ok && miss.misses.some((m) => m.kind !== 'repaired');
+      // Held repair results (INVALID_ARGS, REPEAT_ERROR, UNKNOWN_TOOL)
+      // are model-facing detail: the gate already narrated the fix in
+      // plain words, so the raw block never paints on the default
+      // screen. Verbose/debug shows it in full.
+      const heldRaw = heldResults.has(call) && /^(?:INVALID_ARGS|REPEAT_ERROR|UNKNOWN_TOOL|RESEARCH_REPEAT):/.test(String(result ?? ''));
+      if ((unrecoveredMiss || heldRaw) && !agent.verbose && !agent.debugTools) {
+        if (miss.screenLine) console.log(`  ${C.grey('⎿')}  ${C.dim(miss.screenLine)}`);
+      } else {
+        console.log(toolResult(result, { ok: ok && !/WARNING:/.test(String(result)) }));
+      }
+      if (miss.escalate) {
+        result = String(result ?? '') + miss.note + artifactDoneNote();
+        agent.escalateRoute?.();
+      }
       if (call.name === 'task') narration.note(`Side task finished in ${formatElapsed(Date.now() - toolStarted)}`);
       // A rejected-arguments repair is not progress by itself: if the model
       // keeps sending unsupported arguments, the no-work streak must still
@@ -4018,7 +4149,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (rec.warn) {
             result = String(result ?? '') + repeatWarnNote(call, rec.count);
             agent.escalateRoute?.();
-            console.log(C.amber(`  [workflow] Same ${call.name} call failed ${rec.count} times with nothing changed; escalating the route and telling the model to change approach.`));
+            // A path miss already narrated/escalated above; a second
+            // amber line for the same failure is the pile J saw.
+            if (!unrecoveredMiss) console.log(C.amber(`  [workflow] Same ${call.name} call failed ${rec.count} times with nothing changed; escalating the route and telling the model to change approach.`));
           }
         }
       }
@@ -5644,6 +5777,8 @@ async function main(workspaceOverride = null) {
     const next = escalatedRoute(state.turnRoute);
     if (!next) return false;
     state.turnRoute = next;
+    // Escalation is internal plumbing: off the default screen, where
+    // J asked to see what it is doing, not model routing. Verbose only.
     if (state.verbose) console.log(C.dim('  [route] Repeated failure; escalating to the strongest routes for the next attempt.'));
     return true;
   };

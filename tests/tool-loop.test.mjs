@@ -123,7 +123,7 @@ describe('tool calling — the loop does real multi-step work', () => {
   });
 });
 
-describe('argument repair — one correction, never a half-run', () => {
+describe('argument repair — ladder with new information, never a half-run', () => {
   it('asks the model to fix a wrong argument type and runs the corrected call', async () => {
     const executed = [];
     let calls = 0;
@@ -143,12 +143,14 @@ describe('argument repair — one correction, never a half-run', () => {
       ));
       assert.equal(out, 'fixed');
       assert.deepEqual(executed, [{ path: 'real.mjs' }], 'the invalid call never ran');
-      assert.ok(lines.some((line) => line.includes('[args] read_file: path must be a string')), lines.join('\n'));
-      assert.ok(lines.some((line) => line.includes('INVALID_ARGS: read_file')), lines.join('\n'));
+      // Default screen is work narration only; the raw INVALID_ARGS
+      // block is model-facing detail, never painted for the owner.
+      assert.ok(lines.some((line) => line.includes('Fixing that read_file call')), lines.join('\n'));
+      assert.ok(!lines.some((line) => line.includes('INVALID_ARGS')), lines.join('\n'));
     });
   });
 
-  it('repairs cut-off JSON once, then stops asking', async () => {
+  it('repairs cut-off JSON with a ladder, never a one-correction dead end', async () => {
     const executed = [];
     let calls = 0;
     const transcript = messages();
@@ -166,12 +168,11 @@ describe('argument repair — one correction, never a half-run', () => {
       ));
       assert.equal(out, 'gave up cleanly');
       assert.deepEqual(executed, []);
-      assert.equal(lines.filter((line) => line.includes('one correction requested')).length, 1);
-      assert.ok(lines.some((line) => line.includes('still invalid after one repair; skipped')));
-      assert.ok(transcript.some(m => String(m.content).includes('Do not repeat this call. Report the blocked step')));
-      // The exact shape appears in the one correction request and again
-      // in the held result, so a different valid call is always possible;
-      // the repair itself is still requested only once (asserted above).
+      // No raw error or dead-end wording on the default screen.
+      assert.ok(!lines.some((line) => line.includes('INVALID_ARGS') || line.includes('still invalid')), lines.join('\n'));
+      assert.ok(!transcript.some(m => String(m.content).includes('still invalid after one correction')));
+      // Each attempt carries the exact shape again, so a different
+      // valid call is always possible; the ladder does not stop at one.
       assert.equal(transcript.filter(m => String(m.content).includes('Send one call with complete JSON')).length, 2);
 
     });
