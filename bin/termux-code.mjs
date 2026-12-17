@@ -4766,7 +4766,7 @@ export const HELP = [
 export const HELP_GROUPS = [
   ['Start', ['/plan', '/queue', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
   ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
-  ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/agents', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
+  ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
   ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor']],
   ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/agents', '/mcp', '/recon', '/browser', '/device']],
