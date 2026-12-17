@@ -2589,7 +2589,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // specDeficiencies but not in this gate's checklist.
         const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
         const anyDrift = deficiencies.length;
-        if (anyDrift && (driftNudges >= 2 || !finishBudget.canClaimSpec())) {
+        // Missing/updated last files only (test file, README) get a
+        // third re-anchor: the deliverable is right, one write ends
+        // it, and weak models ignore two generic lists (live ca
+        // rerun-p 2026-12-16: CLI perfect, test+README missing).
+        const lastFilesOnly = deficiencies.every((d) => /not written|not updated/.test(d));
+        if (anyDrift && (driftNudges >= (lastFilesOnly ? 3 : 2) || !finishBudget.canClaimSpec())) {
           // Two re-anchor nudges ignored, or the nudge budget is spent
           // so no re-anchor can fire: honest incomplete stop, never
           // exit-0 false success (live 2026-12-16 cd: gate fired
@@ -2612,6 +2617,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (coverageShort) parts.push(`[Spec] The task named more test areas than you have test cases (${coverageShort} short). Add a test case per named area, run node --test, then summarize.`);
           if (idDrift) parts.push('[Spec] The task pinned incrementing numeric ids that are never reused, but the code generates UUIDs. Remove the uuid dependency, keep a persisted nextId counter, and run the CLI end to end (add, done, remove, add: the new id must be the next number, not a reused one).');
           parts.push(`[Spec] Open spec gaps, fix every one before finishing: ${deficiencies.join('; ')}.`);
+          if (deficiencies.some((d) => /not written|not updated/.test(d))) {
+            if (driftNudges >= 2) agent.escalateRoute?.();
+            parts.push('[Spec] Your NEXT tool call must write or edit exactly the missing/not-updated file(s) named above, with full real content. Do not read files, run checks, tick todos, or summarize first. Write the file(s), then run the checks, then summarize.');
+          }
           console.log(C.amber(`  [spec] Drift detected${drift.length ? `: ${drift.join(', ')}` : ''}${sourceMissing ? '; source URL not printed' : ''}; re-anchoring to the spec.`));
           messages.push({ role: 'user', content: parts.join('\n') });
           stillWorking = true;
@@ -3897,9 +3906,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the exact gaps (bounded), then honest incomplete. Without
       // this the streak just grows into a misleading todos_open stop.
       const deficiencies = await currentSpecDeficiencies();
-      if (deficiencies.length && specFinishNudges < 2) {
+      const lastFilesOnly = deficiencies.length && deficiencies.every((d) => /not written|not updated/.test(d));
+      if (deficiencies.length && specFinishNudges < (lastFilesOnly ? 3 : 2)) {
         specFinishNudges += 1;
-        messages.push({ role: 'user', content: `[Spec] A check passed, but these spec gaps are still open: ${deficiencies.join('; ')}. Fix exactly these, run the checks again, then summarize.` });
+        if (lastFilesOnly && specFinishNudges >= 2) agent.escalateRoute?.();
+        messages.push({ role: 'user', content: `[Spec] A check passed, but these spec gaps are still open: ${deficiencies.join('; ')}. ${lastFilesOnly ? 'Your NEXT tool call must write or edit exactly those file(s) with full real content. Do not read, run checks, or summarize first. Then run the checks again and summarize.' : 'Fix exactly these, run the checks again, then summarize.'}` });
         stillWorking = true;
         continue;
       }
