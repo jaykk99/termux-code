@@ -116,6 +116,8 @@ test('ordinary shell commands still run without a prompt', async () => {
   for (const command of ['npm test', 'ls -la', 'node -v']) {
     const { ran, logs } = await runBash({ command, destructiveMode: 'deny' });
     assert.deepEqual(ran, [command], command);
-    assert.ok(!logs.some((l) => /destructive/.test(l)), command);
+    // The full report's saved path contains this tmpdir's name; the
+    // guard prompt is what must not appear outside that report block.
+    assert.ok(!logs.some((l) => !l.includes('# Full task report') && /destructive/.test(l)), command);
   }
 });

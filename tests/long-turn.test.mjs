@@ -81,7 +81,11 @@ test('diagnostics distinguish actual calls from budget and count returned result
     [reply('',[call('list_dir',{})]),reply('Listed.')],
     {metrics, toolRunner:async()=> 'README.md'});
   assert.equal(r.result,'Listed.');
-  assert.deepEqual(metrics,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:false,observedCheck:null});
+  // Full-report recording rides on metrics now: prompt, steps, routes.
+  const {reportStartedAt,reportPath,...rest}=metrics;
+  assert.equal(typeof reportStartedAt,'number');
+  assert.match(reportPath,/last-report\.md$/);
+  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace'});
 });
 test('empty replies do not count as successful answers', async () => {
   const metrics = {};
