@@ -86,6 +86,7 @@ import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText } from '../lib/stage-flow.mjs';
 import { citationNudge, distinctDomains, finalUrlFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
+import { autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, isContinuationRequest, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
@@ -5321,6 +5322,70 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
       ? resumedCheckpoint : null;
     answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding, resumedTask);
+    // Auto-continue (J 2026-12-17): Not done yet non-empty and no
+    // genuine blocker means the task continues in this same session
+    // without J typing "continue", targeted at the first not-done
+    // item, until done, genuinely blocked, capped, or no progress
+    // even after escalating. Sub-agents/autopilot keep their own
+    // bounds (autoContinue: false); scripted runs (no quality gates)
+    // keep their pinned single-turn contract.
+    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates) {
+      const originalPrompt = agent.metrics?.reportPrompt ||
+        [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+      const cap = Number.isInteger(agent.maxAutoContinuations) && agent.maxAutoContinuations >= 0
+        ? agent.maxAutoContinuations : MAX_AUTO_CONTINUATIONS;
+      let continuations = 0;
+      let lastSignature = null;
+      let escalated = false;
+      for (;;) {
+        const decision = autoContinueDecision(agent.metrics || {}, {
+          continuations, cap, lastSignature, escalated,
+        });
+        if (decision.action !== 'continue') {
+          if (continuations > 0) {
+            console.log(C.amber(`  [auto-continue] Stopping after ${continuations} continuation(s): ${decision.reason}.`));
+            if (agent.metrics) agent.metrics.autoContinuations = continuations;
+          }
+          break;
+        }
+        continuations += 1;
+        if (decision.escalate) {
+          escalated = true;
+          agent.escalateRoute?.();
+        }
+        lastSignature = decision.signature;
+        console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (${continuations}/${cap})`));
+        // Snapshot recorded facts: runTurn resets metrics, and the
+        // final report must carry every continuation's work.
+        const prior = {
+          summaryFiles: [...(agent.metrics?.summaryFiles || [])],
+          summaryChecks: [...(agent.metrics?.summaryChecks || [])],
+          summaryPlan: [...(agent.metrics?.summaryPlan || [])],
+          reportSteps: [...(agent.metrics?.reportSteps || [])],
+          reportRoutes: [...(agent.metrics?.reportRoutes || [])],
+          completionCalls: agent.metrics?.completionCalls || 0,
+          toolResults: agent.metrics?.toolResults || 0,
+          reportStartedAt: agent.metrics?.reportStartedAt,
+        };
+        messages.push({ role: 'user', content: autoContinueMessage(decision, originalPrompt) });
+        answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
+          { prompt: originalPrompt });
+        const m = agent.metrics;
+        if (m) {
+          const fileByPath = new Map(prior.summaryFiles.map((f) => [f.path, f]));
+          for (const f of m.summaryFiles || []) fileByPath.set(f.path, f);
+          m.summaryFiles = [...fileByPath.values()];
+          m.summaryChecks = [...prior.summaryChecks, ...(m.summaryChecks || [])];
+          if (!m.summaryPlan?.length) m.summaryPlan = prior.summaryPlan;
+          m.reportSteps = [...prior.reportSteps, ...(m.reportSteps || [])];
+          m.reportRoutes = [...prior.reportRoutes, ...(m.reportRoutes || [])];
+          m.completionCalls = prior.completionCalls + (m.completionCalls || 0);
+          m.toolResults = prior.toolResults + (m.toolResults || 0);
+          if (prior.reportStartedAt) m.reportStartedAt = prior.reportStartedAt;
+          m.autoContinuations = continuations;
+        }
+      }
+    }
   } catch (err) {
     agent.narrationController?.stop();
     if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
