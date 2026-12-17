@@ -1963,11 +1963,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const toolName = sanitizeNarrationText(delta.name || 'tool', { max: 60 }) || 'tool';
         // Append once per tool, never repaint in place: a redrawn
         // line yanks a scrolled-up reader back to the bottom.
-        const paintKey = `${toolName}:${delta.waiting ? 'waiting' : 'preparing'}`;
-        if (paintKey !== lastToolPaintKey) {
-          lastToolPaintKey = paintKey;
-          process.stderr.write(C.dim(`  [tool] ${toolName}${delta.waiting ? ' … waiting for arguments' : ' … preparing'}`) + '\n');
-        }
+        // No appended waiting/preparing lines (J 2026-12-17: wait
+        // for response, repeated). The one live wait line carries
+        // goal/step/elapsed; the tool header prints when it runs.
+        void toolName; void lastToolPaintKey;
         toolDeltaVisible = true;
       };
     }

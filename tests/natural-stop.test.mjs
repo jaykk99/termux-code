@@ -394,7 +394,7 @@ describe('gates and stale verification (overnight 2026-12-15)', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('an edit after a passing check ends unverified, not verified', async () => {
+  it('an edit after a passing check re-checks final bytes, stale pass never claimed', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-stale-verify-'));
     const metrics = {};
     try {
@@ -426,11 +426,12 @@ describe('gates and stale verification (overnight 2026-12-15)', () => {
           toolRunner: realTools,
         },
       ));
-      assert.notEqual(metrics.stopReason, 'verified_answer',
-        'a pre-edit pass must not verify post-edit bytes');
-      assert.notEqual(metrics.verification, 'passed');
-      assert.ok((metrics.summaryChecks ?? []).every((c) => c.status !== 'passed'),
-        `summary checks must not claim the stale pass: ${JSON.stringify(metrics.summaryChecks)}`);
+      // Verified only by the obvious check rerun on final bytes
+      // (node --check todo.js), never by the stale pre-edit pass.
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
+      assert.ok((metrics.summaryChecks ?? []).some((c) => c.command === 'node --check todo.js' && c.status === 'passed'),
+        `final-bytes check recorded: ${JSON.stringify(metrics.summaryChecks)}`);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

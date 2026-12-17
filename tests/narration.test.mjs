@@ -338,6 +338,24 @@ describe('work narration helpers', () => {
     assert.doesNotMatch(done.label, /Still on step/);
   });
 
+  it('exactly one live wait line in a long run, zero appended repeats', () => {
+    const stream = fakeStream({ isTTY: true, columns: 100 });
+    const clock = fakeClock();
+    const narration = createNarration({ stream, isTTY: true, heartbeatMs: 5_000, ...clock });
+    narration.start('Still on step 2 of 3: writing the CLI · waiting on a model reply', 'goal: build it');
+    for (let i = 0; i < 40; i++) {
+      clock.advance(15_000); clock.fireTimeouts(); clock.fireIntervals();
+      narration.note('wait for response');
+      narration.note('Waiting in queue, eta 90s');
+      narration.start('Still on step 2 of 3: writing the CLI · waiting on a model reply', 'goal: build it', { keepElapsed: true });
+    }
+    narration.stop();
+    const text = stream.text();
+    assert.equal(text.split('\n').filter((l) => /wait|queue|eta/i.test(l)).length, 1,
+      'one physical live line, no appended repeats');
+    assert.doesNotMatch(text, /wait for response/);
+  });
+
   it('long wait says what happens next once, not a wait pile', () => {
     const stream = fakeStream({ isTTY: false, columns: 120 });
     const clock = fakeClock();
