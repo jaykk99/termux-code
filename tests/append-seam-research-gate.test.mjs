@@ -181,6 +181,15 @@ describe('research deliverable gate', () => {
     assert.ok(a.issues.some((i) => /December 7, 2026/.test(i.detail)), JSON.stringify(a.issues));
   });
 
+  it('invented EOL table in list lines is flagged', () => {
+    const fetched = [{ url: 'https://nodejs.org/en/download/', text: 'Get Node.js v26.15.1 LTS. v 26 Lithium LTS. v 24 Krypton LTS.' }];
+    const bad = '## Current Node.js LTS Version\nThe current Node.js LTS version is **v26.15.1**.\n\n- v26 (Active LTS): Maintained until April 2025\n- v24.24.0 LTS EOL: April 2024\n\nSource: https://nodejs.org/en/download/\n';
+    const a = analyzeResearch(bad, { fetched });
+    assert.equal(a.ok, false, JSON.stringify(a.issues));
+    assert.ok(a.issues.some((i) => /April 2025/.test(i.detail)), JSON.stringify(a.issues));
+    assert.ok(a.issues.some((i) => /April 2024/.test(i.detail)), JSON.stringify(a.issues));
+  });
+
   it('clean verified research passes', () => {
     const clean = `# Node.js LTS\n\n- **Current LTS Version:** Node.js 22.x\n- **End-of-Life Date:** April 2027\n\nSources:\n- https://nodejs.org/en/about/releases/\n- https://github.com/nodejs/LTS\n`;
     assert.equal(analyzeResearch(clean, { fetched: FETCHED }).ok, true);
