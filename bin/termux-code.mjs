@@ -1423,6 +1423,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let literalNudges = 0;
   let driftNudges = 0;
   let stemDriftNudges = 0;
+  const researchTargets = new Map();
   let lastStemNudgeStep = -99;
   let specFinishNudges = 0;
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
@@ -2950,6 +2951,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             heldResults.set(call, `SPEC_FILE: the task named ${named} exactly; ${target} is a same-stem variant and was not written. Write ${named} instead, with the exact asked-for values.`);
             console.log(C.amber(`  [spec] Blocked ${call.name} on stem variant ${target}; named file is ${named}.`));
             continue;
+          }
+        }
+        // Research-target repeat guard: cd-integration fetched the
+        // same failing docs URL 34x across 4 steps (args varied, so
+        // identical-call dedupe missed it) and never wrote the file.
+        // Third fetch/search of the same target this turn is held
+        // with a redirect to write from what is already known.
+        if (call.name === 'fetch_url' || call.name === 'web_search') {
+          const raw = String(call.args?.url ?? call.args?.query ?? '').toLowerCase();
+          const target = raw.replace(/^https?:\/\//, '').replace(/[?#].*$/, '').replace(/\/$/, '');
+          if (target) {
+            const seen = (researchTargets.get(target) || 0) + 1;
+            researchTargets.set(target, seen);
+            if (seen >= 3) {
+              heldResults.set(call, `RESEARCH_REPEAT: ${target} was already ${call.name === 'fetch_url' ? 'fetched' : 'searched'} ${seen - 1} times this turn and repeating it buys nothing. Do not call it again. Write the deliverable now from what you already know, or try one different source.`);
+              console.log(C.amber(`  [research] Held repeat ${call.name} on ${target} (${seen}x).`));
+              continue;
+            }
           }
         }
         const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
