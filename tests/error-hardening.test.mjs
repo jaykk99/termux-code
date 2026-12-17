@@ -192,8 +192,11 @@ describe('tool errors name the next step', () => {
   });
 
   it('a missing path suggests the closest real file', async () => {
+    // One unambiguous match is repaired and read, naming the real
+    // path, instead of an error answered by another guess.
     const out = await runTool('read_file', { path: 'src/app.js' }, ctx());
-    assert.match(out, /Did you mean: src\/app\.mjs\?/);
+    assert.match(out, /\[Path repaired: asked src\/app\.js, read src\/app\.mjs/);
+    assert.match(out, /const answer/);
     const range = await runTool('read_range', { path: 'src/ap.mjs' }, ctx());
     assert.match(range, /does not exist\. Did you mean: src\/app\.mjs\?/);
     const hint = await missingPathHint(root, 'nope/deep.txt');
@@ -255,7 +258,7 @@ describe('tool errors name the next step', () => {
   it('run_tests with no project check says how to pass one', async () => {
     const out = await runTool('run_tests', {}, ctx());
     assert.match(out, /No test command found/);
-    assert.match(out, /Pass one explicitly/);
+    assert.match(out, /pass the check explicitly/i);
   });
 
   it('an unknown tool names real tools instead of a bare rejection', async () => {

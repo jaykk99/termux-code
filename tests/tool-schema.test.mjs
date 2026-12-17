@@ -241,7 +241,7 @@ describe('validateCall — bad JSON is repaired once, never half-run', () => {
     assert.match(got.instruction, /not valid JSON \(they stop mid-value/);
     assert.match(got.instruction, /Nothing ran/);
     assert.match(got.instruction, /write it in parts/);
-    assert.ok(got.instruction.includes('{"name":"write_file","args":{"path":"value","content":"value"}}'), got.instruction);
+    assert.ok(got.instruction.includes('{"name":"write_file","args":{"path":"src/app.mjs","content":"the full file text"}}'), got.instruction);
   });
 
   it('explains malformed-but-complete JSON without the truncation wording', () => {
