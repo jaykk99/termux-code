@@ -85,6 +85,7 @@ import { createTaskProgress, observeTaskTool, requestContinuation, continuationI
 import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText } from '../lib/stage-flow.mjs';
 import { citationNudge, distinctDomains, finalUrlFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
+import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, isContinuationRequest, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
@@ -1229,7 +1230,8 @@ async function checkOutputCitations(root, outputFile, flow) {
     const bytes = Buffer.alloc(file.size + 1);
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
     if (bytesRead !== file.size) return null;
-    return citationsInText(flow, bytes.toString('utf8', 0, bytesRead));
+    const text = bytes.toString('utf8', 0, bytesRead);
+    return { ...citationsInText(flow, text), text };
   } catch {
     return null;
   } finally {
@@ -3345,6 +3347,46 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           return null;
         }
         if (check) for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
+        // Research deliverable gate (live 2026-12-17): citations alone
+        // let a file with glued chunk seams, a duplicated conclusion
+        // and contradictory LTS claims exit 0 unverified. Mechanical
+        // corruption is auto-repaired and written back; contradictions,
+        // unfetched citations and facts absent from fetched sources
+        // nudge the model (2x), then the turn ends honestly incomplete.
+        if (check?.ok && typeof check.text === 'string') {
+          const fetched = flow.fetchedSources?.length ? flow.fetchedSources
+            : (flow.fetchedUrls || []).map((url) => ({ url, text: '' }));
+          let analysis = analyzeResearch(check.text, { fetched });
+          if (analysis.mechanical.length) {
+            const repaired = repairResearch(check.text);
+            if (repaired.text !== check.text) {
+              try {
+                const target = await resolveSafe(root, progress.outputFile);
+                await fs.writeFile(target, repaired.text);
+                console.log(C.amber(`  [research-gate] Auto-repaired ${progress.outputFile}: ${repaired.repairs.join('; ') || 'chunk seams'}.`));
+                check.text = repaired.text;
+                analysis = analyzeResearch(check.text, { fetched });
+              } catch { /* repair is best-effort; gate below still applies */ }
+            }
+          }
+          if (!analysis.ok) {
+            if (citationNudges < 2 && claimFinishNudge()) {
+              citationNudges += 1;
+              console.log(C.amber(`  [research-gate] ${progress.outputFile} has ${analysis.issues.length} unverified item(s); asking for repair before finishing.`));
+              messages.push({ role: 'user', content: researchGateNudge(analysis, progress.outputFile) });
+              stillWorking = true;
+              continue;
+            }
+            const note = `Turn incomplete: ${progress.outputFile} is not verified (${analysis.issues.map((i) => i.detail).join('; ')}).`;
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            console.log(C.amber('  [research-gate] ' + note));
+            metrics.stopReason = 'research_unverified';
+            metrics.remainingDeliverables = analysis.issues.map((i) => i.detail);
+            await reportTaskCheckpoint('research_unverified');
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
+        }
       }
       // Chat citation gate: a current-facts question answered in chat
       // (no output file, no code changed) must cite at least one URL
@@ -4378,7 +4420,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Evidence is the canonical final URL the fetch landed on
           // (post-redirect, from the result header), not the requested
           // URL: a redirecting source must be citable as read.
-          recordStageEvidence(flow, { kind: 'fetched', value: finalUrlFromFetchResult(result, call.args?.url) });
+          recordStageEvidence(flow, { kind: 'fetched', value: { url: finalUrlFromFetchResult(result, call.args?.url), text: String(result ?? '').split('\n').slice(1).join('\n') } });
         }
         else if (['read_file', 'read_files', 'read_range', 'grep', 'glob', 'outline', 'project_map', 'list_dir', 'recon_anything'].includes(call.name)) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args?.path || call.args?.pattern || call.args?.query || call.args?.url || call.name) });
         else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
