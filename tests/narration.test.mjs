@@ -346,7 +346,7 @@ describe('work narration helpers', () => {
     for (let i = 0; i < 40; i++) {
       clock.advance(15_000); clock.fireTimeouts(); clock.fireIntervals();
       narration.note('wait for response');
-      narration.note('Waiting in queue, eta 90s');
+      narration.note('waiting for a response');
       narration.start('Still on step 2 of 3: writing the CLI · waiting on a model reply', 'goal: build it', { keepElapsed: true });
     }
     narration.stop();
