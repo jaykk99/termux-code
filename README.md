@@ -1252,6 +1252,16 @@ as it arrives; the spinner stops on the first chunk and a streaming tool call
 shows its name and growing arguments while the JSON is still arriving. Command
 history also persists across restarts (`~/.termux-code/history`, last 200 commands).
 
+While a task runs, the prompt stays live as a queue prompt: type a message and
+press `Enter` and it queues, shown with its count, to send in order when the
+task finishes — say `continue` mid-task and it runs when the task is done.
+Queued messages are interpreted only when they send, exactly like a message
+typed at an idle prompt. `/queue` lists them, `/queue remove-last` and
+`/queue clear` drop them, and both work while the task runs or at the prompt.
+`Ctrl-C` stops the task and holds the queue: nothing queued is dropped and
+nothing auto-sends after an interrupt; `/queue send` releases it. A half-typed
+queue draft survives into the next prompt.
+
 ## Images, PDFs and phone screenshots
 
 Attach an image or PDF with `@shot.png`, a bare path in the prompt, or a path
