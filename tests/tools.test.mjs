@@ -468,7 +468,7 @@ describe('symlink refusal (safe paths)', () => {
       assert.equal(await fs.readFile(secret, 'utf8'), 'TOPSECRET\n');
       // Ordinary files are unaffected.
       assert.match(await runTool('read_file', { path: 'real.txt' }, ctx()), /needle in a haystack/);
-      assert.match(await runTool('write_file', { path: 'fresh.txt', content: 'fresh\n' }, ctx()), /Wrote 2 lines/);
+      assert.match(await runTool('write_file', { path: 'fresh.txt', content: 'fresh\n' }, ctx()), /Wrote 1 lines/); // trailing newline is not a second line
       assert.equal(await fs.readFile(path.join(root, 'fresh.txt'), 'utf8'), 'fresh\n');
     } finally {
       await fs.rm(outside, { recursive: true, force: true });

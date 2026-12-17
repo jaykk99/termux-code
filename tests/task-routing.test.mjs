@@ -86,15 +86,15 @@ describe('classifyTaskRoute()', () => {
 
 describe('modelTier()', () => {
   it('ranks by parameter count from the id', () => {
-    assert.equal(modelTier(M('nousresearch/hermes-4-405b', 'openrouter', 'bearer')), 3);
+    assert.equal(modelTier(M('nousresearch/hermes-4-405b', 'openrouter', 'bearer')), 2); // old RP lineage caps below flagships, size alone no longer seats it first
     assert.equal(modelTier(M('Qwen3.5-35B-Heretic', 'horde', 'horde')), 2);
     assert.equal(modelTier(M('Rocinante-X-12B', 'horde', 'horde')), 1);
     assert.equal(modelTier(M('Judas-Uncensored-3.2-1B', 'horde', 'horde')), 0);
   });
 
   it('ranks the flagship 1M-context families as large without a B-number', () => {
-    assert.equal(modelTier(M('dealignai-deepseek-v4.1-flash-uncensored-fp8:free', 'oneai', 'bearer')), 2);
-    assert.equal(modelTier(M('glm-5-3-flash-uncensored', 'llm7', 'bearer')), 2);
+    assert.equal(modelTier(M('dealignai-deepseek-v4.1-flash-uncensored-fp8:free', 'oneai', 'bearer')), 3);
+    assert.equal(modelTier(M('glm-5-3-flash-uncensored', 'llm7', 'bearer')), 3);
   });
 
   it('treats a model with no size evidence as medium, never promoted or demoted', () => {
@@ -115,9 +115,9 @@ describe('orderRoutes()', () => {
   it('orders heavy strongest first and keeps venice-guest last', () => {
     const ordered = orderRoutes(pool, 'heavy');
     assert.deepEqual(ordered.map((m) => m.id), [
-      'nousresearch/hermes-4-405b',
       'dealignai-deepseek-v4.1-flash-uncensored-fp8:free',
       '0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF',
+      'nousresearch/hermes-4-405b',
       'L3-8B-Stheno',
       'Judas-Uncensored-3.2-1B',
       'deepseek-v4-1-flash-uncensored',
@@ -129,9 +129,9 @@ describe('orderRoutes()', () => {
     assert.deepEqual(ordered.map((m) => m.id), [
       'Judas-Uncensored-3.2-1B',
       'L3-8B-Stheno',
+      'nousresearch/hermes-4-405b',
       'dealignai-deepseek-v4.1-flash-uncensored-fp8:free',
       '0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF',
-      'nousresearch/hermes-4-405b',
       'deepseek-v4-1-flash-uncensored',
     ]);
   });
@@ -313,7 +313,7 @@ describe('heavy weak-rung deferral', () => {
   it('caps known weak lineages at tier 1 whatever the family name', () => {
     assert.equal(modelTier(miniMagnum), 1);
     assert.equal(modelTier(M('koboldcpp/Rocinante-X-12B', 'horde', 'horde')), 1);
-    assert.equal(modelTier(M('Magnum-72B-uncensored', 'horde', 'horde')), 3);
+    assert.equal(modelTier(M('Magnum-72B-uncensored', 'horde', 'horde')), 2); // capped: older RP lineage
   });
 
   it('holds weak rungs out of the first two failed heavy walks, then lets them answer', async () => {

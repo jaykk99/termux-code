@@ -34,6 +34,7 @@ test('composio tools for Anthropic use input_schema, not parameters', () => {
 test('local phone tools: filesystem, editing, web search and the browser, no Composio', () => {
   const names = toolsForOpenAI().map((t) => t.function.name).sort();
   assert.deepEqual(names, [
+    'append_file',
     'apply_patch',
     'bash',
     'browser',
