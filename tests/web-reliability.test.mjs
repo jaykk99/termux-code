@@ -81,6 +81,21 @@ test('fetchUrlText honours a larger limit end to end (save-destined fetch)', asy
   assert.ok(saved.includes(body.slice(9000, 9010)), 'the save fetch keeps text the default clip drops');
 });
 
+test('fetchUrlText keeps table rows and link targets (release schedule class)', async () => {
+  const body = '<html><body><p>Full details are available <a href="https://github.com/nodejs/release#release-schedule">on GitHub</a>.</p>' +
+    '<table><tr><td>v 26</td><td>Lithium</td><td>Dec 17, 2026</td><td>LTS</td></tr>' +
+    '<tr><td>v 22</td><td>Jod</td><td>Dec 07, 2026</td><td>LTS</td></tr></table></body></html>';
+  const fetchImpl = async () => ({
+    status: 200, ok: true, url: 'https://nodejs.org/en/about/releases/',
+    headers: { get: () => 'text/html' },
+    text: async () => body,
+  });
+  const out = await fetchUrlText('https://nodejs.org/en/about/releases/', { fetchImpl });
+  assert.match(out, /v 26 \| Lithium \| Dec 17, 2026 \| LTS/);
+  assert.match(out, /Links on this page:/);
+  assert.match(out, /on GitHub: https:\/\/github\.com\/nodejs\/release#release-schedule/);
+});
+
 test('fetchUrlText keeps the 8000-char default for ordinary reads', async () => {
   const body = 'x'.repeat(20000);
   const fetchImpl = async () => ({
