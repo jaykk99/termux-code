@@ -6,13 +6,14 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, outageFailureKind } from '../lib/outage.mjs';
 import { FailoverError, FailureTracker, completeWithFailover, VENICE_GUEST_PARK_MS } from '../lib/failover.mjs';
 import { ProviderWaitLimitError, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
+import { readTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { turn } from '../bin/termux-code.mjs';
 
 const timeoutWalk = () => new FailoverError('All provider attempts failed.', [
@@ -244,6 +245,39 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       assert.match(await readFile(path.join(root, 'hello.txt'), 'utf8'), /hi/);
       assert.ok(lines.some((l) => l.includes('Every route timed out or is down. Task checkpoint saved')));
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('reports a task checkpoint only when it was written before the outage wait', async () => {
+    for (const mode of ['saved', 'blocked', 'stateless']) {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-save-'));
+      const sessionId = mode === 'stateless' ? null : 'save-check';
+      const checkpoints = [];
+      let calls = 0;
+      try {
+        if (mode === 'blocked') await writeFile(path.join(root, '.termux-code'), 'not a directory');
+        const { lines } = await captureLog(() => turn(
+          model, [{ role: 'user', content: 'Write a short story about a lighthouse.' }], null, root,
+          async () => {
+            if (++calls === 1) throw timeoutWalk();
+            return { text: 'The lamp shone through the fog.', toolCalls: [],
+              assistantMessage: { role: 'assistant', content: 'The lamp shone through the fog.' } };
+          }, {}, {
+            sessionId, statelessOneShot: mode === 'stateless', maxSteps: 4,
+            outageWaitMs: 180_000, verify: { enabled: false },
+            outageSleep: async () => {
+              const file = sessionId ? await readTaskCheckpoint(root, sessionId) : await readTaskCheckpoint(root);
+              checkpoints.push(file?.stopReason ?? null);
+            },
+          }
+        ));
+        assert.equal(calls, 2);
+        assert.deepEqual(checkpoints, [mode === 'saved' ? 'provider_outage' : null]);
+        const banner = lines.find(l => l.includes('outage cycle'));
+        assert.ok(banner, lines.join('\n'));
+        if (mode === 'saved') assert.match(banner, /Task checkpoint saved;/);
+        else assert.match(banner, /No task checkpoint saved;/);
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }
   });
 
   it('plain chat still ends fast on a wipeout', async () => {
