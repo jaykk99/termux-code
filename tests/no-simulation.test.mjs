@@ -239,23 +239,28 @@ describe('turn() — no-simulation finish gate', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('an explicit simulation request does not trip the gate', async () => {
+  it('explicit simulation labelled SIMULATION plus a real test passes; unlabelled does not', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-nosim-asked-'));
     const metrics = {};
     try {
       const { messages } = await runTurn(root,
-        'Build a demo script with mock data showing a price ticker',
+        'Build a demo script with mock data showing a price ticker, as a simulation test then a real test',
         [
           plan(),
           toolReply('write_file', {
             path: 'ticker.js',
-            content: '// simulated ticker for the demo\nconst mockData = [1, 2, 3];\nconsole.log(mockData);\n',
+            content: '// SIMULATION ticker for the demo\nconst mockData = [1, 2, 3];\nconsole.log("SIMULATION", mockData);\n',
           }),
-          plainAnswer('Done, demo ticker with simulated data.'),
-          plainAnswer('Done, demo ticker with simulated data.'),
+          toolReply('bash', { command: 'node ticker.js' }),
+          plainAnswer('Done. SIMULATION ticker shown. Real test: node ticker.js ran, exit 0.'),
+          plainAnswer('Done. SIMULATION ticker shown. Real test: node ticker.js ran, exit 0.'),
+          plainAnswer('Done. SIMULATION ticker shown. Real test: node ticker.js ran, exit 0.'),
+          plainAnswer('Done. SIMULATION ticker shown. Real test: node ticker.js ran, exit 0.'),
+          plainAnswer('Done. SIMULATION ticker shown. Real test: node ticker.js ran, exit 0.'),
+          plainAnswer('Done. SIMULATION ticker shown. Real test: node ticker.js ran, exit 0.'),
         ], metrics);
-      const nudges = messages.filter((m) => m.role === 'user' && String(m.content).includes('[No simulation]'));
-      assert.equal(nudges.length, 0);
+      const nudges = messages.filter((m) => m.role === 'user' && String(m.content).includes('[Simulation then real]'));
+      assert.equal(nudges.length, 0, JSON.stringify(nudges));
       assert.notEqual(metrics.stopReason, 'simulation_unresolved');
     } finally { await rm(root, { recursive: true, force: true }); }
   });

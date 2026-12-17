@@ -109,7 +109,7 @@ describe('web tools', () => {
     };
     try {
       const out = await runTool('web_search', { query: 'node' }, ctx());
-      assert.match(out, /1\. Node\.js/);
+      assert.match(out, /1\. \[(?:primary|unknown|secondary)\] Node\.js/);
       assert.match(out, /https:\/\/nodejs\.org\/en/);
       assert.match(out, /JavaScript runtime/);
     } finally {

@@ -161,7 +161,7 @@ test('read-only address check: stub RPC, read methods only, labelled source+time
     const { method } = JSON.parse(opts.body);
     methods.push(method);
     const result = { eth_chainId: '0xaa36a7', eth_getBalance: '0xde0b6b3a7640000',
-      eth_getTransactionCount: '0x7', eth_gasPrice: '0x4a817c800' }[method];
+      eth_getTransactionCount: '0x7', eth_gasPrice: '0x4a817c800', eth_blockNumber: '0x1234' }[method];
     return { json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
   };
   const r = await checkAddress({ address: ADDR, rpcUrl: 'https://rpc.example/sepolia', fetchImpl,
@@ -173,7 +173,7 @@ test('read-only address check: stub RPC, read methods only, labelled source+time
   assert.equal(r.gasPriceGwei, '20');
   assert.equal(r.source, 'https://rpc.example/sepolia');
   assert.equal(r.checkedAt, '2026-12-17T15:00:00.000Z');
-  assert.ok(methods.every((m) => ['eth_chainId', 'eth_getBalance', 'eth_getTransactionCount', 'eth_gasPrice'].includes(m)));
+  assert.ok(methods.every((m) => ['eth_chainId', 'eth_getBalance', 'eth_getTransactionCount', 'eth_gasPrice', 'eth_blockNumber'].includes(m)));
   const bad = await checkAddress({ address: 'ab'.repeat(32), rpcUrl: 'https://rpc.example', fetchImpl });
   assert.equal(bad.ok, false);
 });
