@@ -169,7 +169,7 @@ describe('research deliverable gate', () => {
     assert.equal(a.ok, false, JSON.stringify(a.issues));
     assert.ok(a.issues.some((i) => /22/.test(i.detail) && /26/.test(i.detail)), JSON.stringify(a.issues));
     assert.ok(a.issues.some((i) => /December 7, 2026/.test(i.detail)), JSON.stringify(a.issues));
-    const right = wrong.replace('Node.js 22', 'Node.js 26').replace('December 7, 2026', 'April 30, 2029');
+    const right = wrong.replace('Node.js 22', 'Node.js 26').replace(' (codename "Jod")', '').replace('December 7, 2026', 'April 30, 2029');
     assert.equal(analyzeResearch(right, { fetched }).ok, true, JSON.stringify(analyzeResearch(right, { fetched }).issues));
   });
 

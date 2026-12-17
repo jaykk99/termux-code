@@ -38,13 +38,13 @@ describe('queueStatusIsProgress', () => {
     assert.equal(queueStatusIsProgress(a, { ...a, waitSeconds: 235 }), false);
     assert.equal(queueStatusIsProgress(a, { ...a, queuePosition: 9 }), false);
   });
-  it('position advancing or processing starting is progress', () => {
+  it('position advancing or processing starting is still just waiting', () => {
+    // Live 2026-12-17: queue drops reset the idle timer and the
+    // 105s switch never fired. Queue polling is never progress.
     const a = { status: 'queued', queuePosition: 8, processing: false };
-    assert.equal(queueStatusIsProgress(a, { ...a, queuePosition: 7 }), true);
-    assert.equal(queueStatusIsProgress(a, { status: 'processing', processing: true }), true);
-    // Still processing, no token yet: not new progress forever.
-    const p = { status: 'processing', processing: true };
-    assert.equal(queueStatusIsProgress(p, { ...p }), false);
+    assert.equal(queueStatusIsProgress(a, { ...a, queuePosition: 7 }), false);
+    assert.equal(queueStatusIsProgress(a, { status: 'processing', processing: true }), false);
+    assert.equal(queueStatusIsProgress(null, { status: 'submitted' }), false);
   });
 });
 
@@ -81,7 +81,7 @@ describe('scripted stalled route recovers on the next route', () => {
     assert.deepEqual(order, ['start:stuck', 'checkpoint:stuck', 'start:fast']);
     const stalled = events.filter((e) => e.type === 'route-stalled');
     assert.equal(stalled.length, 1, 'stuck narrated exactly once');
-    assert.match(attempts[0].error, /stall timeout.*no token, tool or queue progress/i);
+    assert.match(attempts[0].error, /stall timeout.*no token or tool progress/i);
     assert.equal(attempts[1].ok, true);
     console.log(`  [stall-proof] stalled route cancelled and step finished in ${recoveryMs}ms (stall window 80ms)`);
   });
@@ -102,16 +102,16 @@ describe('scripted stalled route recovers on the next route', () => {
     assert.ok(elapsed >= 200 && elapsed < 1_500, `ceiling fired at ${elapsed}ms, expected ~220ms`);
   });
 
-  it('queue position advancing keeps a slow route alive past stallMs', async () => {
+  it('queue position advancing does not keep a route alive past stallMs', async () => {
     const budget = startStallBudget({ stallMs: 90, ceilingMs: 5_000, routeLabel: 'horde/x' });
-    let pos = 5;
+    let pos = 9;
     const poll = setInterval(() => {
       pos -= 1;
       budget.noteQueueStatus({ status: 'queued', queuePosition: pos, processing: false });
-    }, 40);
-    await sleep(260); // > stallMs, but the job kept moving
+    }, 25);
+    await sleep(260); // > stallMs; the job moved, but no token arrived
     clearInterval(poll);
-    assert.equal(budget.state().fired, null);
+    assert.ok(budget.state().fired?.stalled, 'stall fires despite queue movement');
     budget.done();
   });
 
