@@ -162,6 +162,17 @@ describe('research deliverable gate', () => {
     assert.ok(after.substantive.some((i) => i.kind === 'contradiction'));
   });
 
+  it('heading-as-label wrong version and fabricated full date are flagged (live rerun 2026-12-17)', () => {
+    const fetched = [{ url: 'https://nodejs.org/en/about/releases/', text: 'v26 LTS Active LTS end of life 2029-04-30. v24 LTS maintenance until 2028-04-30. v22 LTS maintenance until 2027-04-30. Latest release December 7, 2026.' }];
+    const wrong = '# Node.js LTS Version Research\n\n## Current Node.js LTS Version\n**Node.js 22** (codename "Jod")\n\n## End of Life Date\n**December 7, 2026**\n\n## Source\n- https://nodejs.org/en/about/releases/\n';
+    const a = analyzeResearch(wrong, { fetched });
+    assert.equal(a.ok, false, JSON.stringify(a.issues));
+    assert.ok(a.issues.some((i) => /22/.test(i.detail) && /26/.test(i.detail)), JSON.stringify(a.issues));
+    assert.ok(a.issues.some((i) => /December 7, 2026/.test(i.detail)), JSON.stringify(a.issues));
+    const right = wrong.replace('Node.js 22', 'Node.js 26').replace('December 7, 2026', 'April 30, 2029');
+    assert.equal(analyzeResearch(right, { fetched }).ok, true, JSON.stringify(analyzeResearch(right, { fetched }).issues));
+  });
+
   it('clean verified research passes', () => {
     const clean = `# Node.js LTS\n\n- **Current LTS Version:** Node.js 22.x\n- **End-of-Life Date:** April 2027\n\nSources:\n- https://nodejs.org/en/about/releases/\n- https://github.com/nodejs/LTS\n`;
     assert.equal(analyzeResearch(clean, { fetched: FETCHED }).ok, true);
