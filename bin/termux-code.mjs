@@ -3047,6 +3047,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           printAnswer(reply.text);
           return reply.text;
         }
+        if (changed.size && root) {
+          // Last-resort obvious check (J phone 2026-12-17: edit_file
+          // payment_handler.cjs ended "Verified: nothing"): whatever
+          // gate let the turn reach here without a passing check, run
+          // the syntax check on the changed files now. node --check
+          // for .cjs/.mjs/.js, py_compile, sh -n, json parse.
+          const syntax = await syntaxCheckChangedFiles(root, [...changed]).catch(() => null);
+          if (syntax?.checked.length && !syntax.failures.length) {
+            for (const check of syntax.checked) recordSummaryCheck(metrics.summaryChecks, check.command, 'passed');
+            metrics.verification = 'passed';
+            metrics.stopReason = 'verified_answer';
+            console.log(C.dim(`  [verify] Check passed after the last edit: ${syntax.checked.map((c) => c.command).join(', ')}`));
+            printAnswer(reply.text);
+            return reply.text;
+          }
+          if (syntax?.failures.length) {
+            for (const f of syntax.failures) recordSummaryCheck(metrics.summaryChecks, f.command, 'failed');
+            metrics.verification = 'failed';
+            metrics.stopReason = 'verification_failed';
+            metrics.verifyBlocker = {
+              check: syntax.failures.map((f) => f.command).join(', '),
+              reason: `it ran after the last edit and failed: ${syntax.failures.map((f) => f.error).join('; ')}`,
+              next: 'fix the error named above, then say "continue"',
+            };
+            console.log(C.red(`  [verify] Check failed: ${metrics.verifyBlocker.check} — ${syntax.failures.map((f) => f.error).join('; ')}`));
+            printAnswer(reply.text);
+            return reply.text;
+          }
+        }
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';
           metrics.verifyBlocker = v?.enabled === false

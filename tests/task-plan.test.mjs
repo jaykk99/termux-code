@@ -311,7 +311,7 @@ test('an interrupted report bounds paths, strips terminal controls, and never de
   assert.doesNotMatch(report, /\x1b|e\.mjs/);
   assert.match(report, /A project check passed during this turn/);
   assert.match(report, /Open plan item: write unit tests/);
-  assert.match(report, /Not verified — check: the project check\. Why: a check passed, but the turn was interrupted/);
+  assert.match(report, /Check still to pass: the project check\. Why: a check passed, but the turn was interrupted/);
   assert.match(report, /Next: rerun the project check on the final files/);
   assert.doesNotMatch(report, /Task is not verified\./);
 });
