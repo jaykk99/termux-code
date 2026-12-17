@@ -267,6 +267,32 @@ returns a `Permission denied` tool error to the model saying this was a
 permission decision and what to do instead; it is never a crash or a silent
 skip.
 
+## Secrets vault (local, encrypted, model-blind)
+
+Paste a secret and it just knows. Every prompt is scanned locally before
+any model call: a real-looking API key, token, private key, seed phrase,
+labelled password or card number is stored in an encrypted vault on this
+phone only (`~/.termux-code/secrets.vault.json`, scrypt passphrase +
+AES-256-GCM, `0600`) and the prompt continues with a placeholder like
+`[secret: openai-key saved in vault]`. The model, session history,
+narration and the task report only ever see the name. Ordinary code,
+public hashes and example keys are left alone; a maybe-secret gets one
+plain question instead of being silently eaten. First save asks you to
+set a vault passphrase (hidden prompt, cannot be recovered — keep an
+offline backup of seed phrases/cards; anyone with the phone and the
+passphrase can read the vault).
+
+Ask for it back in plain words — "what is my openai key", "give me that
+key" — and it shows on this terminal only after unlock. Or explicitly:
+`/secret set <name>` (value prompted, never typed on the command line),
+`/secret get <name>`, `/secret list` (names only), `/secret delete
+<name>`, `/secret lock`. The vault auto-locks after 5 idle minutes and
+on exit. To use one in a command you approved, name it: the bash tool's
+`secrets: ["openai-key"]` or `$SECRET_OPENAI_KEY` in the command injects
+it as an env var for that command only, and output echoing the value is
+redacted. The vault never syncs and has no telemetry; a wrong passphrase
+just fails, with no hint about what is inside.
+
 ## Rewind checkpoints and todos
 
 Before every mutating tool call the CLI writes a per-session pre-image

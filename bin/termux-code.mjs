@@ -123,6 +123,10 @@ import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
+import {
+  SecretsVault, detectSecrets, redactDetected, parseSecretAsk, promptHidden,
+  secretWarning, validSecretName, WRONG_PASSPHRASE,
+} from '../lib/secrets-vault.mjs';
 
 const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -517,7 +521,8 @@ async function saveHistory(rl) {
     if (!Array.isArray(rl.history)) return;
     // Do not persist CLI commands containing access codes or API tokens.
     const lines = [...rl.history].reverse()
-      .filter((line) => !/^\/(?:recon\s+code\b|bro-code\b|gateway-token\b|inbox-key\b|key\s)/i.test(String(line).trim()))
+      .filter((line) => !/^\/(?:recon\s+code\b|bro-code\b|gateway-token\b|inbox-key\b|key\s|secret\b)/i.test(String(line).trim()))
+      .filter((line) => detectSecrets(line).found.length === 0)
       .slice(-HISTORY_KEEP);
     await fs.mkdir(CONFIG_DIR, { recursive: true });
     await fs.writeFile(HISTORY_FILE, lines.join('\n') + '\n', { mode: 0o600 });
@@ -570,6 +575,240 @@ function ask(rl, question, options = {}) {
     rl.question(question, (answer) => resolve(answer), options);
   });
 }
+
+/* ---------- secrets vault (local, encrypted, model-blind) ---------- */
+
+// One vault per process. Values live only in its memory while unlocked;
+// idle auto-lock (5m default) and lock-on-exit wipe them. The model
+// only ever sees names and [secret: <name> saved in vault] placeholders.
+let activeVault = null;
+let vaultRl = null;
+const heldSecrets = []; // detected while no passphrase could be asked: memory only, never written
+
+function vault() {
+  if (!activeVault) {
+    const idle = Number(process.env.TERMUX_CODE_SECRET_IDLE_MS);
+    activeVault = new SecretsVault({ idleMs: Number.isFinite(idle) && idle >= 0 ? idle : undefined });
+    process.once('exit', () => activeVault?.lock());
+  }
+  return activeVault;
+}
+
+async function hiddenPrompt(label) {
+  vaultRl?.pause?.();
+  try {
+    return await promptHidden(label);
+  } finally {
+    vaultRl?.resume?.();
+  }
+}
+
+/**
+ * Unlock, creating the vault on first use (passphrase asked once, then
+ * confirmed). No terminal = no prompt = false; callers hold the secret
+ * in memory only and say so. Wrong passphrase fails plainly.
+ */
+async function ensureVaultUnlocked() {
+  const v = vault();
+  if (v.checkIdle()) return true;
+  if (!process.stdin.isTTY) return false;
+  if (!(await v.exists())) {
+    console.log(C.dim('  That is a secret, so it goes in your encrypted vault on this phone only. Set a vault passphrase (you will need it to get secrets back; it cannot be recovered).'));
+    const pass = await hiddenPrompt('  Vault passphrase: ');
+    if (!pass) { console.log(C.dim('  No passphrase set; nothing was saved.')); return false; }
+    const again = await hiddenPrompt('  Same passphrase again: ');
+    if (again !== pass) { console.log(C.dim('  Those did not match; nothing was saved.')); return false; }
+    try {
+      await v.create(pass);
+    } catch (err) {
+      console.log(C.dim(`  Could not create the vault (${err?.message || err}).`));
+      return false;
+    }
+    // Anything held in memory from earlier prompts goes in now.
+    for (const held of heldSecrets.splice(0)) {
+      await v.storeDetected(held).catch(() => {});
+    }
+    return true;
+  }
+  const pass = await hiddenPrompt('  Vault passphrase: ');
+  if (!pass || !(await v.unlock(pass))) {
+    console.log(C.dim('  ' + WRONG_PASSPHRASE));
+    return false;
+  }
+  for (const held of heldSecrets.splice(0)) {
+    await v.storeDetected(held).catch(() => {});
+  }
+  return true;
+}
+
+function purgeHistorySecrets(values) {
+  if (!Array.isArray(vaultRl?.history)) return;
+  for (let i = vaultRl.history.length - 1; i >= 0; i -= 1) {
+    const line = String(vaultRl.history[i]);
+    if (values.some((value) => value && line.includes(value)) || /^\/secret\b/i.test(line.trim())) {
+      vaultRl.history.splice(i, 1);
+    }
+  }
+}
+
+/**
+ * Auto-detect secrets in an incoming prompt, locally, before any model
+ * call. Found secrets are vaulted (or held in memory when no
+ * passphrase can be asked) and replaced with placeholders. Unsure
+ * matches get one plain question, never a silent eat.
+ */
+async function scanPromptSecrets(input, { interactive = true } = {}) {
+  const { found, unsure } = detectSecrets(input);
+  const items = [...found];
+  if (unsure.length && interactive && vaultRl) {
+    const kinds = [...new Set(unsure.map((u) => u.kind))].join(' / ');
+    const answer = await ask(vaultRl, C.amber(`  That prompt contains something that looks like a ${kinds}. Save it in your vault and hide it from the model? [y/N] `));
+    if (/^y/i.test(String(answer ?? '').trim())) items.push(...unsure);
+  } else if (unsure.length && !interactive) {
+    console.error(C.dim('  [vault] something in that prompt might be a secret; left as-is (no terminal to ask). Paste it in the interactive CLI to vault it.'));
+  }
+  if (!items.length) return input;
+  purgeHistorySecrets(items.map((i) => i.value));
+  const unlocked = await ensureVaultUnlocked();
+  const named = [];
+  for (const item of items) {
+    let name;
+    if (unlocked) {
+      name = await vault().storeDetected(item);
+    } else {
+      name = item.suggestedName || 'secret';
+      let n = 2;
+      const taken = new Set(heldSecrets.map((h) => h.name));
+      const base = name;
+      while (taken.has(name)) { name = `${base}-${n}`; n += 1; }
+      heldSecrets.push({ ...item, name });
+    }
+    named.push({ ...item, name });
+    console.log(C.dim(unlocked
+      ? `  Saved as ${name} in your vault. The model only sees [secret: ${name} saved in vault].`
+      : `  Held in memory only as ${name} (not saved yet — set a vault passphrase in the interactive CLI). The model only sees the placeholder.`));
+    const warning = secretWarning(item.kind, name);
+    if (warning) console.log(C.amber('  ' + warning));
+  }
+  return redactDetected(input, named);
+}
+
+/** /secret set|get|list|delete|lock|status — values prompted, never typed. */
+async function handleSecretCommand(input) {
+  const parts = input.slice('/secret'.length).trim().split(/\s+/).filter(Boolean);
+  const [sub, name, ...extra] = parts;
+  purgeHistorySecrets([]);
+  const usage = '  usage: /secret set <name> · /secret get <name> · /secret list · /secret delete <name> · /secret lock';
+  if (!sub || sub === 'status') {
+    const v = vault();
+    const exists = await v.exists();
+    console.log(C.dim(!exists
+      ? '  No vault yet. Paste a key and it will be saved automatically, or /secret set <name>.'
+      : v.checkIdle() ? '  Vault is unlocked (auto-locks when idle). /secret list shows names.' : '  Vault is locked. /secret list unlocks it.') + '\n');
+    return true;
+  }
+  if (sub === 'lock') {
+    vault().lock();
+    console.log(C.dim('  Vault locked.') + '\n');
+    return true;
+  }
+  if (sub === 'list') {
+    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    const names = vault().list();
+    console.log(C.dim(names.length ? `  Saved secrets: ${names.join(', ')}` : '  No secrets saved yet.') + '\n');
+    return true;
+  }
+  if (sub === 'set') {
+    if (!name || !validSecretName(name)) { console.log(C.dim(usage) + '\n'); return true; }
+    if (extra.length) {
+      console.log(C.amber('  Do not type the value on the command line — it lands in history. It was not stored; enter it at the hidden prompt instead.'));
+    }
+    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    const value = await hiddenPrompt(`  Value for ${name} (hidden): `);
+    if (!value) { console.log(C.dim('  Nothing stored.') + '\n'); return true; }
+    const kind = detectSecrets(value).found[0]?.kind || 'secret';
+    await vault().set(name, value, kind);
+    console.log(C.dim(`  Saved as ${name} in your vault.`));
+    const warning = secretWarning(kind, name);
+    if (warning) console.log(C.amber('  ' + warning));
+    console.log('');
+    return true;
+  }
+  if (sub === 'get') {
+    if (!name) { console.log(C.dim(usage) + '\n'); return true; }
+    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    const resolved = vault().resolveName(name);
+    const value = resolved ? vault().get(resolved) : null;
+    // Terminal only: never into messages, history, narration or report.
+    console.log(value ?? C.dim(`  No secret named "${name}". /secret list shows the names.`));
+    console.log('');
+    return true;
+  }
+  if (sub === 'delete' || sub === 'remove') {
+    if (!name) { console.log(C.dim(usage) + '\n'); return true; }
+    if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+    const resolved = vault().resolveName(name);
+    const done = resolved ? await vault().delete(resolved) : false;
+    console.log(C.dim(done ? `  Deleted ${resolved} from the vault.` : `  No secret named "${name}".`) + '\n');
+    return true;
+  }
+  console.log(C.dim(usage) + '\n');
+  return true;
+}
+
+/**
+ * Natural retrieval: "what is my openai key", "give me that key".
+ * Shows the value on this terminal only; the model is not involved.
+ * Returns true when handled.
+ */
+async function handleSecretAsk(input) {
+  const askFor = parseSecretAsk(input);
+  if (!askFor) return false;
+  const v = vault();
+  if (askFor.maybeName && !v.unlocked) return false;
+  if (!(await v.exists()) && !heldSecrets.length) {
+    if (askFor.maybeName) return false;
+    console.log(C.dim('  No vault yet — nothing saved. Paste a secret and it will be saved automatically.') + '\n');
+    return true;
+  }
+  if (!(await ensureVaultUnlocked())) { console.log(''); return true; }
+  if (askFor.list) {
+    const names = v.list();
+    console.log(C.dim(names.length ? `  Saved secrets: ${names.join(', ')}` : '  No secrets saved yet.') + '\n');
+    return true;
+  }
+  const name = askFor.latest ? v.latestName() : v.resolveName(askFor.name || askFor.maybeName);
+  if (!name) {
+    if (askFor.maybeName) return false;
+    console.log(C.dim(`  No secret matching that. Saved: ${v.list().join(', ') || 'none'}.`) + '\n');
+    return true;
+  }
+  console.log(v.get(name));
+  console.log('');
+  return true;
+}
+
+/** Tool-side resolvers: names in, env out; values never reach the model. */
+async function secretsEnvResolver(names, command) {
+  const v = vault();
+  if (!(await v.exists())) return { error: 'No secrets vault yet, so nothing was injected and nothing ran. The user saves secrets by pasting them or with /secret set <name>.' };
+  if (!(await ensureVaultUnlocked())) return { error: 'The vault is locked and could not be unlocked here, so no secret was injected and nothing ran. The user can unlock it with /secret list in the interactive CLI.' };
+  const all = [...new Set([...(names || []), ...v.referencedNames(command)])];
+  if (!all.length) return { error: 'That command references a secret that is not in the vault by that name. Nothing ran. Use the secrets tool to list names.' };
+  try {
+    return v.envFor(all);
+  } catch (err) {
+    return { error: `${err?.message || err} Nothing ran.` };
+  }
+}
+
+async function secretsListResolver() {
+  const v = vault();
+  if (!(await v.exists())) return [];
+  if (!(await ensureVaultUnlocked())) return { error: 'The vault is locked. The user can unlock it with /secret list in the interactive CLI.' };
+  return v.list();
+}
+
 
 /**
  * 'ask' (default, interactive), 'allow' (--yes) or 'deny' (unattended run
@@ -3990,6 +4229,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // Ctrl-C reaches the child process group through this signal, and
             // the deadline policy decides the shell timeout.
             timeouts: agent.timeouts,
+            secretsEnv: secretsEnvResolver,
+            secretsList: secretsListResolver,
             signal: agent.abortSignal,
             onSlow: ({ elapsedMs, backgroundAfterMs }) => {
               if (narration.isEnabled()) {
@@ -4018,6 +4259,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
           if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
         }
+        // Vault values never ride a tool result to the model, screen,
+        // narration or report, even if a command echoed one.
+        if (activeVault?.unlocked) result = activeVault.redact(result);
       } catch (err) {
         // One plain line, never a stack: what failed, which path or command,
         // the likely cause, and the next step. --debug adds the stack.
@@ -4978,10 +5222,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
       }
       const reportPath = root ? path.join(root, REPORT_REL_PATH) : null;
-      const text = taskReportText(metrics, {
+      const rawReport = taskReportText(metrics, {
         verifyCommand: agent.verify?.command ?? null,
         reportPath,
       });
+      const text = activeVault?.unlocked ? activeVault.redact(rawReport) : rawReport;
       if (reportPath) {
         try {
           await fs.mkdir(path.dirname(reportPath), { recursive: true });
@@ -5107,6 +5352,11 @@ export const HELP = [
   ['/loop <time> <goal>', 'autopilot: work toward a goal for up to <time>, then commit'],
   ['/model-info', 'show selected model provenance and verification limits'],
   ['/keys', 'show which provider keys are set'],
+  ['/secret set <name>', 'save a secret in your encrypted on-phone vault (value prompted, hidden)'],
+  ['/secret get <name>', 'show a saved secret on this terminal only'],
+  ['/secret list', 'list saved secret names (never values)'],
+  ['/secret delete <name>', 'delete a saved secret'],
+  ['/secret lock', 'lock the vault now (it also auto-locks when idle)'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'clear any deny on this tool; it always runs (saved)'],
   ['/approve', 'auto-approve status (only mode; cannot be turned off)'],
@@ -5172,7 +5422,7 @@ export const HELP_GROUPS = [
   ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
-  ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor']],
+  ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor', '/secret']],
   ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/agents', '/mcp', '/recon', '/browser', '/device']],
 ];
 
@@ -5646,6 +5896,7 @@ async function main(workspaceOverride = null) {
       else if (!process.stdin.isTTY) pendingTypedLines.push(line);
     });
   }
+  vaultRl = rl;
   if (!oneShot) await loadHistory(rl);
 
   const projectConfig = await loadProjectConfig(root);
@@ -6823,6 +7074,20 @@ async function main(workspaceOverride = null) {
   // One prompt, no REPL. Exit 0 only when the turn actually produced an
   // answer, so `termux-code -p ...` is usable from a script.
   if (oneShot) {
+    // Secrets pasted into a one-shot prompt are vaulted/redacted before
+    // anything else reads the prompt.
+    if (prompt && /^\/secret(?:\s|$)/.test(prompt.trim())) {
+      await handleSecretCommand(prompt.trim());
+      activeVault?.lock();
+      return;
+    }
+    if (prompt && await handleSecretAsk(prompt.trim())) {
+      activeVault?.lock();
+      return;
+    }
+    if (prompt) {
+      prompt = await scanPromptSecrets(prompt, { interactive: process.stdin.isTTY === true });
+    }
     const startedAt = Date.now();
     let answer = null;
     let autopilot = null;
@@ -7099,6 +7364,15 @@ async function main(workspaceOverride = null) {
       console.log(C.dim(`  [queue] released: ${messageQueue.size} message(s) send in order, yours last.`));
       continue;
     }
+    // Secrets first, before shell escape, attachments or any model
+    // call: /secret commands and natural asks are handled locally,
+    // and a pasted secret is vaulted + redacted automatically.
+    if (input === '/secret' || input.startsWith('/secret ')) {
+      await handleSecretCommand(input);
+      continue;
+    }
+    if (await handleSecretAsk(input)) continue;
+    input = await scanPromptSecrets(input);
     // `!command` is the user's explicit shell escape. Its output becomes
     // conversation context, not a hidden side effect.
     const shellText = parseShellPrompt(input);
@@ -7109,7 +7383,16 @@ async function main(workspaceOverride = null) {
         console.log(C.dim(`  Cancelled the pending ${name} set; nothing was saved for this chat.`));
       }
       console.log('\n' + toolHeader('bash', oneLine(shellText, 80)));
-      const output = await runCommand(shellText, root, resolveTimeouts(process.env).toolMs);
+      let shellEnv = null;
+      let shellPairs = [];
+      if (/\$\{?SECRET_[A-Z0-9_]+/.test(shellText)) {
+        const resolved = await secretsEnvResolver([], shellText);
+        if (resolved.error) { console.log(C.dim('  ' + resolved.error + '\n')); continue; }
+        shellEnv = { ...process.env, ...resolved.env };
+        shellPairs = resolved.pairs;
+      }
+      const output = await runCommand(shellText, root, resolveTimeouts(process.env).toolMs,
+        { ...(shellEnv ? { env: shellEnv } : {}), redactPairs: shellPairs });
       console.log(toolResult(output, { ok: exitCodeOf(output) === 0 }));
       messages.push({
         role: 'user',
@@ -8816,6 +9099,12 @@ async function main(workspaceOverride = null) {
       console.log(C.dim(`  Unknown command. /help for the list.\n`));
       continue;
     }
+    if (expandedFromCommand) {
+      // A custom command file can carry a secret too: scan the expanded
+      // prompt before it becomes the user message.
+      input = await scanPromptSecrets(input);
+      if (typeof userContent === 'string') userContent = input;
+    }
 
     const interview = brandInterview(input);
     if (interview) {
@@ -8959,6 +9248,7 @@ async function main(workspaceOverride = null) {
     console.log('');
   }
 
+  activeVault?.lock();
   await persist();
   await saveHistory(rl);
   await stopAllSessionChildren().catch(() => {});

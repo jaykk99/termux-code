@@ -63,8 +63,9 @@ describe('textBrief() with MCP tools', () => {
     assert.doesNotMatch(brief, /mcp__srv__tool11/);
     // 1750 -> 1800 when append_file landed (2026-12-17): one more
     // minimal name-only line in the brief, same reason as below.
-    // 1800 -> 1900 summing the money tool line (2026-12-17).
-    assert.ok(brief.length < 1900, `brief is ${brief.length} chars`);
+    // 1800 -> 1950 summing the money tool line (+100) and the secrets
+    // tool line plus secrets? arg on bash/run_tests (+50), 2026-12-17.
+    assert.ok(brief.length < 1950, `brief is ${brief.length} chars`);
   });
 });
 
@@ -276,7 +277,7 @@ describe('Horde / completion-style helpers', () => {
     // Generated from the same schema the native-tool routes use: a tool added
     // or renamed there cannot go missing from a small model's brief.
     for (const t of TOOL_SCHEMA) assert.match(brief, new RegExp(`- ${t.name}\\(`), t.name);
-    assert.match(brief, /- bash\(command,timeout_s\?\)/);
+    assert.match(brief, /- bash\(command,timeout_s\?,secrets\?\)/);
     // Names and arguments only — the long browser paragraph is what a worker
     // quoted back instead of doing the task (live 2026-11-22).
     assert.doesNotMatch(brief, /Chromium|lib\/browser\.mjs/);
@@ -285,8 +286,11 @@ describe('Horde / completion-style helpers', () => {
     // 1250 -> 1350 when phone_control landed (2026-12-16), same reason.
     // 1550 -> 1600 when append_file landed (2026-12-17): the chunked
     // large-file tool must be in the brief or small models never call it.
-    // 1600 -> 1700 summing the money tool line (2026-12-17).
-    assert.ok(brief.length < 1700, `brief is ${brief.length} chars`);
+    // 1600 -> 1750 summing the money tool line (+100) and the secrets
+    // tool line plus secrets? arg on bash/run_tests (+50), 2026-12-17:
+    // both tools must be in the brief or small models never call them,
+    // and secrets are used by name, values never seen.
+    assert.ok(brief.length < 1750, `brief is ${brief.length} chars`);
   });
 
   it('the protocol prompt lists the editing tools', () => {
