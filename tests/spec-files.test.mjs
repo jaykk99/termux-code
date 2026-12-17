@@ -135,3 +135,17 @@ test('bare-run gate: argv-required script fails pinned bare run ask', async () =
   const good = { 'weather.mjs': 'const lat=process.argv[2] || 49.8951; const lon=-97.1384; console.log("https://api.open-meteo.com current_weather", lat, lon)' };
   assert.ok(!sd(ask, ['weather.mjs'], good).some((d) => /run bare/.test(d)));
 });
+import { creationNamedFiles as cnf2, updateNamedFiles as unf2, specDeficiencies as sd2 } from '../lib/spec-files.mjs';
+test('last-file: README documenting + numbered requirement are deliverables', () => {
+  const ask = 'Requirements: 3) src/store.test.mjs with node:test tests, 4) README.md documenting usage.';
+  assert.ok(cnf2(ask).includes('README.md'));
+  assert.ok(cnf2(ask).includes('src/store.test.mjs'));
+  const d = sd2(ask, ['src/store.mjs'], {}, () => false);
+  assert.ok(d.some((x) => /not written:.*README\.md/.test(x)));
+});
+test('last-file: update README deficiency until changed', () => {
+  const ask = 'Add tags. 4) update README.md to document tags and search.';
+  assert.deepEqual(unf2(ask), ['README.md']);
+  assert.ok(sd2(ask, ['src/notes.mjs'], {}, () => true).some((x) => /not updated: README\.md/.test(x)));
+  assert.ok(!sd2(ask, ['src/notes.mjs', 'README.md'], {}, () => true).some((x) => /not updated/.test(x)));
+});
