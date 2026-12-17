@@ -1066,7 +1066,7 @@ prompts does not bury the conversation you were actually in.
 | `/tools [filter]` | List the tools this session can call, with what each is for |
 | `/doctor` | Check node, git, `gh`, `python3`, `ffmpeg`, shell, permissions on the app folder and home, writable workspace, free disk, provider keys, reachability, and whether hooks/commands/agents loaded and from where (network checks are skipped without a key) |
 | `/hooks` | List hooks per event with scope and timeout; `/hooks test <Event> [tool]` runs a sample payload |
-| `/agents` | List named subagents; `/agents run <name> <prompt>` starts one in a fresh context |
+| `/agents` | List named subagents; `/agents run <name> <prompt>` starts one in a fresh context; `/agents show` / `/agents clear` show or remove this chat's AGENTS.md |
 | `/loop <time> <goal>` | Autopilot: work toward the goal for up to `<time>` (`30m`, `2h`, `1h30m`), then commit |
 | `/keys` | Show which provider keys are set |
 | `/key NAME value` | Save a provider key (`VENICE_API_KEY`, `OPENROUTER_API_KEY`, …) and switch its provider on |
@@ -1078,7 +1078,8 @@ prompts does not bury the conversation you were actually in.
 | `/bro-code <code>` | Save the Bro access code (never printed back) |
 | `/sessions` | List saved conversation sessions with title, date and turn count |
 | `/session <n>` | Resume a session by number or id |
-| `/new` | Start a new session |
+| `/new` | Start a new session (does not carry this chat's manifest.txt / AGENTS.md) |
+| `/manifest [clear]` | Show this chat's manifest.txt (saved for this chat only); `clear` removes it for this chat |
 | `/rename <title>` | Rename the current session |
 | `/export [file]` | Export the session as Markdown |
 | `/failover` | Show provider failover status |
@@ -1215,6 +1216,27 @@ previous task, so the agent kept working on that one instead of the one just
 asked — the "stuck on previous tasks" report. A fresh launch saves nothing
 until its first turn, so `/sessions` lists only conversations that happened.
 `/rename` titles, `/export` writes a Markdown transcript.
+
+### Per-chat manifest.txt and AGENTS.md
+
+Put a manifest in a chat and it belongs to that chat. A message headed
+`manifest.txt` or `manifest TXT` (dictation variants count: `manifest text`,
+`agent MD`, `agents MD`) followed by the content saves automatically for
+that chat, no `set` needed. `set manifest TXT` / `set agent MD` also work,
+with the content in the same message or pasted as the next message, and a
+labelled fenced block or `@manifest.txt` does the same. Merely mentioning
+manifest.txt inside a task sentence saves nothing.
+
+The saved file is standing context for the rest of that chat, stored beside
+the session as `<session-id>.manifest.txt` / `<session-id>.AGENTS.md` under
+`~/.termux-code/sessions/`. A new or different chat does not carry it;
+resuming the same chat restores its own. `/manifest` shows it, `/manifest
+clear` removes it for that chat only; `/agents show` and `/agents clear` do
+the same for the per-chat AGENTS.md, and `/status` reports both. The
+workspace `AGENTS.md` still loads as the project brief; a per-chat
+AGENTS.md layers after it and wins where they conflict, for that chat only.
+Neither workspace file is written unless the prompt explicitly asks for the
+file in the workspace (for example `set manifest TXT in the workspace: ...`).
 
 The live context is measured against the selected model's window and compacts
 **before** it is exhausted — at 80% by default, with a warning at 65%. Older
