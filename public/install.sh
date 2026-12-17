@@ -3,19 +3,48 @@
 #
 #   curl -fsSL https://<your-deployment>/install.sh | bash
 #
-# Clones the CLI, drops a launcher on your PATH, and asks which deployment
-# should hold your model keys. No npm install: the CLI has no dependencies.
+# Atomic install: the new copy is downloaded into a staging directory,
+# verified (required files present, --version and --help smoke-run from
+# staging), and only then swapped into ~/.termux-code/app. A failed or
+# interrupted download/update never touches the working install. The
+# launcher self-heals: if a required file is missing or truncated it
+# says so plainly and reinstalls instead of dying with a raw Node stack.
+# No npm install: the CLI has no dependencies.
 
-set -euo pipefail
+set -uo pipefail
 
 REPO="${TERMUX_CODE_REPO:-https://github.com/jaykk99/termux-code.git}"
 HOME_DIR="${HOME:?HOME is not set}"
-DEST="$HOME_DIR/.termux-code/app"
-CONFIG="$HOME_DIR/.termux-code/config.json"
+BASE="$HOME_DIR/.termux-code"
+DEST="$BASE/app"
+CONFIG="$BASE/config.json"
 BIN_DIR="${PREFIX:-/usr/local}/bin"
+STAGE="$BASE/.app-staging.$$"
+OLD="$BASE/.app-old.$$"
+SWAPPED=0
 
 say()  { printf '\033[38;5;179m ›\033[0m %s\n' "$1"; }
 warn() { printf '\033[38;5;174m›\033[0m %s\n' "$1" >&2; }
+
+cleanup() {
+  # Never leave staging behind; if the swap died halfway and the old
+  # install is parked with nothing in its place, put it back.
+  rm -rf "$STAGE"
+  if [ "$SWAPPED" != "1" ] && [ -d "$OLD" ] && [ ! -d "$DEST" ]; then
+    mv "$OLD" "$DEST" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+fail_keep_old() {
+  warn "$1"
+  if [ -d "$DEST" ]; then
+    warn "Your existing install was not touched and should still run: termux-code"
+  else
+    warn "Nothing was installed. Check your connection and run the install command again."
+  fi
+  exit 1
+}
 
 # --- prerequisites -----------------------------------------------------------
 
@@ -35,28 +64,148 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 
-# --- fetch -------------------------------------------------------------------
+# --- fetch into staging ------------------------------------------------------
+# Always a fresh shallow clone into staging, never a pull into the live
+# tree: an interrupted pull or clone used to leave a half-written app
+# behind (missing lib files, raw ERR_MODULE_NOT_FOUND on launch).
 
-mkdir -p "$HOME_DIR/.termux-code"
+mkdir -p "$BASE"
+# Recover from a previous run killed mid-swap (phone died, process
+# killed): if the live app is gone but a parked old copy remains, put
+# it back before doing anything else. Stale staging dirs are junk.
+if [ ! -d "$DEST" ]; then
+  for parked in "$BASE"/.app-old.*; do
+    if [ -d "$parked" ]; then
+      mv "$parked" "$DEST" && say "Restored the previous install from an interrupted update."
+      break
+    fi
+  done
+fi
+rm -rf "$STAGE" "$OLD" "$BASE"/.app-staging.*
 
-if [ -d "$DEST/.git" ]; then
-  say "Updating an existing install."
-  git -C "$DEST" pull --ff-only --quiet
+if [ -d "$DEST" ]; then
+  say "Downloading the update (your current install stays live until it checks out)."
 else
-  say "Cloning into $DEST"
-  rm -rf "$DEST"
-  git clone --depth 1 --quiet "$REPO" "$DEST"
+  say "Downloading termux-code."
 fi
 
-# --- launcher ----------------------------------------------------------------
+if ! git clone --depth 1 --quiet "$REPO" "$STAGE"; then
+  fail_keep_old "Download failed or was interrupted."
+fi
+
+# --- verify staging ----------------------------------------------------------
+
+for required in bin/termux-code.mjs lib/tools.mjs package.json; do
+  if [ ! -s "$STAGE/$required" ]; then
+    fail_keep_old "Downloaded copy is incomplete (missing $required)."
+  fi
+done
+
+# Manifest of every runtime file with its size. The launcher checks it
+# before each start, so a missing or truncated module is caught and
+# repaired instead of surfacing as a Node stack trace.
+if ! (cd "$STAGE" && find bin lib -type f -name '*.mjs' -print | sort | while IFS= read -r rel; do
+        printf '%s %s\n' "$(wc -c < "$rel" | tr -d '[:space:]')" "$rel"
+      done > .install-manifest); then
+  fail_keep_old "Could not verify the downloaded copy."
+fi
+if [ ! -s "$STAGE/.install-manifest" ]; then
+  fail_keep_old "Downloaded copy is incomplete (no runtime files found)."
+fi
+
+# Smoke-run from staging with an isolated HOME so a broken copy fails
+# here, before the swap, and never touches real config or sessions.
+SMOKE_HOME="$STAGE/.smoke-home"
+mkdir -p "$SMOKE_HOME"
+smoke() {
+  if command -v timeout >/dev/null 2>&1; then
+    HOME="$SMOKE_HOME" timeout 60 node "$STAGE/bin/termux-code.mjs" "$1" </dev/null 2>&1
+  else
+    HOME="$SMOKE_HOME" node "$STAGE/bin/termux-code.mjs" "$1" </dev/null 2>&1
+  fi
+}
+VERSION_OUT="$(smoke --version)" || fail_keep_old "Downloaded copy failed its startup check (--version)."
+case "$VERSION_OUT" in
+  *termux-code*) ;;
+  *) fail_keep_old "Downloaded copy failed its startup check (--version)." ;;
+esac
+smoke --help >/dev/null || fail_keep_old "Downloaded copy failed its startup check (--help)."
+rm -rf "$SMOKE_HOME"
+
+# --- atomic swap -------------------------------------------------------------
+# Same filesystem, so each mv is a rename. Old install is parked until
+# the new one is in place; cleanup restores it if anything dies between.
+
+if [ -d "$DEST" ]; then
+  mv "$DEST" "$OLD" || fail_keep_old "Could not set the old install aside."
+fi
+if ! mv "$STAGE" "$DEST"; then
+  fail_keep_old "Could not move the new install into place."
+fi
+SWAPPED=1
+rm -rf "$OLD"
+say "Installed $VERSION_OUT."
+
+# --- launcher (self-healing) -------------------------------------------------
+# Written to a temp name and renamed, so an interrupted write cannot
+# leave a half-written launcher. Before every start it verifies the
+# manifest; a missing/truncated file triggers one plain-language
+# auto-repair reinstall, never a raw Node stack.
 
 mkdir -p "$BIN_DIR"
 launcher_bash="$(type -P bash)"
-cat > "$BIN_DIR/termux-code" <<LAUNCHER
+LAUNCHER_TMP="$BIN_DIR/.termux-code-launcher.$$"
+cat > "$LAUNCHER_TMP" <<LAUNCHER
 #!$launcher_bash
-exec node "$DEST/bin/termux-code.mjs" "\$@"
+# termux-code launcher. Verifies the install before starting; repairs
+# itself once if a required file is missing or incomplete.
+APP="$DEST"
+INSTALL_URL="\${TERMUX_CODE_INSTALL_URL:-https://termux-code.pages.dev/install.sh}"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "termux-code needs Node. Run: pkg install nodejs git" >&2
+  exit 1
+fi
+
+broken=""
+if [ ! -f "\$APP/.install-manifest" ]; then
+  broken=".install-manifest"
+else
+  broken="\$(APP="\$APP" node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const app = process.env.APP;
+    let lines = [];
+    try { lines = fs.readFileSync(path.join(app, ".install-manifest"), "utf8").split("\n"); }
+    catch { console.log(".install-manifest"); process.exit(0); }
+    for (const line of lines) {
+      const m = line.match(/^(\d+) (.+)$/);
+      if (!m) continue;
+      try {
+        if (fs.statSync(path.join(app, m[2])).size !== Number(m[1])) { console.log(m[2]); process.exit(0); }
+      } catch { console.log(m[2]); process.exit(0); }
+    }
+  ' 2>/dev/null)"
+fi
+
+if [ -n "\$broken" ]; then
+  if [ -n "\${TERMUX_CODE_REPAIR_TRIED:-}" ] || ! command -v curl >/dev/null 2>&1; then
+    echo "termux-code install is damaged (missing or incomplete: \$broken)." >&2
+    echo "Repair it with: curl -fsSL \$INSTALL_URL | bash" >&2
+    exit 1
+  fi
+  echo "termux-code install is damaged (missing or incomplete: \$broken). Repairing..." >&2
+  if TERMUX_CODE_REPAIR_TRIED=1 bash -c 'curl -fsSL "\$1" | bash' _ "\$INSTALL_URL" && [ -f "\$APP/bin/termux-code.mjs" ] && [ -f "\$APP/lib/tools.mjs" ]; then
+    exec node "\$APP/bin/termux-code.mjs" "\$@"
+  fi
+  echo "Repair did not finish. Run it manually: curl -fsSL \$INSTALL_URL | bash" >&2
+  exit 1
+fi
+
+exec node "\$APP/bin/termux-code.mjs" "\$@"
 LAUNCHER
-chmod +x "$BIN_DIR/termux-code"
+chmod +x "$LAUNCHER_TMP"
+mv "$LAUNCHER_TMP" "$BIN_DIR/termux-code"
 
 # --- gateway ----------------------------------------------------------------
 
