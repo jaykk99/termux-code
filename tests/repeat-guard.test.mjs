@@ -124,7 +124,7 @@ describe('runTool read/write errors', () => {
     const { root, ctx } = await fixture();
     try {
       const out = await runTool('write_file', { path: 'deep/nested/app.mjs', content: 'export const x = 1;\n' }, ctx);
-      assert.match(String(out), /^Wrote 2 lines/);
+      assert.match(String(out), /^Wrote 1 lines/); // trailing newline is not a second line
       assert.equal(await readFile(path.join(root, 'deep/nested/app.mjs'), 'utf8'), 'export const x = 1;\n');
     } finally { await rm(root, { recursive: true, force: true }); }
   });

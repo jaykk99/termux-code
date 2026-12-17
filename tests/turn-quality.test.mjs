@@ -170,7 +170,7 @@ test('a single huge write is refused before disk; a chunked write then succeeds'
     ]);
     const contents = toolText(messages).join('\n');
     assert.match(contents, /Large write refused: 30000 characters/);
-    assert.match(contents, /skeleton first/);
+    assert.match(contents, /append_file each next chunk/);
     assert.equal(await readFile(path.join(root, 'big.txt'), 'utf8'), 'skeleton\n', 'the oversized write never reached disk');
   } finally {
     await rm(root, { recursive: true, force: true });

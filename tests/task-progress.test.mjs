@@ -316,7 +316,7 @@ test('continuation demands the named save before any coding demand', () => {
   const state = createTaskProgress(RESEARCH_PROMPT);
   const note = continuationInstruction(state);
   assert.match(note, /The task asked you to save research\.md but it does not exist yet/);
-  assert.match(note, /Call write_file for it now with the full content/);
+  assert.match(note, /Call write_file for it now \(first chunk only if it is long, then append_file/);
   assert.match(note, /Do not end with only a summary/);
 });
 

@@ -408,9 +408,12 @@ describe('system prompts — finish checklist (Claude-parity audit gap 3)', () =
     // bugs first, switch strategy after two failures), then to 1350
     // Dec 14 for the never-refuse clause on the any-topic line, then
     // to 1500 Dec 17 for the auto-approve-only line (the read-only
-    // allowlist bug: the model must be told write/bash are executable).
-    assert.ok(TEXT_SYSTEM_PROMPT.split('\n').length <= 12, `prompt is ${TEXT_SYSTEM_PROMPT.split('\n').length} lines`);
-    assert.ok(TEXT_SYSTEM_PROMPT.length < 1500, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
+    // allowlist bug: the model must be told write/bash are executable),
+    // then 13 lines / 1650 Dec 17 for the chunked-large-file line (one
+    // reply carries ~100 lines on these routes; append_file chunks
+    // are how a big file lands at all). Both lines ride together.
+    assert.ok(TEXT_SYSTEM_PROMPT.split('\n').length <= 13, `prompt is ${TEXT_SYSTEM_PROMPT.split('\n').length} lines`);
+    assert.ok(TEXT_SYSTEM_PROMPT.length < 1650, `prompt is ${TEXT_SYSTEM_PROMPT.length} chars`);
   });
 
   it('SYSTEM_PROMPT carries the same save-before-summary line', () => {

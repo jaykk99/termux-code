@@ -82,10 +82,11 @@ test('diagnostics distinguish actual calls from budget and count returned result
     {metrics, toolRunner:async()=> 'README.md'});
   assert.equal(r.result,'Listed.');
   // Full-report recording rides on metrics now: prompt, steps, routes.
+  // Large-write seams ride too: per-file lines and routes used.
   const {reportStartedAt,reportPath,...rest}=metrics;
   assert.equal(typeof reportStartedAt,'number');
   assert.match(reportPath,/last-report\.md$/);
-  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null});
+  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null,fileLines:{},routesUsed:[]});
 });
 test('empty replies do not count as successful answers', async () => {
   const metrics = {};

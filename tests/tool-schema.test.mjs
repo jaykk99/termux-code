@@ -240,7 +240,7 @@ describe('validateCall — bad JSON is repaired once, never half-run', () => {
     assert.equal(got.ok, false);
     assert.match(got.instruction, /not valid JSON \(they stop mid-value/);
     assert.match(got.instruction, /Nothing ran/);
-    assert.match(got.instruction, /write it in parts/);
+    assert.match(got.instruction, /append_file each next chunk/);
     assert.ok(got.instruction.includes('{"name":"write_file","args":{"path":"src/app.mjs","content":"the full file text"}}'), got.instruction);
   });
 

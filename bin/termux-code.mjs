@@ -101,6 +101,8 @@ import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
+import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge } from '../lib/large-write.mjs';
+import { detectBigBuild, bigBuildNote } from '../lib/big-build.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
@@ -135,8 +137,9 @@ const DEEP_CONTINUE =
 const STALL_NUDGE =
   'You described what you will do but did not do it. Make the next tool call now (read, edit, write or run something). Do not announce it first. If the task is already finished, say so in one line.';
 /** Sent when a reply hit the token ceiling mid-output. */
-const TRUNCATED_NUDGE =
-  '[Output cut off] Your last reply hit the token limit before it finished. Check what actually reached disk, then continue in smaller pieces: several short edit_file/write_file calls instead of one long one.';
+// (The cut-off-reply nudge is built per incident by truncatedResumeNudge,
+// naming the lines/characters already on disk so the model resumes
+// with append_file instead of restarting or shrinking to a stub.)
 /** Sent once when a check has passed but the model keeps re-reading files
  *  or repeating finished work instead of finishing. */
 const DONE_NUDGE =
@@ -240,7 +243,7 @@ export function writeTargets(calls = []) {
         const p = m[1].trim();
         if (p && p !== '/dev/null') out.add(p);
       }
-    } else if (['write_file', 'edit_file', 'multi_edit'].includes(call?.name) && call.args?.path) {
+    } else if (['write_file', 'append_file', 'edit_file', 'multi_edit'].includes(call?.name) && call.args?.path) {
       out.add(String(call.args.path));
     }
   }
@@ -1061,7 +1064,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null });
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
   delete metrics.hordePause;
   delete metrics.verifyBlocker;
   delete metrics.remainingDeliverables;
@@ -1443,7 +1446,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // step 1, layered into the same single note. Finish gates remain
   // the backstop; this stops drift starting at all.
   const anchorNote = resumedResearch || resumedContinuation ? null : specAnchorNote(originalRequest);
-  const layered = [anchorNote, howNote, fixNote].filter(Boolean).join('\n');
+  // Big build (thousands of lines / many modules): architecture first,
+  // module by module, checkpoint per module. Detected on the original
+  // request so a resumed "continue" keeps the same shape; the note
+  // itself only fires on the opening turn (the checkpoint carries the
+  // landed modules after that).
+  const bigBuild = detectBigBuild(originalRequest);
+  if (bigBuild.needed) metrics.bigBuild = bigBuild;
+  const bigNote = resumedResearch || resumedContinuation ? null : bigBuildNote(originalRequest);
+  const layered = [anchorNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
   else if (layered) messages.push({ role: 'user', content: layered });
@@ -1521,6 +1532,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stopReason,
         sessionId: agent.sessionId ?? null,
         plan: planSteps.length ? planSteps : resumedTask?.plan,
+        modules: Object.values(metrics.fileLines || {}),
         citationRequired: citationsRequired(flow),
       }));
     } catch { return null; }
@@ -2081,6 +2093,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         metrics.lastResponseRoute = route;
         recordReportRoute(metrics.reportRoutes, `${route.provider}/${route.id}`, 'used');
+        const used = (metrics.routesUsed ||= []);
+        const seenRoute = used.find((r) => r.provider === route.provider && r.id === route.id);
+        if (seenRoute) seenRoute.steps += 1;
+        else used.push({ provider: route.provider, id: route.id, steps: 1 });
       } else if (reply) {
         recordReportRoute(metrics.reportRoutes, `${model.provider}/${model.id}`, 'used');
       }
@@ -2257,7 +2273,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (!reply.toolCalls.length && reply.truncated && truncations < 3) {
       truncations += 1;
       console.log(C.dim(`  [workflow] Reply hit the token limit; asking the model to continue in smaller pieces (${truncations}/3).`));
-      messages.push({ role: 'user', content: TRUNCATED_NUDGE });
+      messages.push({ role: 'user', content: truncatedResumeNudge(Object.values(metrics.fileLines || {})) });
       stillWorking = true;
       continue;
     }
@@ -2755,7 +2771,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (outputNudges < 2 && claimFinishNudge()) {
           outputNudges += 1;
           console.log(C.amber(`  [artifact] ${progress.outputFile} is still unwritten; asking for the save before finishing.`));
-          messages.push({ role: 'user', content: `[Output file] The task asked you to save ${progress.outputFile} but it does not exist yet. Call write_file for it now with the full content, then summarize. Do not end with only a summary.` });
+          messages.push({ role: 'user', content: `[Output file] The task asked you to save ${progress.outputFile} but it does not exist yet. Call write_file for it now (first chunk only if it is long, then append_file the rest), then summarize. Do not end with only a summary.` });
           stillWorking = true;
           continue;
         }
@@ -3245,7 +3261,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           call.args = converted.args;
         }
         if (testsProtected(originalRequest) &&
-            ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
+            ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
             isTestPath(call.args?.path ?? call.args?.file ?? '')) {
           heldResults.set(call, 'TESTS_PROTECTED: the task said do not edit the tests. Nothing ran. Fix the implementation instead, then rerun the tests.');
           console.log(C.amber(`  [spec] Blocked ${call.name} on a protected test file.`));
@@ -3254,7 +3270,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Stem-variant write block: weather.sh while weather.mjs is
         // named and missing never lands, so drift costs zero steps
         // instead of ~26 (cd-integration every run 2026-12-16).
-        if (['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+        if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
           const target = call.args?.path ?? call.args?.file ?? '';
           const named = stemVariantBlock(originalRequest, target,
             (f) => root && existsSync(path.join(root, f)));
@@ -3489,7 +3505,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if ([
           'list_dir', 'read_file', 'read_range', 'read_files', 'grep', 'glob',
           'outline', 'project_map', 'repo_map', 'web_search', 'fetch_url',
-          'write_file', 'edit_file', 'multi_edit',
+          'write_file', 'append_file', 'edit_file', 'multi_edit',
           'apply_patch', 'bash', 'run_tests', 'process', 'task',
           'recon_anything', 'browser',
         ].includes(call.name) || isGatewayTool(call.name) || parseQualified(call.name)) {
@@ -3535,9 +3551,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = deniedToolMessage({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name);
           ok = false;
           policyRefusal = true;
-        } else if (agent.qualityGates && call.name === 'write_file' && String(call.args?.content ?? '').length > 24_000) {
+        } else if (agent.qualityGates && (call.name === 'write_file' || call.name === 'append_file') && String(call.args?.content ?? '').length > MAX_SINGLE_WRITE_CHARS) {
           // Refuse before disk so a truncated reply can never leave a half
-          // file behind. The model gets the skeleton+chunks instruction.
+          // file behind. The model gets the write+append chunk instruction.
           result = largeWriteRefusal(String(call.args?.content ?? '').length);
           ok = false;
           policyRefusal = true;
@@ -3841,7 +3857,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           recordStageEvidence(flow, { kind: 'fetched', value: finalUrlFromFetchResult(result, call.args?.url) });
         }
         else if (['read_file', 'read_files', 'read_range', 'grep', 'glob', 'outline', 'project_map', 'list_dir', 'recon_anything'].includes(call.name)) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args?.path || call.args?.pattern || call.args?.query || call.args?.url || call.name) });
-        else if (['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
+        else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
         else if (call.name === 'bash' && /\b(?:ls|cat|find|grep|rg|git status)\b/.test(String(call.args?.command ?? ''))) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args.command) });
       }
       if (projectCheck) recordStageEvidence(flow, { kind: 'checked', value: { command: projectCheck.command, status: projectCheck.status === 'passed' ? 'passed' : 'failed' } });
@@ -3850,7 +3866,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Deliverable read-back: a "Wrote" message is not proof the file
       // landed whole. Read it back; on failure, unmark the output so the
       // artifact gate keeps demanding it, and tell the model why.
-      if (ok && progress.outputFile && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) && root) {
+      if (ok && progress.outputFile && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) && root) {
         const writtenPaths = pathsFromCall(call);
         const hitsOutput = writtenPaths.some((p) => {
           const base = String(p).split('/').pop();
@@ -3930,13 +3946,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const action = verb === 'Created' ? 'created'
           : verb === 'Deleted' ? 'deleted'
           : verb === 'Moved' ? 'moved'
-          : verb === 'Wrote' ? 'wrote'
+          : verb === 'Wrote' || verb === 'Appended' ? 'wrote'
           : verb === 'Edited' || verb === 'Patched' ? 'edited' : 'changed';
-        const linesMatch = /^Wrote (\d+) lines?\b/.exec(String(result ?? ''));
-        const detail = linesMatch ? `${linesMatch[1]} line${linesMatch[1] === '1' ? '' : 's'}` : '';
+        // Lines per file from the tool's own result (write/append/edit all
+        // report the running total), so the summary and the truncated-reply
+        // resume nudge name real on-disk size, chunk by chunk.
+        const landed = linesFromWriteResult(call.name, call.args, result);
+        if (landed) (metrics.fileLines ||= {})[landed.path] = landed;
+        const detail = landed ? `${landed.lines} line${landed.lines === 1 ? '' : 's'}` : '';
         for (const p of paths) recordSummaryFile(metrics.summaryFiles, p, action, detail);
         const changedNote = changedFilesText(paths);
         if (changedNote) narration.note(changedNote);
+        // A landed write is progress: the cut-off budget counts consecutive
+        // truncations with nothing landing, not a whole chunked file's worth.
+        truncations = 0;
+        if (landed && bigBuild.needed) {
+          // Checkpoint per module/chunk: a provider failure after this
+          // point resumes at the next module from the recorded lines,
+          // never restarts the build. Narration names module + lines.
+          const savedModule = await saveTaskCheckpoint('module_progress');
+          narration.note(`Module ${landed.path} · ${landed.lines} lines${savedModule ? ' · checkpoint saved' : ''}`);
+          console.log(C.dim(`  [big-build] ${landed.path} · ${landed.lines} lines total${savedModule ? ' · checkpoint saved' : ''}`));
+        }
         if (typeof agent.onChanged === 'function') agent.onChanged(paths);
       }
       // A successful shell write is already recorded by the task progress
@@ -3988,7 +4019,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (seenReads.has(rkey)) qualityNotes += alreadyReadNote(seenReads.get(rkey));
         else seenReads.set(rkey, spent);
       }
-      if (ok && agent.qualityGates && ['write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+      if (ok && agent.qualityGates && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
         // Context packing: surface the test file covering the edited
         // module when the model has not read it, once per file, so
         // verification runs the tests that actually cover the change.
@@ -4253,7 +4284,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // ran as given; tell the model to check and finish rather than assume.
     if (reply.truncated && truncations < 3) {
       truncations += 1;
-      messages.push({ role: 'user', content: TRUNCATED_NUDGE });
+      messages.push({ role: 'user', content: truncatedResumeNudge(Object.values(metrics.fileLines || {})) });
     }
 
     // Loop detector: the same call batch repeated with no file change
