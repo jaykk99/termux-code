@@ -343,10 +343,12 @@ describe('live model-list fetchers (mocked fetch)', () => {
     });
 
     it('puts the verified Dec 11 rungs first, idle queues ahead of busy ones', async () => {
-      // The two Qwen rungs lead. Cydonia-24B, Gemma-4-E4B and the small
-      // Gemma-4-E2B are pinned depth behind them, re-verified live on
-      // 2026-12-12. Skyfall stays out: it carries no marker and no
-      // allowlist entry. An aligned marker-less worker stays out too.
+      // The two Qwen rungs lead the idle bucket. Cydonia-24B, Gemma-4-E4B
+      // and the small Gemma-4-E2B are pinned depth behind them,
+      // re-verified live on 2026-12-12. Skyfall-31B is in since the
+      // Dec 17 probe (marker-less, allowlisted by exact id) but its
+      // 3690s eta here seats it last: queue outranks its pin. An aligned
+      // marker-less worker stays out.
       // Queue state outranks preference: the E4B eta here is 1224s, so
       // the idle E2B (eta 0) goes ahead of it even though the E4B is
       // preferred — a busy rung must not force the chain to wait while
@@ -369,10 +371,11 @@ describe('live model-list fetchers (mocked fetch)', () => {
         'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
         'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
         'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
-        // Both busy: the shorter queue (800s) ahead of the longer (1224s),
-        // preference does not rescue a rung deep in a queue.
+        // Busy rungs by queue length: preference does not rescue a rung
+        // deep in a queue, Skyfall's pin included.
         'koboldcpp/gemma-4-31B-it-heretic',
         'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+        'aphrodite/TheDrummer/Skyfall-31B-v4.2',
       ]);
       assert.equal(models[0].params, 35);
       assert.equal(models[0].workers, 7);
@@ -400,6 +403,41 @@ describe('live model-list fetchers (mocked fetch)', () => {
         'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
         'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
       ]);
+    });
+
+    it('pins Skyfall second and demotes the small E4B/E2B below MeroMero-26B', async () => {
+      // Dec 17: Skyfall-31B-v4.2 (6 workers) passed the refusal probe and
+      // is pinned right behind Qwen4; the 2-4B Gemmas no longer seat
+      // ahead of the 26B MeroMero in the idle bucket. The Dec 17 8B
+      // rungs (Lunaris/Lumimaid/Super-Nova) and demigod-goliath-120b
+      // are admitted unpinned, so they follow the pinned list
+      // biggest-first (120B ahead of the 8Bs when its queue is idle;
+      // its usual ~225s eta seats it behind idle rungs instead).
+      responder = () => jsonRes([
+        { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
+        { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 0 },
+        { name: 'koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic', count: 1, eta: 0 },
+        { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 0 },
+        { name: 'Qwen/Qwen4-35B-A3B', count: 2, eta: 0 },
+        { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M', count: 2, eta: 0 },
+        { name: 'koboldcpp/Llama-3-Lumimaid-8B-v0.1', count: 1, eta: 0 },
+        { name: 'koboldcpp/L3-Super-Nova-RP-8B', count: 1, eta: 0 },
+        { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 0 },
+      ]);
+      const models = await fetchHordeLiveModels({});
+      assert.deepEqual(models.map((m) => m.id), [
+        'Qwen/Qwen4-35B-A3B',
+        'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+        'koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic',
+        'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
+        'koboldcpp/demigod-goliath-120b',
+        'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
+        'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
+        'koboldcpp/L3-Super-Nova-RP-8B',
+      ]);
+      assert.equal(models[1].workers, 6);
+      assert.equal(models[1].params, 31);
     });
 
     it('reads a parameter count out of the worker name', () => {

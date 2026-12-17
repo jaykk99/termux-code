@@ -55,6 +55,29 @@ describe('pickHordeUncensoredModels()', () => {
     );
   });
 
+  it('picks the Dec 17 marker-less rungs: Skyfall and the 8B depth, allowlisted exact ids', () => {
+    // Verified live 2026-12-17 by refusal probe (direct instructions,
+    // no refusal). Without the allowlist entries the guest pick would
+    // drop them — none of the names carries a marker. Fastest queue
+    // first, as always; an unprobed sibling quant stays out.
+    const rows = [
+      { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 48 },
+      { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M', count: 2, eta: 0 },
+      { name: 'koboldcpp/Llama-3-Lumimaid-8B-v0.1', count: 1, eta: 84 },
+      { name: 'koboldcpp/L3-Super-Nova-RP-8B', count: 1, eta: 88 },
+      { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 225 },
+      { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', count: 1, eta: 0 },
+      { name: 'google/gemma-4-35b', count: 9, eta: 0 },
+    ];
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
+      'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
+      'koboldcpp/L3-Super-Nova-RP-8B',
+      'koboldcpp/demigod-goliath-120b',
+    ]);
+  });
+
   it('returns [] when nothing uncensored is online or input is bad', () => {
     assert.deepEqual(pickHordeUncensoredModels([{ name: 'google/gemma-4-31b', count: 4, eta: 5 }]), []);
     assert.deepEqual(pickHordeUncensoredModels(null), []);
