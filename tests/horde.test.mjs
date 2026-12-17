@@ -463,7 +463,7 @@ describe('callHorde() via complete()', () => {
     // additions: 3800 to 3850.
     assert.match(submitted, /Real work only/);
     assert.match(submitted, /Research first on complex/);
-    assert.match(submitted, /Money tasks: research providers live/);
+    assert.match(submitted, /Money: live research, source\+time/);
     assert.match(submitted, /- money\(action/);
     assert.ok(submitted.length < 3850, `prompt is ${submitted.length} chars`);
   });
