@@ -126,7 +126,7 @@ describe('web tools', () => {
     try {
       const out = await runTool('fetch_url', { url: 'https://example.com' }, ctx());
       assert.match(out, /HTTP 200/);
-      assert.match(out, /Hi there/);
+      assert.match(out, /Hi\n\s*there/);
       assert.doesNotMatch(out, /x\(\)/);
     } finally {
       globalThis.fetch = real;
