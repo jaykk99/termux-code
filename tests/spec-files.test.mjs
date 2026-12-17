@@ -127,3 +127,11 @@ test('test coverage deficiency names areas and exact shortfall', async () => {
   const d = sd(ask, ['src/store.mjs', 'src/store.test.mjs'], { 'src/store.test.mjs': "test('add',()=>{})" });
   assert.ok(d.some((x) => /short by 4/.test(x) && /id non-reuse/.test(x) && /save\/load/.test(x)));
 });
+test('bare-run gate: argv-required script fails pinned bare run ask', async () => {
+  const { specDeficiencies: sd } = await import('../lib/spec-files.mjs');
+  const ask = 'write weather.mjs for Winnipeg (latitude 49.8951, longitude -97.1384) current temperature, print source URL. Run node weather.mjs and confirm.';
+  const bad = { 'weather.mjs': 'const lat=process.argv[2]; if(!lat){console.log("Usage: node weather.mjs <lat> <lon> 49.8951 -97.1384 current_weather");process.exit(0)} console.log("https://api.open-meteo.com current_weather")' };
+  assert.ok(sd(ask, ['weather.mjs'], bad).some((d) => /run bare/.test(d)));
+  const good = { 'weather.mjs': 'const lat=process.argv[2] || 49.8951; const lon=-97.1384; console.log("https://api.open-meteo.com current_weather", lat, lon)' };
+  assert.ok(!sd(ask, ['weather.mjs'], good).some((d) => /run bare/.test(d)));
+});
