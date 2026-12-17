@@ -158,3 +158,13 @@ test('stem suffix/prefix variants blocked while named missing', () => {
   assert.equal(svb2(ask, 'weather_nyc.mjs', () => true), null);
   assert.deepEqual(sdr2(ask, ['weather_nyc.mjs']), ['weather_nyc.mjs']);
 });
+test('named exports + import extension deficiencies', () => {
+  const cc = 'new export searchNotes(store, query), new export notesByTag(store, tag), update README.md';
+  const drift = { 'src/notes.js': 'export class NotesStore { searchNotes(q){} notesByTag(t){} }', 'README.md': 'tags search' };
+  assert.ok(sd2(cc, Object.keys(drift), drift, () => true).some((x) => /named exports not implemented.*searchNotes.*notesByTag/.test(x)));
+  const good = { 'src/notes.mjs': 'export function searchNotes(s,q){} export function notesByTag(s,t){}', 'README.md': 'x' };
+  assert.ok(!sd2(cc, Object.keys(good), good, () => true).some((x) => /named exports/.test(x)));
+  const ca = 'src/store.mjs with load/save, src/store.test.mjs with tests';
+  const bad = { 'src/store.test.mjs': "import { add } from './store.js';" };
+  assert.ok(sd2(ca, Object.keys(bad), bad, () => true).some((x) => /wrong extension.*store\.js should be \.\/store\.mjs/.test(x)));
+});
