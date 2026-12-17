@@ -83,7 +83,7 @@ import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation, continuationInstruction } from '../lib/task-progress.mjs';
 import { resolveSafe } from '../lib/safe-path.mjs';
-import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText } from '../lib/stage-flow.mjs';
+import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText, isResearchDeliverable, researchOnlyChanges, sideVerifyScriptInCommand } from '../lib/stage-flow.mjs';
 import { citationNudge, distinctDomains, finalUrlFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
@@ -2035,13 +2035,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const openTodoGate = () => (todoTouchedThisTurn || progress.coding || resumedContinuation)
     ? todoFinishGate(todoItems)
     : null;
+  // Research deliverable (lib/stage-flow.mjs): verification is the
+  // research gate against fetched sources. Local checks, syntax and
+  // side verify scripts never verify research accuracy, and the
+  // finish gates below must not force them (or loop auto-continue
+  // on them) before the research gate has judged the file.
+  const researchTaskNow = () => isResearchDeliverable(flow);
+  const researchOnlyNow = () => researchOnlyChanges(flow, [...changed]);
   // One verified-done judgement for every shortcut ending (grind
   // stops, provider outage, provider wait limit): a passing check
   // plus changed files is not done while the named output file is
   // unwritten, plan steps are open, or failed project checks are
   // still pending. Each shortcut used to re-derive a weaker version
   // inline, so the weakest one decided what "Done" meant.
-  const verifiedDoneNow = (allowOpenTodos = false) => verifiedDone({
+  const verifiedDoneNow = (allowOpenTodos = false) => {
+    // A side script / local check passing is not research verified:
+    // only the research gate against fetched sources concludes a
+    // research deliverable, however the turn ends.
+    if (researchTaskNow() && !metrics.researchVerified) return false;
+    return verifiedDone({
     observedCheck,
     verification: metrics.verification,
     changedSize: changed.size,
@@ -2053,8 +2065,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // planSteps mirrors the todo list; allowOpenTodos is only for the
     // post-check stop where escalation already happened (see below).
     planOpen: !allowOpenTodos && planSteps.some((step) => !step.done || step.blocked),
-    pendingChecks: pendingProjectChecks.size,
-  });
+    pendingChecks: researchOnlyNow() ? 0 : pendingProjectChecks.size,
+    });
+  };
   // Honest verified conclusion for grind stops (step budget, repeated
   // failures, repeated call, wall-clock budget) that land after the
   // work already verified: the sibling of the Dec 12 provider-death
@@ -2062,7 +2075,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // that was checked, not every part of a complex task.
   // Spec deficiencies right now, from the files as they stand.
   const currentSpecDeficiencies = async () => {
-    if (!root || !changed.size) return [];
+    if (!root || !changed.size || researchOnlyNow()) return [];
     const contentsByFile = {};
     for (const f of changed) {
       try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
@@ -2435,6 +2448,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               }),
               verifiedDone: verifiedDoneNow() && !openTodoGate(),
               deadlineMs,
+              // Hard per-step ceiling across outage re-walks: elapsed
+              // counts from this step's first completion attempt.
+              stepElapsedMs: Date.now() - completionStarted,
+              stepCeilingMs: agent.timeouts?.stepCeilingMs ?? null,
             });
             if (!decision.retry) throw err;
             metrics.outageCycles = decision.cycle;
@@ -2847,11 +2864,104 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      // Research gate FIRST (live 2026-12-17): a research deliverable
+      // is judged against fetched sources before any local verify
+      // stage, todo gate or pending-check rerun can force a syntax /
+      // test / side-script check and loop auto-continue on it while
+      // accuracy was never judged. Pass on a research-only change set
+      // concludes verified here; fail nudges repair with the fetched
+      // source list, then ends honestly incomplete.
+      if (researchTaskNow() && !progress.blocked && root) {
+        const check = await checkOutputCitations(root, progress.outputFile, flow);
+        if (check && typeof check.text === 'string' && check.text.trim()) {
+          progress.outputWritten = true;
+          if (!check.ok) {
+            if (citationNudges < 2 && claimFinishNudge()) {
+              citationNudges += 1;
+              console.log(C.amber(`  [citations] ${progress.outputFile} does not cite enough independent fetched domains; asking for citations before finishing.`));
+              messages.push({ role: 'user', content: citationNudge(check) });
+              stillWorking = true;
+              continue;
+            }
+            const note = `Turn incomplete: ${progress.outputFile} does not cite the sources it used.`;
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            console.log(C.amber('  [citations] ' + note));
+            metrics.stopReason = 'output_file_uncited';
+            metrics.remainingDeliverables = [
+              `${progress.outputFile} must cite fetched URLs verbatim: ${(flow.fetchedUrls || []).join(', ') || 'none fetched yet — fetch sources first'}`,
+            ];
+            await reportTaskCheckpoint('output_file_uncited');
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
+          for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
+          const fetched = flow.fetchedSources?.length ? flow.fetchedSources
+            : (flow.fetchedUrls || []).map((url) => ({ url, text: '' }));
+          let analysis = analyzeResearch(check.text, { fetched });
+          if (analysis.mechanical.length) {
+            const repaired = repairResearch(check.text);
+            if (repaired.text !== check.text) {
+              try {
+                const target = await resolveSafe(root, progress.outputFile);
+                await fs.writeFile(target, repaired.text);
+                console.log(C.amber(`  [research-gate] Auto-repaired ${progress.outputFile}: ${repaired.repairs.join('; ') || 'chunk seams'}.`));
+                check.text = repaired.text;
+                analysis = analyzeResearch(check.text, { fetched });
+              } catch { /* repair is best-effort; gate below still applies */ }
+            }
+          }
+          if (!analysis.ok) {
+            if (citationNudges < 2 && claimFinishNudge()) {
+              citationNudges += 1;
+              console.log(C.amber(`  [research-gate] ${progress.outputFile} has ${analysis.issues.length} unverified item(s); asking for repair before finishing.`));
+              messages.push({ role: 'user', content: researchGateNudge(analysis, progress.outputFile, flow.fetchedUrls) });
+              stillWorking = true;
+              continue;
+            }
+            const note = `Turn incomplete: ${progress.outputFile} is not verified (${analysis.issues.map((i) => i.detail).join('; ')}).`;
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            console.log(C.amber('  [research-gate] ' + note));
+            metrics.stopReason = 'research_unverified';
+            metrics.remainingDeliverables = [
+              ...analysis.issues.map((i) => i.detail),
+              `cite only fetched URLs verbatim and refetch them before repairing: ${(flow.fetchedUrls || []).join(', ') || 'none fetched yet'}`,
+            ];
+            await reportTaskCheckpoint('research_unverified');
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
+          // Accuracy verified against fetched sources.
+          metrics.researchVerified = true;
+          recordSummaryCheck(metrics.summaryChecks, 'research gate against fetched sources', 'passed');
+          recordStageEvidence(flow, { kind: 'checked', value: { command: 'research gate against fetched sources', status: 'passed' } });
+          console.log(C.dim(`  [research-gate] ${progress.outputFile} verified against fetched sources.`));
+          if (researchOnlyNow()) {
+            const missingNamed = creationNamedFiles(originalRequest)
+              .filter((f) => !existsSync(path.join(root, f)));
+            if (!missingNamed.length) {
+              metrics.verification = 'passed';
+              metrics.stopReason = 'verified_answer';
+              observedCheck = 'passed';
+              observedCheckCommand = 'research gate against fetched sources';
+              metrics.observedCheck = 'passed';
+              delete metrics.unverified;
+              const open = openTodoGate();
+              if (open) metrics.verifiedWithOpenTodos = open.open.length;
+              const text = reply.text?.trim() ? reply.text
+                : `Done. ${progress.outputFile} verified against the fetched sources.`;
+              printAnswer(text);
+              return text;
+            }
+          }
+          // Real code changed alongside the research file: accuracy
+          // is verified, the code still owes its local check below.
+        }
+      }
       // Twice, not once: a last-file write (README) after the first
         // rerun stales the check again (live ca rerun-s 2026-12-16:
         // deliverable perfect 6/6, exit 1 needs-rerun).
         if (pendingProjectChecks.size && finishCheckReruns < 2 && !progress.blocked && root &&
-          agent.verify?.enabled !== false) {
+          !researchOnlyNow() && agent.verify?.enabled !== false) {
         // The check already ran through the tool gate once; the fix
         // may have landed after its last run (live 2026-12-16: tests
         // green on disk, turn ended incomplete on a stale failure).
@@ -3041,6 +3151,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // real command when it can; when it cannot, the model gets one explicit
       // chance to run its own check (or say plainly what is unverified).
       if (agent.qualityGates && progress.coding && hasImplementationChange(changed) && !verifyNudged &&
+          !researchOnlyNow() &&
           !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
           (!agent.verify?.enabled || !agent.verify?.command) && claimFinishNudge()) {
         verifyNudged = true;
@@ -3065,6 +3176,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the other gates: two stage nudges, then the existing finish
       // logic below decides.
       if (agent.qualityGates && progress.coding && hasImplementationChange(changed) &&
+          !researchOnlyNow() &&
           !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
           agent.verify?.enabled !== false) {
         const gate = finishStageGate(flow);
@@ -3135,7 +3247,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // the model never ticked its todos (it wrote "completed" as text
       // inside the items) and the turn ended todos_open even though the
       // deliverable was verified.
-      const todoGate = openTodoGate();
+      const todoGate = researchOnlyNow() ? null : openTodoGate();
       const verifiedFinish = observedCheck === 'passed' || metrics.verification === 'passed';
       // A passing check proves the part that was checked, not every
       // part of a complex task (Dec 12: "on my complex tasks they
@@ -3191,7 +3303,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // nudge keeps its turn; edits made in the self-review clear
       // the passing check, so the verify gates judge them on the
       // next finish attempt.
-      if (agent.qualityGates && changed.size && !progress.blocked &&
+      if (agent.qualityGates && changed.size && !progress.blocked && !researchOnlyNow() &&
           selfReviewNudges < MAX_SELF_REVIEW_NUDGES) {
         const buildNeed = buildTaskNeed(originalRequest);
         if (buildNeed.needed && claimFinishNudge()) {
@@ -3219,7 +3331,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // original ask, sharing the self-review cap and the finish
       // budget so quality still cannot loop. Trivial single-file
       // changes finish untouched (natural stop).
-      if (agent.qualityGates && changed.size && !progress.blocked &&
+      if (agent.qualityGates && changed.size && !progress.blocked && !researchOnlyNow() &&
           selfReviewNudges < MAX_SELF_REVIEW_NUDGES) {
         const critique = critiqueNudge({
           changed: [...changed],
@@ -3264,7 +3376,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Spec-file gate: a complex ask names its deliverables; doing
       // 2 of 5 files and stopping is partial coverage, not done.
       // Bounded like the artifact gate.
-      if (progress.coding && !progress.blocked && root && changed.size) {
+      if (progress.coding && !progress.blocked && root && changed.size && !researchOnlyNow()) {
         const named = creationNamedFiles(originalRequest);
         const missing = named.filter((f) => !existsSync(path.join(root, f)));
         if (missing.length && specNudges < 2 && claimSpecNudge()) {
@@ -3279,7 +3391,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // high-precision decimals); copying the docs' example values and
       // finishing is off-spec even when the code runs. Live 2026-12-16
       // cd-integration shipped Berlin coords for a Winnipeg ask, exit 0.
-      if (progress.coding && !progress.blocked && root && changed.size && literalNudges < 2) {
+      if (progress.coding && !progress.blocked && root && changed.size && !researchOnlyNow() && literalNudges < 2) {
         const literals = specLiterals(originalRequest);
         if (literals.length) {
           const contents = [];
@@ -3300,7 +3412,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // and a source URL that must be printed, not just present in
       // code. Re-anchor to the spec instead of thrashing on config
       // nobody asked for. Bounded like the other spec gates.
-      if (progress.coding && !progress.blocked && root && changed.size) {
+      if (progress.coding && !progress.blocked && root && changed.size && !researchOnlyNow()) {
         const contentsByFile = {};
         for (const f of changed) {
           try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
@@ -3359,79 +3471,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           continue;
         }
       }
-      // Citation gate: the artifact gate above only proves the file exists.
-      // A research task must also cite the URLs it actually fetched in the
-      // saved file. Live 2026-12-10: research.md saved with real content
-      // but zero citation URLs, and the run ended interrupted — the file
-      // looked done while the task was not. Bounded like the artifact
-      // gate: two nudges, then the turn stops as incomplete. Document
-      // files only: a named code file (create price.js, live 2026-12-15)
-      // is a deliverable the artifact gate covers, but demanding a
-      // Sources section in source code stopped a finished task as
-      // incomplete.
-      if (progress.outputFile && progress.outputWritten && citationsRequired(flow) && !progress.blocked &&
-          /\.(?:md|markdown|txt|rst|adoc|html?)$/i.test(progress.outputFile)) {
-        const check = await checkOutputCitations(root, progress.outputFile, flow);
-        if (!check?.ok) {
-          if (citationNudges < 2 && claimFinishNudge()) {
-            citationNudges += 1;
-            console.log(C.amber(`  [citations] ${progress.outputFile} does not cite enough independent fetched domains; asking for citations before finishing.`));
-            messages.push({ role: 'user', content: check
-              ? citationNudge(check)
-              : '[Citations] The saved report could not be read in the workspace. Check the requested file and its citations before finishing.' });
-            stillWorking = true;
-            continue;
-          }
-          const note = `Turn incomplete: ${progress.outputFile} does not cite the sources it used.`;
-          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
-          console.log(C.amber('  [citations] ' + note));
-          metrics.stopReason = 'output_file_uncited';
-          await reportTaskCheckpoint('output_file_uncited');
-          if (agent.checkpoint) await agent.checkpoint();
-          return null;
-        }
-        if (check) for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
-        // Research deliverable gate (live 2026-12-17): citations alone
-        // let a file with glued chunk seams, a duplicated conclusion
-        // and contradictory LTS claims exit 0 unverified. Mechanical
-        // corruption is auto-repaired and written back; contradictions,
-        // unfetched citations and facts absent from fetched sources
-        // nudge the model (2x), then the turn ends honestly incomplete.
-        if (check?.ok && typeof check.text === 'string') {
-          const fetched = flow.fetchedSources?.length ? flow.fetchedSources
-            : (flow.fetchedUrls || []).map((url) => ({ url, text: '' }));
-          let analysis = analyzeResearch(check.text, { fetched });
-          if (analysis.mechanical.length) {
-            const repaired = repairResearch(check.text);
-            if (repaired.text !== check.text) {
-              try {
-                const target = await resolveSafe(root, progress.outputFile);
-                await fs.writeFile(target, repaired.text);
-                console.log(C.amber(`  [research-gate] Auto-repaired ${progress.outputFile}: ${repaired.repairs.join('; ') || 'chunk seams'}.`));
-                check.text = repaired.text;
-                analysis = analyzeResearch(check.text, { fetched });
-              } catch { /* repair is best-effort; gate below still applies */ }
-            }
-          }
-          if (!analysis.ok) {
-            if (citationNudges < 2 && claimFinishNudge()) {
-              citationNudges += 1;
-              console.log(C.amber(`  [research-gate] ${progress.outputFile} has ${analysis.issues.length} unverified item(s); asking for repair before finishing.`));
-              messages.push({ role: 'user', content: researchGateNudge(analysis, progress.outputFile) });
-              stillWorking = true;
-              continue;
-            }
-            const note = `Turn incomplete: ${progress.outputFile} is not verified (${analysis.issues.map((i) => i.detail).join('; ')}).`;
-            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
-            console.log(C.amber('  [research-gate] ' + note));
-            metrics.stopReason = 'research_unverified';
-            metrics.remainingDeliverables = analysis.issues.map((i) => i.detail);
-            await reportTaskCheckpoint('research_unverified');
-            if (agent.checkpoint) await agent.checkpoint();
-            return null;
-          }
-        }
-      }
+      // Citation + research gates judged earlier, before the local
+      // verify stage: see the research-gate block above the pending-
+      // check reruns. Nothing to re-judge here.
       // Chat citation gate: a current-facts question answered in chat
       // (no output file, no code changed) must cite at least one URL
       // actually fetched this turn, not answer from memory. Bounded
@@ -4372,6 +4414,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.toolResults++;
       turnTools.push({ name: call.name, calls: 1, durationMs: Date.now() - toolStarted });
       let projectCheck = null;
+      let sideVerifyNote = '';
       if (ok && !hookPre.blocked && root && !progress.recon &&
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : '';
@@ -4384,8 +4427,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const command = call.name === 'run_tests'
           ? (call.args.command === undefined ? defaultTestCommand : given)
           : call.name === 'bash' ? given : '';
-        const full = observedCheckStatus(command, result);
-        const focused = !full && (call.name === 'run_tests' || call.name === 'bash') && !agent.isReconActive?.() &&
+        // Side verify script on a research task: model-written
+        // scaffolding asserting its own hardcoded data. It never
+        // counts as verification, however green it prints — research
+        // accuracy is judged by the research gate against fetched
+        // sources. Any script file created this turn and run directly
+        // on a research task is scaffolding, named verify or not.
+        const scriptMatch = /^(?:node(?: --check| --test)?|python3?|sh|bash) (?:\.\/)?([\w./-]+\.(?:mjs|cjs|js|py|sh))\b/.exec(command);
+        const sideScript = researchTaskNow() && scriptMatch &&
+          (sideVerifyScriptInCommand(command) || changed.has(scriptMatch[1]))
+          ? scriptMatch[1] : null;
+        if (sideScript) {
+          sideVerifyNote = `\n[Research gate] Running ${sideScript} does not verify the research: a side script asserting hardcoded data proves nothing about accuracy. The research gate judges ${progress.outputFile} against the fetched sources at finish; cite fetched URLs verbatim and make every date/codename match a fetched source.`;
+        }
+        const full = sideScript ? null : observedCheckStatus(command, result);
+        const focused = !sideScript && !full && (call.name === 'run_tests' || call.name === 'bash') && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
           ? focusedNodeCheckStatus(command, result)
           : null;
@@ -4417,10 +4473,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
           narration.note(checkResultText(projectCheck.command, projectCheck.status === 'passed'));
         }
-        else if (call.name === 'bash') { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
-        else if (call.name === 'run_tests') { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
+        else if (call.name === 'bash' && !sideVerifyNote) { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
+        else if (call.name === 'run_tests' && !sideVerifyNote) { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
       }
-      if (root && !progress.recon && !hookPre.blocked && (call.name === 'run_tests' || projectCheck)) {
+      if (root && !progress.recon && !hookPre.blocked && !sideVerifyNote && (call.name === 'run_tests' || projectCheck)) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
         const key = call.name === 'run_tests' ? given ?? defaultTestCommand : projectCheck?.command;
         const output = String(result ?? '');
@@ -4519,7 +4575,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (metrics.verification === 'passed') metrics.verification = 'stale';
           staleSummaryChecks(metrics.summaryChecks);
         } else {
-          const next = projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
+          const next = sideVerifyNote ? null : projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
           if (next) {
             observedCheck = next;
             observedCheckCommand = projectCheck?.command || String(call.args.command ?? '').trim() || null;
@@ -4629,6 +4685,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Notes the model can act on, derived from observed state only.
       let qualityNotes = '';
+      if (sideVerifyNote) qualityNotes += sideVerifyNote;
       if (pendingPlanNote) { qualityNotes += pendingPlanNote; pendingPlanNote = ''; }
       const rkey = agent.qualityGates ? readKey(call) : null;
       if (rkey && ok) {
@@ -4660,7 +4717,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // decision (nudge, then stop) runs at step end below.
       if (wroteFiles(call.name, result)) { wroteSinceFailure = true; stepWrote = true; }
       const failedCheck = projectCheck?.status === 'failed' ||
-        ((call.name === 'bash' || call.name === 'run_tests') &&
+        (!sideVerifyNote && (call.name === 'bash' || call.name === 'run_tests') &&
           observedCheckStatus(call.args.command ?? defaultTestCommand, result) === 'failed');
       if (failedCheck) {
         const sig = failureSignature(call.args.command ?? defaultTestCommand ?? call.name, result);
@@ -6883,7 +6940,7 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           retryFor(m)(info);
-        }, onProviderStatus: extra?.onProviderStatus, onDelta: chunk => { extra?.onProgress?.(); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.(); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
+        }, onProviderStatus: extra?.onProviderStatus, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );
