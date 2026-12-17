@@ -28,7 +28,7 @@ beforeEach(() => clearHordeProbeCache());
 after(() => { globalThis.fetch = realFetch; });
 
 describe('pickHordeUncensoredModels()', () => {
-  it('picks all online uncensored workers, fastest queue first', () => {
+  it('picks all online uncensored workers, idle first then biggest warm rung', () => {
     const rows = [
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 32 },
       { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 },
@@ -37,11 +37,13 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/mini-magnum-12b-v1.1', count: 1, eta: 91 },
       { name: 'koboldcpp/offline-heretic', count: 0, eta: 0 },
     ];
+    // Idle bucket biggest-first; warm bucket biggest-first too
+    // (12B mini-magnum ahead of the 4B E4B despite the longer eta).
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
       'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
-      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
       'koboldcpp/mini-magnum-12b-v1.1',
+      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
     ]);
   });
 
@@ -69,12 +71,14 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', count: 1, eta: 0 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
+    // Warm bucket (31-300s) is flagship-first: Skyfall and the 120B
+    // ahead of the warm 8Bs, idle Lunaris first overall.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'koboldcpp/demigod-goliath-120b',
       'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
       'koboldcpp/L3-Super-Nova-RP-8B',
-      'koboldcpp/demigod-goliath-120b',
     ]);
   });
 
@@ -98,11 +102,14 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
+    // Slice E flagship-first: idle bucket by preferred order (Qwen4,
+    // Cydonia), weak E4B/E2B unpinned behind them biggest-first, busy
+    // Qwen3.5 last despite its size.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
-      'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
-      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
-      'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
       'Qwen/Qwen4-35B-A3B',
+      'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
+      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
       'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
     ]);
   });
@@ -209,7 +216,8 @@ describe('callHorde() via complete()', () => {
       return jsonRes({ done: true, generations: [{ text: 'ok' }] });
     };
     await complete({ ...hordeModel, id: 'koboldcpp/Gone-Uncensored-9B' }, [{ role: 'user', content: 'explain zip files' }], {});
-    assert.deepEqual(seenSubmit.models, ['koboldcpp/L3-8B-Stheno-v3.2-GGUF', 'koboldcpp/L3-70B-Rocinante']);
+    // flagship-first inside the idle bucket: 70B ahead of 8B
+    assert.deepEqual(seenSubmit.models, ['koboldcpp/L3-70B-Rocinante', 'koboldcpp/L3-8B-Stheno-v3.2-GGUF']);
   });
 
   it('requests the uncensored workers in the submit body', async () => {

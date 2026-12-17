@@ -200,14 +200,19 @@ test('a symlinked .termux-code directory is never written through', async () => 
   await assert.rejects(fs.access(path.join(elsewhere, path.basename(checkpointPath(root)))));
 });
 
-test('oversized records are refused before they reach the disk', async () => {
+test('oversized records shrink to fit instead of vanishing', async () => {
+  // Slice E: dropping the whole checkpoint on the biggest tasks lost
+  // resume exactly when it mattered. The record is trimmed to the
+  // limit and stays readable; the oversize prompt is cut, not kept.
   const root = await workspace();
   const written = await writeTaskCheckpoint(root, {
     ...checkpointSnapshot(progress()),
     prompt: 'y'.repeat(CHECKPOINT_LIMIT * 2),
   });
-  assert.equal(written, null);
-  assert.equal(await readTaskCheckpoint(root), null);
+  assert.ok(written);
+  const back = await readTaskCheckpoint(root);
+  assert.ok(back);
+  assert.ok(back.prompt.length <= 240);
 });
 
 test('validation drops unknown fields and wrong statuses', () => {
