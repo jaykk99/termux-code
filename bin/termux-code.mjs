@@ -34,6 +34,7 @@ import { createOutageSurvivor, outageEligibleTask } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
+import { RepeatGuard, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
@@ -996,6 +997,12 @@ export function hasImplementationChange(changed) {
 
 export function isNoWorkToolResult(result) {
   const text = String(result ?? '');
+  // A failing read/write/edit did no work either. It used to count
+  // as work, so identical failing calls reset the error streak and
+  // evaded the loop detector until the budget died (live
+  // 2026-12-17). A syntax error after a write is excluded: the file
+  // landed, that is debugging, not stuck.
+  if (isToolErrorResult(text) && !/^(?:Syntax check failed|JSON syntax error:)/.test(text)) return true;
   return (
     text.startsWith('Unknown tool:') ||
     text.startsWith('INVALID_ARGS:') ||
@@ -1607,6 +1614,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // still gets room; a loop of refusals is warned once, then stopped.
   let errorStreak = 0;
   let errorWarned = false;
+  // Identical failing calls (lib/repeat-guard.mjs): held before the
+  // third run, route escalated on the second failure, honest stop
+  // with checkpoint when the model repeats anyway.
+  const repeatGuard = new RepeatGuard();
+  let repeatHeldThisStep = false;
   // The user's own hook commands (.termux-code/hooks.json); {} when there are none.
   const hooks = agent.hooks ?? (await loadHooks(root));
   let emptyRetries = 0;
@@ -2948,6 +2960,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // identical failure is reported and skipped, so a stubborn model cannot
     // loop on it.
     const heldResults = new Map();
+    repeatHeldThisStep = false;
     if (reply.toolCalls.length) {
       const repairs = (agent.argRepairs ||= new Map());
       for (const call of reply.toolCalls) {
@@ -3015,6 +3028,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
         if (verdict.ok) {
           call.args = verdict.value;
+          // Identical failing call, nothing written since: hold it
+          // before it runs. Running it again buys the same error
+          // (live 2026-12-17: missing-file reads and directory
+          // writes repeated until the step budget died).
+          const heldRepeat = repeatGuard.shouldHold(call);
+          if (heldRepeat) {
+            heldResults.set(call, repeatHoldNote(call, heldRepeat));
+            repeatHeldThisStep = true;
+            console.log(C.amber(`  [workflow] Held repeat ${call.name} after ${heldRepeat.count} identical failures; not run again.`));
+          }
           continue;
         }
         const sig = `${call.name}:${JSON.stringify(call.args ?? {})}`;
@@ -3690,6 +3713,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       else if (!policyRefusal && !POLICY_REFUSAL.test(String(result ?? ''))) {
         lastToolFailure = { name: call.name, args: call.args, result: String(result ?? '').slice(0, 1200) };
       }
+      // Repeat guard bookkeeping: a landed write clears every
+      // failure record (the state changed); a second identical
+      // failure warns on the result itself and escalates the route,
+      // so the next step is a stronger model changing approach,
+      // not the same rung repeating itself. Held calls do not
+      // record again; the step-end stop below owns them.
+      if (!heldResults.has(call)) {
+        if (ok && wroteFiles(call.name, result)) repeatGuard.noteWrite();
+        else {
+          const rec = repeatGuard.record(call, result, { ok });
+          if (rec.warn) {
+            result = String(result ?? '') + repeatWarnNote(call, rec.count);
+            agent.escalateRoute?.();
+            console.log(C.amber(`  [workflow] Same ${call.name} call failed ${rec.count} times with nothing changed; escalating the route and telling the model to change approach.`));
+          }
+        }
+      }
       appendToolResult(messages, model, call, result);
       // The todo tool is the model's own plan. Render it every time it
       // changes, so a long job can be watched step by step instead of only
@@ -3772,6 +3812,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.amber(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in that reply did not run; asking for a corrected resend.`));
       messages.push({ role: 'user', content: protocolCorrection(reply) });
       stillWorking = true;
+    }
+
+    // Repeat guard stop: the model was warned on the second
+    // identical failure, the route escalated, and it still sent the
+    // same call, which was held. Nothing changed this step, so more
+    // steps only repeat it. Stop honest with the checkpoint saved;
+    // continue resumes. A write in the same batch clears this: the
+    // state changed under the held call.
+    if (repeatHeldThisStep) {
+      if (stepWrote || changed.size > changedBefore) {
+        repeatGuard.noteWrite();
+      } else {
+        const verified = await concludeVerifiedIfDone('instead of stopping on a repeated failing call');
+        if (verified) return verified;
+        console.log(C.red('  [workflow] Same failing tool call repeated after a warning; it was not run again. Stopping so the blocker can be looked at. Say continue to resume.'));
+        metrics.stopReason = 'repeated_tool_call';
+        await reportTaskCheckpoint('repeated_tool_call');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
     }
 
     // Error-streak guard: steps that never did any work are not progress.
