@@ -4213,7 +4213,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const target = String(call.args?.path ?? call.args?.file ?? call.args?.pattern ?? '').replace(/^\.\//, '');
           const state = bigState();
           const current = state?.current;
-          const plannedDir = bigPlan.order.some((f) => f.startsWith(target.replace(/\/$/, '') + '/'));
+          const plannedDir = target === '.' || target === '' || bigPlan.order.some((f) => f.startsWith(target.replace(/\/$/, '') + '/'));
           if (current && target && (bigPlan.order.includes(target) || plannedDir)) {
             const missing = plannedDir || !existsSync(path.join(root, target));
             const rereadLanded = target === current.path && current.test && !current.testPresent &&
