@@ -105,8 +105,8 @@ import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
-import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge } from '../lib/large-write.mjs';
-import { detectBigBuild, bigBuildNote, bigBuildPlan, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING } from '../lib/big-build.mjs';
+import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
+import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING } from '../lib/big-build.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
@@ -1856,6 +1856,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     salvaged: bigSalvaged,
   }) : null;
   if (bigPlan?.modules.length) metrics.bigBuildPlan = bigPlan.order;
+  // Deterministic local scaffold (speed, 2026-12-18): directories +
+  // package.json created instantly here instead of costing model
+  // steps at 20-50s each. No code files, nothing stubbed; existing
+  // package.json is never touched.
+  if (bigPlan?.modules.length && root && !chatIntent.chat) {
+    try {
+      const scaffold = bigBuildScaffold(bigPlan);
+      for (const dir of scaffold.dirs) await fs.mkdir(path.join(root, dir), { recursive: true });
+      let scaffolded = scaffold.dirs.length ? `dirs ${scaffold.dirs.join(', ')}` : '';
+      if (scaffold.packageJson && !existsSync(path.join(root, scaffold.packageJson.path))) {
+        await fs.writeFile(path.join(root, scaffold.packageJson.path), scaffold.packageJson.content);
+        scaffolded += `${scaffolded ? ' + ' : ''}package.json`;
+      }
+      if (scaffolded) console.log(C.dim(`  [big-build] Scaffolded locally: ${scaffolded} (no model step spent)`));
+    } catch { /* scaffold is an optimization; the model can still mkdir */ }
+  }
   const bigNote = chatIntent.chat || resumedResearch || resumedContinuation ? null
     : bigBuildNote(originalRequest) && bigPlan?.order.length
       ? `${bigBuildNote(originalRequest)} Build order: ${bigPlan.order.join(' -> ')}.`
@@ -2888,7 +2904,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // the model was mid-answer, not finished. Say so and let it carry on.
     if (!reply.toolCalls.length && reply.truncated && truncations < 3) {
       truncations += 1;
-      console.log(C.dim(`  [workflow] Reply hit the token limit; asking the model to continue in smaller pieces (${truncations}/3).`));
+      // Salvage first (speed, 2026-12-18): a write cut off mid-content
+      // used to discard the whole chunk; 3 truncations = 6 minutes, 0
+      // lines. Land the complete lines already generated, then the
+      // nudge continues with append_file from real disk state.
+      let salvaged = null;
+      try {
+        const s = root ? salvageTruncatedWrite(reply.assistantMessage?.content || reply.text) : null;
+        if (s) {
+          const full = await resolveSafe(root, s.path);
+          await fs.mkdir(path.dirname(full), { recursive: true });
+          if (s.name === 'append_file' && existsSync(full)) await fs.appendFile(full, s.content);
+          else await fs.writeFile(full, s.content);
+          const total = countLines(await fs.readFile(full, 'utf8'));
+          metrics.fileLines = metrics.fileLines || {};
+          metrics.fileLines[s.path] = { path: s.path, lines: total };
+          changed.add(s.path);
+          salvaged = { ...s, total };
+          console.log(C.dim(`  [workflow] Reply truncated; salvaged ${countLines(s.content)} lines into ${s.path} (now ${total}) instead of discarding the chunk.`));
+        }
+      } catch { salvaged = null; }
+      if (!salvaged) console.log(C.dim(`  [workflow] Reply hit the token limit; asking the model to continue in smaller pieces (${truncations}/3).`));
       messages.push({ role: 'user', content: truncatedResumeNudge(Object.values(metrics.fileLines || {})) });
       stillWorking = true;
       continue;
@@ -4167,6 +4203,32 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
         }
+        // Big-build read gate (speed bench 2026-12-18): models burned
+        // 8+ steps re-reading the module they just wrote and reading
+        // planned files that do not exist yet, instead of writing the
+        // test/next module. Those reads are held with a write redirect;
+        // reads of other files (repair, interfaces) still run.
+        if (bigPlan?.modules.length >= 2 && root &&
+            ['read_file', 'read_range', 'list_dir', 'glob'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? call.args?.pattern ?? '').replace(/^\.\//, '');
+          const state = bigState();
+          const current = state?.current;
+          const plannedDir = target === '.' || target === '' || bigPlan.order.some((f) => f.startsWith(target.replace(/\/$/, '') + '/'));
+          if (current && target && (bigPlan.order.includes(target) || plannedDir)) {
+            const missing = plannedDir || !existsSync(path.join(root, target));
+            const rereadLanded = target === current.path && current.test && !current.testPresent &&
+              (!current.minLines || current.lines >= Math.floor(current.minLines * 0.9));
+            if (missing || rereadLanded) {
+              heldResults.set(call,
+                `BIG_BUILD_WRITE: ${missing ? `${target} does not exist yet, reading it buys nothing` : `you just wrote ${target} (${current.lines} lines), re-reading it buys nothing`}. ` +
+                `Current module ${current.path} is at ${current.lines}${current.minLines ? `/${current.minLines}` : ''} lines` +
+                `${current.test && !current.testPresent ? ` and its test ${current.test} is missing: write ${current.test} now (one write_file, at least 5 node:test cases), then run node --test ${current.test}` : `: append the next chunk of ${current.path} now`}. ` +
+                'Do not read planned files; write them.');
+              console.log(C.amber(`  [big-build] Held read of ${target}; write ${current.test && !current.testPresent ? current.test : current.path} next.`));
+              continue;
+            }
+          }
+        }
         // Stem-variant write block: weather.sh while weather.mjs is
         // named and missing never lands, so drift costs zero steps
         // instead of ~26 (cd-integration every run 2026-12-16).
@@ -4907,7 +4969,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const progressLine = bigBuildProgressLine(bigState());
           if (progressLine) metrics.bigBuildProgress = progressLine;
           narration.note(`Module ${landed.path} · ${landed.lines} lines${savedModule ? ' · checkpoint saved' : ''}`);
-          console.log(C.dim(`  [big-build] ${landed.path} · ${landed.lines} lines total${savedModule ? ' · checkpoint saved' : ''}`));
+          console.log(C.dim(`  [big-build] ${landed.path} · ${landed.lines} lines total · ${formatElapsed(Date.now() - turnStartedAt)} elapsed${savedModule ? ' · checkpoint saved' : ''}`));
           if (progressLine) console.log(C.dim(`  ${progressLine}`));
         }
         if (typeof agent.onChanged === 'function') agent.onChanged(paths);

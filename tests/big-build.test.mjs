@@ -13,6 +13,7 @@ import path from 'node:path';
 import {
   detectBigBuild, bigBuildNote, BIG_BUILD_GUIDANCE,
   stubMarkers, stubWarning, bigBuildReport, bigBuildResumeNote,
+  bigBuildPlan, bigBuildScaffold, moduleCheckpointState, MODULE_STEP_CEILING,
 } from '../lib/big-build.mjs';
 import { classifyTaskRoute, modelTier, orderRoutes, isWeakRung } from '../lib/task-routing.mjs';
 import {
@@ -45,9 +46,11 @@ describe('detectBigBuild', () => {
   it('the note carries architecture-first, per-module test, no-stub, resume rules', () => {
     const note = bigBuildNote('build a system, 2000 lines');
     assert.match(note, /\[Big build\]/);
-    assert.match(note, /file plan/);
+    assert.match(note, /build order below IS the plan/);
+    assert.match(note, /Batch independent writes in ONE reply/);
+    assert.match(note, /2000 characters per chunk/);
     assert.match(note, /module by module/);
-    assert.match(note, /its own real tests before starting the next module/);
+    assert.match(note, /verify ONCE per module/);
     assert.match(note, /No stubs/);
     assert.match(note, /Integration last/);
     assert.match(note, /resume at the next unfinished module/);
@@ -220,7 +223,7 @@ describe('per-module checkpoint and resume', () => {
     assert.equal(metrics.fileLines['src/store.mjs'].lines, 160);
     assert.equal(metrics.fileLines['src/app.mjs'].lines, 160);
     assert.equal(metrics.fileLines['tests/app.test.mjs'].lines, 80);
-    assert.ok(logs.some((l) => /\[big-build\] src\/store\.mjs · \d+ lines total · checkpoint saved/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
+    assert.ok(logs.some((l) => /\[big-build\] src\/store\.mjs · \d+ lines total · \d+s elapsed · checkpoint saved/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
     assert.ok(metrics.routesUsed?.some((r) => r.provider === 'oneai' && r.steps >= chunks.length));
     for (const [file, lines] of files) {
       const onDisk = await fs.readFile(path.join(root, file), 'utf8');
@@ -319,14 +322,38 @@ describe('big-build module plan (case 11)', () => {
         },
       );
       assert.ok(escalations >= 1, 'ceiling switches route');
-      assert.ok(logs.some((l) => /Module ceiling: 12 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
-      assert.match(metrics.bigBuildProgress, /current src\/a\.mjs 1\/120 lines/);
-      assert.ok(metrics.remainingDeliverables?.[0].includes('src/a.mjs'), 'timeout report carries module progress');
+      assert.ok(logs.some((l) => /Module ceiling: 6 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
+      assert.match(metrics.bigBuildProgress, /1\/2 modules landed/, 'salvaged a, moved on instead of thrashing');
+      assert.match(metrics.bigBuildProgress, /current src\/b\.mjs/, 'progress names next module');
       // Partial module salvaged on disk, not restarted or deleted.
       assert.equal(await fs.readFile(path.join(root, 'src/a.mjs'), 'utf8'), 'export const a = 1;\n');
     } finally {
       console.log = realLog;
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('big-task speed (2026-12-18)', () => {
+  const PROMPT = 'Build a complete inventory system, thousands of lines total. Modules, each at least 120 lines of real code: src/models.mjs (models), src/store.mjs (store). Tests: test/models.test.mjs, test/store.test.mjs. README.md with usage.';
+  it('near-miss module with a real test is landed, empty test is not', () => {
+    const plan = bigBuildPlan(PROMPT);
+    const lines = { 'src/models.mjs': 117, 'test/models.test.mjs': 40, 'src/store.mjs': 130, 'test/store.test.mjs': 0 };
+    const state = moduleCheckpointState(plan, {
+      linesOf: (f) => lines[f] ?? null,
+      exists: (f) => f in lines,
+    });
+    assert.equal(state.modules[0].landed, true, '117/120 + real test lands, no top-up thrash');
+    assert.equal(state.modules[1].landed, false, 'empty test file does not count present');
+    assert.equal(state.current.path, 'src/store.mjs');
+  });
+  it('scaffold is dirs + package.json only, no code stubs', () => {
+    const s = bigBuildScaffold(bigBuildPlan(PROMPT));
+    assert.deepEqual(s.dirs.sort(), ['src', 'test']);
+    assert.equal(s.packageJson.path, 'package.json');
+    assert.match(s.packageJson.content, /"type": "module"/);
+  });
+  it('module ceiling is 6 steps, not 12', () => {
+    assert.equal(MODULE_STEP_CEILING, 6);
   });
 });
