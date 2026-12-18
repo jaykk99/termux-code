@@ -130,7 +130,7 @@ import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/sessi
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import {
-  SecretsVault, detectSecrets, redactDetected, parseSecretAsk, promptHidden,
+  SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden,
   secretWarning, validSecretName, VAULT_WARNING,
 } from '../lib/secrets-vault.mjs';
 
@@ -709,7 +709,7 @@ async function scanPromptSecrets(input) {
       while (taken.has(name)) { name = `${base}-${n}`; n += 1; }
       heldSecrets.push({ ...item, name });
     }
-    named.push({ ...item, name });
+    named.push({ ...item, name, held: !opened });
     console.log(C.dim(opened
       ? `  Saved as ${name} in your vault.`
       : `  Held in memory only as ${name} (vault could not open).`));
@@ -828,6 +828,16 @@ async function secretsListResolver() {
   const v = vault();
   if (!(await ensureVaultOpen())) return { error: v.openError || 'The vault could not open.' };
   return v.list();
+}
+
+/** Model save: store, then verify present before claiming saved. */
+async function secretsSetResolver(name, value) {
+  const v = vault();
+  if (!(await ensureVaultOpen())) return { error: v.openError || 'The vault could not open.' };
+  const kind = detectSecrets(value).found[0]?.kind || 'secret';
+  await v.set(name, value, kind);
+  if (v.get(name) !== value) return { error: 'The vault did not confirm the save.' };
+  return { name };
 }
 
 /** Model pull: { name: value } for one name, or all of them. */
@@ -1371,7 +1381,38 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // record). A continuation prompt inherits the stored task instead;
   // a fresh substantive prompt keeps its own classification.
   const resumedContinuation = Boolean(resumedTask?.prompt && isContinuationRequest(currentRequest));
-  const originalRequest = resumedResearch || resumedContinuation ? resumedTask.prompt : currentRequest;
+  let originalRequest = resumedResearch || resumedContinuation ? resumedTask.prompt : currentRequest;
+  // Auto-detect + vault-save before any model call, in the turn
+  // itself (live battery 2026-12-18 case 9): CLI entry paths scan
+  // first, but no entry path may hand a raw secret to a model, the
+  // narration, the checkpoint or the report. Saving needs the
+  // caller's vault hook (CLI provides it); without one the value is
+  // still redacted everywhere and never claimed saved.
+  {
+    const { found, unsure } = detectSecrets(originalRequest);
+    const items = [...found, ...unsure].sort((a, b) => a.start - b.start);
+    if (items.length) {
+      const named = [];
+      for (const item of items) {
+        let name = null;
+        if (typeof agent.vaultStoreDetected === 'function') {
+          name = await agent.vaultStoreDetected(item).catch(() => null);
+        }
+        named.push({ ...item, name: name || item.suggestedName || 'secret', held: !name });
+        console.log(C.dim(name
+          ? `  Saved as ${name} in your vault.`
+          : `  Secret redacted before the model call; vault save not confirmed for ${named.at(-1).name}.`));
+      }
+      originalRequest = redactDetected(originalRequest, named);
+      for (const message of messages) {
+        if (message?.role === 'user' && typeof message.content === 'string') {
+          message.content = scrubSecrets(message.content);
+        }
+      }
+      metrics.secretsAutoSaved = named.filter((i) => !i.held).map((i) => i.name);
+      metrics.secretsRedacted = named.map((i) => i.name);
+    }
+  }
   // When the CLI's recon pre-flight already ran a scan (the built-in plugins,
   // or a scan it started on a connected backend), the recon continuation must
   // not ask for it again: it sent "call recon_anything and start a scan" twice
@@ -1463,7 +1504,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // and check, pinned into the system message every step instead of
   // buried under tool output. The goal line also rides the step
   // counter and narration, so the current task is always visible.
-  const anchor = taskAnchor(resumedContinuation || resumedResearch ? originalRequest : String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0], {
+  const anchor = taskAnchor(scrubSecrets(resumedContinuation || resumedResearch ? originalRequest : String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]), {
     outputFile: progress.outputFile,
     checkCommand: agent.verify?.command ?? null,
   });
@@ -2360,7 +2401,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
     } else if (agent.showStepCounter !== false) {
       console.log(C.dim(`  [step ${spent + 1}/${stepBudget}]` +
-        (anchor.goal && (progress.coding || anchor.deliverables.length) ? ` ${anchor.goal.slice(0, 70)}` : '')));
+        (anchor.goal && (progress.coding || anchor.deliverables.length) ? ` ${scrubSecrets(anchor.goal).slice(0, 70)}` : '')));
     }
     notePlanProgress();
     // Adapt local planning to evidence from the current turn. This does not
@@ -4529,6 +4570,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             secretsEnv: secretsEnvResolver,
             secretsList: secretsListResolver,
             secretsGet: secretsGetResolver,
+            secretsSet: secretsSetResolver,
             signal: agent.abortSignal,
             onSlow: ({ elapsedMs, backgroundAfterMs }) => {
               if (narration.isEnabled()) {
@@ -7639,7 +7681,7 @@ async function main(workspaceOverride = null) {
             reconState: reconSession,
             startBackend: ensureLocalRecon,
             spawn: spawnAgent,
-            qualityGates: !args.scripted, escalateRoute,
+            qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute,
             memoryState,
             permissionMode, permissionAllow: withApproveCommands(permissionAllow), permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
             destructiveMode: approval.destructive,
@@ -7884,7 +7926,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow',                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow',                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -9871,7 +9913,7 @@ async function main(workspaceOverride = null) {
       checkpoint: persist,
       usageLedger,
       projectConfig,
-      qualityGates: !args.scripted, escalateRoute,
+      qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute,
       memoryState,
       permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
       onChanged: noteChanged,
