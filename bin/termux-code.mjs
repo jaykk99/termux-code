@@ -58,7 +58,7 @@ import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBl
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
 import { readBuildInfo, formatBuildLine, staleInstallLine, BUILD_INFO_FILE } from '../lib/build-info.mjs';
-import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
+import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, hotSwitchEnv, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -116,7 +116,8 @@ import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
-import { LoopDetector, stepSignature, loopSwitchNote, stallNarrationLine } from '../lib/stall.mjs';
+import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
+import { LoopBreaker, loopBreakerNote, loopPlainLine } from '../lib/loop-breaker.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames } from '../lib/tool-availability.mjs';
@@ -864,6 +865,7 @@ let oneShotActive = false;
 // app dir + build stamp; this process polls the stamp, checkpoints
 // at the next step boundary, re-execs on the new code, resumes.
 let hotPendingBuild = null;
+let hotCapNoted = false;
 let hotTaskRunning = false;
 let hotReexec = null;
 let liveStreaming = false;
@@ -1557,7 +1559,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   agent.workStatus = workStatus;
   try { agent.onWorkStatus?.(workStatus); } catch { /* status only */ }
   narration.setStatusProvider?.(() => workStatus.lines());
-  const loopDetector = new LoopDetector();
+  const loopBreaker = new LoopBreaker({
+    loopBudgetMs: Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) > 0
+      ? Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) : undefined,
+  });
+  let loopPrevStateKey = null;
   let stallNotedRoutes = new Set();
   if (anchor.goal && (progress.coding || anchor.deliverables.length)) {
     narration.note(`Task: ${anchor.goal}`);
@@ -5839,23 +5845,62 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
-    // Repeated thinking/tool loop (lib/stall.mjs): same step shape
-    // three times with no write/check progress = stuck approach,
-    // even when exact args vary (varied verify commands on one file
-    // evaded the repeat guard, 2026-12-17 research run). Switch
-    // strategy: escalate route, tell the model to change approach,
-    // narrate once. Progress resets it — debugging after an edit
-    // is not a loop.
-    const loopStep = loopDetector.note({
-      signature: stepSignature(reply?.toolCalls, reply?.text),
-      progressed: stepWrote || changed.size > changedBefore,
-    });
-    if (loopStep.loop && agent.qualityGates) {
+    // Loop circuit breaker (lib/loop-breaker.mjs, J 2026-12-18
+    // stuck-on-loop): fingerprints every step and catches same-call,
+    // same-shape, A-B-A-B cycle, workspace-state-repeat and long
+    // no-change runs the consecutive-only detector missed, on a
+    // bounded ladder: switch strategy with the evidence, skip that
+    // approach, then honest stop with checkpoint + full report.
+    // A write that returns the workspace to a state it already had
+    // (edit/read/edit-back) is not progress here.
+    const loopStateKey = [
+      [...changed].sort().join(','),
+      Object.values(metrics.fileLines || {}).map((f) => `${f.path}:${f.lines}`).sort().join(','),
+      observedCheck || '',
+    ].join('|');
+    const checkNowPassed = observedCheck === 'passed' || metrics.verification === 'passed';
+    const loopProgressed = changed.size > changedBefore
+      || (stepWrote && loopStateKey !== loopPrevStateKey)
+      || (checkNowPassed && !checkPassedBeforeStep);
+    loopPrevStateKey = loopStateKey;
+    const loopFirstCall = reply?.toolCalls?.[0];
+    const loopLabel = loopFirstCall
+      ? `${loopFirstCall.name}${loopFirstCall.args?.path ? ` ${loopFirstCall.args.path}` : ''}`
+      : 'the same reply';
+    const loopExemptOnly = reply?.toolCalls?.length > 0
+      && reply.toolCalls.every((c) => ['process', 'recon_anything', 'todo_write', 'checkpoint'].includes(c.name));
+    const loopStep = agent.qualityGates ? loopBreaker.note({
+      fingerprint: loopExemptOnly ? null : (sig || stepSignature(reply?.toolCalls, reply?.text)),
+      shape: stepSignature(reply?.toolCalls, reply?.text),
+      stateKey: loopStateKey,
+      progressed: loopProgressed,
+      milestone: checkNowPassed && !checkPassedBeforeStep,
+      label: loopLabel,
+    }) : { loop: false };
+    if (loopStep.loop) {
       metrics.loopSwitches = (metrics.loopSwitches || 0) + 1;
+      metrics.loopTrips = loopStep.totalTrips;
+      workStatus.looping(loopStep.evidence,
+        loopStep.action === 'stop' ? 'stopping with a checkpoint'
+          : loopStep.action === 'skip' ? 'skipping that approach, trying the next part differently'
+            : 'switching strategy and route');
+      narration.note(loopPlainLine(loopStep));
+      console.log(C.amber(`  [looping] ${loopPlainLine(loopStep)} (loop ${loopStep.trips} this turn)`));
+      if (loopStep.action === 'stop') {
+        const verified = await concludeVerifiedIfDone('instead of stopping on a loop');
+        if (verified) return verified;
+        const note = `Turn incomplete: it kept looping (${loopStep.evidence}) through ${loopStep.trips} strategy switches, so it stopped instead of burning the rest of the budget. Checkpoint saved; say continue to resume a different way.`;
+        console.log(C.red('  [looping] ' + note));
+        metrics.stopReason = 'loop_detected';
+        noteUnverified(agent.verify?.command || 'project check',
+          `loop detected: ${loopStep.evidence}`,
+          'say continue to resume; the next attempt must change approach, not repeat the loop');
+        await reportTaskCheckpoint('loop_detected');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
       agent.escalateRoute?.();
-      narration.note('Same step shape repeated with no progress — switching strategy and route');
-      console.log(C.amber(`  [stall] Same step shape ${loopStep.count} times with no progress; switching strategy and escalating the route.`));
-      messages.push({ role: 'user', content: loopSwitchNote(loopStep.count) });
+      messages.push({ role: 'user', content: loopBreakerNote(loopStep) + artifactDoneNote() });
       if (agent.checkpoint) await agent.checkpoint();
       stillWorking = true;
       continue;
@@ -6571,7 +6616,7 @@ async function main(workspaceOverride = null) {
       const { args: nextArgs, queuedResume } = hotReexecArgs(process.argv.slice(2), {
         resumePrompt: resume ? 'continue' : '',
       });
-      const env = { ...process.env, [HOT_UPDATED_ENV]: commit };
+      const env = hotSwitchEnv(process.env, commit);
       if (resume && queuedResume) env[HOT_RESUME_ENV] = queuedResume;
       else delete env[HOT_RESUME_ENV];
       const child = spawnSync(process.execPath,
@@ -6586,6 +6631,13 @@ async function main(workspaceOverride = null) {
           const stamp = await fs.readFile(path.join(appRoot, BUILD_INFO_FILE), 'utf8');
           const target = hotUpdateTarget(running.commit, stamp);
           if (!target) return;
+          if (!hotUpdateAllowed(process.env)) {
+            if (!hotCapNoted) {
+              hotCapNoted = true;
+              console.log(C.amber('  [update] Hot updates already switched 3 times this session; staying on the current build instead of restarting in a loop. Rerun the installer when idle to update.'));
+            }
+            return;
+          }
           hotPendingBuild = target;
           if (!hotTaskRunning) {
             console.log(C.amber(`  ${hotUpdateLine(target, { resuming: false })}`));
