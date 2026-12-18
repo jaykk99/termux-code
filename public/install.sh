@@ -113,6 +113,12 @@ if [ ! -s "$STAGE/.install-manifest" ]; then
   fail_keep_old "Downloaded copy is incomplete (no runtime files found)."
 fi
 
+# Build stamp: commit + install date, shown at startup, --version
+# and /doctor so a stale install is visible instead of silent.
+BUILD_COMMIT="$(git -C "$STAGE" rev-parse HEAD 2>/dev/null || true)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+printf '{"commit":"%s","installedAt":"%s"}\n' "$BUILD_COMMIT" "$BUILD_DATE" > "$STAGE/.build-info.json"
+
 # Smoke-run from staging with an isolated HOME so a broken copy fails
 # here, before the swap, and never touches real config or sessions.
 SMOKE_HOME="$STAGE/.smoke-home"
