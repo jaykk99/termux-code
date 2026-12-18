@@ -364,8 +364,10 @@ describe('work narration helpers', () => {
     clock.advance(1_500); clock.fireTimeouts();
     for (let i = 0; i < 10; i++) { clock.advance(15_000); clock.fireIntervals(); }
     const waits = stream.text().split('\n').filter((l) => l.includes('[wait]'));
-    assert.equal(waits.length, 2, waits.join(' | '));
-    assert.match(waits[1], /switches to another one on its own/);
+    // Non-TTY appends are sparse: first line, then at most one a
+    // minute, including the long-wait line past two minutes.
+    assert.equal(waits.length, 3, waits.join(' | '));
+    assert.match(waits[2], /switches to another one on its own/);
     narration.stop();
   });
 

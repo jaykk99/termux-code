@@ -1364,12 +1364,14 @@ describe('live narration in one-shot runs', () => {
       assert.equal(out.code, 0, out.stderr);
       assert.equal(JSON.parse(out.stdout).answer, 'Note written and checked.', 'stdout stays parseable JSON');
       assert.match(out.stderr, /\[work\] Goal: Write note\.txt, then check it exists\./);
-      assert.match(out.stderr, /\[wait\] \d+s · Working on: Write note\.txt.*waiting on a model reply/);
-      assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue/);
+      assert.match(out.stderr, /\[(waiting|working)\] step 1\/\d+ · step \d+s · total \d+s/);
+      assert.match(out.stderr, /now: .* · last progress \d+s ago:/);
+      assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);
       assert.match(out.stderr, /\[work\] Plan: 0 of 2 done · now: write the note/);
       assert.match(out.stderr, /\[work\] Writing note\.txt/);
       assert.match(out.stderr, /\[work\] Running check: sleep 2; test -f note\.txt/);
-      assert.match(out.stderr, /\[wait\] [0-2]s · Running check: sleep 2; test -f note\.txt/);
+      assert.match(out.stderr, /\[checking\] step 3\/\d+ · plan step 1 of 2: write the note · step \d+s · total \d+s/);
+      assert.match(out.stderr, /now: Running check: sleep 2; test -f note\.txt · last progress \d+s ago:/);
       assert.match(out.stderr, /\[work\] Plan: 2 of 2 done/);
       assert.match(out.stderr, /summary/i, 'end-of-task summary still closes the run');
       assert.equal(await fs.readFile(path.join(ctx.project, 'note.txt'), 'utf8'), 'hello\n');

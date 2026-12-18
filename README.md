@@ -1043,10 +1043,13 @@ first-person, direct answers — no preamble, no disclaimers, no moralising —
 and replies are rendered as Markdown on the way to the screen: bold, inline
 code, fenced code kept exactly as written, bullets sized to the phone's
 columns, instead of one flattened wall of text. While it works, a live
-status line says what it is doing, what it is waiting on, and how long
-that wait has run. Provider waits name the model, the route in the chain,
-queue state when the provider reports it, and when that route gives up
-and walks to the next one. Phase changes get short plain lines:
+status block redraws in place every second: step x/y and plan step,
+what it is doing now, step and total elapsed, last real progress and
+how long ago, and the state in plain words — working, waiting (queued
+for a free model), stalled with the countdown to the route switch,
+retrying after a named failure, checking, step done — plus queued
+follow-ups. Type `/status` mid-task for the same snapshot; model names
+and queue plumbing stay behind `--verbose`. Phase changes get short plain lines:
 researching a query, writing a file, running a check, part 2 of 4 done,
 a gate pushing back and why. On a terminal the status redraws in place.
 In pipes and logs it becomes throttled plain lines on stderr, so stdout
@@ -1104,7 +1107,7 @@ prompts does not bury the conversation you were actually in.
 | `/verify [on\|off\|<cmd>]` | Auto-check changes with the project's tests (default: on, detected) |
 | `/compact [instructions]` | Summarize older context now, optionally telling the summarizer what matters |
 | `/context [show]` | Show context usage including the memory breakdown; `show` opens the compacted summary |
-| `/status` | Box with model, permission mode, token gauge, todos and git state |
+| `/status` | Live work snapshot (step, elapsed, last progress, state, queued follow-ups); at the prompt also model, permission, context, todos, git |
 | `/images` | List images and PDFs attached this session, with size, dimensions and PDF route |
 | `/keymap` | List every shortcut the editor and picker implement |
 | `/clear` | Forget the conversation, keep the session |
