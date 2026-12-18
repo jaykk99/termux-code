@@ -8,7 +8,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { turn } from '../bin/termux-code.mjs';
@@ -394,7 +394,11 @@ describe('gates and stale verification (overnight 2026-12-15)', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('an edit after a passing check re-checks final bytes, stale pass never claimed', async () => {
+  it('deliverable + passing check concludes immediately; no stale edit after the pass', async () => {
+    // Live battery 2026-12-18 cases 3/6: deliverables present +
+    // check passed concludes verified at that step. The old shape
+    // (edit after the pass, then re-check final bytes) cannot occur
+    // because the turn is already done; the edit reply never runs.
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-stale-verify-'));
     const metrics = {};
     try {
@@ -426,12 +430,12 @@ describe('gates and stale verification (overnight 2026-12-15)', () => {
           toolRunner: realTools,
         },
       ));
-      // Verified only by the obvious check rerun on final bytes
-      // (node --check todo.js), never by the stale pre-edit pass.
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.equal(metrics.verification, 'passed');
-      assert.ok((metrics.summaryChecks ?? []).some((c) => c.command === 'node --check todo.js' && c.status === 'passed'),
-        `final-bytes check recorded: ${JSON.stringify(metrics.summaryChecks)}`);
+      assert.ok((metrics.summaryChecks ?? []).some((c) => c.command === 'npm test' && c.status === 'passed'),
+        `passing check recorded: ${JSON.stringify(metrics.summaryChecks)}`);
+      // The post-pass edit never ran: the verified bytes are final.
+      assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /return true|=> true/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

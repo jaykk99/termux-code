@@ -287,7 +287,8 @@ test('verified finish syncs unticked todos; inherited list does not trap plain c
         onTodos: (next) => onTodosCalls.push(JSON.parse(JSON.stringify(next))),
         toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
       });
-    assert.equal(out, 'Done.');
+    // Finish conclusion (2026-12-18): recorded-facts summary.
+    assert.match(out, /^Done\. A project check passed/);
     assert.equal(metrics.stopReason, 'verified_answer');
     assert.deepEqual(onTodosCalls.at(-1), [
       { content: 'Create api.test.js', status: 'completed' },
