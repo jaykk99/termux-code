@@ -57,7 +57,8 @@ import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
-import { readBuildInfo, formatBuildLine, staleInstallLine } from '../lib/build-info.mjs';
+import { readBuildInfo, formatBuildLine, staleInstallLine, BUILD_INFO_FILE } from '../lib/build-info.mjs';
+import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -856,6 +857,12 @@ async function secretsGetResolver(name = null) {
  */
 let approvalMode = 'allow'; // auto-approve is the only mode
 let oneShotActive = false;
+// Hot update (2026-12-18): installer in a second session swaps the
+// app dir + build stamp; this process polls the stamp, checkpoints
+// at the next step boundary, re-execs on the new code, resumes.
+let hotPendingBuild = null;
+let hotTaskRunning = false;
+let hotReexec = null;
 let liveStreaming = false;
 let activeStreamDelta = null;
 let activeToolDelta = null;
@@ -2425,6 +2432,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
     for (let step = 0; step < windowSize && spent < budget; step++, spent++) {
+    if (hotPendingBuild && hotReexec && !agent.isSubagent) {
+      await saveTaskCheckpoint('hot_update');
+      try { await agent.checkpoint?.(); } catch { /* checkpoint file already saved */ }
+      console.log(C.amber(`  ${hotUpdateLine(hotPendingBuild)}`));
+      hotReexec(hotPendingBuild, { resume: true });
+    }
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
     if (budgetSpent()) return stopForBudget();
@@ -5991,6 +6004,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   };
   const clearActiveReport = registerActiveTurnReport({ agent, print: printTaskSummary });
   let answer;
+  hotTaskRunning = true;
   try {
     // Keep checkpoint storage improvements separate from recon execution.
     const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
@@ -6071,6 +6085,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         agent.metrics.reportError ??= 'stopped before finishing (interrupt or stall cancel); checkpoint kept, say continue to resume';
       }
+      hotTaskRunning = false;
       await printTaskSummary();
       throw err;
     }
@@ -6113,9 +6128,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
       } catch { /* recovery must never break the session */ }
     }
+    hotTaskRunning = false;
     await printTaskSummary();
     return null;
   }
+  hotTaskRunning = false;
   agent.narrationController?.stop();
   const reason = agent.metrics?.stopReason;
   if (reason === 'verified_answer' || reason === 'model_answer') delete agent.metrics?.unverified;
@@ -6161,6 +6178,7 @@ export const HELP = [
   ['/cost [--total]', 'accurate session cost, or today/week/month totals from the ledger'],
   ['/tools [filter]', 'list the tools this session can call'],
   ['/doctor', 'check node, git, permissions, disk, keys and provider reachability'],
+  ['/update', 'update termux-code in place; this session switches to the new build and resumes'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
   ['/plan [go|off]', 'plan first, read-only; /plan go approves it and builds'],
@@ -6449,6 +6467,48 @@ async function main(workspaceOverride = null) {
 
   let root = process.cwd();
   const mainRoot = root;
+  // Hot update watcher: poll the installer build stamp in the app
+  // dir. A new commit = installer swapped in a new build from
+  // another session (or /update). Mid-task: flag it, the turn loop
+  // checkpoints at the next step boundary and re-execs resuming.
+  // Idle: re-exec right away. Never fights the installer: it only
+  // reads the stamp, and re-exec runs the already-swapped app dir.
+  {
+    const appRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+    const running = await readBuildInfo({ root: appRoot }).catch(() => ({}));
+    if (process.env[HOT_UPDATED_ENV]) {
+      console.log(C.amber(`  ${hotUpdateLine(process.env[HOT_UPDATED_ENV], { resuming: Boolean(process.env[HOT_RESUME_ENV] || oneShot) })}`));
+      delete process.env[HOT_UPDATED_ENV];
+    }
+    hotReexec = (commit, { resume = false } = {}) => {
+      const { args: nextArgs, queuedResume } = hotReexecArgs(process.argv.slice(2), {
+        resumePrompt: resume ? 'continue' : '',
+      });
+      const env = { ...process.env, [HOT_UPDATED_ENV]: commit };
+      if (resume && queuedResume) env[HOT_RESUME_ENV] = queuedResume;
+      else delete env[HOT_RESUME_ENV];
+      const child = spawnSync(process.execPath,
+        [path.join(appRoot, 'bin', 'termux-code.mjs'), ...nextArgs],
+        { stdio: 'inherit', cwd: mainRoot, env });
+      process.exit(child.status ?? 1);
+    };
+    if (running.commit && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1') {
+      const timer = setInterval(async () => {
+        if (hotPendingBuild) return;
+        try {
+          const stamp = await fs.readFile(path.join(appRoot, BUILD_INFO_FILE), 'utf8');
+          const target = hotUpdateTarget(running.commit, stamp);
+          if (!target) return;
+          hotPendingBuild = target;
+          if (!hotTaskRunning) {
+            console.log(C.amber(`  ${hotUpdateLine(target, { resuming: false })}`));
+            hotReexec(target, { resume: false });
+          }
+        } catch { /* stamp mid-swap: next poll sees it whole */ }
+      }, HOT_POLL_MS);
+      timer.unref?.();
+    }
+  }
   const cfg = await loadConfig();
   // Proxy: user-supplied only (config file, then TERMUX_CODE_PROXY /
   // HTTPS_PROXY / HTTP_PROXY). The runtime is process-wide, so web and
@@ -6699,6 +6759,10 @@ async function main(workspaceOverride = null) {
   // while a turn/autopilot run owns the screen; typed lines outside it
   // (readline path) buffer in pendingTypedLines for the next prompt.
   const messageQueue = new MessageQueue();
+  if (process.env[HOT_RESUME_ENV]) {
+    messageQueue.push(process.env[HOT_RESUME_ENV]);
+    delete process.env[HOT_RESUME_ENV];
+  }
   let queueCaptureActive = false;
   let queueInterruptRequested = false;
   let queueHintShown = false;
@@ -9012,6 +9076,13 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/update') {
+      console.log(C.dim('  [update] Downloading the update; this session switches to the new build when it lands.'));
+      const child = spawnSync('bash', ['-c', 'curl -fsSL https://termux-code.pages.dev/install.sh | bash'],
+        { stdio: 'inherit', env: process.env });
+      if (child.status !== 0) console.log(C.amber('  [update] Installer did not finish; this session keeps running the current build.'));
+      continue;
+    }
     if (input === '/doctor') {
       narration.start('Checking the setup', 'node, git, keys, providers');
       const cat = catalogueModels(process.env, { includeStock: allModels });
