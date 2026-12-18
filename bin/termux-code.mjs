@@ -57,6 +57,7 @@ import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
+import { readBuildInfo, formatBuildLine, staleInstallLine } from '../lib/build-info.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -2617,6 +2618,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // is a completion signal only when the plan has no remaining
         // work and independently failed checks are not still open.
         metrics.stopReason = 'provider_wait_limit';
+        metrics.reportError = explainError(err);
         noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
           err.emptyRepliesOnly
             ? 'every completed provider attempt returned no usable reply before the wait limit'
@@ -2658,6 +2660,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             })
         );
       } else {
+        metrics.reportError = explainError(err);
         console.log('\n' + box(wrap(explainError(err), width() - 6), { title: C.red('error'), colour: C.red }));
         console.log(C.dim('  /model to switch, or check the key for this provider.\n'));
       }
@@ -5581,10 +5584,22 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     }
   } catch (err) {
     agent.narrationController?.stop();
-    if (err?.aborted || err?.terminal || err?.name === 'AbortError') throw err;
+    if (err?.aborted || err?.terminal || err?.name === 'AbortError') {
+      // Ctrl-C / stall-cancel ending: full total report too, never
+      // just an interrupt glimpse (J 2026-12-18).
+      if (agent.metrics && !agent.metrics.summaryPrinted) {
+        if (!agent.metrics.stopReason || agent.metrics.stopReason === 'incomplete') {
+          agent.metrics.stopReason = 'cancelled';
+        }
+        agent.metrics.reportError ??= 'stopped before finishing (interrupt or stall cancel); checkpoint kept, say continue to resume';
+      }
+      await printTaskSummary();
+      throw err;
+    }
     console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
     if (agent.metrics) {
       agent.metrics.stopReason = 'internal_error';
+      agent.metrics.reportError = explainError(err);
       agent.metrics.unverified ??= {
         check: agent.verify?.command || 'project check',
         reason: 'the turn hit an internal error before finishing',
@@ -5782,14 +5797,7 @@ export function groupedHelp() {
 
 /** Version comes from package.json so there is one place to bump it. */
 async function versionString() {
-  try {
-    const pkg = JSON.parse(
-      await fs.readFile(new URL('../package.json', import.meta.url), 'utf8')
-    );
-    return `termux-code ${pkg.version}`;
-  } catch {
-    return 'termux-code (version unavailable: package.json not readable)';
-  }
+  return formatBuildLine(await readBuildInfo().catch(() => ({})));
 }
 
 /**
@@ -5919,6 +5927,7 @@ async function main(workspaceOverride = null) {
     for (const row of report.rows) {
       console.log(`${mark[row.level] || '·'} ${row.label}${row.hint ? `\n    ${C.dim(row.hint)}` : ''}`);
     }
+    console.log(`${mark.ok} ${formatBuildLine(await readBuildInfo().catch(() => ({})))}`);
     console.log(`${mark.ok} permissions: auto-approve on (only mode) · all tools available`);
     process.exitCode = report.ok ? 0 : 1;
     return;
@@ -7178,13 +7187,15 @@ async function main(workspaceOverride = null) {
     if (session.meta.id || session.messages.some((m) => m.role !== 'system')) {
       console.log('  ' + sessionHeadline(session));
     }
-    console.log(C.dim('  /help commands · /sessions old chats · type while it works to queue the next message · ctrl-c quit\n'));
+    console.log(C.dim('  /help commands · /sessions old chats · type while it works to queue the next message · ctrl-c quit'));
+    const buildInfo = await readBuildInfo().catch(() => ({}));
+    console.log(C.dim(`  ${formatBuildLine(buildInfo)}\n`));
     if (!args.noUpdateCheck && !isUntrackable()) {
       const update = await checkForUpdate({
         disabled: false,
         fetchImpl: (url, opts = {}) => proxyFetch(url, { ...opts, signal: AbortSignal.timeout(2_000) }),
       }).catch(() => null);
-      const line = update ? formatUpdateLine(update) : '';
+      const line = update ? (staleInstallLine(buildInfo, update) || formatUpdateLine(update)) : '';
       if (line) console.log(C.amber(`  ${line}\n`));
     }
   }
@@ -8529,6 +8540,7 @@ async function main(workspaceOverride = null) {
       narration.stop();
       const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
       const rows = report.rows.map((r) => `${mark[r.level] || '·'} ${r.label}${r.hint ? '\n    ' + C.dim(r.hint) : ''}`);
+      rows.unshift(`${C.green('✓')} ${formatBuildLine(await readBuildInfo().catch(() => ({})))}`);
       rows.push(`${C.green('✓')} permissions: ${permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny })}`);
       for (const e of permissionSources) rows.push(C.amber('    permission: ' + e));
       rows.push(`${rewindSettings.enabled ? C.green('✓') : C.dim('○')} checkpoints: ${rewindSettings.enabled ? `${rewindSettings.maxCount} max · ${Math.round(rewindSettings.maxBytes / (1024 * 1024))} MB cap` : 'disabled in config'}`);

@@ -379,7 +379,7 @@ describe('termux-code CLI without a REPL', () => {
     const pkg = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
     const out = await runCli(['--version'], ctx);
     assert.equal(out.code, 0);
-    assert.equal(out.stdout.trim(), `termux-code ${pkg.version}`);
+    assert.match(out.stdout.trim(), new RegExp(`^termux-code ${pkg.version.replaceAll('.', '\\.')} · build [0-9a-f]{7}`));
     assert.ok(!out.stdout.includes('╭'), 'the banner must not print for --version');
   });
 

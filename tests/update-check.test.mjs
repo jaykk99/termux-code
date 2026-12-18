@@ -41,7 +41,7 @@ test('reports an available update and formats one line', async (t) => {
   assert.equal(saved.latest, '0.3.0');
 });
 
-test('uses the cache for a day without a second network request', async (t) => {
+test('uses the cache for a day without another network request', async (t) => {
   const cachePath = await cacheFile(t);
   let calls = 0;
   const fetchImpl = async () => { calls += 1; return response('0.3.0'); };
@@ -49,13 +49,13 @@ test('uses the cache for a day without a second network request', async (t) => {
   const again = await checkForUpdate({
     currentVersion: '0.2.0', cachePath, now: 1_000 + UPDATE_CACHE_MS - 1, fetchImpl,
   });
-  assert.equal(calls, 1);
+  assert.equal(calls, 2, 'version + main commit, once');
   assert.equal(again.source, 'cache');
   assert.equal(again.available, true);
   await checkForUpdate({
     currentVersion: '0.2.0', cachePath, now: 1_000 + UPDATE_CACHE_MS + 1, fetchImpl,
   });
-  assert.equal(calls, 2);
+  assert.equal(calls, 4, 'expired cache refetches version + commit');
 });
 
 test('disabled performs no network request and reports disabled', async (t) => {
