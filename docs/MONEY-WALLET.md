@@ -8,11 +8,13 @@ evading KYC/AML, provider limits, or law. Implementation:
 
 ## Hard lines
 
-- Never ask for, accept, store, log or print a card number, seed
-  phrase or private key. If offered: refuse to record it, don't
-  repeat it, redirect — card details only into the provider's own
-  checkout; signing only in the owner's wallet app/hardware.
-  termux-code produces unsigned transactions, previews, instructions.
+- Owner's card is his data, not a secret from him (J, 2026-12-18):
+  vault-stored, `/vault show <name>` prints it full and copy-ready,
+  model pulls it (secrets tool) and uses it in the CC-crypto flow
+  when he asks. No masking, no lectures. Seed/key likewise vault +
+  explicit show; signing only in the owner's wallet. Only guard:
+  card/seed/key never into git, public posts, reports or logs by
+  default.
 - Anything pasted into a chat is treated as exposed: seed/key →
   move funds to a fresh wallet generated inside the wallet app;
   card → watch statements, ask issuer about replacement.
@@ -24,10 +26,12 @@ evading KYC/AML, provider limits, or law. Implementation:
 
 ## Card-to-crypto: research first, fee math before any buy
 
-Candidates to check live (not recommendations; availability, fees
-and limits change): MoonPay, Transak, Ramp, Coinbase, Kraken;
-Canada: Newton, Shakepay, Bitbuy. For each, from the provider's own
-pages (web_search → fetch_url, cite source URL + time read):
+FAST PATH: one `money cc_compare {coin,payCad}` call fetches live
+price (CoinGecko, Kraken fallback) and ranks Canada card providers
+(Coinbase, Kraken, Banxa, MoonPay, Transak, Ramp; Newton/Shakepay
+Interac benchmark) with exact coin received, researched 2026-12-18
+in `lib/cc-crypto.mjs`. `cc_plan` gives the step-by-step with
+official-domain + address checks. Re-quote live before buying.
 
 - total charged, provider fee %, network fee, rate/spread, exact
   coin amount received → run through `money compare_quotes` and
