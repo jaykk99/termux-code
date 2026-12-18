@@ -228,3 +228,105 @@ describe('per-module checkpoint and resume', () => {
     }
   });
 });
+
+describe('big-build module plan (case 11)', () => {
+  const CASE11 = 'Build a complete inventory management system, thousands of lines total, module by module, no stubs or placeholders. Modules, each at least 120 lines of real code: src/models.mjs (item, supplier, stock movement models with validation), src/store.mjs (JSON persistence, transactions, backup/restore), src/validation.mjs (field, barcode, quantity, price rules), src/csv.mjs (CSV import/export with quoting and error reporting), src/search.mjs (search, filter, sort, pagination), src/reports.mjs (low stock, valuation, movement history, supplier summary), src/pricing.mjs (markup, discount tiers, tax, currency rounding), src/cli.mjs (add/remove/adjust/search/list/low-stock/value/import/export/report commands with help). Tests per module: test/models.test.mjs, test/store.test.mjs, test/csv.test.mjs, test/search.test.mjs, test/reports.test.mjs, test/pricing.test.mjs, at least 5 node:test cases each. README.md with full usage. Write one module at a time, run its tests as it lands, then integration node --test at the end and fix until all pass. Target over 1000 lines total across code and tests.';
+
+  it('orders code + paired tests module by module, README last', async () => {
+    const { bigBuildPlan, moduleCheckpointState, bigBuildProgressLine } = await import('../lib/big-build.mjs');
+    const plan = bigBuildPlan(CASE11);
+    assert.equal(plan.minLines, 120);
+    assert.equal(plan.modules.length, 8);
+    assert.deepEqual(plan.order.slice(0, 4), [
+      'src/models.mjs', 'test/models.test.mjs', 'src/store.mjs', 'test/store.test.mjs',
+    ]);
+    assert.equal(plan.order.at(-1), 'README.md', 'README last');
+    assert.ok(plan.order.indexOf('src/cli.mjs') < plan.order.indexOf('README.md'));
+    // Case 11 end state: models 34 lines, README 113, no tests.
+    const state = moduleCheckpointState(plan, {
+      linesOf: (f) => (f === 'src/models.mjs' ? 34 : f === 'README.md' ? 113 : null),
+      exists: (f) => f === 'src/models.mjs' || f === 'README.md',
+    });
+    assert.equal(state.done, 0, 'no module landed under the minimum without its test');
+    assert.equal(state.current.path, 'src/models.mjs');
+    assert.match(bigBuildProgressLine(state),
+      /0\/8 modules landed · 34 code lines · current src\/models\.mjs 34\/120 lines · test test\/models\.test\.mjs missing/);
+  });
+
+  it('holds README and later modules until the current module + test land', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-big-order-'));
+    const metrics = {};
+    const call = (name, args) => ({ text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' } });
+    const code = (name) => Array.from({ length: 6 }, (_, i) => `export const ${name}${i} = ${i};`).join('\n') + '\n';
+    const testCode = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => assert.equal(1, 1));\n";
+    const replies = [
+      call('write_file', { path: 'README.md', content: '# early readme\n' }),
+      call('write_file', { path: 'src/b.mjs', content: code('b') }),
+      call('write_file', { path: 'src/a.mjs', content: code('a') }),
+      call('write_file', { path: 'test/a.test.mjs', content: testCode }),
+      call('write_file', { path: 'src/b.mjs', content: code('b') }),
+      call('write_file', { path: 'test/b.test.mjs', content: testCode }),
+      call('write_file', { path: 'README.md', content: '# usage\n' }),
+      { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
+    ];
+    const logs = [];
+    const realLog = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      await turn(
+        { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' },
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Build a complete inventory system, thousands of lines total. Modules, each at least 5 lines of real code: src/a.mjs (a), src/b.mjs (b). Tests: test/a.test.mjs, test/b.test.mjs. README.md with usage.' }],
+        null, root, async () => replies.shift() ?? { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
+        {}, {
+          metrics, qualityGates: true, verify: { enabled: false }, autoContinue: false,
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      );
+      assert.deepEqual(metrics.bigBuildPlan, ['src/a.mjs', 'test/a.test.mjs', 'src/b.mjs', 'test/b.test.mjs', 'README.md']);
+      assert.ok(logs.some((l) => /\[big-build\] Held README\.md; current module src\/a\.mjs/.test(l)), logs.join('\n'));
+      assert.ok(logs.some((l) => /\[big-build\] Held src\/b\.mjs; current module src\/a\.mjs/.test(l)));
+      assert.ok(logs.some((l) => /\[big-build\] \d\/2 modules landed/.test(l)), 'progress narration by module/lines');
+      assert.equal(await fs.readFile(path.join(root, 'README.md'), 'utf8'), '# usage\n');
+      assert.ok((await fs.readFile(path.join(root, 'src/b.mjs'), 'utf8')).includes('export const b0'));
+    } finally {
+      console.log = realLog;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('module step ceiling switches route and salvages the partial module', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-big-ceiling-'));
+    const metrics = {};
+    let escalations = 0;
+    const call = (name, args) => ({ text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' } });
+    const replies = [
+      call('write_file', { path: 'src/a.mjs', content: 'export const a = 1;\n' }),
+      ...Array.from({ length: 14 }, () => call('todo_write', { items: [{ content: 'finish src/a.mjs', status: 'in_progress' }] })),
+      { text: 'Stopped.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Stopped.' } },
+    ];
+    const logs = [];
+    const realLog = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+      await turn(
+        { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' },
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Build a complete inventory system, thousands of lines total. Modules, each at least 120 lines of real code: src/a.mjs (a), src/b.mjs (b). Tests: test/a.test.mjs, test/b.test.mjs. README.md with usage.' }],
+        null, root, async () => replies.shift() ?? { text: 'Stopped.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Stopped.' } },
+        {}, {
+          metrics, qualityGates: true, verify: { enabled: false }, autoContinue: false,
+          escalateRoute: () => { escalations += 1; },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      );
+      assert.ok(escalations >= 1, 'ceiling switches route');
+      assert.ok(logs.some((l) => /Module ceiling: 12 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
+      assert.match(metrics.bigBuildProgress, /current src\/a\.mjs 1\/120 lines/);
+      assert.ok(metrics.remainingDeliverables?.[0].includes('src/a.mjs'), 'timeout report carries module progress');
+      // Partial module salvaged on disk, not restarted or deleted.
+      assert.equal(await fs.readFile(path.join(root, 'src/a.mjs'), 'utf8'), 'export const a = 1;\n');
+    } finally {
+      console.log = realLog;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});

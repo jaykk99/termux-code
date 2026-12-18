@@ -8,7 +8,7 @@
  */
 
 import readline from 'node:readline';
-import { constants as fsConstants, promises as fs, existsSync, realpathSync } from 'node:fs';
+import { constants as fsConstants, promises as fs, existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
@@ -106,7 +106,7 @@ import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTas
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge } from '../lib/large-write.mjs';
-import { detectBigBuild, bigBuildNote } from '../lib/big-build.mjs';
+import { detectBigBuild, bigBuildNote, bigBuildPlan, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING } from '../lib/big-build.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
@@ -1841,7 +1841,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // landed modules after that).
   const bigBuild = detectBigBuild(originalRequest);
   if (bigBuild.needed) metrics.bigBuild = bigBuild;
-  const bigNote = chatIntent.chat || resumedResearch || resumedContinuation ? null : bigBuildNote(originalRequest);
+  // Ordered module plan (case 11): code + its tests module by
+  // module, README last. The order gate and per-module checkpoint
+  // below enforce it; narration reports module/lines progress.
+  const bigPlan = bigBuild.needed ? bigBuildPlan(originalRequest) : null;
+  const bigSalvaged = new Set();
+  let bigModuleSteps = { path: null, count: 0, ceilings: 0 };
+  const bigState = () => bigPlan && root ? moduleCheckpointState(bigPlan, {
+    linesOf: (f) => metrics.fileLines?.[f]?.lines ??
+      (existsSync(path.join(root, f))
+        ? (() => { try { return readFileSync(path.join(root, f), 'utf8').split('\n').length; } catch { return null; } })()
+        : null),
+    exists: (f) => existsSync(path.join(root, f)),
+    salvaged: bigSalvaged,
+  }) : null;
+  if (bigPlan?.modules.length) metrics.bigBuildPlan = bigPlan.order;
+  const bigNote = chatIntent.chat || resumedResearch || resumedContinuation ? null
+    : bigBuildNote(originalRequest) && bigPlan?.order.length
+      ? `${bigBuildNote(originalRequest)} Build order: ${bigPlan.order.join(' -> ')}.`
+      : bigBuildNote(originalRequest);
   // Money playbook (Dec 17): card-to-crypto/wallet tasks research
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
@@ -4124,6 +4142,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.amber(`  [spec] Blocked ${frameworkBlock} on a node:test project; node --test is the runner.`));
           continue;
         }
+        // Big-build module order gate (case 11): README/docs and
+        // later modules are held until the current module lands at
+        // its line minimum with its test. Nothing runs for a held
+        // write; the redirect names the current module + lines.
+        if (bigPlan?.modules.length >= 2 && (bigPlan.modules.length >= 3 || bigPlan.minLines) && root &&
+            ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+          const state = bigState();
+          const current = state?.current;
+          if (current && target) {
+            const isDoc = bigPlan.docs.includes(target);
+            const moduleIndex = bigPlan.modules.findIndex((m) => m.path === target || m.test === target);
+            const currentIndex = bigPlan.modules.findIndex((m) => m.path === current.path);
+            const laterModule = moduleIndex > currentIndex;
+            if (isDoc || laterModule) {
+              heldResults.set(call,
+                `BIG_BUILD_ORDER: ${target} is held. Build order is code module, then its tests, README last. ` +
+                `Current module ${current.path} is at ${current.lines}${current.minLines ? `/${current.minLines}` : ''} lines` +
+                `${current.test && !current.testPresent ? ` and its test ${current.test} is missing` : ''}. ` +
+                `Finish ${current.path} (append_file chunks), write and run ${current.test || 'its tests'}, then move on. Nothing was written.`);
+              console.log(C.amber(`  [big-build] Held ${target}; current module ${current.path} ${current.lines}${current.minLines ? `/${current.minLines}` : ''} lines.`));
+              continue;
+            }
+          }
+        }
         // Stem-variant write block: weather.sh while weather.mjs is
         // named and missing never lands, so drift costs zero steps
         // instead of ~26 (cd-integration every run 2026-12-16).
@@ -4861,8 +4904,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // point resumes at the next module from the recorded lines,
           // never restarts the build. Narration names module + lines.
           const savedModule = await saveTaskCheckpoint('module_progress');
+          const progressLine = bigBuildProgressLine(bigState());
+          if (progressLine) metrics.bigBuildProgress = progressLine;
           narration.note(`Module ${landed.path} · ${landed.lines} lines${savedModule ? ' · checkpoint saved' : ''}`);
           console.log(C.dim(`  [big-build] ${landed.path} · ${landed.lines} lines total${savedModule ? ' · checkpoint saved' : ''}`));
+          if (progressLine) console.log(C.dim(`  ${progressLine}`));
         }
         if (typeof agent.onChanged === 'function') agent.onChanged(paths);
       }
@@ -5337,6 +5383,48 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages.push({ role: 'user', content: strategySwitchNote(failureRepeat.count) });
       stillWorking = true;
       continue;
+    }
+
+    // Big-build module step ceiling (case 11: step 1 of the plan
+    // for 19m46s, one stall switch, 177 lines total). Twelve steps
+    // on one unfinished module switches route, checkpoints the
+    // partial module (salvage: it stays on disk, recorded), and
+    // redirects to syntax-check + test + append or move on. A
+    // second ceiling on the same module marks it salvaged so the
+    // order gate lets the build proceed instead of dying there.
+    if (bigPlan?.modules.length >= 2 && (bigPlan.modules.length >= 3 || bigPlan.minLines) && root) {
+      const state = bigState();
+      const current = state?.current;
+      if (current) {
+        if (bigModuleSteps.path !== current.path) {
+          bigModuleSteps = { path: current.path, count: 0, ceilings: 0 };
+        }
+        bigModuleSteps.count += 1;
+        metrics.bigBuildProgress = bigBuildProgressLine(state);
+        metrics.remainingDeliverables = [
+          `${bigBuildProgressLine(state)}; next: finish ${current.path}` +
+          `${current.test ? ` and ${current.test}` : ''}, then ${bigPlan.order.join(' -> ')}`,
+        ];
+        if (bigModuleSteps.count >= MODULE_STEP_CEILING) {
+          bigModuleSteps.count = 0;
+          bigModuleSteps.ceilings += 1;
+          agent.escalateRoute?.();
+          await saveTaskCheckpoint('module_progress');
+          const salvage = bigModuleSteps.ceilings >= 2;
+          if (salvage) bigSalvaged.add(current.path);
+          console.log(C.amber(
+            `  [big-build] Module ceiling: ${MODULE_STEP_CEILING} steps on ${current.path} ` +
+            `(${current.lines}${current.minLines ? `/${current.minLines}` : ''} lines). Route switched, partial module checkpointed` +
+            `${salvage ? '; module salvaged as-is, moving to the next module' : ''}.`));
+          messages.push({ role: 'user', content:
+            `[Big build] Module step ceiling reached on ${current.path} (${current.lines}` +
+            `${current.minLines ? `/${current.minLines}` : ''} lines${current.test && !current.testPresent ? `, test ${current.test} missing` : ''}). ` +
+            'The route has been switched and the partial module is checkpointed on disk — do not restart it. ' +
+            (salvage
+              ? 'Salvage it as-is: syntax-check it, write/run its test if missing, then move to the next module in the build order. README stays last.'
+              : 'Salvage the partial module: syntax-check it now, fix any syntax error, append the missing implementation in chunks, write and run its test, then move on. README stays last.') });
+        }
+      }
     }
 
     // Finish conclusion from observed facts (live battery
