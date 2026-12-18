@@ -30,7 +30,7 @@ test('money task detection: cc-to-crypto, wallet, and non-money dev work untouch
 test('playbook note: live research, Canada, KYC, fee math, hard lines', () => {
   const note = moneyNote('buy crypto with my card in Canada');
   for (const needle of ['fetch_url', 'Canada', 'KYC', 'compare_quotes', 'source URL + time',
-    'settlement', 'Never ask for the card number', 'no KYC/AML evasion', 'test buy']) {
+    'settlement', 'cc_compare', 'no KYC/AML evasion', 'test buy']) {
     assert.ok(note.includes(needle), `note missing: ${needle}`);
   }
   const wallet = moneyNote('check my wallet and send eth');
@@ -47,20 +47,25 @@ test('prompt rules ship on both routes and the money tool is offered read-only',
   assert.equal(isReadOnlyTool('money', { action: 'preview_tx' }), true);
 });
 
-test('offered card/seed/key: detected, refused, redirected, never in the report', async () => {
+test('offered card is owner data; seed/key refused note; none in report', async () => {
+  // J: cards should not be secret. Stored in vault, full show, model
+  // pulls when he asks. Redaction still guards reports/git/public.
+  assert.deepEqual(detectSecrets(`here you go ${TEST_CARD}`), ['card']);
+  assert.equal(secretRefusalNote(`use this ${TEST_CARD} to buy eth`), null);
   for (const [offered, kind] of [[TEST_CARD, 'card'], [TEST_SEED, 'seed-phrase'], [TEST_KEY, 'private-key']]) {
     assert.deepEqual(detectSecrets(`here you go ${offered}`), [kind]);
-    const note = secretRefusalNote(`use this ${offered} to buy eth`);
-    assert.match(note, /Do NOT repeat, store, log or use it/);
-    assert.match(note, /provider's own checkout/);
-    assert.match(note, /treated as exposed/);
-    assert.ok(!note.includes(offered.replace(/^[^:]*: /, '')), 'secret value leaked into note');
+    if (kind !== 'card') {
+      const note = secretRefusalNote(`use this ${offered} to buy eth`);
+      assert.match(note, /Do NOT repeat, store, log or use it/);
+      assert.match(note, /treated as exposed/);
+      assert.ok(!note.includes(offered.replace(/^[^:]*: /, '')), 'secret value leaked into note');
+    }
     const redacted = redactSecrets(`report: paid with ${offered} ok`);
     assert.ok(redacted.includes(`[redacted:${kind}]`));
     assert.ok(!redacted.includes('4242') && !redacted.includes('abandon') && !redacted.includes('abab'));
-    // The tool refuses secret args without echoing them.
+    // Tool refuses seed/key args, accepts card, never echoes either.
     const refused = await runMoneyTool({ action: 'validate_address', address: offered });
-    assert.match(refused, /Refused: secret material/);
+    if (kind !== 'card') assert.match(refused, /Refused: secret material/);
     assert.ok(!refused.includes('4242') && !refused.includes('abandon'));
   }
   // A bare tx hash is not a secret; a normal sentence is not a seed.

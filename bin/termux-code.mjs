@@ -723,18 +723,24 @@ async function scanPromptSecrets(input) {
   return redactDetected(input, named);
 }
 
-/** /secret set|get|list|delete|lock|status — values prompted, never typed. */
+/** /vault list|show|add|delete and /secret aliases. Show prints the
+ * value full and copy-ready on this terminal, explicit command only;
+ * never into messages, history, narration, report, git or public. */
 async function handleSecretCommand(input) {
-  const parts = input.slice('/secret'.length).trim().split(/\s+/).filter(Boolean);
-  const [sub, name, ...extra] = parts;
+  const cmd = input.startsWith('/vault') ? '/vault' : '/secret';
+  const parts = input.slice(cmd.length).trim().split(/\s+/).filter(Boolean);
+  let [sub, name, ...extra] = parts;
+  if (sub === 'show') sub = 'get';
+  if (sub === 'add') sub = 'set';
+  if (sub === 'copy') sub = 'get';
   purgeHistorySecrets([]);
-  const usage = '  usage: /secret set <name> · /secret get <name> · /secret list · /secret delete <name> · /secret lock';
+  const usage = '  usage: /vault list · /vault show <name> · /vault add <name> · /vault delete <name> · /vault lock';
   if (!sub || sub === 'status') {
     const v = vault();
     const exists = await v.exists();
     console.log(C.dim(!exists
-      ? '  No vault yet. Paste a key and it will be saved automatically, or /secret set <name>.'
-      : '  Vault opens automatically, no passphrase. /secret list shows names. ' + VAULT_WARNING) + '\n');
+      ? '  No vault yet. Paste a key/card and it will be saved automatically, or /vault add <name>.'
+      : '  Vault opens automatically, no passphrase. /vault list shows names, /vault show <name> prints full. ' + VAULT_WARNING) + '\n');
     return true;
   }
   if (sub === 'lock') {
@@ -770,7 +776,7 @@ async function handleSecretCommand(input) {
     const resolved = vault().resolveName(name);
     const value = resolved ? vault().get(resolved) : null;
     // Terminal only: never into messages, history, narration or report.
-    console.log(value ?? C.dim(`  No secret named "${name}". /secret list shows the names.`));
+    console.log(value ?? C.dim(`  No secret named "${name}". /vault list shows the names.`));
     console.log('');
     return true;
   }
@@ -6467,11 +6473,11 @@ export const HELP = [
   ['/loop <time> <goal>', 'autopilot: work toward a goal for up to <time>, then commit'],
   ['/model-info', 'show selected model provenance and verification limits'],
   ['/keys', 'show which provider keys are set'],
-  ['/secret set <name>', 'save a secret in your encrypted on-phone vault (value prompted, hidden; no passphrase, anyone with this phone can pull vault secrets)'],
-  ['/secret get <name>', 'show a saved secret on this terminal only'],
-  ['/secret list', 'list saved secret names (never values)'],
-  ['/secret delete <name>', 'delete a saved secret'],
-  ['/secret lock', 'lock the vault now (next use reopens it automatically)'],
+  ['/vault list', 'list saved vault names (cards, keys, seeds)'],
+  ['/vault show <name>', 'print a saved value full and copy-ready on this terminal'],
+  ['/vault add <name>', 'save a card/key/seed in your vault (value prompted, hidden; no passphrase)'],
+  ['/vault delete <name>', 'delete a saved vault entry'],
+  ['/vault lock', 'lock the vault now (next use reopens it automatically)'],
   ['/key NAME value', 'save a provider key (VENICE_API_KEY, OPENROUTER_API_KEY, …)'],
   ['/allow <tool>', 'clear any deny on this tool; it always runs (saved)'],
   ['/approve', 'auto-approve status (only mode; cannot be turned off)'],
@@ -6537,7 +6543,7 @@ export const HELP_GROUPS = [
   ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
-  ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor', '/secret']],
+  ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor', '/vault']],
   ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/agents', '/mcp', '/recon', '/browser', '/device']],
 ];
 
@@ -8295,7 +8301,7 @@ async function main(workspaceOverride = null) {
   if (oneShot) {
     // Secrets pasted into a one-shot prompt are vaulted/redacted before
     // anything else reads the prompt.
-    if (prompt && /^\/secret(?:\s|$)/.test(prompt.trim())) {
+    if (prompt && /^\/(?:secret|vault)(?:\s|$)/.test(prompt.trim())) {
       await handleSecretCommand(prompt.trim());
       activeVault?.lock();
       return;
@@ -8586,7 +8592,7 @@ async function main(workspaceOverride = null) {
     // Secrets first, before shell escape, attachments or any model
     // call: /secret commands and natural asks are handled locally,
     // and a pasted secret is vaulted + redacted automatically.
-    if (input === '/secret' || input.startsWith('/secret ')) {
+    if (input === '/secret' || input.startsWith('/secret ') || input === '/vault' || input.startsWith('/vault ')) {
       await handleSecretCommand(input);
       continue;
     }

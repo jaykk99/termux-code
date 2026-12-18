@@ -143,7 +143,7 @@ test('detect: labelled password, card (Luhn), private key; unsure for bare seed 
   assert.equal(pw.found[0].kind, 'password');
   const card = detectSecrets(`card ${FAKE_CARD} exp 12/28`);
   assert.equal(card.found[0].kind, 'card');
-  assert.match(secretWarning('card', 'card'), /anyone with this phone can pull/i);
+  assert.equal(secretWarning('card', 'card'), ''); // J: cards are his normal stored data, no lecture
   assert.match(secretWarning('seed-phrase', 'seed-phrase'), /offline backup/);
   const pem = detectSecrets('-----BEGIN PRIVATE KEY-----\nMIIBfakefakefake\n-----END PRIVATE KEY-----');
   assert.equal(pem.found[0].kind, 'private-key');
