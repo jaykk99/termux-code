@@ -317,3 +317,18 @@ describe('scripted turn: cut-off write, then chunks to a complete 420-line file'
     assert.ok(out === null || typeof out === 'string');
   });
 });
+
+describe('salvageTruncatedWrite (speed 2026-12-18)', () => {
+  it('lands complete lines from a cut-off write_file call', async () => {
+    const { salvageTruncatedWrite } = await import('../lib/large-write.mjs');
+    const text = '<tool_call>{"name":"write_file","args":{"path":"src/models.mjs","content":"export const a = 1;\\nexport const b = \\"x\\";\\nexport const c = tru';
+    const s = salvageTruncatedWrite(text);
+    assert.equal(s.path, 'src/models.mjs');
+    assert.equal(s.content, 'export const a = 1;\nexport const b = "x";\n');
+  });
+  it('refuses escaping paths and tiny fragments', async () => {
+    const { salvageTruncatedWrite } = await import('../lib/large-write.mjs');
+    assert.equal(salvageTruncatedWrite('<tool_call>{"name":"write_file","args":{"path":"../evil.mjs","content":"' + 'x'.repeat(80) + '\\n'), null);
+    assert.equal(salvageTruncatedWrite('no tool call here'), null);
+  });
+});
