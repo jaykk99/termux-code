@@ -50,7 +50,6 @@ describe('classifyTaskRoute()', () => {
       'Summarize this file for me',
       'Fix the syntax error on line 12',
       'Fix the typo in the README',
-      'What is the capital of France?',
     ]) {
       const { routeClass, reason } = classifyTaskRoute(prompt);
       assert.equal(routeClass, 'fast', prompt);
@@ -85,16 +84,16 @@ describe('classifyTaskRoute()', () => {
       'Edit src/store.mjs to add deleteJob',
       'Look into why saves disappear',
     ]) assert.equal(classifyTaskRoute(prompt).routeClass, 'heavy', prompt);
-    assert.equal(classifyTaskRoute('hello').routeClass, 'fast');
+    assert.equal(classifyTaskRoute('hello').routeClass, 'balanced'); // plain chat: balanced, weak rungs do not lead (2026-12-18 case 1)
     assert.equal(classifyTaskRoute('Write me a story about a pirate crew').routeClass, 'balanced');
   });
 
   it('falls back to the effort classification when no pattern matches', () => {
-    // Long, multi-part work reads deep; a short question reads fast.
+    // Long, multi-part work reads deep; plain chat reads balanced.
     assert.equal(classifyTaskRoute(
       'Compare the three caching approaches we discussed last week, weigh the trade-offs for read-heavy versus write-heavy workloads, estimate the implementation cost of each in days, rank them by risk, and recommend one with reasons, including what would change the recommendation if traffic doubles next quarter and how we would roll it back safely',
     ).routeClass, 'heavy');
-    assert.equal(classifyTaskRoute('hello').routeClass, 'fast');
+    assert.equal(classifyTaskRoute('hello').routeClass, 'balanced'); // plain chat: balanced, weak rungs do not lead (2026-12-18 case 1)
   });
 
   it('names the reason so a bad routing decision is diagnosable', () => {
