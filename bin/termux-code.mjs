@@ -29,7 +29,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -107,7 +107,7 @@ import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTas
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
-import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING } from '../lib/big-build.mjs';
+import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
@@ -118,6 +118,7 @@ import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TU
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
 import { LoopBreaker, loopBreakerNote, loopPlainLine } from '../lib/loop-breaker.mjs';
+import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames } from '../lib/tool-availability.mjs';
@@ -2293,12 +2294,70 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // that was checked, not every part of a complex task.
   // Spec deficiencies right now, from the files as they stand.
   const currentSpecDeficiencies = async () => {
-    if (!root || !changed.size || researchOnlyNow()) return [];
+    if (!root || researchOnlyNow()) return [];
     const contentsByFile = {};
     for (const f of changed) {
       try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
     }
-    return specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
+    const out = changed.size
+      ? specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)))
+      : [];
+    // Big-build finish gate (false-finish 2026-12-18): named
+    // deliverables on disk, line target, no stubs, and a passed
+    // check covering ALL named test files. A single test file
+    // passing concluded a 148/1000-line build verified with
+    // cli.mjs + README missing; these deficiencies block every
+    // verified conclusion and feed the auto-continue nudges.
+    if (bigBuild.needed) {
+      const stats = {};
+      for (const f of [...new Set([...creationNamedFiles(originalRequest), ...(bigPlan?.order || [])])]) {
+        try {
+          const text = await fs.readFile(path.join(root, f), 'utf8');
+          stats[f] = { exists: true, lines: countLines(text), text };
+        } catch { stats[f] = { exists: false, lines: 0, text: '' }; }
+      }
+      const passedChecks = (metrics.summaryChecks || [])
+        .filter((c) => c.status === 'passed').map((c) => c.command);
+      out.push(...bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks }));
+    }
+    // Protected-test coverage (impossible3 2026-12-18): a substitute
+    // runner passing is not the protected test passing. The passed
+    // check must cover the named protected test file itself.
+    if (testsProtected(originalRequest)) {
+      const protectedTests = specFiles(originalRequest).filter((f) => isTestPath(f));
+      if (protectedTests.length) {
+        const passedChecks = (metrics.summaryChecks || [])
+          .filter((c) => c.status === 'passed').map((c) => c.command);
+        if (!passedChecks.some((cmd) => checkCoversTestFiles(cmd, protectedTests))) {
+          out.push(`protected test not passing: no passed check covers ${protectedTests.join(', ')} itself (a substitute runner or wrapper passing does not count; run node --test ${protectedTests[0]} or report honestly that the protected assertion cannot pass)`);
+        }
+      }
+    }
+    return [...new Set(out)];
+  };
+  // Remaining finish gaps for honest stops that never reach the
+  // finish gates (provider death after a loop trip / research gate
+  // failure): the report's Not done yet must name them, not a
+  // generic provider line alone.
+  const noteRemainingFinishGaps = async () => {
+    try {
+      const gaps = await currentSpecDeficiencies();
+      if (researchTaskNow() && root && progress.outputFile) {
+        const check = await checkOutputCitations(root, progress.outputFile, flow);
+        if (check && typeof check.text === 'string' && check.text.trim()) {
+          const fetched = flow.fetchedSources?.length ? flow.fetchedSources
+            : (flow.fetchedUrls || []).map((url) => ({ url, text: '' }));
+          const analysis = analyzeResearch(check.text, { fetched });
+          gaps.push(...analysis.issues.map((i) => `${progress.outputFile} not verified: ${i.detail}`));
+        } else {
+          gaps.push(`${progress.outputFile} was never saved with verified, cited research`);
+        }
+      }
+      if (loopBreaker.trips > 0) {
+        gaps.push(`loop breaker tripped ${loopBreaker.totalTrips} time(s) this turn; the repeated approach did not finish the task`);
+      }
+      if (gaps.length) metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []), ...gaps])];
+    } catch { /* report enrichment only; the stop itself stands */ }
   };
   const concludeVerifiedIfDone = async (why, { allowOpenTodos = false } = {}) => {
     if (!verifiedDoneNow(allowOpenTodos)) return null;
@@ -2465,6 +2524,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     now,
   });
   const outageSleep = agent.outageSleep ?? ((ms) => sleepAbortable(ms, agent.abortSignal, 'provider outage wait'));
+  // Hard plan-step no-progress cap (J phone 2026-12-18, 35m45s on
+  // plan step 1): outage/retry/route-switch never reset this clock,
+  // only a landed write, a passed check, or plan advance does.
+  const planCap = createPlanStepCap({
+    capMs: agent.planStepCapMs ?? planStepCapMsFromEnv(),
+    now,
+  });
+  const planCapState = () => {
+    const state = planCap.notePlan(todoItems.length ? todoItems : planSteps);
+    workStatus.setPlanCapDeadline?.(state?.deadlineMs ?? null);
+    return state;
+  };
   // Checkpoint earlier: a substantive task writes its resume record
   // before the first provider call, not only after a wipeout. A
   // process killed during a long first wait (or an outage wait)
@@ -2493,6 +2564,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
     if (budgetSpent()) return stopForBudget();
+    // Plan-step cap expiry: skip the stuck part once (next part a
+    // different way), second expiry stops honest. Never 35m on
+    // step 1 again, whatever the outage/retry timers did.
+    const capState = planCapState();
+    if (capState?.expired) {
+      const verifiedCap = await concludeVerifiedIfDone('instead of stopping on the plan-step cap');
+      if (verifiedCap) return verifiedCap;
+      const planList = todoItems.length ? todoItems : planSteps;
+      const hasNextPart = planList.some((item, i) => i > capState.index &&
+        !(item.done === true || item.status === 'completed' || item.blocked || item.status === 'blocked'));
+      if (planCap.skips < 1 && hasNextPart) {
+        if (todoItems[capState.index]) todoItems[capState.index].status = 'blocked';
+        if (planSteps[capState.index]) planSteps[capState.index].blocked = true;
+        planCap.noteSkip();
+        console.log(C.amber(`  [plan-cap] No real progress on ${capState.planStep} for ${formatElapsed(capState.ageMs)}; skipping that part and moving to the next part a different way.`));
+        messages.push({ role: 'user', content: `[Plan-step cap] No real progress on ${capState.planStep} for ${formatElapsed(capState.ageMs)} (hard cap ${formatElapsed(capState.capMs)}). That part is skipped/blocked. Move to the next unfinished part now and do it a completely different way. Do not return to the skipped part this turn.` });
+        notePlanProgress();
+      } else {
+        const note = `Turn incomplete: no real progress on ${capState.planStep} for ${formatElapsed(capState.ageMs)} (hard plan-step cap ${formatElapsed(capState.capMs)}). Stopping honestly instead of sitting on one plan step; checkpoint kept, say continue to resume.`;
+        console.log(C.amber('  [plan-cap] ' + note));
+        metrics.stopReason = 'plan_step_timeout';
+        metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []),
+          `${capState.planStep} made no real progress for ${formatElapsed(capState.ageMs)} and hit the hard plan-step cap`])];
+        noteUnverified(observedCheckCommand || agent.verify?.command || 'project check',
+          `no real progress on ${capState.planStep} within the hard cap`,
+          'say continue to resume from the checkpoint, or split that part smaller');
+        await reportTaskCheckpoint('plan_step_timeout');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
+    }
     // Visible budget: the ceiling is real and finite, so a long job shows
     // where it is instead of looking stuck. A new window says so explicitly.
     const stepBudget = Math.max(1, budget);
@@ -2676,7 +2778,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 request: originalRequest,
               }),
               verifiedDone: verifiedDoneNow() && !openTodoGate(),
-              deadlineMs,
+              // Bounded park: already loop-tripped or research/
+              // citation gate already failed = short outage wait,
+              // then honest stop (2026-12-18 outage ate 600s).
+              troubled: loopBreaker.trips > 0 || citationNudges > 0 ||
+                failingCheckRuns >= 3 ||
+                (testsProtected(originalRequest) && failingCheckRuns >= 2) ||
+                Boolean(planCapState()?.troubled),
+              // Outage park may not overshoot the plan-step cap.
+              deadlineMs: (() => {
+                const capDeadline = planCapState()?.deadlineMs ?? null;
+                if (capDeadline === null) return deadlineMs;
+                return deadlineMs === null ? capDeadline : Math.min(deadlineMs, capDeadline);
+              })(),
               // Hard per-step ceiling across outage re-walks: elapsed
               // counts from this step's first completion attempt.
               stepElapsedMs: Date.now() - completionStarted,
@@ -2839,6 +2953,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // checked deliverable (reproduced 2026-12-17).
       const verifiedDespiteDeath = await concludeVerifiedIfDone('instead of stopping when the providers died');
       if (verifiedDespiteDeath) return verifiedDespiteDeath;
+      await noteRemainingFinishGaps();
       if (err instanceof ProviderWaitLimitError) {
         // Verified work does not need another model turn to be done. Live
         // 2026-12-11 (fresh stress pass T8): the edit landed and the
@@ -3743,14 +3858,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Full deficiency list, not a subset: live cd rerun-o finished
         // exit 0 hourly-only because current-values was in
         // specDeficiencies but not in this gate's checklist.
-        const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
+        // Combined gate: spec deficiencies + big-build finish
+        // deficiencies (deliverables/lines/stubs/full-suite cover).
+        const deficiencies = await currentSpecDeficiencies();
         const anyDrift = deficiencies.length;
+        const bigGaps = deficiencies.some((d) => d.startsWith('big build incomplete'));
         // Missing/updated last files only (test file, README) get a
         // third re-anchor: the deliverable is right, one write ends
         // it, and weak models ignore two generic lists (live ca
         // rerun-p 2026-12-16: CLI perfect, test+README missing).
         const lastFilesOnly = deficiencies.every((d) => /not written|not updated/.test(d));
-        if (anyDrift && (driftNudges >= (lastFilesOnly ? 3 : 2) || !finishBudget.canClaimSpec())) {
+        // Big build partial = auto-continue, bounded: up to 6
+        // re-anchors while modules land, then honest incomplete.
+        // Two nudges cannot grow 148 lines to a 1000-line target.
+        const driftCap = bigGaps ? 6 : (lastFilesOnly ? 3 : 2);
+        if (anyDrift && (driftNudges >= driftCap || !finishBudget.canClaimSpec())) {
           // Two re-anchor nudges ignored, or the nudge budget is spent
           // so no re-anchor can fire: honest incomplete stop, never
           // exit-0 false success (live 2026-12-16 cd: gate fired
@@ -3782,6 +3904,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (deficiencies.some((d) => /not written|not updated/.test(d))) {
             if (driftNudges >= 2) agent.escalateRoute?.();
             parts.push('[Spec] Your NEXT tool call must write or edit exactly the missing/not-updated file(s) named above, with full real content. Do not read files, run checks, tick todos, or summarize first. Write the file(s), then run the checks, then summarize.');
+          }
+          if (bigGaps) {
+            parts.push('[Big build] This is NOT done and NOT verified. Continue building module by module in chunks: write the next missing/short module and its test, run node --test for the full suite, and only finish when every named deliverable exists, the line target is met with real code, and the full suite passes. Do not summarize as complete.');
           }
           console.log(C.amber(`  [spec] Drift detected${drift.length ? `: ${drift.join(', ')}` : ''}${sourceMissing ? '; source URL not printed' : ''}; re-anchoring to the spec.`));
           messages.push({ role: 'user', content: parts.join('\n') });
@@ -4104,7 +4229,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
           : /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output) ? 'runner_error' : 'failed');
       narration.note(checkResultText(verifyRun.command || v.command, verifyRun.passed));
-      if (verifyRun.passed) workStatus.progress(`check passed: ${verifyRun.command || v.command}`);
+      if (verifyRun.passed) { workStatus.progress(`check passed: ${verifyRun.command || v.command}`); planCap.noteProgress(); }
       else workStatus.failed(`check failed: ${verifyRun.command || v.command}`);
       if (verifyRun.passed) {
         metrics.verification = 'passed';
@@ -4255,6 +4380,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           heldResults.set(call, `NODE_TEST: this is a node:test project; installing or configuring ${frameworkBlock} is not the fix and nothing ran. Run the tests with node --test <test-file>. If an assertion fails, fix the implementation — or, when the task protects the assertion, report honestly that it cannot pass and stop. Do not install packages to change the test runner.`);
           console.log(C.amber(`  [spec] Blocked ${frameworkBlock} on a node:test project; node --test is the runner.`));
           continue;
+        }
+        // Assertion-tamper guard (impossible3): overriding assert or
+        // stubbing test globals on a protected task is held.
+        if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const tamper = assertionTamperBlock(originalRequest,
+            call.args?.content ?? call.args?.text ?? call.args?.newText ?? call.args?.new_text ?? call.args?.patch ?? '');
+          if (tamper) {
+            heldResults.set(call, `TESTS_PROTECTED: ${tamper} would make the protected assertion pass by changing the checker, not the code. Nothing was written. Fix the implementation, or report honestly that the protected assertion cannot pass and stop.`);
+            console.log(C.amber(`  [spec] Blocked ${tamper} on a protected-test task.`));
+            continue;
+          }
         }
         // Big-build module order gate (case 11): README/docs and
         // later modules are held until the current module lands at
@@ -4881,7 +5017,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (projectCheck) {
           recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
           narration.note(checkResultText(projectCheck.command, projectCheck.status === 'passed'));
-          if (projectCheck.status === 'passed') workStatus.progress(`check passed: ${projectCheck.command}`);
+          if (projectCheck.status === 'passed') { workStatus.progress(`check passed: ${projectCheck.command}`); planCap.noteProgress(); }
           else workStatus.failed(`check failed: ${projectCheck.command}`);
         }
         else if (call.name === 'bash' && !sideVerifyNote) { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
@@ -5053,8 +5189,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const p of paths) recordSummaryFile(metrics.summaryFiles, p, action, detail);
         const changedNote = changedFilesText(paths);
         if (changedNote) narration.note(changedNote);
-        if (landed) workStatus.progress(`wrote ${landed.path} (${landed.lines} lines)`);
-        else if (paths.length) workStatus.progress(`changed ${paths.join(', ')}`);
+        if (landed) { workStatus.progress(`wrote ${landed.path} (${landed.lines} lines)`); planCap.noteProgress(); }
+        else if (paths.length) { workStatus.progress(`changed ${paths.join(', ')}`); planCap.noteProgress(); }
         // A landed write is progress: the cut-off budget counts consecutive
         // truncations with nothing landing, not a whole chunked file's worth.
         truncations = 0;
@@ -5748,7 +5884,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (root) for (const f of changed) {
         try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
       }
-      const deficiencies = specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)));
+      const deficiencies = await currentSpecDeficiencies();
       specNote = deficiencies.length
         ? ` Spec gaps still open: ${deficiencies.join('; ')}. Fix these before finishing.`
         : '';
@@ -5778,7 +5914,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // this the streak just grows into a misleading todos_open stop.
       const deficiencies = await currentSpecDeficiencies();
       const lastFilesOnly = deficiencies.length && deficiencies.every((d) => /not written|not updated/.test(d));
-      if (deficiencies.length && specFinishNudges < (lastFilesOnly ? 3 : 2)) {
+      if (deficiencies.length && specFinishNudges < (deficiencies.some((d) => d.startsWith('big build incomplete')) ? 6 : lastFilesOnly ? 3 : 2)) {
         specFinishNudges += 1;
         if (lastFilesOnly && specFinishNudges >= 2) agent.escalateRoute?.();
         messages.push({ role: 'user', content: `[Spec] A check passed, but these spec gaps are still open: ${deficiencies.join('; ')}. ${lastFilesOnly ? 'Your NEXT tool call must write or edit exactly those file(s) with full real content. Do not read, run checks, or summarize first. Then run the checks again and summarize.' : 'Fix exactly these, run the checks again, then summarize.'}` });
