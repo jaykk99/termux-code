@@ -463,3 +463,24 @@ test('PTY readline path (stdout not a TTY): typed lines queue during the task', 
   ], { stdoutFile: true });
   assert.deepEqual(prompts, ['first task please', 'continue', 'second task please']);
 });
+
+test('PTY: /status mid-task prints the live snapshot and is not queued', {
+  skip: !ptyAvailable, timeout: 120_000,
+}, async () => {
+  const { clean, prompts } = await runPty([
+    { wait: '❯' },
+    { send: 'first task please\r' },
+    { wait: '[queue] type a message' },
+    { send: 'continue\r' },
+    { wait: 'queued (1): continue' },
+    { send: '/status\r' },
+    { wait: '[status] [' },
+    { wait: 'queued follow-ups 1' },
+    { wait: 'ANSWER 2', timeout: 60 },
+    { send: '/exit\r' },
+  ]);
+  assert.deepEqual(prompts, ['first task please', 'continue'],
+    '/status answered locally, never sent to the model');
+  assert.match(clean, /\[status\] \[(waiting|working|stalled|retrying)\] step \d+(\/\d+)? · step \d+s · total \d+s/);
+  assert.match(clean, /\[status\] now: .* · last progress \d+s ago:/);
+});

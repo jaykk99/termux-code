@@ -130,6 +130,7 @@ import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
+import { createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -486,7 +487,7 @@ export function statusBarText({
 }
 
 // Keep the provider and exact context count visible on narrow phone screens.
-export function statusPanelText({ model, permissionMode, usage, todos, git, chatFiles = null, columns = width() }) {
+export function statusPanelText({ model, permissionMode, usage, todos, git, chatFiles = null, workLines = [], queued = 0, columns = width() }) {
   const count = `${usage.tokens}/${usage.window} tok`;
   const narrow = columns < 50;
   return box([
@@ -497,6 +498,8 @@ export function statusPanelText({ model, permissionMode, usage, todos, git, chat
     ...(narrow
       ? [C.dim('context'), count]
       : [`${C.dim('context')}    ${count} ${contextBar(usage.ratio, 10)}`]),
+    ...(workLines.length ? workLines.map((line) => C.dim(line)) : [C.dim('no task running')]),
+    `${C.dim('queued')}     ${queued} follow-up${queued === 1 ? '' : 's'}`,
     `${C.dim('todos')}      ${todoStatus(todos) || 'none'}`,
     ...(chatFiles ? chatFileStatusLines(chatFiles).map((line) =>
       `${C.dim('chat file')}  ${line.replace(/: saved for this chat \((\d+) chars\)/, ': saved for this chat ($1)')}`) : []),
@@ -1542,6 +1545,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // elapsed for the wait line, repeated-shape loop detection, and
   // one stuck narration per route per step.
   const turnStartedAt = Date.now();
+  // Live work status (lib/work-status.mjs): step x/y, doing now,
+  // step/total elapsed, last real progress, waiting vs stalled vs
+  // retrying, stall countdown, queued follow-ups — ticking in place
+  // every second, same snapshot on /status mid-task.
+  const workStatus = agent.workStatus?.lines ? agent.workStatus : createWorkStatus({
+    goal: anchor.goal || '',
+    stallMs: agent.timeouts?.stallMs ?? 105_000,
+    queuedCount: typeof agent.queuedCount === 'function' ? agent.queuedCount : null,
+  });
+  agent.workStatus = workStatus;
+  try { agent.onWorkStatus?.(workStatus); } catch { /* status only */ }
+  narration.setStatusProvider?.(() => workStatus.lines());
   const loopDetector = new LoopDetector();
   let stallNotedRoutes = new Set();
   if (anchor.goal && (progress.coding || anchor.deliverables.length)) {
@@ -1557,6 +1572,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
   };
   const notePlanProgress = () => {
+    workStatus.setPlan(todoItems.length ? todoItems : planSteps);
     const text = planProgressText(todoItems.length ? todoItems : planSteps);
     if (text && text !== lastPlanNote) {
       lastPlanNote = text;
@@ -1585,7 +1601,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       planItems: todoItems.length ? todoItems : planSteps,
       switchAfterMs: agent.timeouts?.stallMs ?? 0,
     });
-    // One wait line: goal + turn elapsed + next switch if no progress.
+    workStatus.setPlan(todoItems.length ? todoItems : planSteps);
     narration.start(wait.label, wait.detail, { keepElapsed: true, startedAt: turnStartedAt });
   };
   // Provider-walk narration state for one model step. Reset before each
@@ -1622,13 +1638,43 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stallSwitches = (metrics.stallSwitches || 0) + 1;
         narration.note(stallNarrationLine({ routeLabel: key, idleMs: event.idleMs }));
       }
+      workStatus.failed('that route stalled with no progress, switching route');
       startWorkWait();
+      narration.refresh?.();
       return;
     }
+    // Plain-work state for the live block, whatever the verbosity:
+    // queued is waiting, processing is working, a failure is
+    // retrying with the plain reason. Model names stay verbose-only.
+    if (event.type === 'route-start') {
+      workStatus.waiting(event.phase === 'resume'
+        ? 'checking the queued job for this step'
+        : 'asking a free model for this step', { attempt: event.attempt || 1 });
+    } else if (event.type === 'route-failed') {
+      workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`);
+    } else if (event.type === 'retry') {
+      workStatus.failed(`that attempt ${sanitizeNarrationText(event.reason || 'failed', { max: 60 })}`,
+        { attempt: event.attempt || 1 });
+    } else if (event.type === 'provider-status') {
+      if (event.status === 'queued' || event.status === 'submitted' || event.status === 'resubmitted') {
+        workStatus.waiting('queued for a free model');
+      } else if (event.status === 'processing') {
+        workStatus.working('a free model is writing the reply');
+      } else if (event.status === 'checking-workers') {
+        workStatus.waiting('checking which free models are online');
+      } else if (event.status === 'resuming') {
+        workStatus.waiting('checking the queued job for this step');
+      } else if (event.status === 'resubmit') {
+        workStatus.failed('that attempt sent back nothing usable, resubmitting');
+      }
+    } else if (event.type === 'chain-retry' || event.type === 'gateway-reconnect') {
+      workStatus.failed('every route failed that pass, trying again');
+    } else if (event.type === 'catalogue-refresh') {
+      workStatus.waiting('refreshing the free model list');
+    }
     if (!agent.verbose) {
-      // No trying/passed/failed/skipping/parked/queue stream: refresh
-      // the one quiet work line (elapsed keeps counting) and stop.
       startWorkWait();
+      narration.refresh?.();
       return;
     }
     const route = routeLabel(event);
@@ -2444,6 +2490,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Visible budget: the ceiling is real and finite, so a long job shows
     // where it is instead of looking stuck. A new window says so explicitly.
     const stepBudget = Math.max(1, budget);
+    workStatus.beginStep({ step: spent + 1, budget: stepBudget, plan: todoItems.length ? todoItems : planSteps });
     if (step === 0 && window > 0) {
       console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
     } else if (agent.showStepCounter !== false) {
@@ -2531,6 +2578,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let lastToolPaintKey = '';
     if (liveStreaming) {
       activeStreamDelta = (chunk) => {
+        workStatus.working('a free model is writing the reply');
+        workStatus.progress('model reply coming in');
         const text = String(chunk);
         if (streamDecision === 'suppress') return;
         if (streamDecision === 'paint') {
@@ -2566,6 +2615,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // for response, repeated). The one live wait line carries
         // goal/step/elapsed; the tool header prints when it runs.
         void toolName; void lastToolPaintKey;
+        workStatus.working('a free model is preparing the next tool call');
+        workStatus.progress('tool call coming in');
         toolDeltaVisible = true;
       };
     }
@@ -2673,6 +2724,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // and the countdown to the next try, refreshed on a
             // tick instead of sitting silent for the whole park.
             const waitStartedAt = Date.now();
+            workStatus.failed(`every route is unavailable right now, waiting ${waitText} before trying again (outage cycle ${decision.cycle}/${decision.maxCycles})`);
             const narrateWait = () => {
               const remaining = Math.max(0, decision.delayMs - (Date.now() - waitStartedAt));
               narration.start(
@@ -2705,6 +2757,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       narration.stop();
+      workStatus.progress(reply?.toolCalls?.length
+        ? `model replied with ${reply.toolCalls.length} tool call${reply.toolCalls.length === 1 ? '' : 's'}`
+        : 'model replied');
       if (streamDecision === 'hold' && streamPending) {
         // The winning reply is short and cleared the failover walk;
         // paint what the gate held back.
@@ -4033,7 +4088,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       verifyAttempts++;
       console.log('\n' + toolHeader('verify', sanitizeNarrationText(v.command, { max: 140 })));
       narration.note(`Running check: ${sanitizeNarrationText(v.command, { max: 110 })}`);
+      workStatus.working(`Running check: ${sanitizeNarrationText(v.command, { max: 110 })}`, { checking: true });
       narration.start('Running check', sanitizeNarrationText(v.command, { max: 110 }));
+      narration.refresh?.();
       const verifyRun = await runCheckWithFallback(v.command).finally(() => narration.stop());
       const output = verifyRun.output;
       recordSummaryCheck(metrics.summaryChecks, verifyRun.command,
@@ -4041,6 +4098,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
           : /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output) ? 'runner_error' : 'failed');
       narration.note(checkResultText(verifyRun.command || v.command, verifyRun.passed));
+      if (verifyRun.passed) workStatus.progress(`check passed: ${verifyRun.command || v.command}`);
+      else workStatus.failed(`check failed: ${verifyRun.command || v.command}`);
       if (verifyRun.passed) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
@@ -4491,8 +4550,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         noteToolPhase();
         // A side task narrates through its own parent report, not this
         // status line: sub-agent turns stay quiet as they do today.
+        workStatus.working(toolNarration, {
+          checking: call.name === 'run_tests' || /^Running check:/.test(toolNarration),
+        });
         if (call.name === 'task') narration.stop();
         else narration.start(toolNarration, planProgressText(todoItems.length ? todoItems : planSteps));
+        narration.refresh?.();
       };
       if (agent.debugTools) {
         const argKeys = Object.keys(call.args ?? {}).sort().join(',');
@@ -4736,6 +4799,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       narration.stop();
       const shownResult = activeVault?.unlocked ? activeVault.redact(result) : String(result ?? '');
+      {
+        const exitMatch = /^exit (\d+)/.exec(shownResult);
+        const firstLine = sanitizeNarrationText(shownResult.split('\n').find((l) => l.trim()) || '', { max: 90 });
+        if (!ok || (exitMatch && exitMatch[1] !== '0')) {
+          workStatus.failed(`${toolNarration} failed${exitMatch ? ` (exit ${exitMatch[1]})` : ''}${firstLine && !/^exit \d+$/.test(firstLine) ? `: ${firstLine}` : ''}`);
+        } else if (exitMatch) {
+          workStatus.progress(`${toolNarration} finished, exit 0${firstLine && !/^exit \d+$/.test(firstLine) ? `: ${firstLine}` : ''}`);
+        } else {
+          workStatus.progress(`${toolNarration} done${firstLine ? `: ${firstLine}` : ''}`);
+        }
+      }
       if (agent.debugTools) {
         const first = sanitizeNarrationText(shownResult.split('\n')[0], { max: 160 });
         console.log(C.grey(`  [tools] ${sanitizeNarrationText(call.name, { max: 80 })} → ${ok ? 'ok' : 'failed'} · ${String(result ?? '').length} chars · ${first}`));
@@ -4801,6 +4875,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (projectCheck) {
           recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
           narration.note(checkResultText(projectCheck.command, projectCheck.status === 'passed'));
+          if (projectCheck.status === 'passed') workStatus.progress(`check passed: ${projectCheck.command}`);
+          else workStatus.failed(`check failed: ${projectCheck.command}`);
         }
         else if (call.name === 'bash' && !sideVerifyNote) { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
         else if (call.name === 'run_tests' && !sideVerifyNote) { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
@@ -4971,6 +5047,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const p of paths) recordSummaryFile(metrics.summaryFiles, p, action, detail);
         const changedNote = changedFilesText(paths);
         if (changedNote) narration.note(changedNote);
+        if (landed) workStatus.progress(`wrote ${landed.path} (${landed.lines} lines)`);
+        else if (paths.length) workStatus.progress(`changed ${paths.join(', ')}`);
         // A landed write is progress: the cut-off budget counts consecutive
         // truncations with nothing landing, not a whole chunked file's worth.
         truncations = 0;
@@ -5238,11 +5316,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               if (vf.approved) {
                 console.log('\n' + toolHeader('verify-step', sanitizeNarrationText(vf.command, { max: 140 })));
                 narration.note(`Checking this step: ${sanitizeNarrationText(vf.command, { max: 110 })}`);
+                workStatus.working(`Checking this step: ${sanitizeNarrationText(vf.command, { max: 110 })}`, { checking: true });
                 narration.start('Checking this step', sanitizeNarrationText(vf.command, { max: 110 }));
+                narration.refresh?.();
                 const stepRun = await runCheckWithFallback(vf.command).finally(() => narration.stop());
                 const stepOutput = stepRun.output;
                 const stepPassed = stepRun.passed;
                 narration.note(checkResultText(stepRun.command || vf.command, stepPassed));
+                if (stepPassed) workStatus.stepDone(`step check passed: ${stepRun.command || vf.command}`);
+                else workStatus.failed(`step check failed: ${stepRun.command || vf.command}`);
                 console.log(toolResult(stepPassed ? `step check passed (${sanitizeNarrationText(vf.command, { max: 140 })})` : stepOutput.split('\n').slice(-12).join('\n'), { ok: stepPassed }));
                 metrics.verification = stepPassed ? 'passed' : 'failed';
                 if (!stepPassed) {
@@ -5275,6 +5357,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
+    if (reply.toolCalls.length) {
+      workStatus.stepDone(changed.size > changedBefore
+        ? `step ${spent + 1} done, files changed: ${[...changed].slice(-3).join(', ')}`
+        : `step ${spent + 1} done`);
+    }
     // A reply can carry valid calls AND an invalid sibling. The valid
     // ones ran above; the invalid one used to vanish silently, so the
     // model believed the whole batch landed. Report it back with the
@@ -6223,7 +6310,7 @@ export const HELP = [
   ['!<cmd>', 'run a shell command and add its output to the conversation'],
   ['@<file>', 'pull a repository file into the conversation (Tab completes paths)'],
   ['/context [show]', 'show context usage; show the compacted summary'],
-  ['/status', 'show model, permission, context, todos and git state'],
+  ['/status', 'live work status: step, elapsed, last progress, queued follow-ups'],
   ['/images', 'list images and PDFs attached to this session'],
   ['/keymap', 'show every editor and picker shortcut'],
   ['/clear', 'forget this conversation'],
@@ -6759,6 +6846,9 @@ async function main(workspaceOverride = null) {
   // while a turn/autopilot run owns the screen; typed lines outside it
   // (readline path) buffer in pendingTypedLines for the next prompt.
   const messageQueue = new MessageQueue();
+  // The running turn's live work-status tracker, for /status typed
+  // mid-task (prints the same snapshot the status block shows).
+  let activeWorkStatus = null;
   if (process.env[HOT_RESUME_ENV]) {
     messageQueue.push(process.env[HOT_RESUME_ENV]);
     delete process.env[HOT_RESUME_ENV];
@@ -7410,6 +7500,14 @@ async function main(workspaceOverride = null) {
    * it sends as the next prompt, in order.
    */
   function handleQueuedText(text) {
+    if (String(text ?? '').trim() === '/status') {
+      const lines = activeWorkStatus
+        ? activeWorkStatus.lines()
+        : ['no task running', `queued follow-ups ${messageQueue.size}`];
+      for (const line of lines) console.log(C.dim(`  [status] ${line}`));
+      updateQueuePrompt();
+      return;
+    }
     const command = parseQueueCommand(text);
     if (command) {
       printQueueLines(applyQueueCommand(messageQueue, command, { running: true }));
@@ -7425,8 +7523,18 @@ async function main(workspaceOverride = null) {
     updateQueuePrompt();
   }
 
-  function startQueueCapture() {
+  function startQueueCapture(goal = '') {
     if (oneShot || queueCaptureActive) return false;
+    // Tracker exists from the moment the task starts (prep included),
+    // so /status typed early still prints the live snapshot.
+    if (!activeWorkStatus) {
+      activeWorkStatus = createWorkStatus({
+        goal, stallMs: timeouts.stallMs ?? 105_000,
+        queuedCount: () => messageQueue.size,
+      });
+      activeWorkStatus.beginStep({ step: 1 });
+      activeWorkStatus.waiting('preparing the task');
+    }
     queueCaptureActive = true;
     queueInterruptRequested = false;
     if (terminalEditor) {
@@ -7444,6 +7552,8 @@ async function main(workspaceOverride = null) {
   }
 
   function stopQueueCapture() {
+    activeWorkStatus = null;
+    narration.setStatusProvider?.(null);
     if (!queueCaptureActive) return;
     queueCaptureActive = false;
     queueInterruptRequested = false;
@@ -8140,7 +8250,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow',                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow',                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -8988,6 +9098,8 @@ async function main(workspaceOverride = null) {
       const usage = contextUsage({ messages, model });
       console.log('\n' + statusPanelText({
         model, permissionMode: 'auto-approve on', usage, todos, git: gitBranchState(root), chatFiles,
+        workLines: activeWorkStatus ? activeWorkStatus.lines() : [],
+        queued: messageQueue.size,
       }) + '\n');
       continue;
     }
@@ -10070,7 +10182,7 @@ async function main(workspaceOverride = null) {
     }
     // From here this prompt is a running task: typed messages queue for
     // after it instead of sitting invisible in the tty buffer.
-    startQueueCapture();
+    startQueueCapture(input);
     const reasoning = await prepareReasoning(input);
     console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
     messages.push({ role: 'user', content: userContent });
@@ -10147,6 +10259,9 @@ async function main(workspaceOverride = null) {
       debugTools: args.debugTools === true,
       narration: true,
       narrationController: narration,
+      queuedCount: () => messageQueue.size,
+      workStatus: activeWorkStatus,
+      onWorkStatus: (ws) => { activeWorkStatus = ws; },
       timeouts,
       abortSignal: turnCtl.signal,
       onSlow: ({ elapsedMs, backgroundAfterMs }) => {
@@ -10170,6 +10285,8 @@ async function main(workspaceOverride = null) {
       // prompt; only now does capture end and the next queued message get
       // its turn, so reports never interleave with the next task.
       stopQueueCapture();
+      activeWorkStatus = null;
+      narration.setStatusProvider?.(null);
     }
     state.lastMetrics = metrics;
     if (!metrics.summaryPrinted) {
