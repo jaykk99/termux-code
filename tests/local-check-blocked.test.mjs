@@ -202,7 +202,9 @@ describe('turn finish with local checks', () => {
         null, root, async () => actions.shift() ?? reply([], 'Stopped.'), {},
         { maxSteps: 8, autoContinue: false, metrics, qualityGates: true, verify: { enabled: true, command: null, approved: false }, toolRunner },
       ));
-      assert.equal(out, 'Done.', lines.join('\n'));
+      // Finish conclusion (2026-12-18): deliverable + passing check
+      // concludes with the recorded-facts summary, model claim unneeded.
+      assert.match(out, /^Done\. A project check passed/, lines.join('\n'));
       assert.notEqual(metrics.stopReason, 'verification_runner_error');
       assert.equal(metrics.verification, 'passed');
     } finally { await rm(root, { recursive: true, force: true }); }

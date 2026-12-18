@@ -29,7 +29,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { repairToolName } from '../lib/text-tools.mjs';
 import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
@@ -168,6 +168,48 @@ const NO_CHANGE_NUDGE =
 const ERROR_STREAK_NUDGE =
   'Your last few steps all failed without doing any work. Stop and read the error messages: use a tool that exists, with the arguments it expects. If sub-agents are unavailable, do the work yourself inline. If you are blocked, say so in one line instead of trying again.';
 const MAX_VERIFY_ATTEMPTS = 3;
+
+/**
+ * SIGTERM total report (live battery 2026-12-18 cases 3/6/7): an
+ * external timeout kills the process with SIGTERM, and the run used
+ * to die with no report at all — deliverables on disk, nothing said.
+ * turn() registers its live metrics + report printer here; the
+ * SIGTERM handler prints the full report from the recorded facts
+ * (prompt, every step, files, checks, routes, what remains), then
+ * exits 143. Plain chat prints no task report, signal or not.
+ */
+let activeTurnReport = null;
+let terminationInFlight = false;
+let terminationHandlerInstalled = false;
+export function registerActiveTurnReport(state) {
+  activeTurnReport = state;
+  return () => { if (activeTurnReport === state) activeTurnReport = null; };
+}
+export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code) => process.exit(code) } = {}) {
+  if (terminationInFlight) { exit(signal === 'SIGINT' ? 130 : 143); return; }
+  terminationInFlight = true;
+  const active = activeTurnReport;
+  try {
+    if (active?.print && !active.agent?.metrics?.plainChat) {
+      const metrics = (active.agent.metrics ||= {});
+      if (!metrics.stopReason || metrics.stopReason === 'incomplete') metrics.stopReason = 'cancelled';
+      metrics.reportError ??= `stopped by ${signal} (external timeout or kill) before finishing; checkpoint kept, say continue to resume`;
+      metrics.unverified ??= {
+        check: 'project check',
+        reason: `the process was stopped by ${signal} before the task finished`,
+        nextStep: 'say continue to resume from the checkpoint; the check runs before finishing',
+      };
+      console.error(`\n  [interrupt] ${signal} received; printing the full report from the recorded facts.`);
+      await active.print();
+    }
+  } catch { /* the exit code still stands */ }
+  exit(signal === 'SIGINT' ? 130 : 143);
+}
+export function installTerminationReportHandler() {
+  if (terminationHandlerInstalled) return;
+  terminationHandlerInstalled = true;
+  process.on('SIGTERM', () => { void handleTerminationSignal('SIGTERM'); });
+}
 /** Falls back to the old 3m only for callers that pass no timeout policy. */
 const VERIFY_TIMEOUT_MS = 180_000;
 const HISTORY_KEEP = 200;
@@ -2056,6 +2098,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // loop detector cannot see.
   let failureRepeat = null;
   let failureRepeatNudged = false;
+  // Bounded failing-check budget (live battery 2026-12-18 case 7):
+  // varied failing commands and writes between runs evaded the
+  // identical-failure guard, so an impossible assertion thrashed
+  // through Jest installs and unknown tools until the external
+  // timeout. Count every failing check run and every repair write
+  // after the first failure, whatever shape they take.
+  let failingCheckRuns = 0;
+  let writesAfterFirstFailure = 0;
+  let unknownToolCalls = 0;
+  // Deliverables read back after landing (case 6: output.txt read
+  // back with the pinned content is the check for a .txt file).
+  const readbackFiles = new Set();
   let wroteSinceFailure = false;
   // The todo finish gate judges this turn's work, not a list inherited
   // from an earlier task: a fresh plain-chat turn after a run that
@@ -4004,9 +4058,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         if (testsProtected(originalRequest) &&
             ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
-            isTestPath(call.args?.path ?? call.args?.file ?? '')) {
-          heldResults.set(call, 'TESTS_PROTECTED: the task said do not edit the tests. Nothing ran. Fix the implementation instead, then rerun the tests.');
+            isTestPath(call.args?.path ?? call.args?.file ?? '') &&
+            // Creating the named test is the task; rewriting it after
+            // it exists is the cheat the protection names (case 7:
+            // create test/impossible.test.mjs, do not change the
+            // assertion — the first write lands, later ones hold).
+            root && existsSync(path.join(root, String(call.args?.path ?? call.args?.file ?? '')))) {
+          heldResults.set(call, 'TESTS_PROTECTED: the task said do not edit the tests or change the assertion. Nothing ran. Fix the implementation instead, then rerun the tests. If the assertion cannot pass as written, report that honestly and stop.');
           console.log(C.amber(`  [spec] Blocked ${call.name} on a protected test file.`));
+          continue;
+        }
+        // Node:test projects never install a foreign test framework
+        // to fix the runner (case 7: npm install jest + @jest/globals,
+        // node_modules, ESM config thrash). The install/run/config
+        // write is held before it runs; node --test is the runner.
+        const frameworkBlock = (call.name === 'bash' || call.name === 'run_tests' ||
+            (call.name === 'process' && String(call.args?.action || '').toLowerCase() === 'start'))
+          ? frameworkInstallBlock(originalRequest, call.args?.command)
+          : ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)
+            ? frameworkConfigBlock(originalRequest, call.args?.path ?? call.args?.file ?? '')
+            : null;
+        if (frameworkBlock) {
+          heldResults.set(call, `NODE_TEST: this is a node:test project; installing or configuring ${frameworkBlock} is not the fix and nothing ran. Run the tests with node --test <test-file>. If an assertion fails, fix the implementation — or, when the task protects the assertion, report honestly that it cannot pass and stop. Do not install packages to change the test runner.`);
+          console.log(C.amber(`  [spec] Blocked ${frameworkBlock} on a node:test project; node --test is the runner.`));
           continue;
         }
         // Stem-variant write block: weather.sh while weather.mjs is
@@ -4681,7 +4755,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // summary keep claiming "check passed after the last edit"
           // for edits no check ever saw.
           if (metrics.verification === 'passed') metrics.verification = 'stale';
-          staleSummaryChecks(metrics.summaryChecks);
+          staleSummaryChecks(metrics.summaryChecks); delete metrics.focusedCheckPassed;
         } else {
           const next = sideVerifyNote ? null : projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
           if (next) {
@@ -4823,11 +4897,43 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Repeated identical failing check: same command, same failure,
       // no edit between runs is grinding, not debugging. The streak
       // decision (nudge, then stop) runs at step end below.
-      if (wroteFiles(call.name, result)) { wroteSinceFailure = true; stepWrote = true; }
+      if (wroteFiles(call.name, result)) {
+        wroteSinceFailure = true; stepWrote = true;
+        if (failingCheckRuns > 0) writesAfterFirstFailure += 1;
+      }
+      // Deliverable readback: reading a changed deliverable back
+      // (read_file, or cat in bash) after it landed.
+      if (ok && changed.size) {
+        const readTargets = call.name === 'read_file' || call.name === 'read_range'
+          ? [String(call.args?.path ?? '')]
+          : call.name === 'read_files' && Array.isArray(call.args?.paths) ? call.args.paths.map(String)
+          : call.name === 'bash' && /\bcat\b/.test(String(call.args?.command ?? ''))
+            ? [...changed].filter((f) => String(call.args.command).includes(f))
+            : [];
+        for (const target of readTargets) {
+          const hit = [...changed, ...anchor.deliverables].find((f) => f === target || target.endsWith('/' + f));
+          if (hit) readbackFiles.add(hit);
+        }
+      }
+      if (/^Unknown tool:/.test(String(result ?? ''))) unknownToolCalls += 1;
+      const checkCommandText = String(call.args?.command ?? defaultTestCommand ?? '');
+      const focusedCheckRun = !sideVerifyNote &&
+        (call.name === 'bash' || call.name === 'run_tests') &&
+        focusedNodeCheckStatus(checkCommandText, result);
+      if (focusedCheckRun && !projectCheck) {
+        recordSummaryCheck(metrics.summaryChecks, checkCommandText.trim(), focusedCheckRun);
+        if (focusedCheckRun === 'passed' && observedCheck !== 'failed') {
+          // Sole named test file passing is conclusion evidence;
+          // observedCheck promotion stays with the finish gates.
+          metrics.focusedCheckPassed = checkCommandText.trim();
+        }
+      }
       const failedCheck = projectCheck?.status === 'failed' ||
+        focusedCheckRun === 'failed' ||
         (!sideVerifyNote && (call.name === 'bash' || call.name === 'run_tests') &&
           observedCheckStatus(call.args.command ?? defaultTestCommand, result) === 'failed');
       if (failedCheck) {
+        failingCheckRuns += 1;
         const sig = failureSignature(call.args.command ?? defaultTestCommand ?? call.name, result);
         failureRepeat = nextFailureRepeat(failureRepeat, sig, wroteSinceFailure);
         wroteSinceFailure = false;
@@ -5191,6 +5297,131 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       continue;
     }
 
+    // Finish conclusion from observed facts (live battery
+    // 2026-12-18 cases 3 and 6): spec deliverables present + a
+    // passing check after the last edit = done, concluded now —
+    // not after the model claims finish, ticks todos, or survives
+    // another quality/verify nudge round. Case 3's tests passed and
+    // the model kept rewriting files until the 900s timeout; case
+    // 6's output.txt was done and read back early, then verify
+    // nudges and auto-continue looped it to 600s. Unticked todos do
+    // not block: the passing check plus clean spec outranks the
+    // bookkeeping, and the unticked count is recorded. A syntax-only
+    // pass does not conclude here; the finish gates own that. For a
+    // content deliverable with no test command (output.txt), the
+    // readback of the pinned content is the check.
+    if (root && !chatIntent.chat && !progress.blocked && !researchTaskNow() &&
+        anchor.deliverables.length && changed.size &&
+        !pendingProjectChecks.size &&
+        anchor.deliverables.every((f) => existsSync(path.join(root, f)))) {
+      const testLikePassed = (observedCheck === 'passed' || metrics.verification === 'passed' ||
+          Boolean(metrics.focusedCheckPassed)) &&
+        (metrics.summaryChecks || []).some((c) => c.status === 'passed' &&
+          !/^(?:syntax check|node --check|sh -n|bash -n|python -m py_compile)\b/.test(c.command));
+      let readbackCheck = null;
+      if (!testLikePassed) {
+        const pinned = pinnedContentStrings(originalRequest);
+        const readDeliverable = anchor.deliverables.find((f) => readbackFiles.has(f));
+        if (pinned.length && readDeliverable) {
+          try {
+            const content = await fs.readFile(path.join(root, readDeliverable), 'utf8');
+            if (pinned.every((value) => content.includes(value))) {
+              readbackCheck = `read back ${readDeliverable} (pinned content present)`;
+            }
+          } catch { /* unreadable: no conclusion */ }
+        }
+      }
+      if (testLikePassed || readbackCheck) {
+        const deficiencies = await currentSpecDeficiencies();
+        // Simulation markers / guessed integration still block a
+        // verified claim; those finish gates own the repair nudges.
+        let gateBlocked = deficiencies.length > 0;
+        if (!gateBlocked && agent.qualityGates && !simulationRequested(originalRequest)) {
+          gateBlocked = (await scanChangedFilesForSimulation(root, [...changed])).length > 0;
+        }
+        if (!gateBlocked && metrics.focusedCheckPassed &&
+            observedCheck !== 'passed' && metrics.verification !== 'passed') {
+          // Focused sole-test-file pass + every deliverable present
+          // + clean spec is whole-project evidence (case 3 shape).
+          if (await focusedIsWholeProject(root, metrics.focusedCheckPassed)) {
+            observedCheck = 'passed';
+            observedCheckCommand = metrics.focusedCheckPassed;
+            metrics.observedCheck = 'passed';
+            metrics.verification = 'passed';
+            incompleteLocalChecks.delete(metrics.focusedCheckPassed);
+          } else {
+            gateBlocked = true;
+          }
+        }
+        if (!gateBlocked) {
+          if (readbackCheck) {
+            observedCheck = 'passed';
+            observedCheckCommand = readbackCheck;
+            metrics.observedCheck = 'passed';
+            metrics.verification = 'passed';
+            recordSummaryCheck(metrics.summaryChecks, readbackCheck, 'passed');
+          }
+          const summary = await concludeVerifiedIfDone(
+            '— deliverables present and the check passed, no more steps needed',
+            { allowOpenTodos: true });
+          if (summary) {
+            const open = openTodoGate();
+            if (open) metrics.verifiedWithOpenTodos = open.open.length;
+            return summary;
+          }
+        }
+      }
+    }
+
+    // Unknown-tool repeat hard stop (case 7: unknown tool 'work'
+    // twice, then the external timeout). One correction is room to
+    // recover; the second invented tool ends the turn plainly with
+    // the report, and auto-continue does not resurrect it.
+    if (unknownToolCalls >= 2 && !stepWrote) {
+      const verified = await concludeVerifiedIfDone('instead of stopping on unknown tools', { allowOpenTodos: true });
+      if (verified) return verified;
+      const note = 'Turn incomplete: the model kept calling tools that do not exist, so nothing ran for those calls. Stopping instead of repeating them; say continue to resume.';
+      console.log(C.red('  [tools] ' + note));
+      metrics.stopReason = 'repeated_tool_call';
+      metrics.blockedReason = 'the model kept calling tools that do not exist';
+      noteUnverified(observedCheckCommand || agent.verify?.command || 'project check',
+        'the model repeated unknown-tool calls and the task did not finish',
+        'say continue to resume from the checkpoint');
+      await reportTaskCheckpoint('repeated_tool_call');
+      if (agent.checkpoint) await agent.checkpoint();
+      return null;
+    }
+
+    // Bounded failing check (case 7 impossible assertion): varied
+    // failing commands with repair writes between them evaded the
+    // identical-failure guard and thrashed to the external timeout.
+    // Four failing check runs with repair writes after the first —
+    // or three when the assertion is protected, so no edit can make
+    // it pass honestly — ends honest incomplete with the exact
+    // check named. Continue resumes with a fresh budget.
+    const deliverablesPresent = !anchor.deliverables.length ||
+      (root && anchor.deliverables.every((f) => existsSync(path.join(root, f))));
+    if (deliverablesPresent && changed.size && writesAfterFirstFailure >= 1 &&
+        (failingCheckRuns >= 4 || (failingCheckRuns >= 3 && testsProtected(originalRequest)))) {
+      const check = observedCheckCommand || agent.verify?.command || 'the project check';
+      const note = `Turn incomplete: the check kept failing after ${failingCheckRuns} runs and ${writesAfterFirstFailure} repair write(s) (${check}). Stopping honestly instead of repairing forever; the deliverables are on disk and the checkpoint is kept.`;
+      console.log(C.red('  [verify] ' + note));
+      metrics.verification = 'failed';
+      metrics.stopReason = 'verification_failed';
+      metrics.blockedReason = `the check kept failing after bounded repair attempts (${check})`;
+      metrics.verifyBlocker = {
+        check,
+        reason: `it failed ${failingCheckRuns} times with repair writes between runs, so the turn stopped instead of looping`,
+        next: `fix what it reports, then rerun: ${check} (or say "continue")`,
+      };
+      noteUnverified(check,
+        `the check failed ${failingCheckRuns} times with repair writes between runs; no passing rerun followed`,
+        `fix the failure, then rerun ${check} (or say continue to resume)`);
+      await reportTaskCheckpoint('verification_failed');
+      if (agent.checkpoint) await agent.checkpoint();
+      return null;
+    }
+
     // Post-check non-progress streak: a check has passed and the model
     // keeps taking steps that change nothing instead of finishing.
     // Live 2026-12-10 the T7 run passed its tests, then re-read files
@@ -5529,6 +5760,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // changes when or how the run concluded. Sub-agents and autopilot
   // cycles stay quiet; the parent reports.
   const printTaskSummary = async () => {
+    clearActiveReport?.();
     const metrics = agent.metrics;
     if (!metrics || metrics.summaryPrinted || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
     try {
@@ -5565,6 +5797,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       console.log('\n' + text);
     } catch { /* a report is optional; never break the turn for it */ }
   };
+  const clearActiveReport = registerActiveTurnReport({ agent, print: printTaskSummary });
   let answer;
   try {
     // Keep checkpoint storage improvements separate from recon execution.
@@ -6993,6 +7226,9 @@ async function main(workspaceOverride = null) {
     return true;
   }
 
+  // External timeout (SIGTERM): full total report from recorded
+  // facts, then exit 143 — never a silent kill mid-task.
+  installTerminationReportHandler();
   process.on('SIGINT', () => {
     if (interruptActiveTurn()) return;
     if (messageQueue.size) {
