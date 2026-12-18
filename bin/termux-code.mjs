@@ -93,6 +93,7 @@ import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.m
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
+import { classifyChatIntent, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION } from '../lib/chat-intent.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
@@ -1335,7 +1336,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // for a scan the CLI had run and printed. A pre-flight that only health-
   // checked a scanner is not enough — the scan itself still has to happen.
   const preflightRan = messages.some((m) => m?.role === 'system' && preflightRanScan(m.content));
-  const progress = createTaskProgress(originalRequest, { reconRan: preflightRan });
+  // Classify from the user's own words: CLI-appended mode/skill
+  // notes ("implement all required modules, run checks") must not
+  // turn a greeting into a coding task (prompt-matrix deep mode).
+  const progress = createTaskProgress(
+    resumedResearch || resumedContinuation
+      ? originalRequest
+      : String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0],
+    { reconRan: preflightRan });
   // Multi-stage flow (Claude Code 4 stages): one tracker per turn, fed from
   // tool results below. The artifact gate's outputFile is the deliverable.
   if (resumedResearch) progress.outputFile = savedResearchFlow.outputFile;
@@ -1419,6 +1427,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   });
   metrics.taskGoal = anchor.goal;
   metrics.deliverables = anchor.deliverables;
+  // Plain chat / exact-reply (live battery 2026-12-18 case 1): a chat
+  // prompt gets no tool/file work, no finish gates and no task
+  // report. An exact-reply prompt needs no model at all — the
+  // asked-for text is the answer, verbatim, in no time. Sub-agents
+  // and autopilot cycles always carry a task, never chat.
+  const chatIntent = (!resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true)
+    ? classifyChatIntent(String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0], {
+        coding: progress.coding, outputFile: progress.outputFile,
+        recon: progress.recon, urls: progress.urls,
+      })
+    : { chat: false, exact: null, reason: 'task turn' };
+  metrics.plainChat = chatIntent.chat;
+  if (chatIntent.exact !== null) {
+    metrics.stopReason = 'model_answer';
+    metrics.verification = 'not_run';
+    messages.push({ role: 'assistant', content: chatIntent.exact });
+    printAnswer(chatIntent.exact);
+    return chatIntent.exact;
+  }
   metrics.drift = { reanchors: 0, sideWork: [] };
   let driftStreak = 0;
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
@@ -1692,7 +1719,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // stored original task on a resumed continuation.
   metrics.reportPrompt = resumedContinuation || resumedResearch ? originalRequest : requestText;
   const multiStepRequest = requestNeedsTodos(resumedContinuation ? originalRequest : requestText);
-  const referencePlan = agent.qualityGates && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding && !resumedContinuation
+  const referencePlan = agent.qualityGates && !chatIntent.chat && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding && !resumedContinuation
     ? designReferencePlan(requestText) : null;
   if (messages[0]?.role === 'system') {
     messages[0] = { ...messages[0], content: withDesignReferencePlan(messages[0].content, referencePlan) };
@@ -1707,8 +1734,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // every "continue" would stack duplicates and re-trigger research
   // the resumed task already did. Classification is inherited, the
   // opening notes are not.
-  const integrationNote = resumedResearch || resumedContinuation ? null : researchNote(originalRequest, process.env, agent.projectConfig);
-  const searchFirst = resumedResearch
+  const integrationNote = chatIntent.chat || resumedResearch || resumedContinuation ? null : researchNote(originalRequest, process.env, agent.projectConfig);
+  const searchFirst = chatIntent.chat ? null : resumedResearch
     ? 'Re-fetch the public sources before finishing; the checkpoint does not verify any earlier fetches.'
     : resumedContinuation ? null : searchFirstGate(flow, originalRequest);
   // Research how (Dec 13): a non-trivial build task researches how
@@ -1716,14 +1743,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // standard, self-reviews, and creates files it does not have.
   // Layered under the integration note when both fire: docs and
   // keys first, quality bar in the same note, never two notes.
-  const howNote = resumedResearch || resumedContinuation ? null : researchHowNote(originalRequest);
+  const howNote = chatIntent.chat || resumedResearch || resumedContinuation ? null : researchHowNote(originalRequest);
   // Bug fix (Dec 14, smarter round two): reproduce before editing.
   // Layered under whichever note already fired, never a second note.
-  const fixNote = resumedResearch || resumedContinuation ? null : bugFixNote(originalRequest);
+  const fixNote = chatIntent.chat || resumedResearch || resumedContinuation ? null : bugFixNote(originalRequest);
   // Spec anchor (Dec 16): exact files/values/commands pinned before
   // step 1, layered into the same single note. Finish gates remain
   // the backstop; this stops drift starting at all.
-  const anchorNote = resumedResearch || resumedContinuation ? null : specAnchorNote(originalRequest);
+  const anchorNote = chatIntent.chat || resumedResearch || resumedContinuation ? null : specAnchorNote(originalRequest);
   // Big build (thousands of lines / many modules): architecture first,
   // module by module, checkpoint per module. Detected on the original
   // request so a resumed "continue" keeps the same shape; the note
@@ -1731,13 +1758,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // landed modules after that).
   const bigBuild = detectBigBuild(originalRequest);
   if (bigBuild.needed) metrics.bigBuild = bigBuild;
-  const bigNote = resumedResearch || resumedContinuation ? null : bigBuildNote(originalRequest);
+  const bigNote = chatIntent.chat || resumedResearch || resumedContinuation ? null : bigBuildNote(originalRequest);
   // Money playbook (Dec 17): card-to-crypto/wallet tasks research
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
-  const money = resumedContinuation ? null : moneyNote(originalRequest);
+  const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
   const layered = [money, anchorNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
-  if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
+  if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
+  else if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
   else if (layered) messages.push({ role: 'user', content: layered });
   let todoNudges = 0;
@@ -1928,12 +1956,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   // Effort sizes a window, not the whole turn. A capped number of extra
   // windows is available when work is still in flight.
-  const windowSize = Math.min(agent.reasoning?.maxSteps ?? agent.maxSteps ?? MAX_STEPS, 40);
+  const windowSize = Math.min(agent.reasoning?.maxSteps ?? agent.maxSteps ?? MAX_STEPS, chatIntent.chat ? 4 : 40);
   // Four extensions (five windows) instead of two: a job that was still making
   // real progress used to be cut off at three windows and handed back half done.
   // The loop detector below, not the window count, is what stops a model that
   // is going round in circles.
-  const maxContinuations = agent.autoContinue === false ? 0 : (Number.isInteger(agent.maxContinuations) && agent.maxContinuations >= 0 ? agent.maxContinuations : 4);
+  const maxContinuations = chatIntent.chat || agent.autoContinue === false ? 0 : (Number.isInteger(agent.maxContinuations) && agent.maxContinuations >= 0 ? agent.maxContinuations : 4);
   const maxTurns = Number.isInteger(agent.maxTurns) && agent.maxTurns > 0 ? agent.maxTurns : null;
   const budget = maxTurns ? Math.min(maxTurns, windowSize * (maxContinuations + 1)) : windowSize * (maxContinuations + 1);
   let spent = 0;
@@ -2761,6 +2789,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Drop the blank assistant message: several providers reject an empty one.
       if (messages[messages.length - 1] === reply.assistantMessage) messages.pop();
       messages.push({ role: 'user', content: EMPTY_REPLY_NUDGE });
+      stillWorking = true;
+      continue;
+    }
+
+    // Plain chat answer-only: a tool call on a chat turn runs
+    // nothing — no file, no command, no check. One correction, then
+    // the turn concludes with whatever text it has (or a plain
+    // failure line), never a task loop over a chat prompt.
+    if (chatIntent.chat && reply.toolCalls.length) {
+      metrics.chatToolAttempts = (metrics.chatToolAttempts || 0) + 1;
+      if (metrics.chatToolAttempts >= 2) {
+        const text = String(reply.text ?? '').trim();
+        if (text) {
+          metrics.stopReason = 'model_answer';
+          printAnswer(text);
+          return text;
+        }
+        metrics.stopReason = 'chat_tool_loop';
+        const note = 'I could not answer that in chat — the model kept trying to run tools instead of replying. Ask again.';
+        if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+        console.log(C.amber('  [chat] ' + note));
+        return null;
+      }
+      console.log(C.dim('  [chat] Plain chat: no tools run; asking for the answer in text only.'));
+      messages.push({ role: 'user', content: CHAT_TOOL_CORRECTION });
       stillWorking = true;
       continue;
     }
@@ -5477,7 +5530,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // cycles stay quiet; the parent reports.
   const printTaskSummary = async () => {
     const metrics = agent.metrics;
-    if (!metrics || metrics.summaryPrinted || agent.isSubagent || agent.suppressSummary) return;
+    if (!metrics || metrics.summaryPrinted || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
     try {
       if (!hasTaskReport(metrics)) return;
       metrics.summaryPrinted = true;
@@ -5525,7 +5578,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     // even after escalating. Sub-agents/autopilot keep their own
     // bounds (autoContinue: false); scripted runs (no quality gates)
     // keep their pinned single-turn contract.
-    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates) {
+    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
       const originalPrompt = agent.metrics?.reportPrompt ||
         [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
       const cap = Number.isInteger(agent.maxAutoContinuations) && agent.maxAutoContinuations >= 0

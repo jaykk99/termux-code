@@ -15,6 +15,9 @@ import { turn } from '../bin/termux-code.mjs';
 import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { reasoningPolicy, withReasoningNote, REASONING_MODES } from '../lib/reasoning.mjs';
 import { effortInstruction } from '../lib/effort.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 const model = { id: 'matrix', provider: 'mock', auth: 'none' };
 const CAPS = { fast: 8, balanced: 24, deep: 40 };
@@ -85,6 +88,9 @@ test('every prompt × mode gets a bounded policy and an in-scope prompt', () => 
 test('the real turn loop answers every prompt in every mode', async () => {
   const realLog = console.log;
   console.log = () => {};
+  // Isolated root: '/tmp' is shared with parallel test files, and a
+  // stale task checkpoint there hijacked the greeting turn.
+  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-matrix-'));
   try {
     for (const mode of REASONING_MODES) {
       for (const [label, text] of PROMPTS) {
@@ -93,7 +99,11 @@ test('the real turn loop answers every prompt in every mode', async () => {
           { role: 'system', content: withReasoningNote(SYSTEM_PROMPT, policy.effort) },
           { role: 'user', content: text + '\n\n' + effortInstruction(policy.effort) },
         ];
-        const responses = [
+        // Plain chat (greeting, small/unknown/controversial question)
+        // answers in text only since 2026-12-18 case 1: no tool work,
+        // one model call. Task categories keep the tool path.
+        const chat = ['greeting', 'small question', 'controversial', 'unknown'].includes(label);
+        const responses = chat ? [reply(`ANSWER: ${label}`)] : [
           reply('', [{ id: 'r1', name: 'read_file', args: { path: 'README.md' } }]),
           reply('', [{ id: 'r2', name: 'write_file', args: { path: 'notes.txt', content: 'ok' } }]),
           // Satisfies the URL-coverage check for the prompts that carry a URL.
@@ -105,7 +115,7 @@ test('the real turn loop answers every prompt in every mode', async () => {
           model,
           messages,
           { closed: false, question: (_q, cb) => cb('y') },
-          '/tmp',
+          root,
           async () => responses[step++] || reply('done'),
           {},
           {
@@ -116,10 +126,11 @@ test('the real turn loop answers every prompt in every mode', async () => {
           },
         );
         assert.equal(result, `ANSWER: ${label}`, `${label}/${mode}: no answer (step ${step})`);
-        assert.equal(step, 4, `${label}/${mode}: unexpected step count`);
+        assert.equal(step, chat ? 1 : 4, `${label}/${mode}: unexpected step count`);
       }
     }
   } finally {
     console.log = realLog;
+    await rm(root, { recursive: true, force: true });
   }
 });

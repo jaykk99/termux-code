@@ -108,6 +108,6 @@ describe('smarter researching and coding', () => {
     assert.equal(classifyTaskRoute('Research the best approach for offline sync').routeClass, 'heavy');
     assert.equal(classifyTaskRoute('Fix the bug where saves disappear').routeClass, 'heavy');
     assert.equal(classifyTaskRoute('Fix the typo in the README').routeClass, 'fast');
-    assert.equal(classifyTaskRoute('hello').routeClass, 'fast');
+    assert.equal(classifyTaskRoute('hello').routeClass, 'balanced'); // plain chat, weak rungs do not lead (2026-12-18 case 1)
   });
 });

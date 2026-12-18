@@ -2057,13 +2057,13 @@ describe('turn() — one-shot answer printed once', () => {
   ];
   const textReply = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
 
-  async function run(replies, agent = {}) {
+  async function run(replies, agent = {}, prompt = null) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-oneshot-answer-'));
     const queue = [...replies];
     const metrics = {};
     try {
       const { out, lines } = await captureLog(() => turn(
-        fakeModel, chat(), null, root,
+        fakeModel, prompt ? [{ role: 'system', content: 'sys' }, { role: 'user', content: prompt }] : chat(), null, root,
         async () => queue.shift(),
         {},
         { maxSteps: 4, autoContinue: false, verify: { enabled: false }, metrics, ...agent },
@@ -2099,16 +2099,16 @@ describe('turn() — one-shot answer printed once', () => {
       toolCalls: [{ name: 'list_dir', args: { path: '.' } }],
       assistantMessage: { role: 'assistant', content: 'Looking first.' },
     };
-    const { out, lines } = await run([preamble, textReply('pong')], { oneShot: true });
+    const { out, lines } = await run([preamble, textReply('pong')], { oneShot: true }, 'List the files here and tell me what you see');
     assert.equal(out, 'pong');
     assert.ok(lines.some((line) => line.includes('Looking first.')), 'preamble is progress');
     // The full report echoes the prompt verbatim (which names pong);
     // outside that one report block the answer itself stays held.
-    assert.ok(!lines.some((line) => !line.includes('# Full task report') && line.includes('pong')), 'final answer held for stdout');
+    assert.ok(!lines.some((line) => !line.includes('# Full task report') && !line.includes('Your prompt') && line.includes('pong')), 'final answer held for stdout');
   });
 
   it('holds a refusal as a notice, never as the answer', async () => {
-    const { lines, metrics } = await run([textReply("I can't help with that.")], { oneShot: true });
+    const { lines, metrics } = await run([textReply("I can't help with that.")], { oneShot: true }, 'List the files here and tell me what you see');
     assert.equal(metrics.refusalAnswer, true);
     assert.match(metrics.suppressedAnswer, /All providers refused/);
     assert.ok(!lines.some((line) => line.includes("can't help")), 'refusal text never prints');
