@@ -11,10 +11,13 @@ import {
   orderRoutes,
   routingEnabled,
   ROUTE_CLASSES,
+  isSlowRung,
 } from '../lib/task-routing.mjs';
 import {
   FailureTracker,
   completeWithFailover,
+  stallMsForRoute,
+  SKYFALL_STALL_MS,
 } from '../lib/failover.mjs';
 import { runFailoverTurn } from '../bin/termux-code.mjs';
 import { pickModel } from '../lib/cli-args.mjs';
@@ -152,6 +155,37 @@ describe('orderRoutes()', () => {
       '0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF',
       'deepseek-v4-1-flash-uncensored',
     ]);
+  });
+
+  it('demotes Skyfall behind faster flagships on heavy, keeps it in the pool', () => {
+    // Live battery 2026-12-18 case 6 + J's phone: Skyfall-31B down
+    // to 1 slow worker, stall switch fired at 105s, task timed out.
+    const skyfall = M('aphrodite/TheDrummer/Skyfall-31B-v4.2', 'horde', 'horde', { free: true });
+    const cydonia = M('koboldcpp/Cydonia-24B-v4zg-Q4_K_M', 'horde', 'horde', { free: true });
+    const mero = M('koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic', 'horde', 'horde', { free: true });
+    assert.equal(isSlowRung(skyfall), true);
+    assert.equal(isSlowRung(cydonia), false);
+    const ordered = orderRoutes([skyfall, cydonia, mero, guest], 'heavy').map((m) => m.id);
+    assert.ok(ordered.includes(skyfall.id), 'Skyfall stays in the pool');
+    assert.ok(ordered.indexOf(skyfall.id) > ordered.indexOf(cydonia.id), 'behind Cydonia on heavy');
+    assert.ok(ordered.indexOf(skyfall.id) > ordered.indexOf(mero.id), 'behind MeroMero on heavy');
+    assert.equal(ordered.at(-1), guest.id, 'venice-guest still last resort');
+    // Balanced order is untouched: demotion is for coding/heavy steps.
+    assert.deepEqual(
+      orderRoutes([skyfall, cydonia], 'balanced').map((m) => m.id),
+      [skyfall.id, cydonia.id]);
+  });
+
+  it('gives Skyfall a shorter stall threshold, others keep theirs', () => {
+    const skyfall = M('aphrodite/TheDrummer/Skyfall-31B-v4.2', 'horde', 'horde');
+    const cydonia = M('koboldcpp/Cydonia-24B-v4zg-Q4_K_M', 'horde', 'horde');
+    assert.equal(SKYFALL_STALL_MS, 45_000);
+    assert.equal(stallMsForRoute(skyfall, {}), 45_000);
+    assert.equal(stallMsForRoute(skyfall, { stallMs: 105_000 }), 45_000);
+    assert.equal(stallMsForRoute(skyfall, { stallMs: 30_000 }), 30_000);
+    assert.equal(stallMsForRoute(cydonia, {}), 105_000);
+    assert.equal(stallMsForRoute(cydonia, { timeouts: { stallMs: 60_000 } }), 60_000);
+    assert.equal(stallMsForRoute(guest, {}), 0, 'venice-guest exempt, cap protection unchanged');
   });
 
   it('leaves balanced (and unknown classes) in the fixed failover order', () => {
