@@ -51,7 +51,7 @@ describe('append-chunk corruption guard', () => {
     const body = Array.from({ length: 20 }, (_, i) => `export function f${i}() { return ${i}; }`).join('\n') + '\n';
     const copy = guardAppendChunk({ path: 'a.mjs', before: body, chunk: body });
     assert.equal(copy.ok, false);
-    assert.match(copy.error, /near-copy/);
+    assert.match(copy.error, /exact chunk is already|near-copy/);
   });
 
   it('repairs missing newline, literal \\n seam, glued heading, duplicate import', async () => {

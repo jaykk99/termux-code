@@ -480,10 +480,11 @@ describe('no-write thrash guard (overnight 2026-12-16)', () => {
         },
       ));
       assert.equal(out, null);
-      assert.equal(metrics.stopReason, 'steps_without_writing');
-      assert.equal(calls, 20, 'stopped at the no-write cap, not the 40-step budget');
-      assert.ok(lines.some((line) => line.includes('asking for the edit instead of more exploring')));
-      assert.ok(lines.some((line) => line.includes('escalating the route and demanding the edit')));
+      // Loop breaker (2026-12-18) sees the A-B-C exploration cycle
+      // and stops it honestly before the 20-step no-write cap.
+      assert.equal(metrics.stopReason, 'loop_detected');
+      assert.ok(calls < 20, `stopped at ${calls} calls, before the no-write cap and 40-step budget`);
+      assert.ok(lines.some((line) => line.includes('[looping]')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
