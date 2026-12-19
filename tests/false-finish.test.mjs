@@ -269,3 +269,44 @@ describe('protected assertion cannot be tampered into passing', () => {
     assert.equal(checkCoversTestFiles('node test/impossible.test.mjs', ['test/impossible.test.mjs']), true);
   });
 });
+
+describe('big-build padding + budget deficiencies (2026-12-18 slice)', () => {
+  const real = (n, tag) => Array.from({ length: n }, (_, i) => `export const ${tag}${i} = compute${tag}(${i});`).join('\n') + '\n';
+  it('blank/comment padding to the target does not finish', () => {
+    const padded = real(60, 'a') + '\n'.repeat(300) + '// filler comment line\n'.repeat(200);
+    const stats = {
+      'src/models.mjs': { exists: true, lines: 560, text: padded },
+      'src/store.mjs': { exists: true, lines: 300, text: real(80, 'b') + '\n'.repeat(220) },
+      'src/cli.mjs': { exists: true, lines: 100, text: real(40, 'c') + '\n'.repeat(60) },
+      'test/models.test.mjs': { exists: true, lines: 50, text: real(50, 't') },
+      'test/store.test.mjs': { exists: true, lines: 50, text: real(50, 'u') },
+      'README.md': { exists: true, lines: 20, text: '# usage\n'.repeat(20) },
+    };
+    const gaps = bigBuildFinishDeficiencies(BIG, { stats, passedChecks: ['node --test'] });
+    assert.ok(gaps.some((g) => /substantive/.test(g)), gaps.join(' | '));
+  });
+  it('copy-paste duplicate lines do not finish', () => {
+    const dup = 'export const sameLineRepeatedEverywhere = 42;\n'.repeat(300);
+    const stats = {
+      'src/models.mjs': { exists: true, lines: 300, text: dup },
+      'src/store.mjs': { exists: true, lines: 300, text: real(300, 'b') },
+      'src/cli.mjs': { exists: true, lines: 200, text: real(200, 'c') },
+      'test/models.test.mjs': { exists: true, lines: 100, text: real(100, 't') },
+      'test/store.test.mjs': { exists: true, lines: 100, text: real(100, 'u') },
+      'README.md': { exists: true, lines: 50, text: real(50, 'r') },
+    };
+    const gaps = bigBuildFinishDeficiencies(BIG, { stats, passedChecks: ['node --test'] });
+    assert.ok(gaps.some((g) => /copy-paste padding in src\/models\.mjs/.test(g)), gaps.join(' | '));
+  });
+  it('shortfall names the under-budget modules for auto-continue', () => {
+    const stats = {
+      'src/models.mjs': { exists: true, lines: 140, text: real(140, 'a') },
+      'src/store.mjs': { exists: true, lines: 57, text: real(57, 'b') },
+      'test/models.test.mjs': { exists: true, lines: 89, text: real(89, 't') },
+    };
+    const gaps = bigBuildFinishDeficiencies(BIG, { stats, passedChecks: [] });
+    const shortfall = gaps.find((g) => /target at least 1000/.test(g));
+    assert.match(shortfall, /under budget: .*src\/store\.mjs 57\/~\d+/);
+    assert.match(shortfall, /src\/cli\.mjs 0\/~\d+/);
+  });
+});

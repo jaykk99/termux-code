@@ -13,7 +13,7 @@ import path from 'node:path';
 import {
   detectBigBuild, bigBuildNote, BIG_BUILD_GUIDANCE,
   stubMarkers, stubWarning, bigBuildReport, bigBuildResumeNote,
-  bigBuildPlan, bigBuildScaffold, moduleCheckpointState, MODULE_STEP_CEILING,
+  bigBuildPlan, bigBuildScaffold, moduleCheckpointState, MODULE_STEP_CEILING, bigBuildProgressLine,
 } from '../lib/big-build.mjs';
 import { classifyTaskRoute, modelTier, orderRoutes, isWeakRung } from '../lib/task-routing.mjs';
 import {
@@ -355,5 +355,51 @@ describe('big-task speed (2026-12-18)', () => {
   });
   it('module ceiling is 6 steps, not 12', () => {
     assert.equal(MODULE_STEP_CEILING, 6);
+  });
+});
+
+describe('big-build budgets from named target (281/229/148-line class)', () => {
+  const PROMPT = 'Build a complete inventory system, 1000 lines total. Modules: src/models.mjs, src/store.mjs, src/cli.mjs, src/reports.mjs. Tests: test/models.test.mjs, test/store.test.mjs. README.md with usage.';
+  it('plan distributes the target as per-module budgets', () => {
+    const plan = bigBuildPlan(PROMPT);
+    assert.equal(plan.targetLines, 1000);
+    assert.equal(plan.modules.length, 4);
+    for (const m of plan.modules) assert.ok(m.budgetLines >= 150, `${m.path} budget ${m.budgetLines}`);
+    const models = plan.modules.find((m) => m.path === 'src/models.mjs');
+    assert.ok(models.testBudgetLines >= 80, 'paired test has its own budget');
+    const note = bigBuildNote(PROMPT);
+    assert.match(note, /Module budgets: src\/models\.mjs ~\d+ lines \+ test\/models\.test\.mjs ~\d+/);
+    assert.match(note, /Deliverables \(every one must exist/);
+    assert.match(note, /README\.md/);
+  });
+  it('a stub module does not land; a budget-sized module does', () => {
+    const plan = bigBuildPlan(PROMPT);
+    const stub = moduleCheckpointState(plan, {
+      linesOf: (f) => ({ 'src/models.mjs': 6, 'test/models.test.mjs': 13 }[f] ?? null),
+      exists: (f) => ['src/models.mjs', 'test/models.test.mjs'].includes(f),
+    });
+    assert.equal(stub.modules[0].landed, false, '6-line module + 13-line test is not landed in a 1000-line build');
+    assert.equal(stub.current.path, 'src/models.mjs');
+    assert.match(bigBuildProgressLine(stub), /19\/1000 target lines/);
+    const real = moduleCheckpointState(plan, {
+      linesOf: (f) => ({ 'src/models.mjs': 180, 'test/models.test.mjs': 105 }[f] ?? null),
+      exists: (f) => ['src/models.mjs', 'test/models.test.mjs'].includes(f),
+    });
+    assert.equal(real.modules[0].landed, true);
+    assert.equal(real.current.path, 'src/store.mjs');
+  });
+  it('scaffold package.json carries a working test script', () => {
+    const s = bigBuildScaffold(bigBuildPlan(PROMPT));
+    assert.match(s.packageJson.content, /"test": "node --test"/);
+    assert.deepEqual(JSON.parse(s.packageJson.content).scripts, { test: 'node --test' });
+  });
+});
+
+describe('target parsing: per-module minimum is not the total', () => {
+  it('case 11 shape reads 1000 total, not 120 each', () => {
+    const r = detectBigBuild('Build an inventory system, thousands of lines total. Modules, each at least 120 lines of real code: src/a.mjs, src/b.mjs. Target over 1000 lines total across code and tests.');
+    assert.equal(r.targetLines, 1000);
+    assert.equal(detectBigBuild('Build a system, modules at least 120 lines each, thousands of lines').targetLines, null);
+    assert.equal(detectBigBuild('build a system, 2000 lines').targetLines, 2000);
   });
 });

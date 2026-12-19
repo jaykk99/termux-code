@@ -91,3 +91,27 @@ test('work status shows checking claims state', () => {
   assert.match(lines[0], /\[checking claims\]/);
   assert.match(lines[1], /checking claims against evidence/);
 });
+
+test('codename claim must appear in evidence (Iron-for-26 class)', () => {
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'fetch', source: 'https://raw.githubusercontent.com/nodejs/Release/main/schedule.json', text: '"v26": { "lts": "2026-10-28", "end": "2029-04-30", "codename": "Lithium" }' });
+  ledger.add({ kind: 'fetch', source: 'https://endoflife.date/api/nodejs.json', text: 'cycle 26 eol 2029-04-30' });
+  const wrong = checkClaims('Current LTS version is 26 (LTS: "Iron"), end of life 2029-04-30.', ledger);
+  assert.equal(wrong.ok, false);
+  assert.ok(wrong.issues.some((i) => i.kind === 'unsupported-codename' && i.token === 'Iron'));
+  const right = checkClaims('Current LTS version is 26, codename Lithium, end of life 2029-04-30.', ledger);
+  assert.equal(right.ok, true, JSON.stringify(right.issues));
+});
+
+test('context-bound support: stray number/date does not support LTS/EOL claim', () => {
+  const ledger = new EvidenceLedger();
+  // 22 and April 2026 exist on the fetched page, but as a port and
+  // a release date, never tied to LTS or end-of-life.
+  ledger.add({ kind: 'fetch', source: 'https://example.com/page', text: 'Server listens on port 22. Released April 2026 with 26 fixes. Download 2029-04-30 build.' });
+  ledger.add({ kind: 'fetch', source: 'https://other.org/page', text: 'port 22, April 2026, 2029-04-30' });
+  const wrong = checkClaims('Current LTS version is 22, end of life April 2026.', ledger);
+  assert.equal(wrong.ok, false);
+  assert.ok(wrong.issues.some((i) => i.kind === 'context-unsupported-claim'), JSON.stringify(wrong.issues));
+  const eolWrong = checkClaims('End-of-life date: 2029-04-30.', ledger);
+  assert.equal(eolWrong.ok, false, 'a bare date with no EOL wording near it is not EOL support');
+});

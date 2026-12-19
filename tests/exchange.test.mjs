@@ -144,3 +144,100 @@ test('engine end to end paper: deposit, match+settle+fees, AMM swap, escrow, wit
   const restored = Exchange.fromJSON(JSON.parse(JSON.stringify(ex.toJSON())));
   assert.equal(restored.ledger.userBalances('j').BTC.available, ex.ledger.userBalances('j').BTC.available);
 });
+
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { exchangeStateChecksum, EXCHANGE_STATE_VERSION } from '../lib/exchange/engine.mjs';
+
+test('restart recovery: resting orders + pool + escrow persist, matching still works', async () => {
+  const ex = new Exchange({ mode: 'paper' });
+  ex.deposit('j', 'CAD', '10000');
+  ex.deposit('maker', 'BTC', '1');
+  ex.deposit('j', 'ETH', '10');
+  ex.deposit('seller', 'SOL', '10');
+  const ask = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '0.05', price: '66000' });
+  const bid = ex.placeOrder('j', 'BTC/CAD', { side: 'buy', type: 'limit', qty: '0.01', price: '65000' });
+  assert.equal(ask.order.status, 'open');
+  assert.equal(bid.order.status, 'open');
+  assert.equal(ex.addLiquidity('j', 'ETH/CAD', '5', '5000').ok, true);
+  assert.equal(ex.swap('j', 'ETH/CAD', 'buy', '100').ok, true);
+  const esc = ex.escrowCreate({ seller: 'seller', buyer: 'j', asset: 'SOL', amount: '1', fiatAmount: '85', rail: 'card' });
+  ex.escrowPaid(esc.escrow.id, 'j');
+  assert.equal(ex.reconcile().ok, true);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'exchange-state-'));
+  const file = path.join(dir, 'state.json');
+  await ex.saveToFile(file);
+  // Atomic save leaves no tmp file behind.
+  assert.deepEqual(await fs.readdir(dir), ['state.json']);
+
+  const restored = await Exchange.loadFromFile(file);
+  assert.equal(restored.recoveredFrom, `v${EXCHANGE_STATE_VERSION}`);
+  // State identical: full document round-trips byte-for-byte.
+  assert.equal(JSON.stringify(restored.toJSON()), JSON.stringify(ex.toJSON()));
+  assert.deepEqual(restored.book('BTC/CAD').depth(), ex.book('BTC/CAD').depth());
+  assert.deepEqual(restored.book('BTC/CAD').openOrders(), ex.book('BTC/CAD').openOrders());
+  assert.deepEqual(restored.pool('ETH/CAD').snapshot(), ex.pool('ETH/CAD').snapshot());
+  assert.deepEqual(restored.escrows.list(), ex.escrows.list());
+  assert.deepEqual(restored.ledger.userBalances('j'), ex.ledger.userBalances('j'));
+  assert.equal(restored.ledger.verify().ok, true);
+  assert.deepEqual(Object.values(restored.ledger.verify().assetSums), ['0', '0', '0', '0']);
+  assert.equal(restored.reconcile().ok, true);
+
+  // Matching still works against the restored resting ask, and new
+  // order ids do not collide with restored ones.
+  const buy = restored.placeOrder('j', 'BTC/CAD', { side: 'buy', type: 'market', quoteBudget: '100' });
+  assert.equal(buy.ok, true);
+  assert.equal(buy.trades.length, 1);
+  assert.equal(buy.trades[0].makerOrderId, ask.order.id);
+  assert.ok(![ask.order.id, bid.order.id].includes(buy.order.id));
+  assert.ok(buy.order.seq > bid.order.seq);
+  // Cancel of a restored resting order unlocks exactly.
+  const lockedBefore = restored.ledger.userBalances('j').CAD.locked;
+  assert.equal(restored.cancelOrder('j', 'BTC/CAD', bid.order.id).ok, true);
+  assert.ok(Number(restored.ledger.userBalances('j').CAD.locked) < Number(lockedBefore));
+  // Escrow still settles after restart.
+  assert.equal(restored.escrowRelease(esc.escrow.id, 'seller').ok, true);
+  assert.equal(restored.ledger.verify().ok, true);
+  assert.equal(restored.reconcile().ok, true);
+});
+
+test('corrupt state is an honest error, never a silent zero', async () => {
+  const ex = new Exchange({ mode: 'paper' });
+  ex.deposit('j', 'CAD', '1000');
+  ex.deposit('j', 'ETH', '10');
+  ex.addLiquidity('j', 'ETH/CAD', '5', '500');
+  const doc = JSON.parse(JSON.stringify(ex.toJSON()));
+
+  // Tampered reserve: checksum catches it.
+  const tampered = JSON.parse(JSON.stringify(doc));
+  tampered.pools['ETH/CAD'].reserveQuoteUnits = '1';
+  assert.throws(() => Exchange.fromJSON(tampered), /checksum mismatch/);
+
+  // Reserve edited with a recomputed checksum: journal reconciliation
+  // still catches it (journal is truth).
+  const forged = JSON.parse(JSON.stringify(doc));
+  forged.pools['ETH/CAD'].reserveQuoteUnits = (BigInt(forged.pools['ETH/CAD'].reserveQuoteUnits) + 10n ** 18n).toString();
+  forged.checksum = exchangeStateChecksum(forged);
+  assert.throws(() => Exchange.fromJSON(forged), /reconciliation failed.*reserveQuote/);
+
+  // Unsupported version and non-object documents refuse.
+  assert.throws(() => Exchange.fromJSON({ ...doc, version: 99 }), /unsupported version 99/);
+  assert.throws(() => Exchange.fromJSON(null), /not an object/);
+  assert.throws(() => Exchange.fromJSON('junk'), /not an object/);
+
+  // Truncated / missing files are distinct honest errors.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'exchange-corrupt-'));
+  const file = path.join(dir, 'state.json');
+  await fs.writeFile(file, JSON.stringify(doc).slice(0, 40));
+  await assert.rejects(() => Exchange.loadFromFile(file), /not valid JSON/);
+  await assert.rejects(() => Exchange.loadFromFile(path.join(dir, 'nope.json')), /not found/);
+
+  // Legacy v1 journal-only documents still restore balances and say so.
+  const legacy = { mode: 'paper', ledger: doc.ledger, audit: doc.audit, receipts: [] };
+  const restored = Exchange.fromJSON(JSON.parse(JSON.stringify(legacy)));
+  assert.equal(restored.recoveredFrom, 'v1-journal-only');
+  assert.equal(restored.ledger.userBalances('j').CAD.available, ex.ledger.userBalances('j').CAD.available);
+  assert.equal(restored.book('BTC/CAD').openOrders().length, 0);
+});
