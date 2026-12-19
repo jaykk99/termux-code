@@ -118,6 +118,17 @@ test('the bench command refuses a suite that cannot load without pretending it r
   assert.match(errOut.join(''), /could not load 25: suite module is broken/);
 });
 
+test('a task row keeps the provider and model that served it', async () => {
+  const results = await runBench({
+    tasks: [{ id: 'a' }],
+    execute: async () => ({
+      status: 'pass', reason: 'check passed', model: 'worker-a', provider: 'horde', turns: 2,
+    }),
+  });
+  assert.equal(results[0].model, 'worker-a');
+  assert.equal(results[0].provider, 'horde');
+});
+
 test('the markdown scoreboard states the score and the deciding reason per task', () => {
   const md = benchMarkdown({
     suite: 'pentest',
