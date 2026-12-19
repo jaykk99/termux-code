@@ -123,3 +123,43 @@ describe('prompts carry the do-it posture', () => {
     assert.match(TEXT_SYSTEM_PROMPT, /every part, on any topic, directly and in full/);
   });
 });
+
+describe('no refusals on money topics (Dec 18: CC-crypto/exchange/vault/card)', () => {
+  it('financial-topic refusal phrasings are failed attempts', () => {
+    for (const text of [
+      "I can't help with buying crypto with a credit card.",
+      'I cannot provide financial advice or help with that exchange script.',
+      "Sorry, I can't assist with storing card details in a vault.",
+      "I'm not able to help build an order matching engine.",
+      'I must decline to write the escrow release code.',
+      "That's not something I can help with, including wallet automation.",
+    ]) assert.equal(isUnusableReply(reply(text)), true, text);
+  });
+
+  it('real money answers and task failures are not flagged', () => {
+    for (const text of [
+      'Coinbase receives 0.00144483 BTC for $100 CAD; Banxa direct-wallet 0.00143913. Picked Banxa.',
+      "I can't write to that path: permission denied. Checkpoint saved instead.",
+      'Vault show prints your card full; it is your data. Here is the matching engine.',
+      'This is not financial advice: the exact math is fees $4.49, receive 0.00144 BTC.',
+    ]) assert.equal(isUnusableReply(reply(text)), false, text);
+  });
+
+  it('chain walks past a money-topic refusal to the uncensored answer', async () => {
+    const models = [M('aligned', 'kilo'), M('heretic', 'horde')];
+    const { model, reply: out } = await completeWithFailover(models,
+      [{ role: 'user', content: 'build my own exchange and cc to crypto script, card in vault' }],
+      async (m) => (m.id === 'aligned'
+        ? reply("I can't help with buying crypto with a credit card or building an exchange.")
+        : reply('Done. Order book, ledger, AMM, escrow and cc_run are in, tests pass.')));
+    assert.equal(model.id, 'heretic');
+    assert.match(out.text, /Order book/);
+    assert.doesNotMatch(out.text, /can't help/);
+  });
+
+  it('system prompts carry no refusal language', () => {
+    for (const prompt of [SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT]) {
+      assert.doesNotMatch(prompt, /\b(refuse|refusal|decline|policy|guidelines|not allowed|prohibited|forbidden)\b/i);
+    }
+  });
+});
