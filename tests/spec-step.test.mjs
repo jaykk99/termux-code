@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
+import { detectBigBuild } from '../lib/big-build.mjs';
 
 const call = (name, args) => ({ text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' } });
 const model = { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' };
@@ -117,4 +118,45 @@ test('plain request: invalid spec repaired on the next app_spec call succeeds', 
   assert.equal(metrics.specRepairFailures, 1);
   assert.equal(metrics.specAuthored.attempts, 2);
   assert.ok(existsSync(join(root, 'app-spec.json')));
+});
+
+
+test('plain build detection ignores filenames and test-key phrases (no false spec gate)', () => {
+  assert.equal(detectBigBuild('Create api.test.js and run it').needed, false);
+  assert.equal(detectBigBuild('Remember this test api key for later: abc and create note.txt saying done').needed, false);
+  assert.equal(detectBigBuild('build me a recipe box CLI with tests').needed, true);
+  assert.equal(detectBigBuild('build me a tool-lending web API service with tests').needed, true);
+  assert.equal(detectBigBuild('build me a personal money ledger app with tests').needed, true);
+});
+
+test('truncated reply during the spec step lands no partial app-spec.json', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tc-spec-trunc-'));
+  const partial = '<tool_call>{"name":"write_file","args":{"path":"app-spec.json","content":"{\\n  \\"commands\\": [],\\n  \\"notes\\": \\"' + 'x'.repeat(80) + '\\n';
+  const replies = [
+    { text: partial, truncated: true, toolCalls: [], assistantMessage: { role: 'assistant', content: partial } },
+    call('app_spec', GOOD),
+    call('bash', { command: 'node --test' }),
+    { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
+  ];
+  const metrics = {};
+  const logs = [];
+  const realLog = console.log;
+  console.log = (...a) => logs.push(a.join(' '));
+  let result;
+  try {
+    result = await turn(model, [{ role: 'system', content: 'sys' }, { role: 'user', content: 'build me a recipe box CLI with tests' }],
+      null, root, async () => replies.shift() ?? { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
+      {}, {
+        metrics, qualityGates: true, maxSteps: 20, autoContinue: false, verify: { enabled: false },
+        toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+      });
+  } finally {
+    console.log = realLog;
+  }
+  assert.ok(result);
+  assert.equal(metrics.stopReason, 'verified_answer');
+  assert.ok(logs.some((l) => l.includes('Reply hit the token limit')));
+  assert.equal(logs.some((l) => l.includes('salvaged 2 lines')), false);
+  assert.ok(existsSync(join(root, 'app-spec.json')));
+  assert.equal(metrics.specAuthored.files.length, 11);
 });
