@@ -32,6 +32,9 @@ import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
+import { resolveBuildBudgetMs, buildBudgetLabel } from '../lib/build-budget.mjs';
+import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine } from '../lib/build-state.mjs';
+import { generatedSuitePresent, verifyGeneratedBuild, formatBuildSmokeLine, parseBuildTargets, collectBuildStats } from '../lib/build-finish.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { validateCall, repairWriteCall } from '../lib/tool-schema.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
@@ -2150,6 +2153,74 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
   }
   const specNote = specPhase.active ? initialSpecNote(originalRequest, { layout: specLayoutHint }) : null;
+  // Durable file plan + landed modules on disk: a killed run resumes at the
+  // next unfinished module instead of restarting or re-authoring the spec.
+  let activeBuildState = root ? await readBuildState(root) : null;
+  if (activeBuildState && !(
+    checkpointRelates({ prompt: activeBuildState.prompt || '' }, originalRequest) ||
+    isSameTaskPrompt(activeBuildState.prompt || '', originalRequest)
+  )) {
+    activeBuildState = null;
+  }
+  const persistBuildState = async (updates = {}) => {
+    if (!root || chatIntent.chat || agent.isSubagent) return null;
+    try {
+      const base = activeBuildState || {};
+      let plan = updates.plan ?? (base.plan?.length ? base.plan : (bigPlan?.order || []));
+      plan = [...new Set((plan || []).map(String).filter(Boolean))];
+      const landedMap = new Map();
+      for (const entry of (base.landed || [])) {
+        if (entry?.path) landedMap.set(entry.path, { path: entry.path, lines: Number(entry.lines) || 0 });
+      }
+      for (const entry of (updates.landed || [])) {
+        if (entry?.path) landedMap.set(entry.path, { path: entry.path, lines: Number(entry.lines) || 0 });
+      }
+      const diskPaths = new Set([
+        ...landedMap.keys(), ...changed, ...(updates.extraPaths || []),
+        ...(updates.plan ? plan : []),
+      ]);
+      for (const rel of diskPaths) {
+        if (!rel) continue;
+        try {
+          const text = await fs.readFile(path.join(root, rel), 'utf8');
+          landedMap.set(rel, { path: rel, lines: countLines(text) });
+        } catch { /* missing files are removed below */ }
+      }
+      for (const rel of [...landedMap.keys()]) {
+        if (!existsSync(path.join(root, rel))) landedMap.delete(rel);
+      }
+      const landed = [...landedMap.values()];
+      const phase = updates.phase ?? base.phase ?? (generatedSuitePresent(root) ? 'generated' : 'planned');
+      activeBuildState = makeBuildState({
+        prompt: base.prompt || originalRequest,
+        targetLines: updates.targetLines ?? base.targetLines ?? (Number(specTargetLines) || null),
+        minModules: updates.minModules ?? base.minModules ?? (parseBuildTargets(originalRequest).minModules || 0),
+        plan, landed, phase,
+        specAuthored: updates.specAuthored ?? base.specAuthored ?? specPhase.authored,
+      });
+      await writeBuildState(root, activeBuildState);
+      metrics.buildState = {
+        phase: activeBuildState.phase, next: activeBuildState.next,
+        plan: activeBuildState.plan.length, landed: activeBuildState.landed.length,
+      };
+      return activeBuildState;
+    } catch { return null; }
+  };
+  if (root && !chatIntent.chat && !agent.isSubagent && (bigPlan?.order?.length || activeBuildState)) {
+    await persistBuildState({
+      plan: activeBuildState?.plan?.length ? activeBuildState.plan : (bigPlan?.order || []),
+      phase: activeBuildState?.phase || 'planned',
+      specAuthored: activeBuildState?.specAuthored || specPhase.authored,
+    });
+    if (activeBuildState?.landed?.length) {
+      console.log(C.amber(`  [build-state] Resuming from durable build state: ${buildStateProgressLine(activeBuildState)}.`));
+    }
+  }
+  const buildStateNote = activeBuildState?.landed?.length
+    ? buildStateResumeNote(activeBuildState)
+    : activeBuildState?.plan?.length
+      ? `[Build state] Durable file plan: ${activeBuildState.plan.join(' -> ')}. No modules landed yet; start at ${activeBuildState.plan[0]}. Do not restart or skip planned modules.`
+      : '';
   const bigNoteBase = chatIntent.chat || resumedResearch || resumedContinuation ? null
     : bigBuildNote(originalRequest) && bigPlan?.order.length
       ? `${bigBuildNote(originalRequest)} Build order: ${bigPlan.order.join(' -> ')}.`
@@ -2159,7 +2230,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
-  const layered = [money, anchorNote, specNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
+  const layered = [money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
   else if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
@@ -2336,6 +2407,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // tool is never killed mid-flight — the turn stops after it returns, so
   // no zombie work mutates files after the budget is spent. agent.now is
   // injectable for tests; the default is the real clock.
+  // Deterministic build finish (assigned once the finish helpers exist):
+  // verifies tests + smoke locally and concludes verified without another
+  // model reply when the generated app already passes.
+  let attemptBuildFinish = async () => null;
   const now = agent.now ?? Date.now;
   const deadlineMs = Number.isFinite(agent.deadlineMs) ? agent.deadlineMs : null;
   const budgetSpent = () =>
@@ -2347,13 +2422,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await reportTaskCheckpoint('cancelled');
       return null;
     }
+    // A build already on disk that passes tests + smoke finishes verified even
+    // at the wall-clock deadline; no model reply is needed for that.
+    if (root && generatedSuitePresent(root)) {
+      const built = await attemptBuildFinish('instead of stopping on the build wall-clock budget');
+      if (built) return built;
+    }
     // A deadline that lands after the work verified is a natural
     // stop, not an incomplete task.
     const verified = await concludeVerifiedIfDone('instead of stopping on the time budget');
     if (verified) return verified;
+    const budgetText = agent.buildBudgetMs
+      ? `Build wall-clock budget (${buildBudgetLabel(agent.buildBudgetMs)}) reached`
+      : 'Time budget reached';
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
-    console.log(C.dim(`  [autopilot] Time budget reached; stopping this turn with ${metrics.toolResults} tool result(s) recorded.`));
+    metrics.wallBudgetReached = true;
+    noteUnverified(observedCheckCommand || agent.verify?.command || 'build verification',
+      `${budgetText.toLowerCase()} before the build was verified; stopped without asking the model for more work`,
+      're-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget');
+    console.log(C.amber(`  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded).`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
@@ -2615,6 +2703,88 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     return summary;
   };
+  // Generated feature-suite app: verify line/module target + tests + CLI/HTTP
+  // smoke locally. On success record todo/report/state and return the short
+  // final summary here, so a passing build exits 0 without one more model
+  // reply. On failure keep the model in the loop to repair.
+  let lastBuildVerifySig = null;
+  attemptBuildFinish = async (why = 'build verification', { force = false } = {}) => {
+    if (!root || chatIntent.chat || agent.isSubagent || researchOnlyNow()) return null;
+    if (!generatedSuitePresent(root)) return null;
+    if (metrics.buildVerifyRunning) return null;
+    if (metrics.stopReason === 'verified_answer' && metrics.verification === 'passed') return null;
+    const preStats = await collectBuildStats(root).catch(() => null);
+    if (!preStats) return null;
+    if (!force && lastBuildVerifySig === preStats.fingerprint) return null;
+    lastBuildVerifySig = preStats.fingerprint;
+    metrics.buildVerifyRunning = true;
+    try {
+      console.log(C.dim(`  [verify] Build verification (${why}): running node --test and CLI+HTTP smoke for the generated app...`));
+      const result = await verifyGeneratedBuild({
+        root, prompt: originalRequest,
+        targetLines: Number(specTargetLines) || null,
+      });
+      if (result.skipped) return null;
+      metrics.buildVerification = result;
+      if (!result.ok) {
+        if (result.stage === 'tests') recordSummaryCheck(metrics.summaryChecks, 'node --test', 'failed');
+        else if (result.stage === 'smoke') recordSummaryCheck(metrics.summaryChecks, 'build smoke', 'failed');
+        console.log(C.amber(`  [verify] Build verification failed at ${result.stage}: ${result.error}`));
+        await persistBuildState({ phase: 'generated' });
+        return null;
+      }
+      for (const f of result.stats.files) {
+        changed.add(f.path);
+        (metrics.fileLines ||= {})[f.path] = { path: f.path, lines: f.lines };
+        recordSummaryFile(metrics.summaryFiles, f.path, 'created', `${f.lines} lines`);
+      }
+      for (const check of result.checks) recordSummaryCheck(metrics.summaryChecks, check.command, 'passed');
+      observedCheck = 'passed';
+      observedCheckCommand = result.tests.command;
+      metrics.observedCheck = 'passed';
+      metrics.verification = 'passed';
+      metrics.stopReason = 'verified_answer';
+      delete metrics.unverified;
+      const http = result.smoke?.http || {};
+      const smokeLine = formatBuildSmokeLine(result);
+      metrics.buildReportLines = [
+        `Modules: ${result.stats.modules.length} source files, ${result.stats.sourceLines} source lines (wc -l src/*.mjs); tests: ${result.stats.testFiles.length} files, ${result.stats.testLines} lines; target: ${result.targets.targetLines ? `${result.targets.targetLines}+ lines` : 'none'} / ${result.targets.minModules}+ modules.`,
+        `Tests: ${result.tests.command} — ${result.tests.passed} passed, ${result.tests.failed} failed (${result.tests.tests} total) in ${result.tests.durationMs}ms.`,
+        `CLI smoke: ${smokeLine}`,
+        `HTTP smoke: invoice totals subtotal${http.invoice?.subtotalCents} tax${http.invoice?.taxCents} total${http.invoice?.totalCents}; payment ${http.invoice?.paidCents} balance ${http.payment?.balanceDisplay}; dashboard sales${http.dashboard?.salesCents} tax${http.dashboard?.taxCents} balance${http.dashboard?.balanceCents}; integrity ${http.integrityOk ? 'ok' : 'FAIL'}; audit ${http.auditOk ? 'ok' : 'FAIL'}.`,
+      ];
+      const summary = `Done. Built ${result.app.title}: ${result.stats.modules.length} modules, ${result.stats.sourceLines} lines (wc -l); node --test passed (${result.tests.passed} tests, 0 failed); smoke passed: ${smokeLine}. Report: .termux-code/last-report.md`;
+      const verifyTodos = [
+        { content: `Run tests: node --test (${result.tests.passed} passed, 0 failed)`, status: 'completed' },
+        { content: `Run build smoke: CLI + HTTP (invoice total ${result.smoke?.cli?.invoice?.totalCents ?? '?'} cents, payment balance ${result.smoke?.cli?.payment?.balanceDisplay ?? '?'})`, status: 'completed' },
+        { content: 'Record build verification in the build report and finish', status: 'completed' },
+      ];
+      const completedExisting = todoItems.map((item) => ({ content: item.content, status: 'completed' }));
+      todoItems = completedExisting.length
+        ? [...completedExisting, ...verifyTodos]
+        : [{ content: 'Author app-spec.json and expand generated modules', status: 'completed' }, ...verifyTodos];
+      planSteps = todosToPlan(todoItems);
+      metrics.summaryPlan = planRecord(planSteps);
+      metrics.plan = planRecord(planSteps);
+      agent._turnTodos = todoItems;
+      if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
+      console.log(C.dim(`  [todos] Marked ${todoItems.length} todo item(s) completed (tests + smoke verified).`));
+      const verifiedState = await persistBuildState({
+        phase: 'verified',
+        plan: activeBuildState?.plan?.length ? activeBuildState.plan : result.stats.files.map((f) => f.path),
+        landed: result.stats.files.map((f) => ({ path: f.path, lines: f.lines })),
+        extraPaths: result.stats.files.map((f) => f.path),
+        specAuthored: true,
+      });
+      metrics.buildVerificationSummary = summary;
+      metrics.buildReportLines.push(`Build state: ${buildStateProgressLine(verifiedState)} (saved in .termux-code/build-state.json).`);
+      try { await agent.checkpoint?.(); } catch { /* session checkpoint is best effort */ }
+      printAnswer(summary);
+      return summary;
+    } finally {
+      metrics.buildVerifyRunning = false;
+    }
+  };
   // Local-check reruns at finish (auto-approve): a check that already
   // ran through the tool gate may be rerun once against the final
   // state, but never past an explicit deny rule or a project command
@@ -2755,6 +2925,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     budgetMs: agent.isSubagent ? Math.min(outageBudgetMs, 300_000) : outageBudgetMs,
     now,
   });
+  const buildFinishStageNow = () => Boolean(
+    root && !chatIntent.chat && !agent.isSubagent &&
+    (generatedSuitePresent(root) || metrics.specAuthored ||
+      activeBuildState?.phase === 'generated' || activeBuildState?.phase === 'verified' ||
+      observedCheck === 'passed' || metrics.verification === 'passed' ||
+      metrics.buildVerification?.stage === 'tests' || metrics.buildVerification?.stage === 'smoke'),
+  );
   const outageSleep = agent.outageSleep ?? ((ms) => sleepAbortable(ms, agent.abortSignal, 'provider outage wait'));
   // Hard plan-step no-progress cap (J phone 2026-12-18, 35m45s on
   // plan step 1): outage/retry/route-switch never reset this clock,
@@ -2792,6 +2969,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       try { await agent.checkpoint?.(); } catch { /* checkpoint file already saved */ }
       console.log(C.amber(`  ${hotUpdateLine(hotPendingBuild)}`));
       hotReexec(hotPendingBuild, { resume: true });
+    }
+    // A generated app already on disk (fresh or resumed from build state):
+    // verify tests + smoke locally now. A passing build concludes verified
+    // here, before any model call, so no extra model reply or provider wait
+    // can strand a finished build.
+    if (root && !chatIntent.chat && !agent.isSubagent &&
+        (generatedSuitePresent(root) || activeBuildState?.phase === 'generated') &&
+        (specPhase.authored || activeBuildState?.phase === 'generated' || activeBuildState?.phase === 'verified' ||
+          metrics.buildVerification?.stage === 'tests' || metrics.buildVerification?.stage === 'smoke')) {
+      const built = await attemptBuildFinish(metrics.buildVerification
+        ? 'after the generated app changed'
+        : 'from the generated app on disk');
+      if (built) return built;
     }
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
@@ -3050,8 +3240,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               // counts from this step's first completion attempt.
               stepElapsedMs: Date.now() - completionStarted,
               stepCeilingMs: agent.timeouts?.stepCeilingMs ?? null,
+              // Finish-stage outage: bounded retries only, then honest stop.
+              finishStage: buildFinishStageNow(),
             });
-            if (!decision.retry) throw err;
+            if (!decision.retry) {
+              if (decision.finishStage || buildFinishStageNow()) {
+                metrics.finishStageOutage = {
+                  kind: decision.kind || 'outage', reason: decision.reason,
+                  waitedMs: decision.waitedMs, budgetMs: decision.budgetMs,
+                  cycle: decision.cycle, maxCycles: decision.maxCycles,
+                };
+                (metrics.reportErrors ||= []).push(
+                  `finish-stage provider outage: bounded retries (${decision.cycle}/${decision.maxCycles} cycle(s), ${Math.round(decision.waitedMs / 1000)}s waited, budget ${Math.round(decision.budgetMs / 1000)}s); stopped with an honest incomplete state`,
+                );
+                console.log(C.amber(`  [provider] Finish-stage outage (${decision.reason}); stopping with an honest incomplete state instead of waiting out the outage.`));
+              }
+              throw err;
+            }
             metrics.outageCycles = decision.cycle;
             if (err?.parkedRoutes?.length) metrics.parkedRoutes = err.parkedRoutes;
             noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
@@ -5811,6 +6016,32 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Full-report step record: tool, safe target, one plain result
       // line, in the order the calls ran. Recorded facts only.
       recordReportStep(metrics.reportSteps, call, shownResult, ok);
+      // Persist the built file plan + landed modules right away, then verify
+      // tests + smoke locally and finish without another model reply when the
+      // generated app already passes.
+      if (root && !chatIntent.chat && (call.name === 'app_spec' || call.name === 'expand_app_spec') &&
+          specPhase.authored && metrics.specAuthored &&
+          /^(?:Wrote app-spec\.json and expanded|Expanded )/.test(String(result ?? ''))) {
+        const specFileRows = Object.values(metrics.fileLines || {}).filter((f) => f?.path);
+        await persistBuildState({
+          plan: [SPEC_FILE_REL, ...specFileRows.map((f) => f.path)].filter((p, i, a) => a.indexOf(p) === i),
+          landed: specFileRows.map((f) => ({ path: f.path, lines: f.lines })),
+          extraPaths: [SPEC_FILE_REL],
+          phase: 'generated', specAuthored: true,
+          targetLines: Number(specTargetLines) || null,
+          minModules: parseBuildTargets(originalRequest).minModules || 0,
+        });
+        if (generatedSuitePresent(root)) {
+          const finished = await attemptBuildFinish('after app-spec expanded the generated app', { force: true });
+          if (finished) return finished;
+        }
+      }
+      // Hand-written big build: record each landed module in the durable state
+      // after every write step so a kill resumes at the next unfinished module.
+      if (root && !chatIntent.chat && !agent.isSubagent && !specPhase.active && bigBuild.needed &&
+          changed.size > changedBefore && (activeBuildState || bigPlan?.order?.length)) {
+        await persistBuildState({});
+      }
       // Path misses: count every one, record each once in metrics
       // for the end-of-task report, and keep the default screen to
       // one work-narration line per streak instead of a pile of raw
@@ -8994,6 +9225,17 @@ async function main(workspaceOverride = null) {
     // One-shot Ctrl-C must stop a pending request and its child processes too.
     const oneShotCtl = new AbortController();
     activeTurnAbort = oneShotCtl;
+    const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
+      seconds: args.buildBudget, env: process.env, bigBuild: detectBigBuild(prompt).needed,
+    });
+    const buildDeadlineMs = buildBudgetMs ? startedAt + buildBudgetMs : null;
+    let buildBudgetTimer = null;
+    if (buildDeadlineMs !== null) {
+      buildBudgetTimer = setTimeout(() => {
+        try { oneShotCtl.abort(new Error('build wall-clock budget reached')); } catch { /* already aborted */ }
+      }, Math.max(0, buildDeadlineMs - Date.now()));
+      buildBudgetTimer.unref?.();
+    }
     try {
       if (chatFileAnswer) {
         answer = chatFileAnswer;
@@ -9029,10 +9271,11 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow',                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
+      if (buildBudgetTimer) clearTimeout(buildBudgetTimer);
       activeTurnAbort = null;
       oneShotActive = false;
     }
