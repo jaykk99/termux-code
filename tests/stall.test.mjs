@@ -81,7 +81,7 @@ describe('scripted stalled route recovers on the next route', () => {
     assert.deepEqual(order, ['start:stuck', 'checkpoint:stuck', 'start:fast']);
     const stalled = events.filter((e) => e.type === 'route-stalled');
     assert.equal(stalled.length, 1, 'stuck narrated exactly once');
-    assert.match(attempts[0].error, /stall timeout.*no token or tool progress/i);
+    assert.match(attempts[0].error, /stalled.*no token or tool progress/i);
     assert.equal(attempts[1].ok, true);
     console.log(`  [stall-proof] stalled route cancelled and step finished in ${recoveryMs}ms (stall window 80ms)`);
   });
