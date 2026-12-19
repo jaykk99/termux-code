@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  EvidenceLedger, extractClaims, checkClaims, qualifyUnsupported,
+  groundingNudge, codeGroundingIssues, normalizeToken, GROUNDING_RULE,
+} from '../lib/grounding.mjs';
+import { createWorkStatus } from '../lib/work-status.mjs';
+
+test('ledger: tool evidence supports claims, memory does not', () => {
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'bash', source: 'node --test', text: 'tests 6 pass, 0 fail, duration 1234ms' });
+  const ok = checkClaims('Tests: 6 passed in the run.', ledger);
+  assert.equal(ok.ok, true, JSON.stringify(ok.issues));
+  const bad = checkClaims('Current price is $99,999 today.', ledger);
+  assert.equal(bad.ok, false);
+  assert.ok(bad.issues.some((i) => i.kind === 'unsupported-claim'));
+});
+
+test('risky money claim needs tool or two domains', () => {
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'fetch', source: 'https://example.com/pricing', text: 'fee 3.99 percent' });
+  const one = checkClaims('Current fee rate is 3.99 today.', ledger);
+  assert.ok(one.issues.some((i) => i.kind === 'single-source-claim'));
+  ledger.add({ kind: 'fetch', source: 'https://other.org/fees', text: 'rate 3.99' });
+  assert.equal(checkClaims('Current fee rate is 3.99 today.', ledger).ok, true);
+});
+
+test('stale price evidence expires', () => {
+  let at = 1_000_000;
+  const ledger = new EvidenceLedger({ now: () => at });
+  ledger.add({ kind: 'money price', source: 'cc_compare', text: 'BTC price 66062 CAD' });
+  assert.equal(checkClaims('Current BTC price 66062 CAD.', ledger).ok, true);
+  at += 11 * 60_000;
+  assert.equal(checkClaims('Current BTC price 66062 CAD.', ledger).ok, false);
+});
+
+test('wrong LTS date/codename style claims flagged, unverified label exempt', () => {
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'fetch', source: 'https://nodejs.org/en/about/releases', text: 'Node 26 Lithium LTS end of life 2029-04-30' });
+  ledger.add({ kind: 'fetch', source: 'https://example.org/node', text: '26 Lithium 2029-04-30' });
+  const wrong = checkClaims('Current LTS version is 22, end of life April 2026.', ledger);
+  assert.equal(wrong.ok, false);
+  const right = checkClaims('Current LTS version is 26, end of life 2029-04-30.', ledger);
+  assert.equal(right.ok, true, JSON.stringify(right.issues));
+  const labelled = checkClaims('Current LTS version is 22 (unverified).', ledger);
+  assert.equal(labelled.ok, true);
+});
+
+test('self-consistency disagreement and qualify repair', () => {
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'bash', source: 'wc', text: '229 lines total 148 lines' });
+  const text = 'Total lines: 229\nTotal lines: 148\nCurrent price is 424242 today.';
+  const check = checkClaims(text, ledger);
+  assert.ok(check.issues.some((i) => i.kind === 'claim-disagreement'));
+  const qualified = qualifyUnsupported(text, check.issues);
+  assert.match(qualified, /424242 today\. \(unverified\)/);
+  assert.match(groundingNudge(check), /Grounding 1\/2/);
+});
+
+test('code grounding: invented import/export and stubs', () => {
+  const issues = codeGroundingIssues({
+    'src/app.mjs': "import { real, invented } from './store.mjs';\nimport x from './missing.mjs';\n// TODO finish\n",
+    'src/store.mjs': 'export function real() {}\n',
+  });
+  assert.ok(issues.some((i) => i.kind === 'invented-export'));
+  assert.ok(issues.some((i) => i.kind === 'invented-import'));
+  assert.ok(issues.some((i) => i.kind === 'stub-code'));
+  assert.equal(codeGroundingIssues({
+    'src/app.mjs': "import { real } from './store.mjs';\n",
+    'src/store.mjs': 'export function real() {}\n',
+  }).length, 0);
+});
+
+test('snapshot carries sourced facts only; tokens normalize', () => {
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'read_file', source: 'src/store.mjs', text: 'export const LIMIT = 500;' });
+  const snap = ledger.snapshot();
+  assert.equal(snap[0].source, 'src/store.mjs');
+  assert.ok(snap[0].facts.includes('500'));
+  assert.equal(normalizeToken('April 30, 2029'), '2029-04-30');
+  assert.equal(normalizeToken('1,234.50'), '1234.5');
+  assert.ok(extractClaims('Balance is 1.5 BTC now.').length >= 1);
+  assert.match(GROUNDING_RULE, /never from memory/);
+});
+
+test('work status shows checking claims state', () => {
+  const status = createWorkStatus({ goal: 'research' });
+  status.beginStep({ step: 3, budget: 12 });
+  status.checkingClaims('checking claims against evidence');
+  const lines = status.lines();
+  assert.match(lines[0], /\[checking claims\]/);
+  assert.match(lines[1], /checking claims against evidence/);
+});
