@@ -1166,6 +1166,11 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     pinStrict: Boolean(opts.manualModel),
     seatFirst: routed || opts.manualModel ? undefined : model,
     routeClass: routed ? opts.routeClass : undefined,
+    // Recorded first-attempt health reorders the walk within its
+    // structural bands (never under the manual pin above, never
+    // promoting venice-guest) and every attempt records back.
+    routeHealth: opts.routeHealth,
+    taskKind: opts.taskKind,
     sessionBadModels,
     maxAttempts: opts.maxAttempts,
     retryBaseMs: opts.retryBaseMs,
@@ -1571,6 +1576,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* fast lane is best-effort; model path remains */ }
   }
+  // Node LTS research fast lane: known fact pattern, official
+  // schedule + cross-check fetched and rendered locally, zero
+  // model steps, so weak models cannot restate LTS facts wrong
+  // or burn 600s. Fetch failure falls through to the model path
+  // with no facts stated.
+  // No !progress.coding gate here: naming research.md classifies
+  // as coding, and the intent parser already excludes coding asks.
+  if (!resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true) {
+    try {
+      const { parseNodeLtsIntent, runNodeLtsFastLane } = await import('../lib/evidence.mjs');
+      const ask = String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
+      if (parseNodeLtsIntent(ask)) {
+        const out = await runNodeLtsFastLane({
+          prompt: ask,
+          writeImpl: async (file, content) => {
+            const root = process.cwd();
+            const target = path.resolve(root, file);
+            if (target !== root && !target.startsWith(root + path.sep)) {
+              throw new Error('output file escapes the workspace');
+            }
+            await fs.mkdir(path.dirname(target), { recursive: true });
+            await fs.writeFile(target, content);
+          },
+        });
+        if (out.ok) {
+          const answer = `${out.markdown.trim()}\n\n${out.written ? `written: ${out.written} · ` : ''}elapsed ${out.elapsedMs}ms · deterministic fast lane, zero model steps`;
+          metrics.stopReason = 'model_answer';
+          metrics.verification = 'passed';
+          messages.push({ role: 'assistant', content: answer });
+          printAnswer(answer);
+          return answer;
+        }
+      }
+    } catch { /* fast lane is best-effort; model path remains */ }
+  }
   metrics.drift = { reanchors: 0, sideWork: [] };
   let driftStreak = 0;
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
@@ -1689,7 +1729,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } else if (event.type === 'route-failed') {
       const failureKind = classifyAttemptFailure(providerFailureKind(event.error));
       attemptRecords.push({ route: routeLabel(event), attempt: event.attempt || attemptRecords.length + 1, ok: false, failureKind });
-      routeHealth.record(routeLabel(event), { ok: false, failureKind, latencyMs: event.latencyMs });
+      // Route health itself is recorded inside the failover walk
+      // (exact provider/id, successes included), not from this
+      // narration event — recording here too would double-count
+      // failures under a sanitized label the walk never orders by.
       metrics.attemptMetrics = attemptMetrics(attemptRecords);
       workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`, { attempt: event.attempt || attemptRecords.length });
     } else if (event.type === 'retry') {
@@ -1994,8 +2037,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let citationNudges = 0;
   let groundingNudges = 0;
   const evidenceLedger = new EvidenceLedger();
-  const routeHealth = agent.routeHealth instanceof RouteHealth ? agent.routeHealth : new RouteHealth();
-  agent.routeHealth = routeHealth;
   const attemptRecords = [];
   agent.evidenceLedger = evidenceLedger;
   // Nudge for the stage gate below: same 2-per-turn cap; past that the
@@ -7907,6 +7948,14 @@ async function main(workspaceOverride = null) {
    * to direct providers and can be tried again after its cooldown.
    */
   const accessBlocks = new Map();
+  // Session route health: first-attempt success per route+task
+  // kind plus queue/latency signals, recorded by every failover
+  // walk and used to reorder the next one within its structural
+  // bands. Session-scoped like the tracker, scores decay to
+  // neutral with a 30-minute half-life, cold start changes
+  // nothing. A manual pin is never reordered and venice-guest
+  // is never promoted by it (lib/failover.mjs).
+  const sessionRouteHealth = new RouteHealth();
   // Routes the gateway registry does not know, learned from its
   // BAD_MODEL answers; gateway walks skip them, direct walks ignore
   // the set. Session-scoped, like accessBlocks.
@@ -7959,6 +8008,10 @@ async function main(workspaceOverride = null) {
     // from weak Horde). Conversation turns only — an internal
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
+    chainOpts.routeHealth = sessionRouteHealth;
+    chainOpts.taskKind = internal ? 'internal'
+      : msgs === messages ? (state.turnRoute?.routeClass || 'balanced')
+      : 'general';
     if (route?.routeClass === 'heavy' || route?.routeClass === 'fast') {
       chainOpts.routeClass = route.routeClass;
       chainOpts.routeReason = route.reason;

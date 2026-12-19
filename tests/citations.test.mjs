@@ -199,3 +199,127 @@ test('chat answer with search unavailable states the gap instead of citing air',
   assert.equal(chatCitationsInText(chat, 'Search unavailable, so I could not verify the current version.').ok, true);
   assert.equal(chatCitationsInText(chat, 'It is 99.').ok, false);
 });
+
+/* ---- slice 2026-12-18: span support + Node LTS fast lane ---- */
+import { findSupportingSpan, citationSpanIssues } from '../lib/citations.mjs';
+import {
+  parseNodeLtsIntent, parseNodeReleaseSchedule, selectCurrentLts,
+  runNodeLtsFastLane, NODE_LTS_SOURCES,
+} from '../lib/evidence.mjs';
+
+test('span: exact quoted span states the token, equivalent date forms match', () => {
+  const fetched = 'Release schedule: "v26": { "lts": "2026-10-28", "end": "2029-04-30", "codename": "Lithium" }';
+  assert.match(findSupportingSpan(fetched, '2029-04-30'), /"end": "2029-04-30"/);
+  assert.match(findSupportingSpan(fetched, 'April 30, 2029'), /2029-04-30/);
+  assert.equal(findSupportingSpan(fetched, 'April 2026'), '');
+  assert.equal(findSupportingSpan('port 2200 open', '22'), '', 'substring of a bigger number is not support');
+});
+
+test('span: cited URL with wrong facts fails even when domains pass', () => {
+  const fetched = [{
+    url: 'https://nodejs.org/en/about/previous-releases',
+    text: 'Node.js 26 Lithium LTS end of life 2029-04-30',
+  }, {
+    url: 'https://endoflife.date/nodejs',
+    text: 'cycle 26 eol 2029-04-30',
+  }];
+  const wrong = 'Current LTS version is 22, codename Iron, end of life April 2026.\n' +
+    'Sources: https://nodejs.org/en/about/previous-releases https://endoflife.date/nodejs';
+  const check = checkCitations(fetched, wrong);
+  assert.equal(check.citedDomains.length, 2, 'domain bar passes');
+  assert.equal(check.ok, false, 'span bar fails the wrong facts');
+  assert.ok(check.spanIssues.some((i) => i.kind === 'unsupported-citation-span' && i.token === '22'));
+  const right = 'Current LTS version is 26, end of life 2029-04-30.\n' +
+    'Sources: https://nodejs.org/en/about/previous-releases https://endoflife.date/nodejs';
+  const okCheck = checkCitations(fetched, right);
+  assert.equal(okCheck.ok, true, JSON.stringify(okCheck.spanIssues));
+  assert.ok(okCheck.supportedSpans.some((s) => s.token === '2029-04-30' && /Lithium/.test(s.span)));
+  // Cited but never fetched: unverified by URL alone.
+  const unfetched = citationSpanIssues('Current LTS version is 26.\nSources: https://example.com/never-read', fetched);
+  assert.ok(unfetched.issues.some((i) => i.kind === 'cited-not-fetched'));
+  // URL-only callers keep the old domain-only behaviour.
+  assert.equal(checkCitations(['https://a.com/x'], 'Sources: https://a.com/x').ok, true);
+});
+
+const SCHEDULE = JSON.stringify({
+  v22: { start: '2024-04-24', lts: '2024-10-29', maintenance: '2025-10-21', end: '2027-04-30', codename: 'Jodhpurs' },
+  v24: { start: '2025-05-06', lts: '2025-10-28', maintenance: '2026-10-20', end: '2028-04-30', codename: 'Krypton' },
+  v26: { start: '2026-05-05', lts: '2026-10-28', maintenance: '2027-10-20', end: '2029-04-30', codename: 'Lithium' },
+  v27: { start: '2026-10-20', lts: '2027-04-01', maintenance: '2027-10-20', end: '2030-04-30', codename: '' },
+}, null, 2);
+const EOL = JSON.stringify([
+  { cycle: '26', lts: '2026-10-28', eol: '2029-04-30', latest: '26.2.0' },
+  { cycle: '24', lts: '2025-10-28', eol: '2028-04-30', latest: '24.11.0' },
+]);
+
+test('node lts fast lane: intent is narrow, coding asks fall through', () => {
+  assert.deepEqual(
+    parseNodeLtsIntent('Research the current Node.js LTS version, codename and end of life date, save it as research.md with citations'),
+    { outputFile: 'research.md' });
+  assert.equal(parseNodeLtsIntent('Build a Node.js app on the current LTS with src/cli.mjs and tests'), null);
+  assert.equal(parseNodeLtsIntent('what is the latest Python version'), null);
+  assert.equal(parseNodeLtsIntent('fix the LTS bug in src/store.mjs'), null);
+});
+
+test('node lts fast lane: schedule extraction picks live LTS, not future/EOL', () => {
+  const entries = parseNodeReleaseSchedule(SCHEDULE);
+  const current = selectCurrentLts(entries, Date.parse('2026-12-18T00:00:00Z'));
+  assert.equal(current.major, 26);
+  assert.equal(current.codename, 'Lithium');
+  assert.equal(current.end, '2029-04-30');
+  assert.equal(current.phase, 'active');
+  // Before v26 LTS date, v24 is current; after v26 maintenance, phase flips.
+  assert.equal(selectCurrentLts(entries, Date.parse('2026-06-01T00:00:00Z')).major, 24);
+  assert.equal(selectCurrentLts(entries, Date.parse('2028-01-01T00:00:00Z')).phase, 'maintenance');
+  assert.equal(parseNodeReleaseSchedule('not json').length, 0);
+});
+
+test('node lts fast lane: zero-model run writes file with quoted span + 2 domains', async () => {
+  const written = {};
+  const fetchImpl = async (url) => ({
+    ok: true, status: 200,
+    text: async () => (url === NODE_LTS_SOURCES.schedule ? SCHEDULE : EOL),
+  });
+  const out = await runNodeLtsFastLane({
+    prompt: 'Research the current Node.js LTS version, codename and end of life, save research.md with citations',
+    fetchImpl,
+    writeImpl: async (file, content) => { written[file] = content; },
+    now: Date.parse('2026-12-18T12:00:00Z'),
+  });
+  assert.equal(out.ok, true, out.error);
+  assert.equal(out.written, 'research.md');
+  assert.match(written['research.md'], /Current LTS Version: Node\.js 26\.x/);
+  assert.match(written['research.md'], /Codename: Lithium/);
+  assert.match(written['research.md'], /End-of-Life Date: 2029-04-30/);
+  assert.match(written['research.md'], /"v26": \{[^}]*"end": "2029-04-30"/, 'exact quoted schedule span');
+  assert.match(written['research.md'], /endoflife\.date agrees on cycle 26/);
+  assert.ok(!/22|Iron|April 2026/.test(written['research.md'].replace(/2026-12-18|fetched [^)]+/g, '')), 'no wrong-LTS facts');
+  // The rendered file passes span citation against its own sources.
+  const check = checkCitations([
+    { url: NODE_LTS_SOURCES.schedule, text: SCHEDULE },
+    { url: NODE_LTS_SOURCES.crossCheck, text: EOL },
+  ], written['research.md']);
+  assert.equal(check.ok, true, JSON.stringify(check.spanIssues));
+});
+
+test('node lts fast lane: fetch failure states no facts, disagreement labelled', async () => {
+  const down = await runNodeLtsFastLane({
+    prompt: 'current Node LTS version and end of life?',
+    fetchImpl: async () => { throw new Error('network down'); },
+    now: Date.parse('2026-12-18T00:00:00Z'),
+  });
+  assert.equal(down.ok, false);
+  assert.equal(down.markdown, undefined, 'no guessed facts on failure');
+  const disagree = await runNodeLtsFastLane({
+    prompt: 'current Node LTS version and end of life?',
+    fetchImpl: async (url) => ({
+      ok: true, status: 200,
+      text: async () => (url === NODE_LTS_SOURCES.schedule
+        ? SCHEDULE
+        : JSON.stringify([{ cycle: '26', lts: '2026-10-28', eol: '2030-01-01' }])),
+    }),
+    now: Date.parse('2026-12-18T00:00:00Z'),
+  });
+  assert.equal(disagree.ok, true);
+  assert.match(disagree.markdown, /disagreement \(unverified\)/);
+});

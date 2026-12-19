@@ -119,3 +119,61 @@ test('parseCcIntent: plain buy ask fast-lanes, build ask does not', () => {
   assert.equal(parseCcIntent('build my own exchange script with an order book'), null);
   assert.equal(parseCcIntent('what is the weather'), null);
 });
+
+import { CHECKOUT_PREP, checkoutPrepFor, validateCheckoutUrl } from '../lib/cc-script.mjs';
+test('checkout prep: field/tap checklist per provider, unverified label, no card values', () => {
+  const banxa = checkoutPrepFor('Banxa');
+  assert.equal(banxa.officialDomain, 'banxa.com');
+  assert.equal(banxa.directToWallet, true);
+  assert.ok(banxa.fields.some((f) => f.field === 'destinationWalletAddress' && f.automatable));
+  assert.ok(banxa.fields.some((f) => /cardNumber/.test(f.field) && /never logged/.test(f.source)));
+  assert.ok(banxa.fields.some((f) => /KYC/.test(f.field) && !f.automatable));
+  assert.ok(banxa.ownerTaps.some((t) => /3DS/.test(t)));
+  assert.ok(banxa.ownerTaps.some((t) => /final confirm/.test(t)));
+  // Honest verification label: domains fetched, fields not verified live.
+  assert.equal(banxa.verification.fieldsVerified, false);
+  assert.match(banxa.verification.note, /unverified/);
+  assert.ok(banxa.verification.domainsFetchedReadOnly.includes('banxa.com'));
+
+  const coinbase = checkoutPrepFor('Coinbase');
+  assert.equal(coinbase.officialDomain, 'coinbase.com');
+  assert.equal(coinbase.directToWallet, false);
+  assert.ok(coinbase.fields.some((f) => /account sign-in/.test(f.field) && !f.automatable));
+  assert.ok(coinbase.fields.some((f) => /withdrawal destinationWalletAddress/.test(f.field)));
+
+  // Every card provider has prep; no-card benchmarks do not.
+  assert.ok(Object.keys(CHECKOUT_PREP).length >= 6);
+  assert.equal(checkoutPrepFor('Newton'), null);
+  assert.equal(checkoutPrepFor('Nope'), null);
+  // Checklist carries field names only, never card-shaped values.
+  assert.ok(!/\d{13,19}/.test(JSON.stringify(CHECKOUT_PREP)));
+
+  // Plan carries the checklist + a passing URL check for its route.
+  const rows = rankProviders({ coin: 'BTC', payCad: 100, priceCad: 66000 });
+  const plan = buildCcPlan({ coin: 'BTC', payCad: 100, address: BTC_ADDR, priceCad: 66000, priceSource: 'test', fetchedAt: 'now', rows });
+  assert.equal(plan.checkout.prep.provider, plan.route.provider);
+  assert.equal(plan.checkout.urlCheck.ok, true);
+});
+
+test('checkout lookalike guard: official + subdomain pass, lookalikes and mismatches refuse', () => {
+  assert.equal(validateCheckoutUrl('https://www.banxa.com/checkout', 'Banxa').ok, true);
+  assert.equal(validateCheckoutUrl('https://checkout.banxa.com/', 'Banxa').ok, true);
+  assert.equal(validateCheckoutUrl('https://www.coinbase.com/', 'Coinbase').ok, true);
+  for (const [url, provider] of [
+    ['https://coinbase.com.evil.com/', 'Coinbase'],
+    ['https://evilcoinbase.com/', 'Coinbase'],
+    ['https://banxa-verify.com/', 'Banxa'],
+    ['https://www.banxa.com@evil.com/', 'Banxa'],
+    ['http://www.banxa.com/', 'Banxa'],
+    ['https://www.coinbase.com/', 'Banxa'], // right domain, wrong provider
+    ['https://www.banxa.com/', 'Coinbase'],
+    ['not a url', 'Banxa'],
+    ['https://www.banxa.com/', 'Newton'],
+  ]) {
+    const check = validateCheckoutUrl(url, provider);
+    assert.equal(check.ok, false, `${url} for ${provider} must refuse`);
+    assert.ok(check.error.length > 0);
+  }
+  assert.match(validateCheckoutUrl('https://banxa-verify.com/', 'Banxa').error, /LOOKALIKE/);
+  assert.match(validateCheckoutUrl('https://www.coinbase.com/', 'Banxa').error, /domain mismatch/);
+});
