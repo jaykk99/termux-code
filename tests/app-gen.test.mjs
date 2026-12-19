@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expandSpec, generateToDisk } from '../lib/app-gen/generate.mjs';
@@ -144,19 +144,102 @@ test('moduleStepBudget sizes by budget, not flat 6', () => {
   assert.ok(moduleStepBudget({ budgetLines: 400 }) <= 12);
 });
 
-test('specFromPrompt expands inventory/jobs/notes/generic, rejects games', async () => {
-  const { specFromPrompt, layoutFromNamedFiles } = await import('../lib/app-gen/spec-from-prompt.mjs');
-  for (const prompt of ['inventory CLI app', 'job tracker schedule invoice app', 'notes bookmarks API', 'records manager app']) {
-    const spec = specFromPrompt(prompt, ['src/models.mjs', 'src/store.mjs', 'src/report.mjs', 'src/cli.mjs', 'test/store.test.mjs', 'test/cli.test.mjs']);
-    assert.ok(spec, prompt);
-    assert.equal(spec.layout.validation, 'src/models.mjs');
-    assert.equal(spec.layout.domain, 'src/report.mjs');
-    assert.equal(spec.layout.test, 'test/store.test.mjs');
-    const { gate } = expandSpec(spec);
-    assert.equal(gate.ok, true, prompt);
+test('compact spec authoring normalizes identifiers/types and expands a passing app', async () => {
+  const { buildSpecFromCompact } = await import('../lib/app-gen/spec-step.mjs');
+  const result = buildSpecFromCompact({
+    action: 'author',
+    app_name: 'Recipe Box CLI',
+    title: 'Recipe Box CLI',
+    collections: [
+      { name: 'recipes', singular: 'recipe', fields: ['title:str', 'prep-minutes:int', 'servings:int:min=1', 'status:enum:draft|published|archived'] },
+      { name: 'ingredients', singular: 'ingredient', fields: { name: 'string', calories: 'int', unit: 'string', wholeFood: 'bool' } },
+      { name: 'meal_plans', fields: ['name:string', 'day:date', 'recipeId:string', 'servings:int', 'notes:string:optional'] },
+    ],
+  });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.gateOk, true);
+  assert.equal(result.spec.app.name, 'recipe-box-cli');
+  assert.deepEqual(result.spec.collections.map((c) => c.name), ['recipes', 'ingredients', 'meal-plans']);
+  assert.equal(result.spec.collections[0].fields[1].name, 'prepMinutes');
+  assert.equal(result.spec.collections[0].fields[1].type, 'integer');
+  assert.equal(result.spec.collections[2].singular, 'mealPlan');
+  const dir = mkdtempSync(join(tmpdir(), 'tc-compact-'));
+  generateToDisk(result.spec, dir);
+  const { execFile } = await import('node:child_process');
+  const out = await new Promise((resolve) => {
+    execFile('node', ['--test'], { cwd: dir, timeout: 60000 }, (err, stdout, stderr) =>
+      resolve({ code: err?.code ?? 0, text: stdout + stderr }));
+  });
+  assert.equal(out.code, 0, out.text.slice(-800));
+});
+
+test('invalid compact specs return exact schema errors and write nothing; wrong shapes are named', async () => {
+  const { buildSpecFromCompact } = await import('../lib/app-gen/spec-step.mjs');
+  const { validateSpec } = await import('../lib/app-gen/spec-util.mjs');
+  const bad = buildSpecFromCompact({ app_name: 'Recipe Box', collections: [{ name: 'recipes', singular: 'recipe', fields: ['status:enum'] }] });
+  assert.ok(bad.errors.some((e) => e.includes('enum needs 2+ values')), bad.errors.join('; '));
+  assert.ok(bad.errors.some((e) => /need at least 3 collections/.test(e)), bad.errors.join('; '));
+  assert.ok(!bad.files);
+  const wrongShape = validateSpec({ app: { name: 'x', title: 'X' }, collections: { recipes: { fields: ['title'] } }, roles: [], storage: {} });
+  assert.ok(wrongShape.some((e) => /collections must be a non-empty array/.test(e)), wrongShape.join('; '));
+  assert.ok(wrongShape.some((e) => e.includes('unknown top-level key(s) roles, storage')), wrongShape.join('; '));
+  // Raw field/collection shape errors must never throw a TypeError.
+  const nulls = validateSpec({ app: { name: 'x', title: 'X' }, collections: [null, { name: 'recipes', singular: 'recipe', fields: [null, { name: 'bad-name', type: 'str' }] }] });
+  assert.ok(nulls.some((e) => /collections\[0\] must be an object/.test(e)), nulls.join('; '));
+  assert.ok(nulls.some((e) => /fields\[0\] must be an object/.test(e)), nulls.join('; '));
+  assert.ok(nulls.some((e) => /field name "bad-name" must be camelCase/.test(e)), nulls.join('; '));
+  assert.ok(nulls.some((e) => /unknown type "str"/.test(e)), nulls.join('; '));
+});
+
+test('app_spec tool authors one-call compact spec, returns errors on invalid input, and repairs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tc-appspec-'));
+  const goodCols = [
+    { name: 'recipes', singular: 'recipe', fields: ['title:string', 'cuisine:string', 'servings:integer', 'prepMinutes:integer', 'instructions:string', 'status:enum:draft|published|archived'] },
+    { name: 'ingredients', singular: 'ingredient', fields: ['name:string', 'calories:integer', 'unit:string', 'category:string', 'wholeFood:boolean'] },
+    { name: 'meal-plans', singular: 'mealPlan', fields: ['name:string', 'day:date', 'recipeId:string', 'servings:integer', 'notes:string'] },
+  ];
+  const bad = await runTool('app_spec', { action: 'author', app_name: 'Recipe Box CLI', collections: [{ name: 'recipes', singular: 'recipe', fields: ['title:str', 'status:enum'] }] }, { root: dir });
+  assert.match(bad, /^APP_SPEC_INVALID/);
+  assert.match(bad, /enum needs 2\+ values/);
+  assert.deepEqual(readdirSync(dir), [], 'nothing written on invalid spec');
+  const good = await runTool('app_spec', { action: 'author', app_name: 'Recipe Box CLI', title: 'Recipe Box CLI', collections: goodCols }, { root: dir });
+  assert.match(good, /^Wrote app-spec\.json and expanded 11 files/);
+  assert.ok(existsSync(join(dir, 'app-spec.json')));
+  assert.ok(existsSync(join(dir, 'src/store.mjs')));
+  const saved = JSON.parse(readFileSync(join(dir, 'app-spec.json'), 'utf8'));
+  assert.equal(saved.app.name, 'recipe-box-cli');
+});
+
+test('app_spec piece-by-piece start/add_collection/add_field/finalize works', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tc-appspec-pieces-'));
+  const start = await runTool('app_spec', { action: 'start', app_name: 'job tracker', title: 'Job Tracker' }, { root: dir });
+  assert.match(start, /Started app-spec draft/);
+  for (const col of [
+    { name: 'jobs', singular: 'job', fields: ['title:string', 'status:enum:quoted|scheduled|done', 'priceCents:integer', 'notes:string', 'dueDate:date'] },
+    { name: 'customers', singular: 'customer', fields: ['name:string', 'email:email', 'phone:phone:optional', 'active:boolean'] },
+    { name: 'parts', singular: 'part', fields: ['name:string', 'sku:string', 'quantity:integer', 'reorderLevel:integer'] },
+  ]) {
+    const added = await runTool('app_spec', { action: 'add_collection', collection: col.name, name: col.name, singular: col.singular, fields: col.fields }, { root: dir });
+    assert.match(added, /Added collection/, added);
   }
-  assert.equal(specFromPrompt('chess game engine', []), null);
-  assert.deepEqual(layoutFromNamedFiles(['src/server.mjs']), { router: 'src/server.mjs' });
+  const field = await runTool('app_spec', { action: 'add_field', collection: 'parts', field: 'unitCostCents:integer:optional' }, { root: dir });
+  assert.match(field, /Added field parts\.unitCostCents/);
+  const fin = await runTool('app_spec', { action: 'finalize' }, { root: dir });
+  assert.match(fin, /^Wrote app-spec\.json and expanded 11 files/, fin);
+  assert.ok(existsSync(join(dir, 'app-spec.json')));
+});
+
+test('specStepEligible covers plain app requests and excludes named-file builds and non-app work', async () => {
+  const { specStepEligible, initialSpecNote } = await import('../lib/app-gen/spec-step.mjs');
+  assert.ok(specStepEligible('build me a recipe box CLI with tests'));
+  assert.ok(specStepEligible('build me a tool-lending web API service with tests'));
+  assert.ok(specStepEligible('build me a personal money ledger app with tests'));
+  assert.equal(specStepEligible('Build an app with tests: src/models.mjs, src/store.mjs, src/cli.mjs'), null);
+  assert.equal(specStepEligible('build me a chess game engine with tests'), null);
+  assert.equal(specStepEligible('fix the typo in README'), null);
+  const note = initialSpecNote('build me a recipe box CLI with tests');
+  assert.match(note, /app_spec/);
+  assert.match(note, /action.*author/);
 });
 
 test('shrink guard rejects stub overwrite of a landed module', async () => {

@@ -111,8 +111,7 @@ import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
-import { specFromPrompt } from '../lib/app-gen/spec-from-prompt.mjs';
-import { expandSpec } from '../lib/app-gen/generate.mjs';
+import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
@@ -2114,84 +2113,50 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (scaffolded) console.log(C.dim(`  [big-build] Scaffolded locally: ${scaffolded} (no model step spent)`));
     } catch { /* scaffold is an optimization; the model can still mkdir */ }
   }
-  // Deterministic spec expansion (2026-12-19 attempt 1: weak routes
-  // hand-wrote a comment stub and never reached expand_app_spec).
-  // Spec-shaped big builds expand locally before the first model
-  // step; existing files are never overwritten, and the note tells
-  // the model to verify + fill remaining named deliverables.
-  let preflightExpanded = null;
-  if (bigPlan?.modules.length && root && !chatIntent.chat && (bigBuild.targetLines || 0) >= 800) {
+  // Spec step (plain-request authoring): no pre-seeded spec and no
+  // deterministic spec fallback. A plain CRUD/CLI/API big build starts
+  // by authoring app-spec.json through the app_spec tool (schema
+  // validation + bounded repair); code writes are held until the
+  // spec passes and expands. If the model cannot produce a valid spec
+  // within the bounded attempts, the turn stops with the exact errors
+  // and writes no stubs.
+  const SPEC_MAX_ATTEMPTS = 4;
+  const SPEC_MAX_STEPS = 8;
+  const specLayoutHint = layoutFromNamedFiles(bigPlan?.order || []);
+  const specStep = root && !chatIntent.chat ? specStepEligible(originalRequest) : null;
+  const specPhase = {
+    active: false, authored: false, failures: 0, steps: 0,
+    lastErrors: [], lastResult: '',
+  };
+  if (specStep && root) {
+    let existingValid = false;
     try {
-      const spec = specFromPrompt(originalRequest, bigPlan.order);
-      if (spec) {
-        const { files, gate } = expandSpec(spec, { targetCodeLines: 1000 });
-        const written = [];
-        for (const file of files) {
-          const dest = path.join(root, file.path);
-          if (existsSync(dest)) continue;
-          await fs.mkdir(path.dirname(dest), { recursive: true });
-          await fs.writeFile(dest, file.text);
-          written.push(file.path);
-          if (metrics.fileLines) metrics.fileLines[file.path] = { path: file.path, lines: file.text.split('\n').length - 1 };
-        }
-        if (written.length) {
-          // Expanded modules count landed: budget math must not send
-          // the model back to top up / overwrite a generated module.
-          for (const f of written) bigSalvaged.add(f);
-          preflightExpanded = { written, gateOk: gate.ok };
-          metrics.preflightExpanded = written;
-          console.log(C.dim(`  [big-build] Spec expanded locally: ${written.length} files (${written.join(', ')}) padding gate ${gate.ok ? 'PASS' : 'FAIL'} (no model step spent)`));
-        }
+      if (existsSync(path.join(root, SPEC_FILE_REL))) {
+        const parsed = JSON.parse(readFileSync(path.join(root, SPEC_FILE_REL), 'utf8'));
+        const built = buildSpecFromCompact(parsed, { layout: specLayoutHint });
+        existingValid = Boolean(!(built.errors?.length) && built.gateOk);
       }
-    } catch { /* expansion is an optimization; hand-writing still works */ }
+    } catch { existingValid = false; }
+    if (existingValid) {
+      specPhase.authored = true;
+      metrics.specAuthored = { specPath: SPEC_FILE_REL, resumed: true };
+    } else {
+      specPhase.active = true;
+      metrics.specStep = { needed: true, targetLines: specStep.targetLines, reason: specStep.reason };
+      if (existsSync(path.join(root, SPEC_FILE_REL))) console.log(C.amber('  [spec] Existing app-spec.json is not schema-valid; repair it with app_spec before any code write.'));
+    }
   }
-  // Deterministic verified finish: expansion landed every named
-  // deliverable, padding gate passes, local suite passes, finish
-  // gate has zero deficiencies -> conclude now, zero model steps.
-  // Attempt 3 (2026-12-19) sat in a Horde outage for 840s with
-  // 1583 substantive lines already on disk and tests passing.
-  if (preflightExpanded?.gateOk && root && !chatIntent.chat) {
-    try {
-      const stats = {};
-      for (const file of [...new Set([...bigPlan.order, 'package.json'])]) {
-        const dest = path.join(root, file);
-        if (existsSync(dest)) {
-          const text = await fs.readFile(dest, 'utf8');
-          stats[file] = { exists: true, lines: text.split('\n').length - 1, text };
-        } else stats[file] = { exists: false, lines: 0, text: '' };
-      }
-      let deficiencies = bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks: [] });
-      const onlyCoverage = deficiencies.length === 1 && /no passed check covers/.test(deficiencies[0]);
-      if (!deficiencies.length || onlyCoverage) {
-        const out = spawnSync(process.execPath, ['--test'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
-        if (out.status === 0) {
-          deficiencies = bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks: ['node --test'] });
-          if (!deficiencies.length) {
-            const total = Object.values(stats).reduce((sum, x) => sum + x.lines, 0);
-            const perFile = bigPlan.order.map((f) => `${f} ${stats[f].lines}`).join(', ');
-            const answer = `Done. ${total} lines across named deliverables (${perFile}), plus generated support modules (${preflightExpanded.written.join(', ')}). Template-expanded locally from a deterministic spec, padding gate PASS, node --test passed locally. Zero model steps spent.`;
-            metrics.stopReason = 'model_answer';
-            metrics.verification = 'passed';
-            messages.push({ role: 'assistant', content: answer });
-            printAnswer(answer);
-            return answer;
-          }
-        }
-      }
-    } catch { /* fall through to the model path */ }
-  }
+  const specNote = specPhase.active ? initialSpecNote(originalRequest, { layout: specLayoutHint }) : null;
   const bigNoteBase = chatIntent.chat || resumedResearch || resumedContinuation ? null
     : bigBuildNote(originalRequest) && bigPlan?.order.length
       ? `${bigBuildNote(originalRequest)} Build order: ${bigPlan.order.join(' -> ')}.`
       : bigBuildNote(originalRequest);
-  const bigNote = preflightExpanded && bigNoteBase
-    ? `${bigNoteBase} ALREADY EXPANDED LOCALLY before your first step: ${preflightExpanded.written.join(', ')} (template-generated real code, padding gate ${preflightExpanded.gateOk ? 'PASS' : 'FAIL'}). Do NOT rewrite those modules. Your job now: run_tests, fix any failure, write every named deliverable not in that list (extra test files, README last), add domain logic the spec cannot express, final run_tests, report per-file lines.`
-    : bigNoteBase;
+  const bigNote = bigNoteBase;
   // Money playbook (Dec 17): card-to-crypto/wallet tasks research
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
-  const layered = [money, anchorNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
+  const layered = [money, anchorNote, specNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
   else if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
@@ -2828,6 +2793,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
     if (budgetSpent()) return stopForBudget();
+    if (specPhase.active) {
+      specPhase.steps += 1;
+      const exhausted = specPhase.failures >= SPEC_MAX_ATTEMPTS || specPhase.steps > SPEC_MAX_STEPS;
+      if (exhausted) {
+        const why = specPhase.failures >= SPEC_MAX_ATTEMPTS
+          ? `app_spec validation failed ${specPhase.failures} times (limit ${SPEC_MAX_ATTEMPTS} attempts)`
+          : `the spec step did not finish within ${SPEC_MAX_STEPS} model steps`;
+        const errLines = specPhase.lastErrors?.length ? specPhase.lastErrors.join('; ') : 'no validation result was returned';
+        const note = `Turn incomplete: app-spec authoring failed because ${why}. Exact reason: ${errLines}. Nothing was generated and no stub file was written.`;
+        console.log(C.amber('  [spec] ' + note));
+        metrics.stopReason = 'spec_authoring_failed';
+        metrics.specAuthoring = {
+          attempts: specPhase.failures, steps: specPhase.steps,
+          errors: specPhase.lastErrors || [], lastResult: String(specPhase.lastResult || '').slice(0, 2000),
+        };
+        metrics.verification = 'not_run';
+        metrics.remainingDeliverables = [`app-spec.json is not valid yet: ${errLines}`];
+        messages.push({ role: 'assistant', content: note });
+        await reportTaskCheckpoint('spec_authoring_failed');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
+    }
     // Plan-step cap expiry: skip the stuck part once (next part a
     // different way), second expiry stops honest. Never 35m on
     // step 1 again, whatever the outage/retry timers did.
@@ -3363,7 +3351,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // nudge continues with append_file from real disk state.
       let salvaged = null;
       try {
-        const s = root ? salvageTruncatedWrite(reply.assistantMessage?.content || reply.text) : null;
+        // During the spec step no partial file is salvaged: a truncated
+        // reply lands nothing and the model retries with the compact
+        // app_spec call, so a bad hand-written app-spec.json can never
+        // be seeded by truncation salvage.
+        const s = root && !specPhase.active ? salvageTruncatedWrite(reply.assistantMessage?.content || reply.text) : null;
         if (s) {
           const full = await resolveSafe(root, s.path);
           await fs.mkdir(path.dirname(full), { recursive: true });
@@ -3378,7 +3370,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       } catch { salvaged = null; }
       if (!salvaged) console.log(C.dim(`  [workflow] Reply hit the token limit; asking the model to continue in smaller pieces (${truncations}/3).`));
-      messages.push({ role: 'user', content: truncatedResumeNudge(Object.values(metrics.fileLines || {})) });
+      messages.push({ role: 'user', content: specPhase.active
+        ? '[Spec step] Your reply was cut off and nothing was written. Do not hand-write app-spec.json or code. Send ONE small app_spec call: {"action":"author","app_name":"...","title":"...","collections":[3 collections with compact fields like "title:string","servings:integer","status:enum:draft|published|archived"]}. Keep the whole call under 1500 characters.'
+        : truncatedResumeNudge(Object.values(metrics.fileLines || {})) });
       stillWorking = true;
       continue;
     }
@@ -4717,6 +4711,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             continue;
           }
         }
+        // Spec step gate: for a plain spec-shaped big build no code
+        // file (nor hand-written app-spec.json) may land until the
+        // model has produced a schema-valid spec through app_spec.
+        if (specPhase.active && root && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') || '(no path)';
+          const last = specPhase.lastErrors?.length ? ` Last validation errors: ${specPhase.lastErrors.join('; ')}.` : '';
+          heldResults.set(call,
+            `SPEC_FIRST: code write ${target} is held because app-spec.json is not valid yet. ` +
+            'Call app_spec with action "author" and one compact spec (app_name, title, collections with 5-7 compact fields each); ' +
+            'it validates, returns exact errors for repair, and when valid writes app-spec.json and expands the 1000+ line app. ' +
+            `Nothing was written.${last}`);
+          console.log(C.amber(`  [spec] Held ${call.name} on ${target}: spec step first.`));
+          continue;
+        }
         // Big-build module order gate (case 11): README/docs and
         // later modules are held until the current module lands at
         // its line minimum with its test. Nothing runs for a held
@@ -5213,6 +5221,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // turn() callers with no config keep the old tool behavior.
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
             guardPath: (p) => guardPathFor(call, p),
+            specLayout: specLayoutHint,
+            specAttempt: specPhase.active ? specPhase.failures + 1 : null,
+            specMaxAttempts: SPEC_MAX_ATTEMPTS,
             // Write gate: planned line floor, explicit small-file allowance,
             // and chunk allowance for big-file writes.
             writeGate: {
@@ -5740,6 +5751,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         qualityNotes += '\n[Research cap] This is the second warning: write the code now from what you have and run it, or state the concrete blocker. More searching without writing ends the turn incomplete.';
       }
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
+      // Spec step bookkeeping: remember exact validation errors for the
+      // bounded repair loop; on a valid authored spec, record the expanded
+      // files as changed so the normal verify/finish gates see them.
+      if (specPhase.active && root && (call.name === 'app_spec' || call.name === 'expand_app_spec')) {
+        const raw = String(result ?? '');
+        if (/^Wrote app-spec\.json and expanded/.test(raw)) {
+          specPhase.active = false;
+          specPhase.authored = true;
+          const files = [...raw.matchAll(/([\w./-]+\.(?:mjs|js|json|md)) (\d+) lines/g)]
+            .map((m) => ({ path: m[1], lines: Number(m[2]) }));
+          metrics.specAuthored = { specPath: SPEC_FILE_REL, files: files.map((f) => f.path), attempts: specPhase.failures + 1 };
+          for (const f of files) {
+            changed.add(f.path);
+            (metrics.fileLines ||= {})[f.path] = { path: f.path, lines: f.lines };
+            recordSummaryFile(metrics.summaryFiles, f.path, 'created', `${f.lines} lines`);
+          }
+          console.log(C.dim(`  [spec] Authored app-spec.json and expanded ${files.length} files from the model spec (validation attempt ${specPhase.failures + 1}).`));
+        } else if (/^Expanded /.test(raw)) {
+          specPhase.active = false;
+          specPhase.authored = true;
+          metrics.specAuthored = { specPath: SPEC_FILE_REL, resumed: true };
+        } else if (/^(?:APP_SPEC_INVALID|SPEC_TOO_SMALL|expand_app_spec:)/.test(raw)) {
+          specPhase.failures += 1;
+          specPhase.lastResult = raw;
+          const numbered = raw.split('\n').filter((l) => /^\s*\d+\.\s/.test(l)).map((l) => l.replace(/^\s*\d+\.\s*/, '').trim());
+          const bullets = raw.split('\n').filter((l) => /^\s+-\s/.test(l)).map((l) => l.replace(/^\s+-\s*/, '').trim());
+          specPhase.lastErrors = numbered.length ? numbered : bullets.length ? bullets : [raw.split('\n')[0]];
+          metrics.specRepairFailures = specPhase.failures;
+          result = `${raw}\nSpec validation attempt ${specPhase.failures}/${SPEC_MAX_ATTEMPTS} failed; ${Math.max(0, SPEC_MAX_ATTEMPTS - specPhase.failures)} repair attempt(s) left before the turn stops with this exact reason.`;
+        }
+      }
       if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result: shownResult });
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.

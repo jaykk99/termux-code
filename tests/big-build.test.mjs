@@ -194,7 +194,7 @@ describe('per-module checkpoint and resume', () => {
     const model = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
     const messages = [
       { role: 'system', content: 'sys' },
-      { role: 'user', content: 'Build a full inventory manager app with CLI, storage, search, reports and tests, 1000+ lines across modules.' },
+      { role: 'user', content: 'Build a full inventory manager app with CLI, storage, search, reports and tests, 1000+ lines across modules: src/store.mjs, src/app.mjs, tests/app.test.mjs.' },
     ];
     const complete = async () => {
       for (const m of messages) if (typeof m.content === 'string' && m.content.includes('[Big build]')) seen.push(m.content);
