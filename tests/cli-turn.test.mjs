@@ -1764,9 +1764,8 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
       const replies = [
         todoPlan(),
         call('write_file', { path: 'server.js', content: 'export const x = ;\n' }),
-        plainAnswer('Done.'),
-        plainAnswer('Done.'),
         call('write_file', { path: 'server.js', content: 'export const x = 1;\n' }),
+        plainAnswer('Done.'),
         plainAnswer('Done.'),
       ];
       const { out, lines } = await captureLog(() => turn(
@@ -1779,7 +1778,8 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
       assert.equal(out, 'Done.');
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.equal(metrics.verification, 'passed');
-      assert.ok(messages.some((m) => m.role === 'user' && /Syntax check failed/.test(String(m.content))), 'the syntax failure was sent back');
+      assert.ok(messages.some((m) => /write gate blocked server\.js.*syntax/i.test(String(m.content))), 'the syntax failure was blocked before landing');
+      assert.ok(!(await readFile(path.join(root, 'server.js'), 'utf8')).includes('const x = ;'), 'broken syntax never landed');
       assert.ok(lines.some((line) => line.includes('Syntax check passed')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });

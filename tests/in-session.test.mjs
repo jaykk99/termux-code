@@ -107,7 +107,7 @@ test('covered calls stop fail-closed while tor bootstraps, never direct', async 
     const ensuring = tor.ensure(runtime);
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(tor.state, 'starting');
-    await assert.rejects(runtime.fetch('https://example.com/'), /Proxy .* failed/);
+    await assert.rejects(runtime.fetch('https://example.com/'), /Proxy .* failed|not probed up yet/);
     assert.equal(directCalls, 0, 'no direct fallback during bootstrap');
     const result = await ensuring;
     assert.equal(result.ok, true);
