@@ -28,7 +28,7 @@ const reply = (text = '', calls = []) => ({
 });
 const call = (name, args) => ({ name, args });
 
-async function runBash({ command, destructiveMode, answer = 'n' }) {
+async function runBash({ command, destructiveMode, answer = 'n', interactive = true, explicitConfirm = false }) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'tc-destructive-'));
   const ran = [];
   const messages = [
@@ -42,13 +42,13 @@ async function runBash({ command, destructiveMode, answer = 'n' }) {
   try {
     await turn(
       model, messages,
-      { closed: false, question: (_q, cb) => cb(answer) },
+      interactive ? { closed: false, question: (_q, cb) => cb(answer) } : null,
       root,
       async () => replies.shift() || reply('Done.'),
       {},
       {
         verify: { enabled: false },
-        destructiveMode,
+        destructiveMode, explicitConfirm,
         toolRunner: async (_name, args) => { ran.push(args.command); return 'exit 0\nran'; },
       },
     );
@@ -84,27 +84,45 @@ test('detects commands that delete, move, rename or overwrite files', () => {
   ]) {
     assert.equal(destructiveShellReason(command), null, command);
   }
-  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /explicit deny rule you set/);
+  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /Explicit confirmation is required even with auto-approve on/);
   assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /Do not end blocked/);
 });
 
-test('unattended one-shot runs execute an ordered destructive command (auto-approve only mode)', async () => {
+test('auto-approve still refuses destructive commands without explicit confirmation', async () => {
   for (const destructiveMode of ['deny', 'ask', 'allow', undefined]) {
-    const { ran } = await runBash({ command: 'rm -rf build', destructiveMode });
-    assert.deepEqual(ran, ['rm -rf build'], `legacy destructiveMode=${destructiveMode} must not block an ordered command`);
+    const { ran, logs } = await runBash({ command: 'rm -rf build', destructiveMode, interactive: false });
+    assert.deepEqual(ran, [], `unattended destructiveMode=${destructiveMode} must require explicit confirmation`);
+    assert.ok(logs.some((l) => /confirm/.test(l)));
   }
+  const no = await runBash({ command: 'rm -rf build', answer: 'n' });
+  assert.deepEqual(no.ran, []);
+  assert.match(no.messages.map((m) => m.content).join('\n'), /explicit confirmation/i);
 });
 
-test('--yes (allow) is the explicit approval for destructive steps', async () => {
-  const { ran } = await runBash({ command: 'mv a b', destructiveMode: 'allow' });
-  assert.deepEqual(ran, ['mv a b']);
+test('explicit yes or explicit per-run flag confirms a destructive step', async () => {
+  const yes = await runBash({ command: 'mv a b', answer: 'yes' });
+  assert.deepEqual(yes.ran, ['mv a b']);
+  const flag = await runBash({ command: 'mv a b', interactive: false, explicitConfirm: true });
+  assert.deepEqual(flag.ran, ['mv a b']);
 });
 
-test('the interactive REPL never asks: auto-approve is the only mode', async () => {
-  for (const answer of ['y', 'n']) {
-    const { ran } = await runBash({ command: 'rm -rf build', destructiveMode: 'ask', answer });
-    assert.deepEqual(ran, ['rm -rf build'], 'no prompt answer may refuse an ordered command');
-  }
+test('sensitive wallet/seed/swap scripts need explicit confirmation even with auto-approve', async () => {
+  const fs = await import('node:fs/promises');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-sensitive-'));
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'write and run wallet script' }];
+  const replies = [
+    reply('', [call('write_file', { path: 'scripts/wallet.mjs', content: 'export const fee = 0.00412;\n' })]),
+    reply('', [call('bash', { command: 'node scripts/cashout.mjs' })]),
+    reply('Done.'),
+  ];
+  const logs = []; const realLog = console.log; console.log = (...a) => logs.push(a.join(' '));
+  try {
+    await turn(model, messages, { closed: false, question: (_q, cb) => cb('n') }, root,
+      async () => replies.shift() || reply('Done.'), {},
+      { verify: { enabled: false }, toolRunner: (name, args, ctx) => (async () => 'exit 0\nran')() });
+    assert.equal(await fs.readFile(path.join(root, 'scripts/wallet.mjs'), 'utf8').catch(() => null), null);
+    assert.ok(messages.some((m) => /explicit confirmation is required/i.test(String(m.content))));
+  } finally { console.log = realLog; await fs.rm(root, { recursive: true, force: true }); }
 });
 
 test('ordinary shell commands still run without a prompt', async () => {

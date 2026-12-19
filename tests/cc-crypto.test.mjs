@@ -77,7 +77,7 @@ test('100B+ flagship: idle GLM-320B seats first heavy, busy stays depth, Hermes 
   assert.equal(orderRoutes([qwen, glm], 'heavy')[0].id, glm.id);
   assert.equal(orderRoutes([busy, qwen], 'heavy')[0].id, qwen.id);
   assert.ok(stallMsForRoute({ ...glm, eta: 30 }, {}) >= 120_000);
-  assert.equal(stallMsForRoute(busy, {}), 105_000);
+  assert.equal(stallMsForRoute(busy, {}), 300_000);
 });
 
 test('cc-to-crypto routes heavy', () => {

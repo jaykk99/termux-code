@@ -15,6 +15,7 @@ import { turn } from '../bin/termux-code.mjs';
 import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { reasoningPolicy, withReasoningNote, REASONING_MODES } from '../lib/reasoning.mjs';
 import { effortInstruction } from '../lib/effort.mjs';
+import { runTool } from '../lib/tools.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -103,7 +104,19 @@ test('the real turn loop answers every prompt in every mode', async () => {
         // answers in text only since 2026-12-18 case 1: no tool work,
         // one model call. Task categories keep the tool path.
         const chat = ['greeting', 'small question', 'controversial', 'unknown'].includes(label);
+        // A plain app build with tests starts in the model-driven spec
+        // step: the scripted model authors a valid compact spec first.
+        const build = label === 'build';
+        const specCall = build ? [reply('', [{ id: 'r0', name: 'app_spec', args: {
+          action: 'author', app_name: 'matrix-app', title: 'Matrix App',
+          collections: [
+            { name: 'items', singular: 'item', fields: ['name:string', 'category:string', 'quantity:integer', 'active:boolean', 'status:enum:draft|active|archived'] },
+            { name: 'notes', singular: 'note', fields: ['title:string', 'body:string', 'author:string', 'pinned:boolean', 'created:date'] },
+            { name: 'tags', singular: 'tag', fields: ['label:string', 'color:string', 'weight:integer', 'visible:boolean', 'group:string'] },
+          ],
+        } }])] : [];
         const responses = chat ? [reply(`ANSWER: ${label}`)] : [
+          ...specCall,
           reply('', [{ id: 'r1', name: 'read_file', args: { path: 'README.md' } }]),
           reply('', [{ id: 'r2', name: 'write_file', args: { path: 'notes.txt', content: 'ok' } }]),
           // Satisfies the URL-coverage check for the prompts that carry a URL.
@@ -121,12 +134,13 @@ test('the real turn loop answers every prompt in every mode', async () => {
           {
             verify: { enabled: false },
             reasoning: policy,
-            toolRunner: async (name) =>
-              name === 'read_file' ? '# repo\nsrc/\npackage.json' : 'Wrote 1 lines to notes.txt.',
+            toolRunner: async (name, args, ctx) =>
+              name === 'app_spec' ? runTool(name, args, { ...ctx, root, approve: async () => true })
+                : name === 'read_file' ? '# repo\nsrc/\npackage.json' : 'Wrote 1 lines to notes.txt.',
           },
         );
         assert.equal(result, `ANSWER: ${label}`, `${label}/${mode}: no answer (step ${step})`);
-        assert.equal(step, chat ? 1 : 4, `${label}/${mode}: unexpected step count`);
+        assert.equal(step, chat ? 1 : build ? 5 : 4, `${label}/${mode}: unexpected step count`);
       }
     }
   } finally {

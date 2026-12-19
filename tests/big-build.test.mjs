@@ -160,10 +160,12 @@ describe('per-module checkpoint and resume', () => {
     assert.match(bigBuildResumeNote(back.modules, []), /610 lines total/);
   });
 
-  it('a write carrying a stub marker is warned in the tool result', async () => {
+  it('a write carrying a declared stub marker is blocked before landing', async () => {
     const ctx = { root, approve: async () => true, requireReads: true };
     const res = await runTool('write_file', { path: 'src/a.mjs', content: 'export function f() {\n  // TODO: implement\n}\n' }, ctx);
-    assert.match(res, /Stub markers in src\/a\.mjs \(TODO\)/);
+    assert.match(res, /write gate blocked src\/a\.mjs/);
+    assert.match(res, /TODO: implement/);
+    assert.throws(() => readFileSync(path.join(root, 'src/a.mjs'), 'utf8'));
   });
 
   it('scripted big-build turn checkpoints each landed module with lines', async () => {
@@ -192,7 +194,7 @@ describe('per-module checkpoint and resume', () => {
     const model = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
     const messages = [
       { role: 'system', content: 'sys' },
-      { role: 'user', content: 'Build a full inventory manager app with CLI, storage, search, reports and tests, 1000+ lines across modules.' },
+      { role: 'user', content: 'Build a full inventory manager app with CLI, storage, search, reports and tests, 1000+ lines across modules: src/store.mjs, src/app.mjs, tests/app.test.mjs.' },
     ];
     const complete = async () => {
       for (const m of messages) if (typeof m.content === 'string' && m.content.includes('[Big build]')) seen.push(m.content);
@@ -318,7 +320,10 @@ describe('big-build module plan (case 11)', () => {
         {}, {
           metrics, qualityGates: true, verify: { enabled: false }, autoContinue: false,
           escalateRoute: () => { escalations += 1; },
-          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+          toolRunner: (name, args, ctx) => runTool(name, args, {
+            ...ctx, approve: async () => true,
+            writeGate: { ...(ctx.writeGate || {}), allowSmallFor: (rel) => rel === 'src/a.mjs' },
+          }),
         },
       );
       assert.ok(escalations >= 1, 'ceiling switches route');

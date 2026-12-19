@@ -34,8 +34,9 @@ a card.
   official domain, owner-tap steps (3DS/KYC/confirm/signing),
   landing verification by tx hash/address (BTC mempool.space, SOL
   RPC, EVM RPC receipt+balance), swap leg, checkpoint/resume,
-  receipts log. Dry-run default. Card pulled from the vault when J
-  asks (his data, full show); never in checkpoint/receipt/log/git.
+  receipts log. Dry-run default. Card pulled from the vault only when J
+  asks (his data; masked on display, last 4 only); never in
+  checkpoint/receipt/log/git.
 
 ## Commands
 

@@ -10,6 +10,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -504,6 +505,91 @@ describe('termux-code CLI without a REPL', () => {
     } finally {
       await new Promise((r) => slow.server.close(r));
       await fs.rm(slowCtx.home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('big 102,550-character stdin prompts', () => {
+  function runCliStdin(args, { home, project }, input) {
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [BIN, ...args, '--scripted'], {
+        cwd: project,
+        env: { ...process.env, HOME: home, TERMUX_CODE_NO_UPDATE: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (c) => (stdout += c));
+      child.stderr.on('data', (c) => (stderr += c));
+      const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+      child.stdin.end(input);
+    });
+  }
+
+  it('delivers the exact 102,550-char stdin text to the first model request and keeps it intact on disk', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const head = '# BIG PROMPT FIRST REQUEST CHECK\n\n';
+      const tail = '\nSUCCESS CHECK: reply directly with STUB ANSWER: nothing else.\n';
+      const unit = 'Filler clause for the exact 102,550-character stdin request.\n';
+      const need = 102_550 - head.length - tail.length;
+      let fill = '';
+      while (fill.length < need) fill += unit;
+      const prompt = head + fill.slice(0, need) + tail;
+      assert.equal([...prompt].length, 102_550);
+
+      const out = await runCliStdin(['--json'], ctx, prompt);
+      assert.equal(out.code, 0, out.stderr);
+      const payload = JSON.parse(out.stdout.trim());
+      assert.equal(payload.ok, true);
+      assert.equal(payload.answer, FINAL.text);
+      assert.equal(payload.execution.completionCalls, 1);
+      assert.equal(stub.seen.length, 1, 'first model request only');
+      const sent = stub.seen[0].messages.at(-1);
+      assert.equal(sent.role, 'user');
+      assert.equal(sent.content, prompt, 'the first model request must receive every character, uncut');
+
+      assert.equal(payload.input.source, 'stdin');
+      assert.equal(payload.input.receivedChars, 102_550);
+      assert.equal(payload.input.promptChars, 102_550);
+      assert.equal(payload.input.stagedExact, true);
+      assert.equal(payload.input.fullPromptOnDisk, true);
+      assert.equal(payload.input.originalPromptPreserved, true);
+      assert.match(payload.input.stagedPath, /^\.termux-code\/prompts\/[0-9a-f]{64}\.txt$/);
+      assert.match(payload.input.limitWarning, /102550/);
+      assert.equal(payload.input.sha256, crypto.createHash('sha256').update(prompt).digest('hex'));
+      const disk = await fs.readFile(path.join(ctx.project, payload.input.stagedPath), 'utf8');
+      assert.equal(disk, prompt);
+      const outline = await fs.readFile(path.join(ctx.project, payload.input.stagedOutline), 'utf8');
+      assert.ok(outline.includes(payload.input.stagedPath));
+      assert.ok(outline.includes('SUCCESS CHECK:'));
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves leading and trailing whitespace from piped stdin exactly', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const prompt = '  keep leading and trailing spaces  \n\n';
+      const out = await runCliStdin(['--json'], ctx, prompt);
+      assert.equal(out.code, 0, out.stderr);
+      const payload = JSON.parse(out.stdout.trim());
+      assert.equal(stub.seen.length, 1);
+      assert.equal(stub.seen[0].messages.at(-1).content, prompt);
+      assert.equal(payload.input.source, 'stdin');
+      assert.equal(payload.input.receivedChars, prompt.length);
+      assert.equal(payload.input.promptChars, prompt.length);
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
     }
   });
 });

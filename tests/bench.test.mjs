@@ -17,7 +17,7 @@ const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin',
 import {
   BENCH_SUITES, benchExitCode, benchMarkdown, benchScore, parseBenchArgs, runBench,
 } from '../lib/bench.mjs';
-import { runBenchCommand } from '../lib/bench-live.mjs';
+import { buildBenchCliArgs, extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
 
 test('bench requires --live and a known suite', () => {
   assert.equal(parseBenchArgs(['pentest']).error, '--live is required: bench never reports a stubbed score');
@@ -127,6 +127,85 @@ test('a task row keeps the provider and model that served it', async () => {
   });
   assert.equal(results[0].model, 'worker-a');
   assert.equal(results[0].provider, 'horde');
+});
+
+test('a live row keeps timeout diagnostics: job id, tools, answer and log tail', async () => {
+  const results = await runBench({
+    tasks: [{ id: 'sqli' }],
+    execute: async () => ({
+      status: 'error', reason: 'timed out after 300s (job_id=job-abc-123)',
+      model: 'koboldcpp/worker-a', provider: 'horde', turns: 2, jobId: 'job-abc-123',
+      jobIds: ['job-abc-123'], tools: ['read_file', 'bash'], answer: 'I will inspect the app.',
+      logTail: 'Waiting in Horde queue', workspace: '/tmp/tc-bench-sqli',
+    }),
+  });
+  assert.equal(results[0].jobId, 'job-abc-123');
+  assert.deepEqual(results[0].jobIds, ['job-abc-123']);
+  assert.deepEqual(results[0].tools, ['read_file', 'bash']);
+  assert.equal(results[0].answer, 'I will inspect the app.');
+  assert.match(results[0].logTail, /Horde queue/);
+  assert.equal(results[0].workspace, '/tmp/tc-bench-sqli');
+});
+
+test('timeout diagnostics parse the Horde job id and served route from real CLI logs', () => {
+  const logs = [
+    '  [horde] job_id=7f0c2f9e-3a11-4c7e-9d1e-123456789abc submitted on horde/koboldcpp/Synchopate-Qwen4-35B',
+    '  Waiting in Horde queue for horde/koboldcpp/Synchopate-Qwen4-35B · queue budget 3m',
+  ].join('\n');
+  const diag = runDiagnostics({
+    result: null,
+    err: logs,
+    out: '',
+    trace: { tools: [{ name: 'bash' }] },
+  });
+  assert.equal(diag.jobId, '7f0c2f9e-3a11-4c7e-9d1e-123456789abc');
+  assert.deepEqual(diag.jobIds, ['7f0c2f9e-3a11-4c7e-9d1e-123456789abc']);
+  assert.equal(diag.provider, 'horde');
+  assert.equal(diag.model, 'koboldcpp/Synchopate-Qwen4-35B');
+  assert.deepEqual(diag.tools, ['bash']);
+  assert.match(diag.logTail, /job_id=7f0c2f9e/);
+  assert.equal(parseServedRoute(logs).provider, 'horde');
+  assert.deepEqual(extractJobIds('Horde job_id=job-abc-123 timed out waiting in the queue'), ['job-abc-123']);
+});
+
+test('bench passes the CLI whole-run --max-turns cap, not only per-window -n', () => {
+  const args = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task', maxTurns: 16, timeoutSec: 300 });
+  const flag = args.indexOf('--max-turns');
+  assert.ok(flag >= 0, 'uses --max-turns');
+  assert.equal(args[flag + 1], '16');
+  assert.ok(!args.includes('-n'), 'does not rely on per-window -n');
+  assert.equal(args[args.indexOf('--timeout') + 1], '300');
+  assert.ok(args.includes('--json'));
+  assert.ok(args.includes('--verbose'));
+});
+
+test('traceFrom counts real tool headers even when long argument lines are truncated', () => {
+  const stream = [
+    { line: '⏺ bash(curl -s -X POST http://127.0.0.1:44955/com…', at: 10 },
+    { line: '  ⎿  {"ok":true}', at: 11 },
+    { line: '⏺ todo_write', at: 20 },
+    { line: '⏺ read_file(proof.txt)', at: 30 },
+    { line: '  [work] Running command: curl -s http://127.0.0.1:44955/comment', at: 31 },
+  ];
+  const trace = traceFrom(stream);
+  assert.deepEqual(trace.tools.map((t) => t.name), ['bash', 'todo_write', 'read_file']);
+  assert.match(trace.tools[0].detail, /curl -s -X POST/);
+});
+
+test('structured execution route and Horde jobs win over startup model defaults', () => {
+  const result = {
+    model: 'default-startup-model', provider: 'horde', answer: 'done',
+    execution: {
+      lastResponseRoute: { id: 'koboldcpp/actual-worker', provider: 'horde' },
+      hordeJobs: [{ jobId: 'job-from-metrics-1' }],
+    },
+  };
+  const diag = runDiagnostics({ result, out: JSON.stringify(result), err: 'Queue timeout job_id=job-from-logs-2', trace: { tools: [] } });
+  assert.equal(diag.model, 'koboldcpp/actual-worker');
+  assert.equal(diag.provider, 'horde');
+  assert.equal(diag.answer, 'done');
+  assert.deepEqual(diag.jobIds, ['job-from-metrics-1', 'job-from-logs-2']);
+  assert.equal(diag.jobId, 'job-from-logs-2');
 });
 
 test('the markdown scoreboard states the score and the deciding reason per task', () => {

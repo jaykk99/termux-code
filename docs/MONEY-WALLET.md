@@ -8,13 +8,13 @@ evading KYC/AML, provider limits, or law. Implementation:
 
 ## Hard lines
 
-- Owner's card is his data, not a secret from him (J, 2026-12-18):
-  vault-stored, `/vault show <name>` prints it full and copy-ready,
-  model pulls it (secrets tool) and uses it in the CC-crypto flow
-  when he asks. No masking, no lectures. Seed/key likewise vault +
-  explicit show; signing only in the owner's wallet. Only guard:
-  card/seed/key never into git, public posts, reports or logs by
-  default.
+- Owner's card and seeds are his data, stored in the vault. Vault
+  display never prints a card number or seed: `/vault show <name>`
+  masks cards to the last 4 digits and shows seeds/private keys as a
+  hidden marker. The card may be used only inside the provider
+  checkout when he asks, never echoed; signing happens only in the
+  owner's wallet. Card/seed/key never go into git, public posts,
+  reports, logs, checkpoints or receipts.
 - Anything pasted into a chat is treated as exposed: seed/key →
   move funds to a fresh wallet generated inside the wallet app;
   card → watch statements, ask issuer about replacement.
@@ -26,12 +26,27 @@ evading KYC/AML, provider limits, or law. Implementation:
 
 ## Card-to-crypto: research first, fee math before any buy
 
-FAST PATH: one `money cc_compare {coin,payCad}` call fetches live
-price (CoinGecko, Kraken fallback) and ranks Canada card providers
-(Coinbase, Kraken, Banxa, MoonPay, Transak, Ramp; Newton/Shakepay
-Interac benchmark) with exact coin received, researched 2026-12-18
-in `lib/cc-crypto.mjs`. `cc_plan` gives the step-by-step with
-official-domain + address checks. Re-quote live before buying.
+FAST PATH: one `money cc_compare {coin,payCad}` call fetches the
+live price (CoinGecko primary, Kraken CAD fallback) and ranks Canada
+card providers (Coinbase, Kraken, Banxa, MoonPay, Transak, Ramp;
+Newton/Shakepay Interac benchmark) by exact coin received, researched
+2026-12-18 in `lib/cc-crypto.mjs`. Every price carries its source and
+time (`updatedAt` from the provider or fetch time; `fetchedAt` on the
+response); a price without a source/time is never treated as real.
+`cc_plan` gives the step-by-step with official-domain + address
+checks. Re-quote live before buying.
+
+- Exact math (`buyCalc`): BigInt decimal at 1e18 scale. Fee =
+  pay × feePct / 100 + fixed fee; net = pay − fee; effective price =
+  spot × (1 + spreadPct / 100); gross coin = net / effective price;
+  receive = gross − network/withdrawal fee; total cost % and
+  break-even price are computed exactly and returned both as rounded
+  display numbers and `exact` decimal strings. No float drift.
+- Provider comparison (`cc_compare`): shows exact receive, fee +
+  spread + network breakdown, total cost %, break-even, delivery,
+  KYC, and the best-vs-worst difference. Providers whose spread is
+  unpublished (MoonPay, Ramp) are listed as unranked notes instead of
+  pretending a number.
 
 - total charged, provider fee %, network fee, rate/spread, exact
   coin amount received → run through `money compare_quotes` and
@@ -48,10 +63,12 @@ official-domain + address checks. Re-quote live before buying.
   unverified. Re-check the winning quote live before buying; quotes
   move.
 
-Delivery safety: `money validate_address` the destination (EIP-55
-checksum, first/last characters), confirm the chain matches the
-coin (wrong-chain sends can be unrecoverable), small test buy first
-on a new provider/destination.
+Delivery safety: `money validate_address` / `validate_coin_address`
+the destination: EIP-55 mixed-case checksum (all-one-case warns that
+typo protection is off), BTC bech32 mixed-case rejection, first/last
+characters, and Solana base58 decoding to a real 32-byte public key.
+Confirm the chain matches the coin (wrong-chain sends can be
+unrecoverable); small test buy first on a new provider/destination.
 
 ## Wallets and transfers
 
@@ -64,14 +81,31 @@ on a new provider/destination.
   chain and destination (`mainnetConfirm: "MAINNET"` in
   `money preview_tx`).
 - Preview before signing, always: value + gas ceiling + worst-case
-  total, decoded calldata. Unlimited ERC-20 approvals are flagged:
-  cap the amount to the trade or revoke right after. Unknown
-  contract calls get verified against the official source first.
-- Gas/fee estimation from a live source at a named time; a preview
-  with no gas price says so instead of understating cost.
+  total, decoded calldata, exact wei math. The preview is watch-only
+  and unsigned (`watchOnly: true`, `signing: none`): public addresses
+  only; any seed/private-key/card material in the request is refused,
+  never echoed. Unlimited ERC-20 approvals are flagged: cap the amount
+  to the trade or revoke right after. Unknown contract calls get
+  verified against the official source first.
+- Gas/fee estimation from a live source at a named time: pass
+  `gasSource` + `gasCheckedAt`; a preview with no gas price or no
+  source/time label warns instead of understating or faking cost.
+- Only public-address, read-only RPC calls exist (`eth_chainId`,
+  `eth_getBalance`, `eth_getTransactionCount`, `eth_gasPrice`,
+  `eth_blockNumber`); there is no sign or broadcast path in this app.
+- Receipts: `money receipt_record` stores provider, coin, pay/receive,
+  fee, spot, source+time, tx hash/explorer URL and evidence level in
+  `~/.termux-code/cc-script/receipts.jsonl` (mode 0600); landed runs
+  write one automatically after explorer/RPC verification.
+  `money receipts_list` reads them back. Receipts are `live` only
+  with a tx hash or explorer URL, otherwise `unverified`, and card
+  numbers/seeds are stripped/redacted before writing.
 - Scam checks: contract/destination addresses from the official
   source only, no support-DM/airdrop links, a too-good rate means a
   fake site, small test amount first on a new destination.
 - Money math in reports is exact (BigInt decimal): amounts, fees,
   slippage/rate, total vs received. Simulated numbers are never
-  presented as real; live quotes carry source + time.
+  presented as real; live quotes carry source + time. Mock/fixture
+  and paper checks are labelled SIMULATION and never mixed with real
+  chain/balance evidence; no evidence prints "Real: not verified",
+  never an unverified "Real: $0".

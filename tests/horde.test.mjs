@@ -6,7 +6,7 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordePollDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
 const hordeModel = {
@@ -533,6 +533,24 @@ describe('callHorde() via complete()', () => {
     for (let i = 0; i < 40; i++) assert.ok(hordePollDelayMs({ poll: i }) <= 15_000);
   });
 
+  it('extends the Horde queue budget to a longer explicit route timeout, bounded by provider wait', () => {
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
+    assert.equal(hordeQueueBudgetMs('balanced', { firstTokenMs: 600_000, providerWaitMs: 300_000 }), 300_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 180_000, providerWaitMs: 300_000 }), 180_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 120_000 }), 120_000);
+    assert.equal(hordeResumeBudgetMs({ firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
+    assert.equal(hordeResumeBudgetMs(), 180_000);
+  });
+
+  it('does not abandon a queued job whose Horde ETA still fits the remaining budget', () => {
+    assert.equal(hordeShouldAbandon({ waitSeconds: 213, remainingMs: 300_000 }), false, '300s route timeout waits for a 213s ETA');
+    assert.equal(hordeShouldAbandon({ waitSeconds: 99, remainingMs: 122_000 }), false, '99s ETA fits 122s left (old 30s grace abandoned it)');
+    assert.equal(hordeShouldAbandon({ waitSeconds: 120, remainingMs: 122_000 }), true, 'ETA plus grace past remaining abandons');
+    assert.equal(hordeShouldAbandon({ waitSeconds: 264, remainingMs: 90_000 }), true);
+    assert.equal(hordeShouldAbandon({ processing: true, waitSeconds: 500, remainingMs: 1_000 }), false, 'a generating job is never dropped');
+    assert.equal(hordeShouldAbandon({ isPossible: false, processing: false, remainingMs: 90_000 }), true);
+  });
+
   it('attaches the submitted job id to a queue timeout', async () => {
     let submits = 0;
     responder = async (url) => {
@@ -688,6 +706,29 @@ describe('callHorde() via complete()', () => {
     assert.equal(reply.text, 'resumed narrated');
     assert.ok(statuses.some((s) => s.status === 'resuming'));
     assert.ok(!JSON.stringify(statuses).includes('job-keep-narrated'));
+  });
+
+  it('delivers the job handle on the diagnostics callback without narrating it', async () => {
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-diagnostic-1' });
+      return jsonRes({ done: true, generations: [{ text: 'diagnostic answer' }] });
+    };
+    const statuses = [];
+    const jobs = [];
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], {
+      effort: 'balanced',
+      hordeQueueBudgetMs: 90_000,
+      onProviderStatus: (info) => statuses.push(info),
+      onHordeJob: (info) => jobs.push(info),
+    });
+    assert.equal(reply.text, 'diagnostic answer');
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].jobId, 'job-diagnostic-1');
+    assert.equal(jobs[0].provider, 'horde');
+    assert.equal(jobs[0].modelId, hordeModel.id);
+    assert.equal(jobs[0].status, 'submitted');
+    assert.ok(!JSON.stringify(statuses).includes('job-diagnostic-1'), 'job id never reaches narration');
   });
 });
 

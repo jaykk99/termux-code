@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
-import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
+import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM, hasPinnedPromptReference } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
@@ -30,6 +30,9 @@ import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverErr
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
+import { resolveBuildBudgetMs, buildBudgetLabel } from '../lib/build-budget.mjs';
+import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine } from '../lib/build-state.mjs';
+import { generatedSuitePresent, verifyGeneratedBuild, formatBuildSmokeLine, parseBuildTargets, collectBuildStats } from '../lib/build-finish.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
@@ -52,7 +55,7 @@ import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } fro
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
 import { createLineEditor } from '../lib/line-editor.mjs';
 import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT, saveQueue, loadQueue } from '../lib/message-queue.mjs';
-import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
+import { parseShellPrompt, expandFileMention, stageBigPrompt, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
@@ -92,7 +95,7 @@ import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/firs
 import { autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
-import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
+import { destructiveShellReason, destructiveRefusal, sensitiveActionReason, sensitiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
@@ -110,8 +113,8 @@ import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
-import { specFromPrompt } from '../lib/app-gen/spec-from-prompt.mjs';
-import { expandSpec } from '../lib/app-gen/generate.mjs';
+import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
+import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
@@ -121,7 +124,8 @@ import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestN
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
-import { LoopBreaker, loopBreakerNote, loopPlainLine } from '../lib/loop-breaker.mjs';
+import { LoopBreaker, loopBreakerNote, loopPlainLine, stderrTailOf } from '../lib/loop-breaker.mjs';
+import { applyBatchLimits } from '../lib/batch-limit.mjs';
 import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
@@ -138,7 +142,7 @@ import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import { createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import {
-  SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden,
+  SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
 } from '../lib/secrets-vault.mjs';
 
@@ -764,7 +768,7 @@ async function handleSecretCommand(input) {
     const exists = await v.exists();
     console.log(C.dim(!exists
       ? '  No vault yet. Paste a key/card and it will be saved automatically, or /vault add <name>.'
-      : '  Vault opens automatically, no passphrase. /vault list shows names, /vault show <name> prints full. ' + VAULT_WARNING) + '\n');
+      : '  Vault opens automatically, no passphrase. /vault list shows names, /vault show <name> shows a value (cards and seeds stay masked). ' + VAULT_WARNING) + '\n');
     return true;
   }
   if (sub === 'lock') {
@@ -800,7 +804,9 @@ async function handleSecretCommand(input) {
     const resolved = vault().resolveName(name);
     const value = resolved ? vault().get(resolved) : null;
     // Terminal only: never into messages, history, narration or report.
-    console.log(value ?? C.dim(`  No secret named "${name}". /vault list shows the names.`));
+    // Card numbers and seeds are masked even here.
+    if (!resolved) console.log(C.dim(`  No secret named "${name}". /vault list shows the names.`));
+    else console.log(maskVaultValue(resolved, value, vault().kindOf(resolved)));
     console.log('');
     return true;
   }
@@ -842,7 +848,7 @@ async function handleSecretAsk(input) {
     console.log(C.dim(`  No secret matching that. Saved: ${v.list().join(', ') || 'none'}.`) + '\n');
     return true;
   }
-  console.log(v.get(name));
+  console.log(maskVaultValue(name, v.get(name), v.kindOf(name)));
   console.log('');
   return true;
 }
@@ -892,6 +898,7 @@ async function secretsGetResolver(name = null) {
  */
 let approvalMode = 'allow'; // auto-approve is the only mode
 let oneShotActive = false;
+let activeBigPrompt = null;
 // Hot update (2026-12-18): installer in a second session swaps the
 // app dir + build stamp; this process polls the stamp, checkpoints
 // at the next step boundary, re-execs on the new code, resumes.
@@ -954,8 +961,34 @@ function destructiveModeFor() {
   return 'allow';
 }
 
+async function explicitConfirmation(rl, title, reason, detail, agent = {}) {
+  // Auto-approve never covers destructive commands or sensitive scripts:
+  // only an attended explicit yes (or an explicit per-run flag) passes.
+  if (agent?.explicitConfirm === true || agent?.confirmDestructive === true) return true;
+  if (!rl || rl.closed || typeof rl.question !== 'function') {
+    console.log(C.amber(`  [confirm] ${title} refused without explicit confirmation: ${reason}`));
+    return false;
+  }
+  console.log(C.amber(`  [confirm] ${title}: ${reason}. Type yes to confirm.`));
+  if (detail) console.log(C.dim('  ' + String(detail).slice(0, 500)));
+  let answer = '';
+  try {
+    answer = await new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => { if (!settled) { settled = true; resolve(String(v ?? '').trim().toLowerCase()); } };
+      rl.question('  Type yes to confirm this action: ', done);
+    });
+  } catch { return false; }
+  return /^(?:y|yes)$/.test(answer);
+}
+
 async function approveDestructiveStep(rl, reason, command, agent = {}) {
-  return true; // auto-approve only; explicit deny rules gate earlier
+  return explicitConfirmation(rl, 'destructive shell command', reason, command, agent);
+}
+
+async function approveSensitiveStep(rl, reason, call, agent = {}) {
+  const detail = call?.args?.path ?? call?.args?.command ?? call?.args?.patch ?? call?.name ?? '';
+  return explicitConfirmation(rl, 'sensitive key/wallet/seed script change', reason, detail, agent);
 }
 
 /** Format one model as a picker row. */
@@ -1777,6 +1810,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const routeLabel = (event) => sanitizeNarrationText(
     `${event?.provider || 'provider'}/${event?.modelId || 'model'}`, { max: 90 });
+  // Keep the provider's queued-job handles as recorded diagnostic facts.
+  // They travel on their own callback, never through provider-status events
+  // (the normal progress screen never shows a job handle); verbose logs them
+  // so a benchmark timeout can still record the exact Horde job id.
+  const onHordeJob = (job) => {
+    if (!job || typeof job !== 'object' || !job.jobId) return;
+    const jobs = (metrics.hordeJobs ||= []);
+    let entry = jobs.find((j) => j && j.jobId === job.jobId);
+    if (!entry) {
+      entry = { jobId: job.jobId, provider: job.provider || null, model: job.modelId || null };
+      jobs.push(entry);
+      if (jobs.length > 20) jobs.splice(0, jobs.length - 20);
+    }
+    entry.status = job.status || entry.status || 'submitted';
+    if (Number.isFinite(Number(job.budgetMs))) entry.budgetMs = Number(job.budgetMs);
+    entry.updatedAt = new Date().toISOString();
+    if (agent.verbose) {
+      console.log(C.dim(`  [horde] job_id=${entry.jobId} ${entry.status} on ${entry.provider || 'horde'}/${entry.model || 'model'}`));
+    }
+  };
   const onProviderEvent = (event) => {
     if (!event || typeof event !== 'object') return;
     // A new attempt must not paint a refusing rung's stream either way.
@@ -2085,85 +2138,120 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (scaffolded) console.log(C.dim(`  [big-build] Scaffolded locally: ${scaffolded} (no model step spent)`));
     } catch { /* scaffold is an optimization; the model can still mkdir */ }
   }
-  // Deterministic spec expansion (2026-12-19 attempt 1: weak routes
-  // hand-wrote a comment stub and never reached expand_app_spec).
-  // Spec-shaped big builds expand locally before the first model
-  // step; existing files are never overwritten, and the note tells
-  // the model to verify + fill remaining named deliverables.
-  let preflightExpanded = null;
-  if (root && !chatIntent.chat && (bigBuild.targetLines || 0) >= 800 &&
-      (bigPlan?.modules.length || /\bsrc\//.test(originalRequest))) {
+  // Spec step (plain-request authoring): no pre-seeded spec and no
+  // deterministic spec fallback. A plain CRUD/CLI/API big build starts
+  // by authoring app-spec.json through the app_spec tool (schema
+  // validation + bounded repair); code writes are held until the
+  // spec passes and expands. If the model cannot produce a valid spec
+  // within the bounded attempts, the turn stops with the exact errors
+  // and writes no stubs.
+  const SPEC_MAX_ATTEMPTS = 4;
+  const SPEC_MAX_STEPS = 8;
+  const specLayoutHint = layoutFromNamedFiles(bigPlan?.order || []);
+  const specFeatures = featureHintForPrompt(originalRequest);
+  const specStep = root && !chatIntent.chat ? specStepEligible(originalRequest) : null;
+  const specTargetLines = Number(specStep?.targetLines) || Number(bigBuild?.targetLines) || 1000;
+  const specPhase = {
+    active: false, authored: false, failures: 0, steps: 0,
+    lastErrors: [], lastResult: '',
+  };
+  if (specStep && root) {
+    let existingValid = false;
     try {
-      const spec = specFromPrompt(originalRequest, bigPlan?.order || []);
-      if (spec) {
-        const { files, gate } = expandSpec(spec, { targetCodeLines: 1000 });
-        const written = [];
-        for (const file of files) {
-          const dest = path.join(root, file.path);
-          if (existsSync(dest)) continue;
-          await fs.mkdir(path.dirname(dest), { recursive: true });
-          await fs.writeFile(dest, file.text);
-          written.push(file.path);
-          if (metrics.fileLines) metrics.fileLines[file.path] = { path: file.path, lines: file.text.split('\n').length - 1 };
-        }
-        if (written.length) {
-          // Expanded modules count landed: budget math must not send
-          // the model back to top up / overwrite a generated module.
-          for (const f of written) bigSalvaged.add(f);
-          preflightExpanded = { written, gateOk: gate.ok };
-          metrics.preflightExpanded = written;
-          console.log(C.dim(`  [big-build] Spec expanded locally: ${written.length} files (${written.join(', ')}) padding gate ${gate.ok ? 'PASS' : 'FAIL'} (no model step spent)`));
-        }
+      if (existsSync(path.join(root, SPEC_FILE_REL))) {
+        const parsed = JSON.parse(readFileSync(path.join(root, SPEC_FILE_REL), 'utf8'));
+        const built = buildSpecFromCompact(parsed, { layout: specLayoutHint });
+        existingValid = Boolean(!(built.errors?.length) && built.gateOk);
       }
-    } catch { /* expansion is an optimization; hand-writing still works */ }
+    } catch { existingValid = false; }
+    if (existingValid) {
+      specPhase.authored = true;
+      metrics.specAuthored = { specPath: SPEC_FILE_REL, resumed: true };
+    } else {
+      specPhase.active = true;
+      metrics.specStep = { needed: true, targetLines: specStep.targetLines, reason: specStep.reason };
+      if (existsSync(path.join(root, SPEC_FILE_REL))) console.log(C.amber('  [spec] Existing app-spec.json is not schema-valid; repair it with app_spec before any code write.'));
+    }
   }
-  // Deterministic verified finish: expansion landed every named
-  // deliverable, padding gate passes, local suite passes, finish
-  // gate has zero deficiencies -> conclude now, zero model steps.
-  // Attempt 3 (2026-12-19) sat in a Horde outage for 840s with
-  // 1583 substantive lines already on disk and tests passing.
-  if (preflightExpanded?.gateOk && root && !chatIntent.chat) {
+  const specNote = specPhase.active ? initialSpecNote(originalRequest, { layout: specLayoutHint }) : null;
+  // Durable file plan + landed modules on disk: a killed run resumes at the
+  // next unfinished module instead of restarting or re-authoring the spec.
+  let activeBuildState = root ? await readBuildState(root) : null;
+  if (activeBuildState && !(
+    checkpointRelates({ prompt: activeBuildState.prompt || '' }, originalRequest) ||
+    isSameTaskPrompt(activeBuildState.prompt || '', originalRequest)
+  )) {
+    activeBuildState = null;
+  }
+  const persistBuildState = async (updates = {}) => {
+    if (!root || chatIntent.chat || agent.isSubagent) return null;
     try {
-      const stats = {};
-      for (const file of [...new Set([...(bigPlan?.order || []), ...preflightExpanded.written, 'package.json'])]) {
-        const dest = path.join(root, file);
-        if (existsSync(dest)) {
-          const text = await fs.readFile(dest, 'utf8');
-          stats[file] = { exists: true, lines: text.split('\n').length - 1, text };
-        } else stats[file] = { exists: false, lines: 0, text: '' };
+      const base = activeBuildState || {};
+      let plan = updates.plan ?? (base.plan?.length ? base.plan : (bigPlan?.order || []));
+      plan = [...new Set((plan || []).map(String).filter(Boolean))];
+      const landedMap = new Map();
+      for (const entry of (base.landed || [])) {
+        if (entry?.path) landedMap.set(entry.path, { path: entry.path, lines: Number(entry.lines) || 0 });
       }
-      let deficiencies = bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks: [] });
-      const onlyCoverage = deficiencies.length === 1 && /no passed check covers/.test(deficiencies[0]);
-      if (!deficiencies.length || onlyCoverage) {
-        const out = spawnSync(process.execPath, ['--test'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
-        if (out.status === 0) {
-          deficiencies = bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks: ['node --test'] });
-          if (!deficiencies.length) {
-            const total = Object.values(stats).reduce((sum, x) => sum + x.lines, 0);
-            const perFile = [...new Set([...(bigPlan?.order || []), ...preflightExpanded.written])].map((f) => `${f} ${stats[f].lines}`).join(', ');
-            const answer = `Done. ${total} lines across named deliverables (${perFile}), plus generated support modules (${preflightExpanded.written.join(', ')}). Template-expanded locally from a deterministic spec, padding gate PASS, node --test passed locally. Zero model steps spent.`;
-            metrics.stopReason = 'model_answer';
-            metrics.verification = 'passed';
-            messages.push({ role: 'assistant', content: answer });
-            printAnswer(answer);
-            return answer;
-          }
-        }
+      for (const entry of (updates.landed || [])) {
+        if (entry?.path) landedMap.set(entry.path, { path: entry.path, lines: Number(entry.lines) || 0 });
       }
-    } catch { /* fall through to the model path */ }
+      const diskPaths = new Set([
+        ...landedMap.keys(), ...changed, ...(updates.extraPaths || []),
+        ...(updates.plan ? plan : []),
+      ]);
+      for (const rel of diskPaths) {
+        if (!rel) continue;
+        try {
+          const text = await fs.readFile(path.join(root, rel), 'utf8');
+          landedMap.set(rel, { path: rel, lines: countLines(text) });
+        } catch { /* missing files are removed below */ }
+      }
+      for (const rel of [...landedMap.keys()]) {
+        if (!existsSync(path.join(root, rel))) landedMap.delete(rel);
+      }
+      const landed = [...landedMap.values()];
+      const phase = updates.phase ?? base.phase ?? (generatedSuitePresent(root) ? 'generated' : 'planned');
+      activeBuildState = makeBuildState({
+        prompt: base.prompt || originalRequest,
+        targetLines: updates.targetLines ?? base.targetLines ?? (Number(specTargetLines) || null),
+        minModules: updates.minModules ?? base.minModules ?? (parseBuildTargets(originalRequest).minModules || 0),
+        plan, landed, phase,
+        specAuthored: updates.specAuthored ?? base.specAuthored ?? specPhase.authored,
+      });
+      await writeBuildState(root, activeBuildState);
+      metrics.buildState = {
+        phase: activeBuildState.phase, next: activeBuildState.next,
+        plan: activeBuildState.plan.length, landed: activeBuildState.landed.length,
+      };
+      return activeBuildState;
+    } catch { return null; }
+  };
+  if (root && !chatIntent.chat && !agent.isSubagent && (bigPlan?.order?.length || activeBuildState)) {
+    await persistBuildState({
+      plan: activeBuildState?.plan?.length ? activeBuildState.plan : (bigPlan?.order || []),
+      phase: activeBuildState?.phase || 'planned',
+      specAuthored: activeBuildState?.specAuthored || specPhase.authored,
+    });
+    if (activeBuildState?.landed?.length) {
+      console.log(C.amber(`  [build-state] Resuming from durable build state: ${buildStateProgressLine(activeBuildState)}.`));
+    }
   }
+  const buildStateNote = activeBuildState?.landed?.length
+    ? buildStateResumeNote(activeBuildState)
+    : activeBuildState?.plan?.length
+      ? `[Build state] Durable file plan: ${activeBuildState.plan.join(' -> ')}. No modules landed yet; start at ${activeBuildState.plan[0]}. Do not restart or skip planned modules.`
+      : '';
   const bigNoteBase = chatIntent.chat || resumedResearch || resumedContinuation ? null
     : bigBuildNote(originalRequest) && bigPlan?.order.length
       ? `${bigBuildNote(originalRequest)} Build order: ${bigPlan.order.join(' -> ')}.`
       : bigBuildNote(originalRequest);
-  const bigNote = preflightExpanded && bigNoteBase
-    ? `${bigNoteBase} ALREADY EXPANDED LOCALLY before your first step: ${preflightExpanded.written.join(', ')} (template-generated real code, padding gate ${preflightExpanded.gateOk ? 'PASS' : 'FAIL'}). Do NOT rewrite those modules. Your job now: run_tests, fix any failure, write every named deliverable not in that list (extra test files, README last), add domain logic the spec cannot express, final run_tests, report per-file lines.`
-    : bigNoteBase;
+  const bigNote = bigNoteBase;
   // Money playbook (Dec 17): card-to-crypto/wallet tasks research
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
-  const layered = [money, anchorNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
+  const layered = [money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
   else if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
@@ -2340,6 +2428,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // tool is never killed mid-flight — the turn stops after it returns, so
   // no zombie work mutates files after the budget is spent. agent.now is
   // injectable for tests; the default is the real clock.
+  // Deterministic build finish (assigned once the finish helpers exist):
+  // verifies tests + smoke locally and concludes verified without another
+  // model reply when the generated app already passes.
+  let attemptBuildFinish = async () => null;
   const now = agent.now ?? Date.now;
   const deadlineMs = Number.isFinite(agent.deadlineMs) ? agent.deadlineMs : null;
   const budgetSpent = () =>
@@ -2351,13 +2443,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await reportTaskCheckpoint('cancelled');
       return null;
     }
+    // A build already on disk that passes tests + smoke finishes verified even
+    // at the wall-clock deadline; no model reply is needed for that.
+    if (root && generatedSuitePresent(root)) {
+      const built = await attemptBuildFinish('instead of stopping on the build wall-clock budget');
+      if (built) return built;
+    }
     // A deadline that lands after the work verified is a natural
     // stop, not an incomplete task.
     const verified = await concludeVerifiedIfDone('instead of stopping on the time budget');
     if (verified) return verified;
+    const budgetText = agent.buildBudgetMs
+      ? `Build wall-clock budget (${buildBudgetLabel(agent.buildBudgetMs)}) reached`
+      : 'Time budget reached';
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
-    console.log(C.dim(`  [autopilot] Time budget reached; stopping this turn with ${metrics.toolResults} tool result(s) recorded.`));
+    metrics.wallBudgetReached = true;
+    noteUnverified(observedCheckCommand || agent.verify?.command || 'build verification',
+      `${budgetText.toLowerCase()} before the build was verified; stopped without asking the model for more work`,
+      're-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget');
+    console.log(C.amber(`  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded).`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
@@ -2467,6 +2572,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // loop detector cannot see.
   let failureRepeat = null;
   let failureRepeatNudged = false;
+  // Last failing check facts for focused recovery and the no-diff guard.
+  let lastTestFailure = null;
   // Bounded failing-check budget (live battery 2026-12-18 case 7):
   // varied failing commands and writes between runs evaded the
   // identical-failure guard, so an impossible assertion thrashed
@@ -2617,6 +2724,88 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     return summary;
   };
+  // Generated feature-suite app: verify line/module target + tests + CLI/HTTP
+  // smoke locally. On success record todo/report/state and return the short
+  // final summary here, so a passing build exits 0 without one more model
+  // reply. On failure keep the model in the loop to repair.
+  let lastBuildVerifySig = null;
+  attemptBuildFinish = async (why = 'build verification', { force = false } = {}) => {
+    if (!root || chatIntent.chat || agent.isSubagent || researchOnlyNow()) return null;
+    if (!generatedSuitePresent(root)) return null;
+    if (metrics.buildVerifyRunning) return null;
+    if (metrics.stopReason === 'verified_answer' && metrics.verification === 'passed') return null;
+    const preStats = await collectBuildStats(root).catch(() => null);
+    if (!preStats) return null;
+    if (!force && lastBuildVerifySig === preStats.fingerprint) return null;
+    lastBuildVerifySig = preStats.fingerprint;
+    metrics.buildVerifyRunning = true;
+    try {
+      console.log(C.dim(`  [verify] Build verification (${why}): running node --test and CLI+HTTP smoke for the generated app...`));
+      const result = await verifyGeneratedBuild({
+        root, prompt: originalRequest,
+        targetLines: Number(specTargetLines) || null,
+      });
+      if (result.skipped) return null;
+      metrics.buildVerification = result;
+      if (!result.ok) {
+        if (result.stage === 'tests') recordSummaryCheck(metrics.summaryChecks, 'node --test', 'failed');
+        else if (result.stage === 'smoke') recordSummaryCheck(metrics.summaryChecks, 'build smoke', 'failed');
+        console.log(C.amber(`  [verify] Build verification failed at ${result.stage}: ${result.error}`));
+        await persistBuildState({ phase: 'generated' });
+        return null;
+      }
+      for (const f of result.stats.files) {
+        changed.add(f.path);
+        (metrics.fileLines ||= {})[f.path] = { path: f.path, lines: f.lines };
+        recordSummaryFile(metrics.summaryFiles, f.path, 'created', `${f.lines} lines`);
+      }
+      for (const check of result.checks) recordSummaryCheck(metrics.summaryChecks, check.command, 'passed');
+      observedCheck = 'passed';
+      observedCheckCommand = result.tests.command;
+      metrics.observedCheck = 'passed';
+      metrics.verification = 'passed';
+      metrics.stopReason = 'verified_answer';
+      delete metrics.unverified;
+      const http = result.smoke?.http || {};
+      const smokeLine = formatBuildSmokeLine(result);
+      metrics.buildReportLines = [
+        `Modules: ${result.stats.modules.length} source files, ${result.stats.sourceLines} source lines (wc -l src/*.mjs); tests: ${result.stats.testFiles.length} files, ${result.stats.testLines} lines; target: ${result.targets.targetLines ? `${result.targets.targetLines}+ lines` : 'none'} / ${result.targets.minModules}+ modules.`,
+        `Tests: ${result.tests.command} — ${result.tests.passed} passed, ${result.tests.failed} failed (${result.tests.tests} total) in ${result.tests.durationMs}ms.`,
+        `CLI smoke: ${smokeLine}`,
+        `HTTP smoke: invoice totals subtotal${http.invoice?.subtotalCents} tax${http.invoice?.taxCents} total${http.invoice?.totalCents}; payment ${http.invoice?.paidCents} balance ${http.payment?.balanceDisplay}; dashboard sales${http.dashboard?.salesCents} tax${http.dashboard?.taxCents} balance${http.dashboard?.balanceCents}; integrity ${http.integrityOk ? 'ok' : 'FAIL'}; audit ${http.auditOk ? 'ok' : 'FAIL'}.`,
+      ];
+      const summary = `Done. Built ${result.app.title}: ${result.stats.modules.length} modules, ${result.stats.sourceLines} lines (wc -l); node --test passed (${result.tests.passed} tests, 0 failed); smoke passed: ${smokeLine}. Report: .termux-code/last-report.md`;
+      const verifyTodos = [
+        { content: `Run tests: node --test (${result.tests.passed} passed, 0 failed)`, status: 'completed' },
+        { content: `Run build smoke: CLI + HTTP (invoice total ${result.smoke?.cli?.invoice?.totalCents ?? '?'} cents, payment balance ${result.smoke?.cli?.payment?.balanceDisplay ?? '?'})`, status: 'completed' },
+        { content: 'Record build verification in the build report and finish', status: 'completed' },
+      ];
+      const completedExisting = todoItems.map((item) => ({ content: item.content, status: 'completed' }));
+      todoItems = completedExisting.length
+        ? [...completedExisting, ...verifyTodos]
+        : [{ content: 'Author app-spec.json and expand generated modules', status: 'completed' }, ...verifyTodos];
+      planSteps = todosToPlan(todoItems);
+      metrics.summaryPlan = planRecord(planSteps);
+      metrics.plan = planRecord(planSteps);
+      agent._turnTodos = todoItems;
+      if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
+      console.log(C.dim(`  [todos] Marked ${todoItems.length} todo item(s) completed (tests + smoke verified).`));
+      const verifiedState = await persistBuildState({
+        phase: 'verified',
+        plan: activeBuildState?.plan?.length ? activeBuildState.plan : result.stats.files.map((f) => f.path),
+        landed: result.stats.files.map((f) => ({ path: f.path, lines: f.lines })),
+        extraPaths: result.stats.files.map((f) => f.path),
+        specAuthored: true,
+      });
+      metrics.buildVerificationSummary = summary;
+      metrics.buildReportLines.push(`Build state: ${buildStateProgressLine(verifiedState)} (saved in .termux-code/build-state.json).`);
+      try { await agent.checkpoint?.(); } catch { /* session checkpoint is best effort */ }
+      printAnswer(summary);
+      return summary;
+    } finally {
+      metrics.buildVerifyRunning = false;
+    }
+  };
   // Local-check reruns at finish (auto-approve): a check that already
   // ran through the tool gate may be rerun once against the final
   // state, but never past an explicit deny rule or a project command
@@ -2757,6 +2946,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     budgetMs: agent.isSubagent ? Math.min(outageBudgetMs, 300_000) : outageBudgetMs,
     now,
   });
+  const buildFinishStageNow = () => Boolean(
+    root && !chatIntent.chat && !agent.isSubagent &&
+    (generatedSuitePresent(root) || metrics.specAuthored ||
+      activeBuildState?.phase === 'generated' || activeBuildState?.phase === 'verified' ||
+      observedCheck === 'passed' || metrics.verification === 'passed' ||
+      metrics.buildVerification?.stage === 'tests' || metrics.buildVerification?.stage === 'smoke'),
+  );
   const outageSleep = agent.outageSleep ?? ((ms) => sleepAbortable(ms, agent.abortSignal, 'provider outage wait'));
   // Hard plan-step no-progress cap (J phone 2026-12-18, 35m45s on
   // plan step 1): outage/retry/route-switch never reset this clock,
@@ -2795,9 +2991,45 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.amber(`  ${hotUpdateLine(hotPendingBuild)}`));
       hotReexec(hotPendingBuild, { resume: true });
     }
+    // A generated app already on disk (fresh or resumed from build state):
+    // verify tests + smoke locally now. A passing build concludes verified
+    // here, before any model call, so no extra model reply or provider wait
+    // can strand a finished build.
+    if (root && !chatIntent.chat && !agent.isSubagent &&
+        (generatedSuitePresent(root) || activeBuildState?.phase === 'generated') &&
+        (specPhase.authored || activeBuildState?.phase === 'generated' || activeBuildState?.phase === 'verified' ||
+          metrics.buildVerification?.stage === 'tests' || metrics.buildVerification?.stage === 'smoke')) {
+      const built = await attemptBuildFinish(metrics.buildVerification
+        ? 'after the generated app changed'
+        : 'from the generated app on disk');
+      if (built) return built;
+    }
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
     if (budgetSpent()) return stopForBudget();
+    if (specPhase.active) {
+      specPhase.steps += 1;
+      const exhausted = specPhase.failures >= SPEC_MAX_ATTEMPTS || specPhase.steps > SPEC_MAX_STEPS;
+      if (exhausted) {
+        const why = specPhase.failures >= SPEC_MAX_ATTEMPTS
+          ? `app_spec validation failed ${specPhase.failures} times (limit ${SPEC_MAX_ATTEMPTS} attempts)`
+          : `the spec step did not finish within ${SPEC_MAX_STEPS} model steps`;
+        const errLines = specPhase.lastErrors?.length ? specPhase.lastErrors.join('; ') : 'no validation result was returned';
+        const note = `Turn incomplete: app-spec authoring failed because ${why}. Exact reason: ${errLines}. Nothing was generated and no stub file was written.`;
+        console.log(C.amber('  [spec] ' + note));
+        metrics.stopReason = 'spec_authoring_failed';
+        metrics.specAuthoring = {
+          attempts: specPhase.failures, steps: specPhase.steps,
+          errors: specPhase.lastErrors || [], lastResult: String(specPhase.lastResult || '').slice(0, 2000),
+        };
+        metrics.verification = 'not_run';
+        metrics.remainingDeliverables = [`app-spec.json is not valid yet: ${errLines}`];
+        messages.push({ role: 'assistant', content: note });
+        await reportTaskCheckpoint('spec_authoring_failed');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
+    }
     // Plan-step cap expiry: skip the stuck part once (next part a
     // different way), second expiry stops honest. Never 35m on
     // step 1 again, whatever the outage/retry timers did.
@@ -2888,9 +3120,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         keepChars: contextBudget.keepChars,
         keepTurns: contextBudget.keepTurns,
         todos: agent.todos || [],
+        pinnedPrompt: agent.promptContext || null,
       }).catch(() => null).finally(() => narration.stop());
       if (res) {
-        console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'})`));
+        console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'}${res.pinnedPrompt ? (res.originalPromptPreserved ? ', original prompt pinned' : ', original prompt pin failed') : ''})`));
+        if (agent.metrics && agent.promptContext) {
+          agent.metrics.contextCompactions = Number(agent.metrics.contextCompactions || 0) + 1;
+          agent.metrics.originalPromptPreserved = hasPinnedPromptReference(messages, agent.promptContext);
+        }
         await agent.onContextCompacted?.(res);
       }
     }
@@ -2991,7 +3228,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.completionCalls++;
           try {
             reply = await completeFn({
-              onProviderEvent, narration, scope: providerScope,
+              onProviderEvent, onHordeJob, narration, scope: providerScope,
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
               // here and a killed process still resumes with continue.
@@ -3029,8 +3266,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               // counts from this step's first completion attempt.
               stepElapsedMs: Date.now() - completionStarted,
               stepCeilingMs: agent.timeouts?.stepCeilingMs ?? null,
+              // Finish-stage outage: bounded retries only, then honest stop.
+              finishStage: buildFinishStageNow(),
             });
-            if (!decision.retry) throw err;
+            if (!decision.retry) {
+              if (decision.finishStage || buildFinishStageNow()) {
+                metrics.finishStageOutage = {
+                  kind: decision.kind || 'outage', reason: decision.reason,
+                  waitedMs: decision.waitedMs, budgetMs: decision.budgetMs,
+                  cycle: decision.cycle, maxCycles: decision.maxCycles,
+                };
+                (metrics.reportErrors ||= []).push(
+                  `finish-stage provider outage: bounded retries (${decision.cycle}/${decision.maxCycles} cycle(s), ${Math.round(decision.waitedMs / 1000)}s waited, budget ${Math.round(decision.budgetMs / 1000)}s); stopped with an honest incomplete state`,
+                );
+                console.log(C.amber(`  [provider] Finish-stage outage (${decision.reason}); stopping with an honest incomplete state instead of waiting out the outage.`));
+              }
+              throw err;
+            }
             metrics.outageCycles = decision.cycle;
             if (err?.parkedRoutes?.length) metrics.parkedRoutes = err.parkedRoutes;
             noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
@@ -3333,7 +3585,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // nudge continues with append_file from real disk state.
       let salvaged = null;
       try {
-        const s = root ? salvageTruncatedWrite(reply.assistantMessage?.content || reply.text) : null;
+        // During the spec step no partial file is salvaged: a truncated
+        // reply lands nothing and the model retries with the compact
+        // app_spec call, so a bad hand-written app-spec.json can never
+        // be seeded by truncation salvage.
+        const s = root && !specPhase.active ? salvageTruncatedWrite(reply.assistantMessage?.content || reply.text) : null;
         if (s) {
           const full = await resolveSafe(root, s.path);
           await fs.mkdir(path.dirname(full), { recursive: true });
@@ -3348,7 +3604,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       } catch { salvaged = null; }
       if (!salvaged) console.log(C.dim(`  [workflow] Reply hit the token limit; asking the model to continue in smaller pieces (${truncations}/3).`));
-      messages.push({ role: 'user', content: truncatedResumeNudge(Object.values(metrics.fileLines || {})) });
+      messages.push({ role: 'user', content: specPhase.active
+        ? '[Spec step] Your reply was cut off and nothing was written. Do not hand-write app-spec.json or code. Send ONE small app_spec call: {"action":"author","app_name":"...","title":"...","collections":[3 collections with compact fields like "title:string","servings:integer","status:enum:draft|published|archived"]}. Keep the whole call under 1500 characters.'
+        : truncatedResumeNudge(Object.values(metrics.fileLines || {})) });
       stillWorking = true;
       continue;
     }
@@ -4676,6 +4934,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             continue;
           }
         }
+        // Spec step gate: for a plain spec-shaped big build no code
+        // file (nor hand-written app-spec.json) may land until the
+        // model has produced a schema-valid spec through app_spec.
+        if (specPhase.active && root && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') || '(no path)';
+          const last = specPhase.lastErrors?.length ? ` Last validation errors: ${specPhase.lastErrors.join('; ')}.` : '';
+          heldResults.set(call,
+            `SPEC_FIRST: code write ${target} is held because app-spec.json is not valid yet. ` +
+            'Call app_spec with action "author" and one compact spec (app_name, title, collections with 5-7 compact fields each); ' +
+            'it validates, returns exact errors for repair, and when valid writes app-spec.json and expands the 1000+ line app. ' +
+            `Nothing was written.${last}`);
+          console.log(C.amber(`  [spec] Held ${call.name} on ${target}: spec step first.`));
+          continue;
+        }
+        // Spec step shell gate: research/scaffolding commands during spec
+        // authoring wasted all 8 spec steps in live massive attempts. Hold
+        // shell/tool execution until a valid spec exists, so the model
+        // returns to the one-call app_spec authoring path instead.
+        if (specPhase.active && root && ['bash', 'run_tests', 'process'].includes(call.name)) {
+          const last = specPhase.lastErrors?.length ? ` Last validation errors: ${specPhase.lastErrors.join('; ')}.` : '';
+          heldResults.set(call,
+            `SPEC_FIRST: ${call.name} is held because app-spec.json is not valid yet; do not research, install packages or scaffold. ` +
+            'Call app_spec with action "author" and one compact spec (app_name, title, collections with 5-7 compact fields each); ' +
+            'it validates, returns exact errors for repair, and when valid writes app-spec.json and expands the 1000+ line app. ' +
+            `Nothing was run.${last}`);
+          console.log(C.amber(`  [spec] Held ${call.name} during spec step: author app_spec first.`));
+          continue;
+        }
         // Big-build module order gate (case 11): README/docs and
         // later modules are held until the current module lands at
         // its line minimum with its test. Nothing runs for a held
@@ -4862,6 +5148,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else if (attempt === 1) {
           console.log(C.dim(`  ⎿  ${['edit_file', 'multi_edit'].includes(call.name) ? 'Fixing that edit…' : `Fixing that ${call.name} call…`}`));
         }
+      }
+    }
+    // Batch limits: one file or script at a time. Excess mutating or
+    // shell calls are held with a plain explanation instead of running as
+    // a 55-script batch that produces stubs.
+    const batchBlocked = applyBatchLimits(reply.toolCalls, heldResults);
+    if (batchBlocked.length) {
+      console.log(C.amber(`  [workflow] Held ${batchBlocked.length} extra tool call(s): one file or script at a time.`));
+    }
+    // Non-empty diff before re-running tests: do not rerun the exact failed
+    // check unchanged. Focus the next step on ONE file plus the exact stderr tail.
+    if (lastTestFailure && !wroteSinceFailure) {
+      for (const call of reply.toolCalls) {
+        if (!call || heldResults.has(call)) continue;
+        if (call.name !== 'bash' && call.name !== 'run_tests') continue;
+        const explicit = String(call.args?.command ?? '').trim();
+        const same = explicit
+          ? explicit === lastTestFailure.command
+          : (call.name === 'run_tests' && lastTestFailure.commandKey === 'run_tests');
+        if (!same) continue;
+        heldResults.set(call,
+          `REPEAT_ERROR: ${lastTestFailure.command || call.name} already failed, and no non-empty diff has landed since. ` +
+          'Do NOT rerun the same failing command. First edit ONE file so the diff is non-empty; then rerun the check once. ' +
+          `Exact stderr tail:\n${lastTestFailure.tail || '(no output captured)'}`);
       }
     }
     // Plan first: a multi-step implementation that writes before recording a
@@ -5064,6 +5374,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = destructiveRefusal(destructiveShellReason(call.args.command), call.args.command);
           ok = false;
           policyRefusal = true;
+        } else if (sensitiveActionReason(call.name, call.args) &&
+          !(await approveSensitiveStep(rl, sensitiveActionReason(call.name, call.args), call, agent))) {
+          result = sensitiveRefusal(sensitiveActionReason(call.name, call.args),
+            call.args?.path ?? call.args?.command ?? call.args?.patch ?? call.name);
+          ok = false;
+          policyRefusal = true;
         } else if (
           (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts })).blocked
         ) {
@@ -5144,6 +5460,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // turn() callers with no config keep the old tool behavior.
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
             guardPath: (p) => guardPathFor(call, p),
+            specLayout: specLayoutHint,
+            specFeatures,
+            specTargetLines,
+            specAttempt: specPhase.active ? specPhase.failures + 1 : null,
+            specMaxAttempts: SPEC_MAX_ATTEMPTS,
+            // Write gate: planned line floor, explicit small-file allowance,
+            // and chunk allowance for big-file writes.
+            writeGate: {
+              minLinesFor: (rel) => {
+                const mod = bigPlan?.modules?.find((m) => m.path === rel || m.test === rel);
+                return mod && mod.path === rel ? (Number(mod.minLines) || 0) : 0;
+              },
+              allowSmallFor: (rel) => Array.isArray(agent.allowSmallFiles) && agent.allowSmallFiles.includes(rel),
+              allowPartialFor: (rel, content) => String(content ?? '').length >= 900,
+            },
             // The permission gate above has already approved this call.
             approve: async () => true,
             todoWrite: (todoArgs) => {
@@ -5589,6 +5920,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // decision (nudge, then stop) runs at step end below.
       if (wroteFiles(call.name, result)) {
         wroteSinceFailure = true; stepWrote = true;
+        lastTestFailure = null;
         if (failingCheckRuns > 0) writesAfterFirstFailure += 1;
       }
       // Deliverable readback: reading a changed deliverable back
@@ -5624,9 +5956,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           observedCheckStatus(call.args.command ?? defaultTestCommand, result) === 'failed');
       if (failedCheck) {
         failingCheckRuns += 1;
+        const failingCmd = String(checkCommandText || call.args.command || defaultTestCommand || call.name).trim();
+        const commandKey = call.name === 'run_tests' && call.args?.command === undefined ? 'run_tests' : failingCmd;
         const sig = failureSignature(call.args.command ?? defaultTestCommand ?? call.name, result);
         failureRepeat = nextFailureRepeat(failureRepeat, sig, wroteSinceFailure);
+        lastTestFailure = { command: failingCmd, commandKey, tail: stderrTailOf(result), at: Date.now() };
         wroteSinceFailure = false;
+      } else if (focusedCheckRun === 'passed' || observedCheck === 'passed') {
+        lastTestFailure = null;
       }
       if (singleReadStreak >= 3 && !parallelNoteUsed) {
         parallelNoteUsed = true;
@@ -5655,13 +5992,73 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         qualityNotes += '\n[Research cap] This is the second warning: write the code now from what you have and run it, or state the concrete blocker. More searching without writing ends the turn incomplete.';
       }
       if (qualityNotes) result = String(result ?? '') + qualityNotes;
+      // Spec step bookkeeping: remember exact validation errors for the
+      // bounded repair loop; on a valid authored spec, record the expanded
+      // files as changed so the normal verify/finish gates see them.
+      if (specPhase.active && root && (call.name === 'app_spec' || call.name === 'expand_app_spec')) {
+        const raw = String(result ?? '');
+        if (/^Wrote app-spec\.json and expanded/.test(raw)) {
+          specPhase.active = false;
+          specPhase.authored = true;
+          const files = [...raw.matchAll(/([\w./-]+\.(?:mjs|js|json|md)) (\d+) lines/g)]
+            .map((m) => ({ path: m[1], lines: Number(m[2]) }));
+          metrics.specAuthored = { specPath: SPEC_FILE_REL, files: files.map((f) => f.path), attempts: specPhase.failures + 1 };
+          for (const f of files) {
+            changed.add(f.path);
+            (metrics.fileLines ||= {})[f.path] = { path: f.path, lines: f.lines };
+            recordSummaryFile(metrics.summaryFiles, f.path, 'created', `${f.lines} lines`);
+          }
+          console.log(C.dim(`  [spec] Authored app-spec.json and expanded ${files.length} files from the model spec (validation attempt ${specPhase.failures + 1}).`));
+        } else if (/^Expanded /.test(raw)) {
+          specPhase.active = false;
+          specPhase.authored = true;
+          metrics.specAuthored = { specPath: SPEC_FILE_REL, resumed: true };
+        } else if (/^(?:APP_SPEC_INVALID|SPEC_TOO_SMALL|expand_app_spec:)/.test(raw)) {
+          specPhase.failures += 1;
+          specPhase.lastResult = raw;
+          const numbered = raw.split('\n').filter((l) => /^\s*\d+\.\s/.test(l)).map((l) => l.replace(/^\s*\d+\.\s*/, '').trim());
+          const bullets = raw.split('\n').filter((l) => /^\s+-\s/.test(l)).map((l) => l.replace(/^\s+-\s*/, '').trim());
+          specPhase.lastErrors = numbered.length ? numbered : bullets.length ? bullets : [raw.split('\n')[0]];
+          metrics.specRepairFailures = specPhase.failures;
+          result = `${raw}\nSpec validation attempt ${specPhase.failures}/${SPEC_MAX_ATTEMPTS} failed; ${Math.max(0, SPEC_MAX_ATTEMPTS - specPhase.failures)} repair attempt(s) left before the turn stops with this exact reason.`;
+        }
+      }
       if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result: shownResult });
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.
       if (ok && isToolErrorResult(result)) ok = false;
+      if (/^Error: write gate blocked /.test(String(result ?? ''))) {
+        (metrics.blockedWrites ||= []).push(String(result).split('\n')[0]);
+      }
       // Full-report step record: tool, safe target, one plain result
       // line, in the order the calls ran. Recorded facts only.
       recordReportStep(metrics.reportSteps, call, shownResult, ok);
+      // Persist the built file plan + landed modules right away, then verify
+      // tests + smoke locally and finish without another model reply when the
+      // generated app already passes.
+      if (root && !chatIntent.chat && (call.name === 'app_spec' || call.name === 'expand_app_spec') &&
+          specPhase.authored && metrics.specAuthored &&
+          /^(?:Wrote app-spec\.json and expanded|Expanded )/.test(String(result ?? ''))) {
+        const specFileRows = Object.values(metrics.fileLines || {}).filter((f) => f?.path);
+        await persistBuildState({
+          plan: [SPEC_FILE_REL, ...specFileRows.map((f) => f.path)].filter((p, i, a) => a.indexOf(p) === i),
+          landed: specFileRows.map((f) => ({ path: f.path, lines: f.lines })),
+          extraPaths: [SPEC_FILE_REL],
+          phase: 'generated', specAuthored: true,
+          targetLines: Number(specTargetLines) || null,
+          minModules: parseBuildTargets(originalRequest).minModules || 0,
+        });
+        if (generatedSuitePresent(root)) {
+          const finished = await attemptBuildFinish('after app-spec expanded the generated app', { force: true });
+          if (finished) return finished;
+        }
+      }
+      // Hand-written big build: record each landed module in the durable state
+      // after every write step so a kill resumes at the next unfinished module.
+      if (root && !chatIntent.chat && !agent.isSubagent && !specPhase.active && bigBuild.needed &&
+          changed.size > changedBefore && (activeBuildState || bigPlan?.order?.length)) {
+        await persistBuildState({});
+      }
       // Path misses: count every one, record each once in metrics
       // for the end-of-task report, and keep the default screen to
       // one work-narration line per streak instead of a pile of raw
@@ -6344,7 +6741,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         return null;
       }
       agent.escalateRoute?.();
-      messages.push({ role: 'user', content: loopBreakerNote(loopStep) + artifactDoneNote() });
+      const focusFile = [...changed].slice(-1)[0] || lastTestFailure?.file || '';
+      messages.push({ role: 'user', content: loopBreakerNote({
+        ...loopStep,
+        failingCommand: lastTestFailure?.command || (loopFirstCall?.name === 'bash' || loopFirstCall?.name === 'run_tests'
+          ? String(loopFirstCall.args?.command ?? loopFirstCall.name) : ''),
+        stderrTail: lastTestFailure?.tail || '',
+        focusFile,
+      }) + artifactDoneNote() });
       if (agent.checkpoint) await agent.checkpoint();
       stillWorking = true;
       continue;
@@ -6899,8 +7303,10 @@ async function readStdin() {
   if (process.stdin.isTTY) return null;
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  return text || null;
+  const raw = Buffer.concat(chunks).toString('utf8');
+  // Keep the exact piped text; trimming silently changed the prompt and its
+  // character count. An all-whitespace pipe still counts as no prompt.
+  return raw.trim() ? { raw, text: raw } : null;
 }
 
 /** Stand-in for readline in one-shot mode: nothing ever prompts. */
@@ -7047,10 +7453,14 @@ async function main(workspaceOverride = null) {
   // A piped prompt counts as one-shot too, and -p with no value (or "-p -")
   // reads the prompt from stdin so shell pipelines compose.
   let prompt = args.prompt;
+  let promptSource = prompt ? 'argv' : null;
+  let promptReceivedChars = prompt ? [...prompt].length : null;
   if (!prompt || prompt === '-') {
     const piped = await readStdin();
     if (piped) {
-      prompt = piped;
+      prompt = piped.text;
+      promptSource = 'stdin';
+      promptReceivedChars = [...piped.raw].length;
       approvalMode = approvalModeFor({ ...args, prompt });
     } else if (prompt === '-') {
       return startupFailure('missing_prompt', 'no prompt was provided on stdin.');
@@ -7949,6 +8359,7 @@ async function main(workspaceOverride = null) {
       const res = await compactInPlace(messages, {
         summarize, force: true, ...budget, keepChars: budget.keepChars,
         keepTurns: budget.keepTurns, instructions: String(args.instructions || ''), todos,
+        pinnedPrompt: activeBigPrompt,
       }).catch(() => null);
       if (!res) return { compacted: false, note: 'nothing old enough to compact yet' };
       await persist();
@@ -8347,7 +8758,7 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           retryFor(m)(info);
-        }, onProviderStatus: extra?.onProviderStatus, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal }),
+        },         onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: msgs === messages && !internal ? activeBigPrompt : null, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );
@@ -8747,6 +9158,7 @@ async function main(workspaceOverride = null) {
   // One prompt, no REPL. Exit 0 only when the turn actually produced an
   // answer, so `termux-code -p ...` is usable from a script.
   if (oneShot) {
+    const inputMeta = { source: promptSource, receivedChars: promptReceivedChars };
     // Secrets pasted into a one-shot prompt are vaulted/redacted before
     // anything else reads the prompt.
     if (prompt && /^\/(?:secret|vault)(?:\s|$)/.test(prompt.trim())) {
@@ -8760,6 +9172,35 @@ async function main(workspaceOverride = null) {
     }
     if (prompt) {
       prompt = await scanPromptSecrets(prompt);
+    }
+    inputMeta.promptChars = prompt ? [...prompt].length : 0;
+    inputMeta.utf16Chars = prompt ? prompt.length : 0;
+    if (args.verbose) console.error(C.dim(`  [input] received ${inputMeta.receivedChars} chars via ${inputMeta.source} · prompt ${inputMeta.promptChars} chars`));
+    if (prompt) {
+      try {
+        activeBigPrompt = await stageBigPrompt(prompt, root);
+      } catch (err) {
+        return startupFailure('prompt_staging_failed', String(err?.message || err), {
+          hint: 'The huge prompt could not be kept intact on disk. No model call was made so the task text cannot be silently cut.',
+        });
+      }
+      if (activeBigPrompt) {
+        inputMeta.stagedPath = activeBigPrompt.path;
+        inputMeta.stagedOutline = activeBigPrompt.outlinePath;
+        inputMeta.sha256 = activeBigPrompt.sha256;
+        inputMeta.stagedExact = true;
+        inputMeta.fullPromptOnDisk = true;
+        inputMeta.sections = activeBigPrompt.sections.length;
+        inputMeta.limitWarning = `prompt is ${activeBigPrompt.chars} chars (limit ${BIG_PROMPT_THRESHOLD}); exact text kept at ${activeBigPrompt.path} and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand`;
+        console.error(C.dim(`  [input] full prompt staged at ${activeBigPrompt.path} (${activeBigPrompt.chars} chars, ${activeBigPrompt.sections.length} sections)`));
+        console.error(C.dim(`  [input] warning: ${inputMeta.limitWarning}`));
+        if (promptSource === 'argv') {
+          console.error(C.dim('  [input] warning: large prompt came through argv; argv limits vary by shell/OS. Pipe it through stdin instead.'));
+        }
+      } else {
+        inputMeta.stagedExact = false;
+        inputMeta.fullPromptOnDisk = false;
+      }
     }
     const startedAt = Date.now();
     let answer = null;
@@ -8857,6 +9298,17 @@ async function main(workspaceOverride = null) {
     // One-shot Ctrl-C must stop a pending request and its child processes too.
     const oneShotCtl = new AbortController();
     activeTurnAbort = oneShotCtl;
+    const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
+      seconds: args.buildBudget, env: process.env, bigBuild: detectBigBuild(prompt).needed,
+    });
+    const buildDeadlineMs = buildBudgetMs ? startedAt + buildBudgetMs : null;
+    let buildBudgetTimer = null;
+    if (buildDeadlineMs !== null) {
+      buildBudgetTimer = setTimeout(() => {
+        try { oneShotCtl.abort(new Error('build wall-clock budget reached')); } catch { /* already aborted */ }
+      }, Math.max(0, buildDeadlineMs - Date.now()));
+      buildBudgetTimer.unref?.();
+    }
     try {
       if (chatFileAnswer) {
         answer = chatFileAnswer;
@@ -8892,13 +9344,19 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow',                       checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
+      if (buildBudgetTimer) clearTimeout(buildBudgetTimer);
       activeTurnAbort = null;
       oneShotActive = false;
+      activeBigPrompt = null;
     }
+    inputMeta.contextCompactions = Number(metrics.contextCompactions || 0);
+    inputMeta.originalPromptPreserved = prompt && inputMeta.stagedExact
+      ? (inputMeta.contextCompactions ? Boolean(metrics.originalPromptPreserved) : true)
+      : null;
     await persist();
     const outcome = autopilot ? null : turnOutcome(metrics);
     // A refusal that reached the finish gates is not an answer: the turn
@@ -8917,6 +9375,7 @@ async function main(workspaceOverride = null) {
       stdoutWrite(
         JSON.stringify({
           ok,
+          input: inputMeta,
           answer: ok ? answer : null,
           model: model.id,
           provider: model.provider,
@@ -9785,6 +10244,7 @@ async function main(workspaceOverride = null) {
       const res = await compactInPlace(messages, {
         summarize, force: true, ...budget, keepChars: budget.keepChars,
         keepTurns: budget.keepTurns, instructions, todos,
+        pinnedPrompt: activeBigPrompt,
       }).catch(() => null);
       narration.stop();
       console.log(C.dim(res

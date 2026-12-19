@@ -187,7 +187,7 @@ describe('taxonomy classifier', () => {
     const bad = repairCall({ name: 'search_files', args: { pattern: 'x' } });
     assert.equal(bad.ok, false);
     assert.match(bad.feedback, /TOOL_CALL_REJECTED \(unknown-tool\)/);
-    assert.match(bad.feedback, /nothing ran/);
+    assert.match(bad.feedback, /Nothing ran/);
   });
 
   it('schema-less names pass only when the caller allows them', () => {

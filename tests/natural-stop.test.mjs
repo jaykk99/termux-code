@@ -287,9 +287,9 @@ describe('natural stop in the turn loop', () => {
         },
       ));
       assert.equal(out, null);
-      assert.equal(metrics.stopReason, 'verification_failed');
-      assert.ok(lines.some((line) => line.includes('failed identically 3 times')), 'nudged at three');
-      assert.ok(lines.some((line) => line.includes('failed identically 5 times')), 'stopped at five');
+      assert.equal(metrics.stopReason, 'repeated_tool_call');
+      assert.ok(lines.some((line) => /already failed, and no non-empty diff/.test(line)), 'repeat was blocked with the exact stderr tail');
+      assert.equal(calls <= 10, true, `stopped in ${calls} calls`);
       assert.ok(calls <= 10, `stopped in ${calls} calls`);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
