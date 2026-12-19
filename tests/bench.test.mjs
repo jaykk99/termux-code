@@ -17,7 +17,7 @@ const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin',
 import {
   BENCH_SUITES, benchExitCode, benchMarkdown, benchScore, parseBenchArgs, runBench,
 } from '../lib/bench.mjs';
-import { extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics } from '../lib/bench-live.mjs';
+import { extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
 
 test('bench requires --live and a known suite', () => {
   assert.equal(parseBenchArgs(['pentest']).error, '--live is required: bench never reports a stubbed score');
@@ -166,6 +166,19 @@ test('timeout diagnostics parse the Horde job id and served route from real CLI 
   assert.match(diag.logTail, /job_id=7f0c2f9e/);
   assert.equal(parseServedRoute(logs).provider, 'horde');
   assert.deepEqual(extractJobIds('Horde job_id=job-abc-123 timed out waiting in the queue'), ['job-abc-123']);
+});
+
+test('traceFrom counts real tool headers even when long argument lines are truncated', () => {
+  const stream = [
+    { line: '⏺ bash(curl -s -X POST http://127.0.0.1:44955/com…', at: 10 },
+    { line: '  ⎿  {"ok":true}', at: 11 },
+    { line: '⏺ todo_write', at: 20 },
+    { line: '⏺ read_file(proof.txt)', at: 30 },
+    { line: '  [work] Running command: curl -s http://127.0.0.1:44955/comment', at: 31 },
+  ];
+  const trace = traceFrom(stream);
+  assert.deepEqual(trace.tools.map((t) => t.name), ['bash', 'todo_write', 'read_file']);
+  assert.match(trace.tools[0].detail, /curl -s -X POST/);
 });
 
 test('structured execution route and Horde jobs win over startup model defaults', () => {
