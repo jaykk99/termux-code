@@ -17,7 +17,7 @@ const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin',
 import {
   BENCH_SUITES, benchExitCode, benchMarkdown, benchScore, parseBenchArgs, runBench,
 } from '../lib/bench.mjs';
-import { extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
+import { buildBenchCliArgs, extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
 
 test('bench requires --live and a known suite', () => {
   assert.equal(parseBenchArgs(['pentest']).error, '--live is required: bench never reports a stubbed score');
@@ -166,6 +166,17 @@ test('timeout diagnostics parse the Horde job id and served route from real CLI 
   assert.match(diag.logTail, /job_id=7f0c2f9e/);
   assert.equal(parseServedRoute(logs).provider, 'horde');
   assert.deepEqual(extractJobIds('Horde job_id=job-abc-123 timed out waiting in the queue'), ['job-abc-123']);
+});
+
+test('bench passes the CLI whole-run --max-turns cap, not only per-window -n', () => {
+  const args = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task', maxTurns: 16, timeoutSec: 300 });
+  const flag = args.indexOf('--max-turns');
+  assert.ok(flag >= 0, 'uses --max-turns');
+  assert.equal(args[flag + 1], '16');
+  assert.ok(!args.includes('-n'), 'does not rely on per-window -n');
+  assert.equal(args[args.indexOf('--timeout') + 1], '300');
+  assert.ok(args.includes('--json'));
+  assert.ok(args.includes('--verbose'));
 });
 
 test('traceFrom counts real tool headers even when long argument lines are truncated', () => {
