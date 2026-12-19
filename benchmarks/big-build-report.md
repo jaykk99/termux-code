@@ -76,3 +76,91 @@ All builds include 11 generated files (`app-spec.json`, `package.json`, `README.
 
 - Keyless Horde queue latency is still the main variable: each successful run took ~3.5–5 minutes, and two attempt-1 failures were queue/model behaviour (web model curling Google instead of calling `app_spec`; ledger reply truncation now handled by the spec-step fix). The CLI route is not pin-able, so different attempts land on different small Horde models; all succeeded via the same compact `app_spec(author)` path when the model followed the spec note.
 - A provider key or a faster/pinned Horde slot would reduce wall time and model-route variance; no key was available in this workspace.
+
+
+# Massive plain-request build — inventory & invoicing system (3000+ lines, 20+ modules) — 2026-12-19
+
+This pass asked for a much larger app from one plain request, on the real default Horde route, with an empty workspace and no seeded spec or fixture model. Prompt used for every attempt below:
+
+```text
+Build me a complete inventory and invoicing system for a small shop. It needs user login with roles, stock tracking, an HTTP API, a CLI, reports, CSV import and export, and exact money handling for invoices with line items, tax, discounts, payments and refunds. Use exact decimal/integer-cent math, never floats. Include tests and make it production-sized: at least 3000 lines across 20 or more modules.
+```
+
+Runner (empty directory per attempt):
+
+```text
+node bin/termux-code.mjs -C /tmp/massive/invoice-app/attempt-N --no-update-check --quiet --output-format json \
+  --session massive-invoice-app-N \
+  --allowed-tools app_spec,expand_app_spec,write_file,append_file,edit_file,bash,run_tests,read_file \
+  --timeout 35 --provider-wait 90 -n 12 --max-turns 20 -p "<prompt above>"
+```
+
+External timeout: 540 s for attempts 1-5 (`/tmp/massive-run.sh`), 720 s for attempts 6-7 (`/tmp/massive-run2.sh`). Workspaces: `/tmp/massive/invoice-app/attempt-1..7`.
+
+## What was built and fixed
+
+- Feature suite inference: `lib/app-gen/feature-schema.mjs` (`featureHintForPrompt`, `inferFeatures`) detects the business request (auth, inventory, invoicing, payments, money, CSV, reports, API, audit, migrations) and turns on `spec.features.suite`. Canonical collections added automatically: `users`, `sessions`, `stock-items`, `customers`, `invoices`, `invoice-lines`, `payments`, `refunds`, `stock-movements`, `audit-log` (10 collections).
+- Feature templates: `lib/app-gen/feature-templates/` adds 20 code templates and 9 test templates. A suite build is 28 code modules and 41 generated files: 29 files under `src/` (28 `.mjs` modules plus `src/field-schemas.json`), 10 test files, `package.json` and `README.md`; `app_spec` also writes `app-spec.json`. The padding gate remains strict and unchanged (module floor, duplicate limits, long-line limit, test share, assertion floor).
+- Target honored: `lib/app-gen/spec-step.mjs` resolves target lines from `target_lines`, the request hint, or `ctx.specTargetLines`/`args.target_lines`; `bin/termux-code.mjs` passes the target and feature hint into tool context; `lib/tools.mjs` `app_spec` honors them on every path. A non-suite 5000-line target now fails `SPEC_TOO_SMALL` instead of silently generating ~1750 lines for 1000.
+- Scalability fixes found while stretching to larger/more collections:
+  - `gen-validation.mjs`: suite builds load field schemas from `src/field-schemas.json` (data file, ignored by padding) instead of one generated validator line per field. This fixed `src/validation.mjs` 59% structural / 43% normalized duplicate failures at 11-13 collections; a custom 13-collection suite (3 model-named collections + 10 canonical) now passes the gate with 28 modules and 4647 substantive lines.
+  - `gen-cli.mjs`: collection flag tables are built at runtime from `FIELD_SCHEMAS` instead of per-collection generated text, and the feature flag text is split into short lines. This fixed `src/cli.mjs: 2% lines over 200 chars (stuffed lines)` at 13 collections.
+  - Template fix found by final smoke: `stockReference` in `cli-auth-commands.mjs` called itself recursively; fixed to read positional id/sku or `--id`/`--sku`.
+  - `audit.mjs`: audit chain orders by strictly increasing `at` timestamps, so same-ms writes do not depend on ID ordering.
+- Live spec/test loop fixes:
+  - `bin/termux-code.mjs`: during the active spec step, shell tools (`bash`, `run_tests`, `process`) are now held with `SPEC_FIRST` (in addition to code-write tools). Attempt 2 wasted all 8 spec steps on web_search/npm install; attempt 4 was held 4 times, then called `app_spec(author)` successfully on its own.
+  - `lib/tools.mjs`: `run_tests` normalizes `node --test test/` (and `tests/`, `./test`) to `node --test`. Node 24 treated the directory argument as a module path, which made attempt 5's otherwise-passing suite look failed with `Cannot find module .../test`.
+  - `package.json`: full test script now includes `tests/app-gen.test.mjs`, `tests/spec-step.test.mjs`, `tests/feature-suite.test.mjs`.
+- No refusal, censorship, provider/model safety logic was changed.
+
+## Live attempts (real default Horde route, empty workspaces)
+
+All 7 attempts ended with exit 124 (SIGTERM from the external runner timeout) during provider waits; attempts 3-7 still produced complete generated workspaces before the timeout, and attempts 4-7 had passing test suites verified independently. There was no seeded spec, stub or fixture model.
+
+| Attempt | Model / routes | Turns (model steps) | Wall / exit | Code lines (`wc -l`) | Test result | Smoke result | Result / exact failure |
+|---|---|---|---|---|---|---|---|
+| 1 | Horde default; no provider route completed | 1 step started; 0 tool calls (4 model calls attempted) | 540 s / 124 | 0 | — | — | **Baseline old code:** provider routes unavailable; no files written. |
+| 2 | Horde default; route metadata not recorded | 8 model steps; bash web_search / plan / npm install attempts | 540 s / 124 | 0 | — | — | **FAIL:** model ignored `app_spec`, tried web search and npm install (`404 @types/csv-parser`, `404 @types/ts-jest`); spec step stopped with `app-spec authoring failed because the spec step did not finish within 8 model steps. Exact reason: no validation result was returned. Nothing was generated and no stub file was written.` Auto-continue then waited on provider outage; timeout. |
+| 3 | `horde/koboldcpp/demigod-goliath-120b` x7, `horde/koboldcpp/Synchopate-Qwen4-35B-A3B-Abliterated-MaxQ-16GB`, `horde/Qwen/Qwen3.8-Flash-Next` | 10 steps | 540 s / 124 | **5072** src (28 modules), 972 test lines, 6044 total | **FAIL** (independent `node --test`): `SyntaxError: The requested module './persistence.mjs' does not provide an export named 'Persistence'` after model self-edit of `src/app.mjs`; 38 files before JSON schema fix | Not run (suite broken; later modified by model) | **FAIL/timeout:** `app_spec` authored a suite with an extra custom collection `inventory`; model then edited `src/app.mjs` and hit provider outage before verification. `wc -l src/*.mjs` 5072. |
+| 4 | `horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3`, `horde/Qwen/Qwen4-35B-A3B`, `horde/koboldcpp/demigod-goliath-120b` | 4 steps (4 bash calls held by shell gate, then `app_spec(author)` validation attempt 1) | 540 s / 124 | **4995** src across 28 modules; 960 test lines; 10 test files | **68 pass / 0 fail** (independent `node --test`) | **PASS:** CLI smoke on attempt-4 workspace: bootstrap-admin admin; login ok; stock-add WID-100 qty 10 price 10000 taxBps 1300; customer; invoice INV-202612-0001 issued subtotal 20000 tax 2600 total 22600; payment 10000 balance `$126.00 CAD`; dashboard sales 22600 tax 2600 balance 12600; CSV header `id,sku,name,category,...`; integrity ok checksum `88b4fe2a...`; audit ok 10 entries | **Generated complete app, timeout:** `app_spec` expanded 41 files; then provider outage during verification; runner killed at 540 s. |
+| 5 | `horde/koboldcpp/demigod-goliath-120b` x6, `horde/koboldcpp/Synchopate-Qwen4-35B-A3B-Abliterated-MaxQ-16GB` x3 | 10 steps; `app_spec` attempt 1 invalid (`collections is required: an array of 3 ...`), attempt 2 authored suite | 540 s / 124 | **4967** src across 28 modules; 955 test lines; 10 test files | **67 pass / 0 fail** (independent `node --test`) | **PASS:** same CLI smoke on attempt-5 workspace: admin/login; stock WID-100 qty 10 taxBps 1300; invoice issued subtotal 20000 tax 2600 total 22600; payment balance `$126.00 CAD`; dashboard total 22600 tax 2600 balance 12600; CSV header `id,sku,name,...`; integrity ok; audit ok 10 entries | **Generated complete app, timeout:** model called `run_tests(node --test test/)`; Node 24 failed with `Cannot find module '/tmp/massive/invoice-app/attempt-5/test'`; provider outage then timeout. Fixed later by `run_tests` normalization. |
+| 6 | `horde/koboldcpp/demigod-goliath-120b` x3, `horde/koboldcpp/Synchopate-Qwen4-35B-A3B-Abliterated-MaxQ-16GB` x6 | 10 steps; `app_spec` attempt 1 had 3 field-modifier errors (`products.fields[2].price`, `invoices.fields[2].totalAmount`, `payments.fields[2].amount`), attempt 2 authored 41 files | 720 s / 124 | **4959** src across 28 modules; 955 test lines; 10 test files | **67 pass / 0 fail** (independent `node --test`) | **PASS:** CLI smoke on attempt-6 workspace: admin/login; stock WID-100 qty 10 price 10000 taxBps 1300; invoice issued subtotal 20000 tax 2600 total 22600; payment balance `$126.00 CAD`; dashboard total 22600 tax 2600 balance 12600; CSV rows 1; integrity ok; audit ok 10 entries | **Generated complete app, timeout:** reply hit token limit once and was continued; model tried `web_search` (unavailable), then provider outage during `npm test` verification; killed at 720 s. |
+| 7 | `horde/koboldcpp/demigod-goliath-120b` x2, `horde/koboldcpp/Synchopate-Qwen4-35B-A3B-Abliterated-MaxQ-16GB` x2, `horde/Qwen/Qwen3.8-Flash-Next` x3 | 8 steps; `app_spec` attempt 1 `need at least 3 collections`, attempt 2 authored 41 files | 720 s / 124 | **4987** src across 28 modules; 963 test lines; 10 test files | **69 pass / 0 fail** (independent `node --test`) | **PASS:** CLI smoke on attempt-7 workspace: admin/login; stock WID-100 qty 10 price 10000 taxBps 1300; invoice issued subtotal 20000 tax 2600 total 22600; payment balance `$126.00 CAD`; dashboard total 22600 tax 2600 balance 12600; CSV rows 1; integrity ok; audit ok 10 entries | **Generated complete app, timeout:** model later called `app_spec` again with a recipe spec; existing files were not overwritten (`expanded 0 files`), so the invoice suite stayed intact; provider outage then timeout. |
+
+Attempt 3's tests failed only after model self-edit; attempts 4-7 suites are intact and pass. Attempts 4-7 generated 41 files each (29 under `src/`, 10 test files, `package.json`, `README.md`), 28 code modules each, before any model confusion.
+
+## Verification of the finished app (final generator + live generated workspaces)
+
+- Generated final canonical suite in `/tmp/massive/local-suite-final`: gate `true`; 41 generated files; 28 code modules; `wc -l src/*.mjs` = **4950** lines (10 test files, 958 test lines).
+- Generated app tests: `node --test` in `/tmp/massive/local-suite-final` -> **68 pass / 0 fail**.
+- CLI smoke (`node src/app.mjs --db /tmp/final-smoke2.json ... --json`):
+  - `bootstrap-admin --email admin@shop.test --password secret123 --name "Shop Admin"` -> admin admin@shop.test, role admin, 64-char token.
+  - `login --email admin@shop.test --password secret123` -> ok role admin.
+  - `stock-add --sku WID-100 --name Widget --category general --quantity 10 --reorder-level 3 --unit-cost-cents 6000 --unit-price-cents 10000 --tax-rate-bps 1300` -> qty 10, price 10000, taxBps 1300.
+  - `stock-receive WID-100 --quantity 5` -> qty 15; `stock-adjust WID-100 --delta -2` -> qty 13.
+  - `customer-add --name "Acme Corp" --email billing@acme.test` -> created.
+  - `invoice-create --customer-id <id> --lines '[{"stockItemId":"<id>","quantity":2,"unitPriceCents":10000,"taxRateBps":1300}]' --issue` -> INV-202612-0001 issued, subtotal 20000, tax 2600, total 22600.
+  - `payment-record <invoice-id> --amount-cents 10000 --method cash` -> payment `pay_mxutm8kx_...`, balance `$126.00 CAD`, status partial.
+  - `csv-export --collection stock-items` -> 1 row, header `id,sku,name,category,quantity,reorderLevel,unitCostCents,unitPriceCents,taxRateBps,active`, row `...,WID-100,Widget,general,11,3,6000,10000,1300,true`.
+  - `report-dashboard` -> sales total 22600, tax 2600, paid 10000, balance 12600.
+  - `integrity-check` -> ok true, checksum `e1334204692ad05e4c011855a6e435ac7c1ab0bee353d756ff0cc3c153faabd1`; `audit-verify` -> ok true, 12 entries; `invoice-show` -> status partial, paid 10000, balance 12600, 1 line, 1 payment.
+- HTTP smoke (`node src/app.mjs --db /tmp/final-http.json serve --port 4199`):
+  - Server: `Invoice App listening at http://127.0.0.1:4199`.
+  - Unauthenticated `GET /api/stock` -> 401 `authorization bearer token required`.
+  - `POST /api/auth/bootstrap` -> 201 admin; `POST /api/auth/login` -> 200 role admin; `GET /api/auth/me` -> 200 admin perms `['*']`.
+  - `POST /api/stock` -> 201 API-100 qty 10; `GET /api/stock` -> 200 total 1; `POST /api/stock/:id/receive` qty 5 -> 200 qty now 15.
+  - `POST /api/customers` -> 201; `POST /api/invoices` -> 201 INV-202612-0001 draft subtotal 20000 tax 2600 total 22600; `POST /api/invoices/:id/issue` -> 200 issued.
+  - `POST /api/payments` -> 201 balance `$126.00 CAD`; `GET /api/reports/dashboard` -> 200 sales 22600 balance 12600.
+  - `GET /api/csv/export/stock-items` -> 200 rows 1, includes API-100; `GET /api/self-check` -> 200 `ok: true`, checks collections/audit-chain/integrity all true.
+
+## Tests
+
+- Focused tests on changed modules: `node --test tests/feature-suite.test.mjs tests/spec-step.test.mjs tests/app-gen.test.mjs tests/tools.test.mjs` -> **74 tests, 13 suites, 74 pass / 0 fail** (8.6 s).
+- Full `npm test` (includes the new suite): **2976 tests, 481 suites, 2976 pass / 0 fail**, duration 369.4 s (exit 0). `benchmarks/pentest-report.md` was restored after the test run rewrote only run metadata.
+- Regression tests added in `tests/feature-suite.test.mjs`: plain prompt feature inference and canonical collections; 13-collection custom suite passes strict padding gate; `app_spec` honors `specTargetLines > 1000` and writes 41 files; non-suite 5000-line target is enforced; generated suite passes its tests; money exact-cent/discount/tax totals and float rejection; audit chain strict timestamp order; CLI flags and stock-receive/stock-adjust; API route table/self-check; `run_tests("node --test test/")` normalization. `tests/spec-step.test.mjs` has a new regression test that bash/install commands are held during spec authoring, then `app_spec` authors the app.
+
+## Remaining blockers / owner action
+
+- **Live route outage is the main blocker.** All 7 attempts exited 124 on the external timeout while waiting for provider routes (`horde`); attempts 4-7 had already generated complete, passing apps. No attempt reached an exit-0 final verified-answer turn because the provider route became unavailable during the model's final review/verification loop, despite `--provider-wait 90` and 540/720 s timeouts. A reliable provider route/key or a healthy Horde slot is needed to get a clean exit-0 live run.
+- Model behavior on the keyless Horde pool remains variable: some steps ignored `app_spec` (attempt 2), retried manual scaffolding, or re-authored a mismatched spec after success (attempt 7; existing files were protected). The new shell gate and exact validation repair messages reduce this, but the route is not pin-able.
+- No provider/model safety, refusal or censorship logic was changed.
