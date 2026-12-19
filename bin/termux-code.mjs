@@ -896,7 +896,7 @@ let oneShotActive = false;
 // at the next step boundary, re-execs on the new code, resumes.
 let hotPendingBuild = null;
 let hotCapNoted = false;
-let hotTaskRunning = false;
+let hotTaskDepth = 0;
 let hotReexec = null;
 let liveStreaming = false;
 let activeStreamDelta = null;
@@ -6481,7 +6481,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     flush: async () => { await activeCheckpointFlush?.(); await agent.checkpoint?.(); },
   });
   let answer;
-  hotTaskRunning = true;
+  hotTaskDepth += 1;
   try {
     // Keep checkpoint storage improvements separate from recon execution.
     const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
@@ -6562,7 +6562,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         agent.metrics.reportError ??= 'stopped before finishing (interrupt or stall cancel); checkpoint kept, say continue to resume';
       }
-      hotTaskRunning = false;
+      hotTaskDepth = Math.max(0, hotTaskDepth - 1);
       await printTaskSummary();
       throw err;
     }
@@ -6605,11 +6605,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
       } catch { /* recovery must never break the session */ }
     }
-    hotTaskRunning = false;
+    hotTaskDepth = Math.max(0, hotTaskDepth - 1);
     await printTaskSummary();
     return null;
   }
-  hotTaskRunning = false;
+  hotTaskDepth = Math.max(0, hotTaskDepth - 1);
   agent.narrationController?.stop();
   const reason = agent.metrics?.stopReason;
   if (reason === 'verified_answer' || reason === 'model_answer') delete agent.metrics?.unverified;
@@ -6807,6 +6807,14 @@ async function main(workspaceOverride = null) {
   // keep the REPL alive; --debug adds the stack for a report.
   const debugStacks = process.argv.includes('--debug') || process.argv.includes('--debug-tools');
   installTerminationReportHandler();
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on('error', (err) => {
+      if (err?.code === 'EPIPE' || err?.code === 'EIO') {
+        try { writeCrashJournal({ kind: 'SIGHUP', message: 'terminal closed', workspace: currentWorkspace || process.cwd(), sessionId: currentSessionId }); } catch { /* best effort */ }
+        process.exit(129);
+      }
+    });
+  }
   const crashBrake = createCrashBrake();
   const onCrash = (kind, err) => {
     const { tripped } = crashBrake.note();
@@ -7031,7 +7039,7 @@ async function main(workspaceOverride = null) {
             return;
           }
           hotPendingBuild = target;
-          if (!hotTaskRunning) {
+          if (hotTaskDepth === 0) {
             console.log(C.amber(`  ${hotUpdateLine(target, { resuming: false })}`));
             hotReexec(target, { resume: false });
           }
