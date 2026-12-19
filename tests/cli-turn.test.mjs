@@ -1440,7 +1440,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('clears a stale checkpoint when the new turn is about something else', async () => {
+  it('parks (never destroys) an earlier checkpoint when the new turn is about something else', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-stale-'));
     try {
       await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget' }));
@@ -1453,8 +1453,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       ));
       assert.equal(out, 'It waits between attempts.');
       assert.ok(!lines.some((l) => l.includes('Found an unfinished task checkpoint')));
-      assert.ok(lines.some((l) => l.includes('Cleared a stale task checkpoint')));
-      assert.equal(await readTaskCheckpoint(root), null, 'the stale record is gone, not left for a later run to trip over');
+      assert.ok(lines.some((l) => l.includes('parked in this workspace')));
+      assert.ok(await readTaskCheckpoint(root), 'the earlier unfinished task is parked, resumable by its own prompt, never silently destroyed');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
