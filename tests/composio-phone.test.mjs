@@ -44,6 +44,7 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
     'diff_files',
     'download_file',
     'edit_file',
+    'expand_app_spec',
     'fetch_url',
     'file_info',
     'git',
