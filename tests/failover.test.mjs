@@ -2501,3 +2501,54 @@ describe('route health reorders the live walk', () => {
     assert.equal(health.hasEvidence('horde/beta-35b'), true);
   });
 });
+
+describe('sticky scope pins, queue backoff, provider route stats (fix list 1)', () => {
+  it('pins the preferred model per scope until two consecutive failures', async () => {
+    let t = 1_000_000;
+    const tracker = new FailureTracker({ now: () => t });
+    const models = [M('beta-35b', 'llm7', 'none', true), M('alpha-35b', 'kilo', 'none', true)];
+    tracker.pinScope('file:src/app.js', 'kilo', 'alpha-35b');
+    await completeWithFailover(models, [], async (m) => {
+      assert.equal(m.id, 'alpha-35b');
+      return { text: 'ok' };
+    }, tracker, { scope: 'file:src/app.js', retryBaseMs: 0 });
+    assert.equal(tracker.pinnedForScope('file:src/app.js')?.modelId, 'alpha-35b');
+    let tries = 0;
+    await assert.rejects(() => completeWithFailover(models, [], async () => {
+      tries += 1;
+      throw new Error('boom');
+    }, tracker, { scope: 'file:src/app.js', retryBaseMs: 0, maxAttempts: 1 }));
+    assert.equal(tries, 1);
+    await completeWithFailover(models, [], async (m) => {
+      tries += 1;
+      return { text: m.id };
+    }, tracker, { scope: 'file:src/app.js', retryBaseMs: 0 });
+    assert.equal(tracker.pinnedForScope('file:src/app.js'), null, 'pin released after two failures');
+  });
+
+  it('queue timeouts cool a model with 45s doubling backoff and demote it', () => {
+    let t = 100_000;
+    const tracker = new FailureTracker({ now: () => t });
+    tracker.recordQueueTimeout('horde', 'congested', 123);
+    const first = tracker.queueCooldownRemainingMs('horde', 'congested');
+    assert.equal(first, 45_000);
+    tracker.recordQueueTimeout('horde', 'congested', 123);
+    assert.ok(tracker.queueCooldownRemainingMs('horde', 'congested') > 45_000);
+    assert.ok(tracker.queueCooldownRemainingMs('horde', 'congested') <= 90_000);
+    t += 200_000;
+    assert.equal(tracker.queueCooldownRemainingMs('horde', 'congested'), 0);
+  });
+
+  it('aggregates provider route stats one line per model', () => {
+    const tracker = new FailureTracker();
+    tracker.recordRouteStat('horde', 'worker-a', false);
+    tracker.recordRouteStat('horde', 'worker-a', false);
+    tracker.recordRouteStat('horde', 'worker-a', true);
+    tracker.recordRouteStat('kilo', 'x', true);
+    assert.deepEqual(tracker.routeStatsSummary(), [
+      'horde/worker-a — used 1, failed 2',
+      'kilo/x — used 1, failed 0',
+    ]);
+    assert.equal(tracker.routeFailures('horde', 'worker-a'), 2);
+  });
+});

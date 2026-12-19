@@ -1194,6 +1194,8 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     taskKind: opts.taskKind,
     sessionBadModels,
     maxAttempts: opts.maxAttempts,
+    // Sticky model pin scope (owner fix list): one pin per file or task.
+    scope: opts.scope || (opts.taskKind === 'internal' ? 'task:internal' : 'task'),
     retryBaseMs: opts.retryBaseMs,
     maxRetryDelayMs: opts.maxRetryDelayMs,
     transientRetries: opts.transientRetries,
@@ -1384,6 +1386,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let protocolRetries = 0;
   let protocolRetryPending = false;
   let protocolRetryCorrection = null;
+  // Scope for the sticky model pin: task default, or file:<path> once a
+  // tool call touches a file in this turn.
+  let providerScope = 'task';
   // Optional caller-owned diagnostics. These are observations, not model claims.
   // Attached when the caller passed none (the interactive REPL and sub-agents
   // allocate no metrics object), so turn() can read the final stop reason and
@@ -2914,7 +2919,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.completionCalls++;
           try {
             reply = await completeFn({
-              onProviderEvent, narration,
+              onProviderEvent, narration, scope: providerScope,
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
               // here and a killed process still resumes with continue.
@@ -5409,6 +5414,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.observedCheck = observedCheck;
       if (wroteFiles(call.name, result)) {
         const paths = pathsFromCall(call);
+        if (paths.length) providerScope = `file:${paths[0]}`;
         for (const p of paths.length ? paths : ['(project files)']) changed.add(p);
         // Summary facts: classify from the tool's own result verb, so
         // the closing summary only claims what a write reported doing.
@@ -8213,6 +8219,7 @@ async function main(workspaceOverride = null) {
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
     chainOpts.routeHealth = sessionRouteHealth;
+    chainOpts.scope = narrationOpts?.scope || (msgs === messages ? 'task' : 'task:internal');
     chainOpts.taskKind = internal ? 'internal'
       : msgs === messages ? (state.turnRoute?.routeClass || 'balanced')
       : 'general';

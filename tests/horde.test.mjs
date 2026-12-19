@@ -6,7 +6,7 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordePollDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
 const hordeModel = {
@@ -524,12 +524,13 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits, 2);
   });
 
-  it('gives Horde at least 60s in the queue even on fast', () => {
-    // Live 2026-12-02: fast gave Horde 20s, which never completes a job —
-    // every fast turn paid a guaranteed timeout per Horde model.
-    assert.ok(hordeQueueBudgetMs('fast') >= 60_000);
-    assert.equal(hordeQueueBudgetMs('balanced'), 90_000);
-    assert.equal(hordeQueueBudgetMs('deep'), 120_000);
+  it('gives Horde a 180s queue budget separate from transport timeouts', () => {
+    assert.equal(hordeQueueBudgetMs('fast'), 180_000);
+    assert.equal(hordeQueueBudgetMs('balanced'), 180_000);
+    assert.equal(hordeQueueBudgetMs('deep'), 180_000);
+    assert.equal(hordePollDelayMs({ poll: 0 }), 2_000);
+    assert.ok(hordePollDelayMs({ poll: 2 }) > hordePollDelayMs({ poll: 1 }));
+    for (let i = 0; i < 40; i++) assert.ok(hordePollDelayMs({ poll: i }) <= 15_000);
   });
 
   it('attaches the submitted job id to a queue timeout', async () => {
@@ -544,7 +545,7 @@ describe('callHorde() via complete()', () => {
     };
     await assert.rejects(
       () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'fast', hordeQueueBudgetMs: 10 }),
-      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false,
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false && /job_id=job-timeout-1/.test(err.message) && /after [0-9.]+s/.test(err.message) && Number.isFinite(err.elapsedSeconds),
     );
     assert.equal(submits, 1, 'one submit, no resubmit on a queue timeout');
   });
