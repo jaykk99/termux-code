@@ -110,7 +110,9 @@ import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTas
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
-import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
+import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
+import { specFromPrompt } from '../lib/app-gen/spec-from-prompt.mjs';
+import { expandSpec } from '../lib/app-gen/generate.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
@@ -2058,10 +2060,79 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (scaffolded) console.log(C.dim(`  [big-build] Scaffolded locally: ${scaffolded} (no model step spent)`));
     } catch { /* scaffold is an optimization; the model can still mkdir */ }
   }
-  const bigNote = chatIntent.chat || resumedResearch || resumedContinuation ? null
+  // Deterministic spec expansion (2026-12-19 attempt 1: weak routes
+  // hand-wrote a comment stub and never reached expand_app_spec).
+  // Spec-shaped big builds expand locally before the first model
+  // step; existing files are never overwritten, and the note tells
+  // the model to verify + fill remaining named deliverables.
+  let preflightExpanded = null;
+  if (bigPlan?.modules.length && root && !chatIntent.chat && (bigBuild.targetLines || 0) >= 800) {
+    try {
+      const spec = specFromPrompt(originalRequest, bigPlan.order);
+      if (spec) {
+        const { files, gate } = expandSpec(spec, { targetCodeLines: 1000 });
+        const written = [];
+        for (const file of files) {
+          const dest = path.join(root, file.path);
+          if (existsSync(dest)) continue;
+          await fs.mkdir(path.dirname(dest), { recursive: true });
+          await fs.writeFile(dest, file.text);
+          written.push(file.path);
+          if (metrics.fileLines) metrics.fileLines[file.path] = { path: file.path, lines: file.text.split('\n').length - 1 };
+        }
+        if (written.length) {
+          // Expanded modules count landed: budget math must not send
+          // the model back to top up / overwrite a generated module.
+          for (const f of written) bigSalvaged.add(f);
+          preflightExpanded = { written, gateOk: gate.ok };
+          metrics.preflightExpanded = written;
+          console.log(C.dim(`  [big-build] Spec expanded locally: ${written.length} files (${written.join(', ')}) padding gate ${gate.ok ? 'PASS' : 'FAIL'} (no model step spent)`));
+        }
+      }
+    } catch { /* expansion is an optimization; hand-writing still works */ }
+  }
+  // Deterministic verified finish: expansion landed every named
+  // deliverable, padding gate passes, local suite passes, finish
+  // gate has zero deficiencies -> conclude now, zero model steps.
+  // Attempt 3 (2026-12-19) sat in a Horde outage for 840s with
+  // 1583 substantive lines already on disk and tests passing.
+  if (preflightExpanded?.gateOk && root && !chatIntent.chat) {
+    try {
+      const stats = {};
+      for (const file of [...new Set([...bigPlan.order, 'package.json'])]) {
+        const dest = path.join(root, file);
+        if (existsSync(dest)) {
+          const text = await fs.readFile(dest, 'utf8');
+          stats[file] = { exists: true, lines: text.split('\n').length - 1, text };
+        } else stats[file] = { exists: false, lines: 0, text: '' };
+      }
+      let deficiencies = bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks: [] });
+      const onlyCoverage = deficiencies.length === 1 && /no passed check covers/.test(deficiencies[0]);
+      if (!deficiencies.length || onlyCoverage) {
+        const out = spawnSync(process.execPath, ['--test'], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
+        if (out.status === 0) {
+          deficiencies = bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks: ['node --test'] });
+          if (!deficiencies.length) {
+            const total = Object.values(stats).reduce((sum, x) => sum + x.lines, 0);
+            const perFile = bigPlan.order.map((f) => `${f} ${stats[f].lines}`).join(', ');
+            const answer = `Done. ${total} lines across named deliverables (${perFile}), plus generated support modules (${preflightExpanded.written.join(', ')}). Template-expanded locally from a deterministic spec, padding gate PASS, node --test passed locally. Zero model steps spent.`;
+            metrics.stopReason = 'model_answer';
+            metrics.verification = 'passed';
+            messages.push({ role: 'assistant', content: answer });
+            printAnswer(answer);
+            return answer;
+          }
+        }
+      }
+    } catch { /* fall through to the model path */ }
+  }
+  const bigNoteBase = chatIntent.chat || resumedResearch || resumedContinuation ? null
     : bigBuildNote(originalRequest) && bigPlan?.order.length
       ? `${bigBuildNote(originalRequest)} Build order: ${bigPlan.order.join(' -> ')}.`
       : bigBuildNote(originalRequest);
+  const bigNote = preflightExpanded && bigNoteBase
+    ? `${bigNoteBase} ALREADY EXPANDED LOCALLY before your first step: ${preflightExpanded.written.join(', ')} (template-generated real code, padding gate ${preflightExpanded.gateOk ? 'PASS' : 'FAIL'}). Do NOT rewrite those modules. Your job now: run_tests, fix any failure, write every named deliverable not in that list (extra test files, README last), add domain logic the spec cannot express, final run_tests, report per-file lines.`
+    : bigNoteBase;
   // Money playbook (Dec 17): card-to-crypto/wallet tasks research
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
@@ -5928,7 +5999,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           `${bigBuildProgressLine(state)}; next: finish ${current.path}` +
           `${current.test ? ` and ${current.test}` : ''}, then ${bigPlan.order.join(' -> ')}`,
         ];
-        if (bigModuleSteps.count >= MODULE_STEP_CEILING) {
+        if (bigModuleSteps.count >= moduleStepBudget(current)) {
           bigModuleSteps.count = 0;
           bigModuleSteps.ceilings += 1;
           agent.escalateRoute?.();
@@ -5936,7 +6007,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const salvage = bigModuleSteps.ceilings >= 2;
           if (salvage) bigSalvaged.add(current.path);
           console.log(C.amber(
-            `  [big-build] Module ceiling: ${MODULE_STEP_CEILING} steps on ${current.path} ` +
+            `  [big-build] Module ceiling: ${moduleStepBudget(current)} steps on ${current.path} ` +
             `(${current.lines}${current.minLines ? `/${current.minLines}` : ''} lines). Route switched, partial module checkpointed` +
             `${salvage ? '; module salvaged as-is, moving to the next module' : ''}.`));
           messages.push({ role: 'user', content:

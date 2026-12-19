@@ -322,7 +322,7 @@ describe('big-build module plan (case 11)', () => {
         },
       );
       assert.ok(escalations >= 1, 'ceiling switches route');
-      assert.ok(logs.some((l) => /Module ceiling: 6 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
+      assert.ok(logs.some((l) => /Module ceiling: 5 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
       assert.match(metrics.bigBuildProgress, /1\/2 modules landed/, 'salvaged a, moved on instead of thrashing');
       assert.match(metrics.bigBuildProgress, /current src\/b\.mjs/, 'progress names next module');
       // Partial module salvaged on disk, not restarted or deleted.
