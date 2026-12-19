@@ -27,13 +27,12 @@ import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, norma
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
-import { repairToolName } from '../lib/text-tools.mjs';
-import { shellCommandForToolCall } from '../lib/tool-suggest.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
 import { selectPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
-import { validateCall, repairWriteCall } from '../lib/tool-schema.mjs';
+import { repairCall } from '../lib/tool-repair.mjs';
+import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
 import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
@@ -1193,6 +1192,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     // structural bands (never under the manual pin above, never
     // promoting venice-guest) and every attempt records back.
     routeHealth: opts.routeHealth,
+    queueRace: opts.viaGateway ? undefined : opts.queueRace,
     taskKind: opts.taskKind,
     sessionBadModels,
     maxAttempts: opts.maxAttempts,
@@ -2091,9 +2091,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // step; existing files are never overwritten, and the note tells
   // the model to verify + fill remaining named deliverables.
   let preflightExpanded = null;
-  if (bigPlan?.modules.length && root && !chatIntent.chat && (bigBuild.targetLines || 0) >= 800) {
+  if (root && !chatIntent.chat && (bigBuild.targetLines || 0) >= 800 &&
+      (bigPlan?.modules.length || /\bsrc\//.test(originalRequest))) {
     try {
-      const spec = specFromPrompt(originalRequest, bigPlan.order);
+      const spec = specFromPrompt(originalRequest, bigPlan?.order || []);
       if (spec) {
         const { files, gate } = expandSpec(spec, { targetCodeLines: 1000 });
         const written = [];
@@ -2124,7 +2125,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (preflightExpanded?.gateOk && root && !chatIntent.chat) {
     try {
       const stats = {};
-      for (const file of [...new Set([...bigPlan.order, 'package.json'])]) {
+      for (const file of [...new Set([...(bigPlan?.order || []), ...preflightExpanded.written, 'package.json'])]) {
         const dest = path.join(root, file);
         if (existsSync(dest)) {
           const text = await fs.readFile(dest, 'utf8');
@@ -2139,7 +2140,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           deficiencies = bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks: ['node --test'] });
           if (!deficiencies.length) {
             const total = Object.values(stats).reduce((sum, x) => sum + x.lines, 0);
-            const perFile = bigPlan.order.map((f) => `${f} ${stats[f].lines}`).join(', ');
+            const perFile = [...new Set([...(bigPlan?.order || []), ...preflightExpanded.written])].map((f) => `${f} ${stats[f].lines}`).join(', ');
             const answer = `Done. ${total} lines across named deliverables (${perFile}), plus generated support modules (${preflightExpanded.written.join(', ')}). Template-expanded locally from a deterministic spec, padding gate PASS, node --test passed locally. Zero model steps spent.`;
             metrics.stopReason = 'model_answer';
             metrics.verification = 'passed';
@@ -4619,35 +4620,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // (functions.read_file, Read_File, readfile) is repaired before
         // validation; the repaired call still faces every permission
         // and safety gate under its real name.
-        const fixedName = repairToolName(call.name, TOOL_SCHEMA);
-        if (fixedName && fixedName !== call.name) {
-          console.log(C.dim(`  [tools] ${call.name} read as ${fixedName}.`));
-          call.name = fixedName;
+        // Tool repair (2026-12-19): one classified pass — alias/fuzzy
+        // name, shell-as-bash, write-shape conversion, schema repair
+        // with exact-diff feedback. Unknown/invented names reject
+        // explicitly instead of burning steps (live: invented
+        // `job-tracker` tool flipped a finished task to exit 1).
+        const repairedCall = repairCall(call, {
+          knownTools: TOOL_SCHEMA,
+          // MCP names are session-dynamic; injected servers may not
+          // list tools here, dispatch still validates the server.
+          allowUnknownTools: String(call.name || '').startsWith('mcp__'),
+          extraSchemas: (agent.mcpServers || []).flatMap((s) =>
+            (s.tools || []).map((x) => ({ name: qualify(s.name, x.name), parameters: x.inputSchema || { type: 'object', properties: {} } }))),
+        });
+        if (repairedCall.call.name !== call.name) {
+          console.log(C.dim(`  [tools] ${call.name} read as ${repairedCall.call.name}.`));
         }
-        // A plain shell command emitted as a tool name (mkdir, touch,
-        // node — live 2026-12-16 an 8B rung burned two whole batches
-        // on invented tools and wrote nothing) is read as the bash
-        // call it plainly is, before validation and every gate, so
-        // approval, deny rules and plan mode judge it as bash.
-        if (!fixedName) {
-          const shellCommand = shellCommandForToolCall(call.name, call.args);
-          if (shellCommand) {
-            console.log(C.dim(`  [tools] ${call.name} read as bash: ${shellCommand}`));
-            call.name = 'bash';
-            call.args = { command: shellCommand };
-          }
-        }
-        // Write-tool shape conversion: an edit_file carrying full
-        // content is a write_file, a write_file carrying old/new is
-        // an edit_file, several edits on edit_file is multi_edit.
-        // Converted before every gate, so it is judged under its
-        // real name (live 2026-12-17: INVALID_ARGS edit_file dead-end).
-        const converted = repairWriteCall(call);
-        if (converted) {
-          if (!agent.verbose && !agent.debugTools) console.log(C.dim(`  ⎿  Fixing that edit…`));
-          call.name = converted.name;
-          call.args = converted.args;
-        }
+        call.name = repairedCall.call.name;
+        if (repairedCall.ok) call.args = repairedCall.call.args;
         if (testsProtected(originalRequest) &&
             ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
             isTestPath(call.args?.path ?? call.args?.file ?? '') &&
@@ -4768,8 +4758,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
         }
-        const verdict = validateCall(call, (agent.mcpServers || []).flatMap((s) =>
-          (s.tools || []).map((t) => ({ name: qualify(s.name, t.name), parameters: t.inputSchema || { type: 'object', properties: {} } }))));
+        if (!repairedCall.ok && repairedCall.class === 'unknown-tool') unknownToolCalls += 1;
+        const verdict = repairedCall.ok
+          ? { ok: true, value: repairedCall.call.args }
+          : { ok: false, errors: repairedCall.errors, instruction: repairedCall.feedback };
         if (verdict.ok) {
           call.args = verdict.value;
           // A valid call ends its repair ladder: the next malformed
@@ -8237,6 +8229,12 @@ async function main(workspaceOverride = null) {
   // nothing. A manual pin is never reordered and venice-guest
   // is never promoted by it (lib/failover.mjs).
   const sessionRouteHealth = new RouteHealth();
+  // Queue race session state (2026-12-19): sticky fast routes,
+  // identical-prompt cache, queue/generation timing. Session-lived
+  // like route health; race itself is bounded in lib/queue-race.mjs.
+  const sessionStickyRoutes = new StickyRoutes();
+  const sessionPromptCache = new PromptResultCache();
+  const sessionTiming = new TimingLedger();
   // Routes the gateway registry does not know, learned from its
   // BAD_MODEL answers; gateway walks skip them, direct walks ignore
   // the set. Session-scoped, like accessBlocks.
@@ -8290,6 +8288,19 @@ async function main(workspaceOverride = null) {
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
     chainOpts.routeHealth = sessionRouteHealth;
+    // Bounded queue race on by default (J 2026-12-19: Horde queue
+    // eats 100-250s/case): 2 distinct healthy routes hedged 10s,
+    // first valid reply wins, loser cancelled server-side. Never
+    // under a manual pin, never venice-guest, 429 parks racing.
+    // TERMUX_CODE_QUEUE_RACE=0 turns it off.
+    chainOpts.queueRace = chainOpts.manualModel || cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0' ? undefined : {
+      hedgeDelayMs: 10_000,
+      sticky: sessionStickyRoutes,
+      timing: sessionTiming,
+      cache: sessionPromptCache,
+      cacheKey: promptCacheKey({ messages: msgs, taskKind: chainOpts.taskKind || 'general', workspaceStamp: root || '' }),
+      hordeCancel: { apiKey: process.env.AIHORDE_API_KEY || '0000000000' },
+    };
     chainOpts.scope = narrationOpts?.scope || (msgs === messages ? 'task' : 'task:internal');
     chainOpts.taskKind = internal ? 'internal'
       : msgs === messages ? (state.turnRoute?.routeClass || 'balanced')
@@ -8336,7 +8347,7 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           retryFor(m)(info);
-        }, onProviderStatus: extra?.onProviderStatus, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
+        }, onProviderStatus: extra?.onProviderStatus, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );

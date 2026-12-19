@@ -214,10 +214,16 @@ describe('validateToolArgs', () => {
     assert.deepEqual(wrongItem.value.paths, ['a.mjs', '2']);
   });
 
-  it('keeps extra keys a model adds instead of dropping them', () => {
+  it('drops extra keys a model invents instead of passing them through', () => {
+    // An invented argument has no agreed meaning (bash {sudo:true}
+    // must never reach the tool); the drop is reported, not silent.
     const got = validateToolArgs('list_dir', { path: '.', n: 4 });
     assert.equal(got.ok, true);
-    assert.equal(got.value.n, 4);
+    assert.equal('n' in got.value, false);
+    assert.deepEqual(got.dropped, ['n']);
+    const bash = validateToolArgs('bash', { command: 'ls', sudo: true });
+    assert.equal(bash.ok, true);
+    assert.equal('sudo' in bash.value, false);
   });
 
   it('an unknown tool is named as such, not validated silently', () => {
