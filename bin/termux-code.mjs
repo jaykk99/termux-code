@@ -88,6 +88,8 @@ import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText, isResearchDeliverable, researchOnlyChanges, sideVerifyScriptInCommand } from '../lib/stage-flow.mjs';
 import { citationNudge, distinctDomains, finalUrlFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
+import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
+import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, isContinuationRequest, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
@@ -1685,7 +1687,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? 'checking the queued job for this step'
         : 'asking a free model for this step', { attempt: event.attempt || 1 });
     } else if (event.type === 'route-failed') {
-      workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`);
+      const failureKind = classifyAttemptFailure(providerFailureKind(event.error));
+      attemptRecords.push({ route: routeLabel(event), attempt: event.attempt || attemptRecords.length + 1, ok: false, failureKind });
+      routeHealth.record(routeLabel(event), { ok: false, failureKind, latencyMs: event.latencyMs });
+      metrics.attemptMetrics = attemptMetrics(attemptRecords);
+      workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`, { attempt: event.attempt || attemptRecords.length });
     } else if (event.type === 'retry') {
       workStatus.failed(`that attempt ${sanitizeNarrationText(event.reason || 'failed', { max: 60 })}`,
         { attempt: event.attempt || 1 });
@@ -1986,6 +1992,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Nudge for the citation gate below: same 2-per-turn cap as the artifact
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
+  let groundingNudges = 0;
+  const evidenceLedger = new EvidenceLedger();
+  const routeHealth = agent.routeHealth instanceof RouteHealth ? agent.routeHealth : new RouteHealth();
+  agent.routeHealth = routeHealth;
+  const attemptRecords = [];
+  agent.evidenceLedger = evidenceLedger;
   // Nudge for the stage gate below: same 2-per-turn cap; past that the
   // existing finish logic below decides (unverified_changes).
   let stageNudges = 0;
@@ -3944,6 +3956,67 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Citation + research gates judged earlier, before the local
       // verify stage: see the research-gate block above the pending-
       // check reruns. Nothing to re-judge here.
+      // Grounding gate (J 2026-12-18, small models hallucinate):
+      // risky claims in the final answer must map to tool evidence
+      // in the ledger, and changed code must import real files/
+      // exports with no stubs. Bounded repair: fetch/read/run the
+      // evidence, delete the claim, or label it unverified. Past
+      // the bound the answer ships qualified, never fake-verified,
+      // and never as a refusal.
+      if (agent.qualityGates && !progress.blocked && reply.text?.trim() && !progress.recon && !chatCitationsRequired(flow)) {
+        workStatus.checkingClaims?.('checking claims against evidence');
+        for (const f of flow.fetchedSources || []) {
+          if (!evidenceLedger.entries.some((e) => e.source === f.url)) {
+            evidenceLedger.add({ kind: 'fetch', source: f.url, text: f.text || '' });
+          }
+        }
+        for (const c of metrics.summaryChecks || []) {
+          evidenceLedger.add({ kind: 'check', source: c.command || 'check', text: `${c.command || ''} ${c.status || ''}` });
+        }
+        for (const [f, info] of Object.entries(metrics.fileLines || {})) {
+          evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines` });
+        }
+        const claimCheck = checkClaims(reply.text, evidenceLedger);
+        let codeIssues = [];
+        if (root && changed.size) {
+          const files = {};
+          for (const f of changed) {
+            try { files[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted */ }
+          }
+          // Pull import targets that exist so invented-export is
+          // judged against real exports, not an empty map.
+          for (const [f, text] of Object.entries({ ...files })) {
+            for (const m of String(text).matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
+              const target = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1]));
+              for (const cand of [target, `${target}.mjs`, `${target}.js`]) {
+                if (!(cand in files) && existsSync(path.join(root, cand))) {
+                  try { files[cand] = await fs.readFile(path.join(root, cand), 'utf8'); } catch { /* ignore */ }
+                }
+              }
+            }
+          }
+          codeIssues = codeGroundingIssues(files);
+        }
+        const groundingIssues = [...claimCheck.issues, ...codeIssues];
+        if (groundingIssues.length) {
+          metrics.groundingIssues = groundingIssues.map((i) => i.detail);
+          if (groundingNudges < 2 && claimFinishNudge()) {
+            groundingNudges += 1;
+            console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) with no tool evidence; asking for evidence or an unverified label (round ${groundingNudges}/2).`));
+            messages.push({ role: 'user', content: groundingNudge({ issues: groundingIssues }, { round: groundingNudges }) });
+            stillWorking = true;
+            continue;
+          }
+          reply.text = qualifyUnsupported(reply.text, claimCheck.issues);
+          if (codeIssues.length) {
+            metrics.remainingDeliverables = [...(metrics.remainingDeliverables || []), ...codeIssues.map((i) => i.detail)];
+          }
+          console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) stay unverified; labelled, not presented as fact.`));
+        } else {
+          recordSummaryCheck(metrics.summaryChecks, 'grounding check against tool evidence', 'passed');
+        }
+        metrics.evidenceSnapshot = evidenceLedger.snapshot();
+      }
       // Chat citation gate: a current-facts question answered in chat
       // (no output file, no code changed) must cite at least one URL
       // actually fetched this turn, not answer from memory. Bounded
@@ -5080,6 +5153,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // A real assertion or syntax error can contain "Error:"; that is not
       // a permission denial. Retain the full output in the tool transcript.
       observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : shownResult);
+      // Anti-hallucination ledger: every tool result is evidence;
+      // final claims must map to it (lib/grounding.mjs).
+      if (ok) evidenceLedger.add({
+        kind: call.name === 'fetch_url' ? 'fetch' : call.name,
+        source: call.name === 'fetch_url' ? finalUrlFromFetchResult(result, call.args?.url)
+          : String(call.args?.path || call.args?.command || call.args?.url || call.args?.query || call.name),
+        text: String(result ?? ''),
+      });
       if (ok && call.name === 'money' && call.args?.action === 'check_address') {
         const m = /^(0x[0-9a-fA-F]{40}) \([^)]*\) chainId (\d+) block (\d+): balance ([0-9.]+).*?Source (\S+) @ (\S+?)(?:\. Explorer: (\S+))? /.exec(String(result ?? ''));
         if (m && [1, 137, 56, 42161, 8453, 10].includes(Number(m[2]))) {
