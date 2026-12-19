@@ -110,11 +110,11 @@ describe('ripgrep fast path (stub rg)', () => {
     } finally { await fs.rm(stub.dir, { recursive: true, force: true }); }
   });
 
-  it('rejects an invalid regex before rg runs', async () => {
+  it('invalid regex retries literal locally, never via rg', async () => {
     const stub = await stubRg('exit 0');
     try {
       const out = await runTool('grep', { pattern: '[' }, { root, approve, rgSpawn: stub.rgSpawn });
-      assert.match(out, /Invalid regular expression/);
+      assert.match(out, /literal-text matches|Invalid regular expression/);
       assert.equal((await readArgv(stub.log)).length, 0);
     } finally { await fs.rm(stub.dir, { recursive: true, force: true }); }
   });

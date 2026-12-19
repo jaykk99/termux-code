@@ -278,7 +278,7 @@ describe('grep tool', () => {
     assert.match(out, /example\.js:1: items\[0\]\.name/);
     assert.doesNotMatch(out, /items0xname/);
     assert.match(await runTool('grep', { pattern: '[', path: 'example.js', literal: true }, ctx()), /example\.js:1:/);
-    assert.match(await runTool('grep', { pattern: '[', path: 'example.js' }, ctx()), /Invalid regular expression/);
+    assert.match(await runTool('grep', { pattern: '[', path: 'example.js' }, ctx()), /literal-text matches/); // efficiency: invalid regex retries literal locally
     assert.match(await runTool('grep', { pattern: 'items', literal: 'true' }, ctx()), /literal must be a boolean/);
   });
 
