@@ -10,7 +10,7 @@
  *   node benchmarks/big-prompts/run-big-prompts.mjs --out /tmp/big-before
  *   node benchmarks/big-prompts/run-big-prompts.mjs --out /tmp/big-after --only 01,03
  */
-import { promises as fs, readFileSync, existsSync } from 'node:fs';
+import { promises as fs, readFileSync, readdirSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -54,9 +54,15 @@ function parseJsonStdout(stdout) {
 function extractServedRoute(err, payload) {
   const route = payload?.execution?.lastResponseRoute;
   if (route?.id) return { model: route.id, provider: route.provider || route.source || null };
-  const uses = [...stripAnsi(err).matchAll(/\[work\] Using ([^\s;]+)/g)].map((m) => m[1]).filter(Boolean);
-  if (uses.length) {
-    const last = uses[uses.length - 1];
+  const clean = stripAnsi(err);
+  const seen = [
+    ...[...clean.matchAll(/\[work\] Using ([^\s;]+)/g)].map((m) => ({ index: m.index ?? 0, value: m[1] })),
+    ...[...clean.matchAll(/\[horde\] job_id=\S+ (?:submitted|resubmitted) on ([^\s;]+)/g)].map((m) => ({ index: m.index ?? 0, value: m[1] })),
+    ...[...clean.matchAll(/Queued on Horde for ([^\s;]+)/g)].map((m) => ({ index: m.index ?? 0, value: m[1] })),
+    ...[...clean.matchAll(/picked up the job for ([^\s;]+)/g)].map((m) => ({ index: m.index ?? 0, value: m[1] })),
+  ].filter((x) => x.value).sort((a, b) => a.index - b.index);
+  if (seen.length) {
+    const last = seen[seen.length - 1].value;
     const slash = last.indexOf('/');
     return slash > 0 ? { provider: last.slice(0, slash), model: last.slice(slash + 1) } : { provider: null, model: last };
   }
@@ -76,7 +82,7 @@ function findPromptWorkspaceFile(workspace, promptText) {
   const candidates = [];
   const dir = path.join(workspace, '.termux-code', 'prompts');
   try {
-    for (const name of requireReaddir(dir)) if (name.endsWith('.txt')) candidates.push(path.join(dir, name));
+    for (const name of readdirSync(dir)) if (name.endsWith('.txt')) candidates.push(path.join(dir, name));
   } catch { /* not staged (before fix) */ }
   for (const file of candidates) {
     try {
@@ -87,32 +93,28 @@ function findPromptWorkspaceFile(workspace, promptText) {
   return null;
 }
 
-function requireReaddir(dir) {
-  // Node fs sync readdir imported lazily so this runner has no extra top import.
-  // eslint-disable-next-line global-require
-  return readdirSyncImpl(dir);
-}
-import { readdirSync as readdirSyncImpl } from 'node:fs';
-
 function parsePromptInput(payload, err, promptText) {
   const input = payload?.input || payload?.execution?.input || null;
+  const clean = stripAnsi(err);
   const receivedFromPayload = Number.isInteger(input?.receivedChars) ? input.receivedChars : null;
-  const m = stripAnsi(err).match(/\[input\]\s+received\s+(\d+)\s+chars/i);
+  const m = clean.match(/\[input\]\s+received\s+(\d+)\s+chars/i);
   const receivedFromLog = m ? Number(m[1]) : null;
   const receivedChars = receivedFromPayload ?? receivedFromLog;
-  const promptChars = Number.isInteger(input?.promptChars) ? input.promptChars : null;
+  const pm = clean.match(/\[input\]\s+received\s+\d+\s+chars[^\n]*?·\s+prompt\s+(\d+)\s+chars/i);
+  const promptChars = Number.isInteger(input?.promptChars) ? input.promptChars : (pm ? Number(pm[1]) : null);
+  const sm = clean.match(/\[input\]\s+full prompt staged at (\S+)/i);
   return {
     source: input?.source || (receivedChars !== null ? 'stdin' : null),
     receivedChars,
     promptChars,
     payloadInput: input,
+    logStagedPath: sm ? sm[1] : null,
     sentChars: [...promptText].length,
     sha256: sha256(promptText),
   };
 }
 
 async function verifyDeliverable(id, workspace, promptText, labHits) {
-  const base = path.join(workspace, 'project');
   const root = workspace;
   // Runner creates workspace as cwd; deliverables live directly in it.
   const has = async (rel) => existsSync(path.join(root, rel));
@@ -305,7 +307,7 @@ async function runOne(id, meta, opts) {
   const cleanErr = stripAnsi(stderr);
   const input = parsePromptInput(payload, stderr, promptText);
   const stagedRel = findPromptWorkspaceFile(workspace, promptText);
-  const stagedPath = stagedRel || input.payloadInput?.stagedPath || null;
+  const stagedPath = stagedRel || input.payloadInput?.stagedPath || input.logStagedPath || null;
   let stagedExact = false;
   if (stagedPath) {
     const candidate = path.isAbsolute(stagedPath) ? stagedPath : path.join(workspace, stagedPath);
@@ -316,24 +318,31 @@ async function runOne(id, meta, opts) {
   const jobIds = extractJobIds(stderr);
   const compactionLines = cleanErr.split('\n').filter((l) => /\[context\] compacted|\[prompt\].*pinned|original prompt/i.test(l)).map((l) => l.trim());
   const compactionCount = (cleanErr.match(/\[context\] compacted \d+/g) || []).length;
-  const promptPreserved = payload?.execution?.originalPromptPreserved ?? payload?.input?.originalPromptPreserved ?? null;
+  const pinnedLog = /original prompt pinned/i.test(cleanErr);
+  const promptPreserved = payload?.execution?.originalPromptPreserved ?? payload?.input?.originalPromptPreserved ?? (compactionCount > 0 && pinnedLog ? true : null);
   const deliverable = await verifyDeliverable(id, workspace, promptText, lab?.hits || []);
   const usage = payload?.execution?.usage || payload?.usage || null;
   let turns = Number.isInteger(payload?.turns) ? payload.turns : null;
   if (turns === null) {
     // Graceful SIGTERM report or verbose log counts.
-    const m = cleanErr.match(/turns:\s*(\d+)/i);
-    turns = m ? Number(m[1]) : null;
+    const report = cleanErr.match(/## Every step the AI took \((\d+)\)/);
+    const steps = [...cleanErr.matchAll(/\[step (\d+)\//g)].map((m) => Number(m[1]));
+    turns = report ? Number(report[1]) : (steps.length ? Math.max(...steps) : null);
   }
+  const clip = (s, n = 180) => s.length > n ? `${s.slice(0, n - 1)}…` : s;
   let status;
   let failurePoint = '';
+  if (!timedOut && payload?.ok === false && payload?.outcome) {
+    failurePoint = `outcome ${payload.outcome.status}/${payload.outcome.reason}: ${payload.outcome.label}`;
+  }
   if (timedOut) {
     status = 'error';
-    const tail = cleanErr.split('\n').map((l) => l.trim()).filter((l) => /failed \(|unusable|invalid tool|stalled|Using |SIGTERM|budget|timeout|queue/i.test(l)).slice(-6);
-    failurePoint = `timed out after ${opts.timeoutSec}s (${killStage || 'timeout'}); ${tail.join(' | ') || 'no model failure line'}`;
+    const tail = cleanErr.split('\n').map((l) => l.trim()).filter((l) => /\[chain\].*failed|failed \(|unusable|invalid tool|stalled|SIGTERM|queue budget|timed out|provider failed/i.test(l)).slice(-4).map((l) => clip(l, 160));
+    failurePoint = `timed out after ${opts.timeoutSec}s (${killStage || 'timeout'}); ${tail.join(' | ') || 'no model failure line'}${deliverable.produced ? `; partial deliverable: ${clip(deliverable.detail, 120)}` : ''}`;
   } else if (exit.code !== 0) {
     status = 'error';
-    failurePoint = `CLI exit ${exit.code}${exit.signal ? ` signal ${exit.signal}` : ''}; ${cleanErr.split('\n').map((l) => l.trim()).filter(Boolean).slice(-5).join(' | ')}`;
+    const tail = failurePoint || cleanErr.split('\n').map((l) => l.trim()).filter(Boolean).slice(-3).map((l) => clip(l, 160)).join(' | ');
+    failurePoint = `CLI exit ${exit.code}${exit.signal ? ` signal ${exit.signal}` : ''}; ${tail}`;
   } else if (!deliverable.verified) {
     status = 'fail';
     failurePoint = `deliverable check failed: ${deliverable.detail}`;
@@ -354,8 +363,8 @@ async function runOne(id, meta, opts) {
       fullPromptOnDisk: stagedExact,
     },
     promptSurvivedCompaction: compactionCount === 0
-      ? (promptPreserved === null ? 'no compaction triggered' : (promptPreserved ? 'intact (no compaction)' : 'lost'))
-      : (promptPreserved === true || stagedExact ? 'intact' : 'lost'),
+      ? (stagedExact || promptPreserved === true ? 'intact (no compaction)' : 'no compaction triggered (prompt not pinned on disk)')
+      : (promptPreserved === true || (stagedExact && pinnedLog) ? 'intact' : 'lost'),
     compactionCount,
     compactionLines,
     originalPromptPreservedFlag: promptPreserved,

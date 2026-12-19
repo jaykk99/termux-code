@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand, TOOL_SCHEMA } from '../lib/tools.mjs';
-import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM } from '../lib/context.mjs';
+import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM, hasPinnedPromptReference } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
@@ -56,7 +56,7 @@ import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } fro
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
 import { createLineEditor } from '../lib/line-editor.mjs';
 import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT, saveQueue, loadQueue } from '../lib/message-queue.mjs';
-import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
+import { parseShellPrompt, expandFileMention, stageBigPrompt, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
@@ -899,6 +899,7 @@ async function secretsGetResolver(name = null) {
  */
 let approvalMode = 'allow'; // auto-approve is the only mode
 let oneShotActive = false;
+let activeBigPrompt = null;
 // Hot update (2026-12-18): installer in a second session swaps the
 // app dir + build stamp; this process polls the stamp, checkpoints
 // at the next step boundary, re-execs on the new code, resumes.
@@ -3119,9 +3120,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         keepChars: contextBudget.keepChars,
         keepTurns: contextBudget.keepTurns,
         todos: agent.todos || [],
+        pinnedPrompt: agent.promptContext || null,
       }).catch(() => null).finally(() => narration.stop());
       if (res) {
-        console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'})`));
+        console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'}${res.pinnedPrompt ? (res.originalPromptPreserved ? ', original prompt pinned' : ', original prompt pin failed') : ''})`));
+        if (agent.metrics && agent.promptContext) {
+          agent.metrics.contextCompactions = Number(agent.metrics.contextCompactions || 0) + 1;
+          agent.metrics.originalPromptPreserved = hasPinnedPromptReference(messages, agent.promptContext);
+        }
         await agent.onContextCompacted?.(res);
       }
     }
@@ -7307,8 +7313,9 @@ async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString('utf8');
-  const text = raw.trim();
-  return text ? { raw, text } : null;
+  // Keep the exact piped text; trimming silently changed the prompt and its
+  // character count. An all-whitespace pipe still counts as no prompt.
+  return raw.trim() ? { raw, text: raw } : null;
 }
 
 /** Stand-in for readline in one-shot mode: nothing ever prompts. */
@@ -8361,6 +8368,7 @@ async function main(workspaceOverride = null) {
       const res = await compactInPlace(messages, {
         summarize, force: true, ...budget, keepChars: budget.keepChars,
         keepTurns: budget.keepTurns, instructions: String(args.instructions || ''), todos,
+        pinnedPrompt: activeBigPrompt,
       }).catch(() => null);
       if (!res) return { compacted: false, note: 'nothing old enough to compact yet' };
       await persist();
@@ -8740,7 +8748,7 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           retryFor(m)(info);
-        }, onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
+        },         onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: msgs === messages && !internal ? activeBigPrompt : null, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );
@@ -9158,6 +9166,32 @@ async function main(workspaceOverride = null) {
     inputMeta.promptChars = prompt ? [...prompt].length : 0;
     inputMeta.utf16Chars = prompt ? prompt.length : 0;
     if (args.verbose) console.error(C.dim(`  [input] received ${inputMeta.receivedChars} chars via ${inputMeta.source} · prompt ${inputMeta.promptChars} chars`));
+    if (prompt) {
+      try {
+        activeBigPrompt = await stageBigPrompt(prompt, root);
+      } catch (err) {
+        return startupFailure('prompt_staging_failed', String(err?.message || err), {
+          hint: 'The huge prompt could not be kept intact on disk. No model call was made so the task text cannot be silently cut.',
+        });
+      }
+      if (activeBigPrompt) {
+        inputMeta.stagedPath = activeBigPrompt.path;
+        inputMeta.stagedOutline = activeBigPrompt.outlinePath;
+        inputMeta.sha256 = activeBigPrompt.sha256;
+        inputMeta.stagedExact = true;
+        inputMeta.fullPromptOnDisk = true;
+        inputMeta.sections = activeBigPrompt.sections.length;
+        inputMeta.limitWarning = `prompt is ${activeBigPrompt.chars} chars (limit ${BIG_PROMPT_THRESHOLD}); exact text kept at ${activeBigPrompt.path} and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand`;
+        console.error(C.dim(`  [input] full prompt staged at ${activeBigPrompt.path} (${activeBigPrompt.chars} chars, ${activeBigPrompt.sections.length} sections)`));
+        console.error(C.dim(`  [input] warning: ${inputMeta.limitWarning}`));
+        if (promptSource === 'argv') {
+          console.error(C.dim('  [input] warning: large prompt came through argv; argv limits vary by shell/OS. Pipe it through stdin instead.'));
+        }
+      } else {
+        inputMeta.stagedExact = false;
+        inputMeta.fullPromptOnDisk = false;
+      }
+    }
     const startedAt = Date.now();
     let answer = null;
     let autopilot = null;
@@ -9300,14 +9334,19 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
       if (buildBudgetTimer) clearTimeout(buildBudgetTimer);
       activeTurnAbort = null;
       oneShotActive = false;
+      activeBigPrompt = null;
     }
+    inputMeta.contextCompactions = Number(metrics.contextCompactions || 0);
+    inputMeta.originalPromptPreserved = prompt && inputMeta.stagedExact
+      ? (inputMeta.contextCompactions ? Boolean(metrics.originalPromptPreserved) : true)
+      : null;
     await persist();
     const outcome = autopilot ? null : turnOutcome(metrics);
     // A refusal that reached the finish gates is not an answer: the turn
@@ -10195,6 +10234,7 @@ async function main(workspaceOverride = null) {
       const res = await compactInPlace(messages, {
         summarize, force: true, ...budget, keepChars: budget.keepChars,
         keepTurns: budget.keepTurns, instructions, todos,
+        pinnedPrompt: activeBigPrompt,
       }).catch(() => null);
       narration.stop();
       console.log(C.dim(res
