@@ -85,6 +85,30 @@ test('generated app on disk passes its own suite', async () => {
   assert.equal(out.code, 0, out.text.slice(-800));
 });
 
+test('kebab-case collection names generate valid identifiers, quoted keys and passing tests', async () => {
+  const hyphen = structuredClone(spec);
+  hyphen.collections.push({ name: 'meal-plans', singular: 'mealPlan', idPrefix: 'mp',
+    searchFields: ['title'], sortFields: ['title'], fields: [
+      { name: 'title', type: 'string', required: true, minLength: 2, maxLength: 80 },
+      { name: 'servings', type: 'integer', required: true, min: 1 },
+    ] });
+  const { files, gate } = expandSpec(hyphen);
+  assert.equal(gate.ok, true);
+  const store = files.find((f) => f.path === 'src/store.mjs').text;
+  assert.match(store, /"meal-plans": \{/);
+  assert.match(store, /export const mealPlansCrud =/);
+  assert.ok(!/meal-plansCrud/.test(store));
+  assert.match(files.find((f) => f.path === 'src/search.mjs').text, /export function searchMealPlans/);
+  const dir = mkdtempSync(join(tmpdir(), 'tc-appgen-hyphen-'));
+  generateToDisk(hyphen, dir);
+  const { execFile } = await import('node:child_process');
+  const out = await new Promise((resolve) => {
+    execFile('node', ['--test'], { cwd: dir, timeout: 60000 }, (err, stdout, stderr) =>
+      resolve({ code: err?.code ?? 0, text: stdout + stderr }));
+  });
+  assert.equal(out.code, 0, out.text.slice(-800));
+});
+
 test('bad spec bounces with named errors, nothing generated', () => {
   assert.throws(() => expandSpec({ app: { name: 'Bad Name' }, collections: [] }), /invalid spec/);
 });
