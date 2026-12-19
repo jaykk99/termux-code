@@ -140,7 +140,7 @@ import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import { createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import {
-  SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden,
+  SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
 } from '../lib/secrets-vault.mjs';
 
@@ -766,7 +766,7 @@ async function handleSecretCommand(input) {
     const exists = await v.exists();
     console.log(C.dim(!exists
       ? '  No vault yet. Paste a key/card and it will be saved automatically, or /vault add <name>.'
-      : '  Vault opens automatically, no passphrase. /vault list shows names, /vault show <name> prints full. ' + VAULT_WARNING) + '\n');
+      : '  Vault opens automatically, no passphrase. /vault list shows names, /vault show <name> shows a value (cards and seeds stay masked). ' + VAULT_WARNING) + '\n');
     return true;
   }
   if (sub === 'lock') {
@@ -802,7 +802,9 @@ async function handleSecretCommand(input) {
     const resolved = vault().resolveName(name);
     const value = resolved ? vault().get(resolved) : null;
     // Terminal only: never into messages, history, narration or report.
-    console.log(value ?? C.dim(`  No secret named "${name}". /vault list shows the names.`));
+    // Card numbers and seeds are masked even here.
+    if (!resolved) console.log(C.dim(`  No secret named "${name}". /vault list shows the names.`));
+    else console.log(maskVaultValue(resolved, value, vault().kindOf(resolved)));
     console.log('');
     return true;
   }
@@ -844,7 +846,7 @@ async function handleSecretAsk(input) {
     console.log(C.dim(`  No secret matching that. Saved: ${v.list().join(', ') || 'none'}.`) + '\n');
     return true;
   }
-  console.log(v.get(name));
+  console.log(maskVaultValue(name, v.get(name), v.kindOf(name)));
   console.log('');
   return true;
 }
@@ -971,7 +973,7 @@ async function explicitConfirmation(rl, title, reason, detail, agent = {}) {
     answer = await new Promise((resolve) => {
       let settled = false;
       const done = (v) => { if (!settled) { settled = true; resolve(String(v ?? '').trim().toLowerCase()); } };
-      rl.question('  Confirm? [y/N] ', done);
+      rl.question('  Type yes to confirm this action: ', done);
     });
   } catch { return false; }
   return /^(?:y|yes)$/.test(answer);
