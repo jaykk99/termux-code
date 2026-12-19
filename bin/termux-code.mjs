@@ -120,7 +120,8 @@ import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestN
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
-import { LoopBreaker, loopBreakerNote, loopPlainLine } from '../lib/loop-breaker.mjs';
+import { LoopBreaker, loopBreakerNote, loopPlainLine, stderrTailOf } from '../lib/loop-breaker.mjs';
+import { applyBatchLimits } from '../lib/batch-limit.mjs';
 import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
@@ -2395,6 +2396,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // loop detector cannot see.
   let failureRepeat = null;
   let failureRepeatNudged = false;
+  // Last failing check facts for focused recovery and the no-diff guard.
+  let lastTestFailure = null;
   // Bounded failing-check budget (live battery 2026-12-18 case 7):
   // varied failing commands and writes between runs evaded the
   // identical-failure guard, so an impossible assertion thrashed
@@ -4801,6 +4804,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
     }
+    // Batch limits: one file or script at a time. Excess mutating or
+    // shell calls are held with a plain explanation instead of running as
+    // a 55-script batch that produces stubs.
+    const batchBlocked = applyBatchLimits(reply.toolCalls, heldResults);
+    if (batchBlocked.length) {
+      console.log(C.amber(`  [workflow] Held ${batchBlocked.length} extra tool call(s): one file or script at a time.`));
+    }
+    // Non-empty diff before re-running tests: do not rerun the exact failed
+    // check unchanged. Focus the next step on ONE file plus the exact stderr tail.
+    if (lastTestFailure && !wroteSinceFailure) {
+      for (const call of reply.toolCalls) {
+        if (!call || heldResults.has(call)) continue;
+        if (call.name !== 'bash' && call.name !== 'run_tests') continue;
+        const explicit = String(call.args?.command ?? '').trim();
+        const same = explicit
+          ? explicit === lastTestFailure.command
+          : (call.name === 'run_tests' && lastTestFailure.commandKey === 'run_tests');
+        if (!same) continue;
+        heldResults.set(call,
+          `REPEAT_ERROR: ${lastTestFailure.command || call.name} already failed, and no non-empty diff has landed since. ` +
+          'Do NOT rerun the same failing command. First edit ONE file so the diff is non-empty; then rerun the check once. ' +
+          `Exact stderr tail:\n${lastTestFailure.tail || '(no output captured)'}`);
+      }
+    }
     // Plan first: a multi-step implementation that writes before recording a
     // plan gets one explicit correction. It used to DROP the batch and
     // demand the plan first — live 2026-12-16 that threw away the first
@@ -5081,6 +5108,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // turn() callers with no config keep the old tool behavior.
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
             guardPath: (p) => guardPathFor(call, p),
+            // Write gate: planned line floor, explicit small-file allowance,
+            // and chunk allowance for big-file writes.
+            writeGate: {
+              minLinesFor: (rel) => {
+                const mod = bigPlan?.modules?.find((m) => m.path === rel || m.test === rel);
+                return mod && mod.path === rel ? (Number(mod.minLines) || 0) : 0;
+              },
+              allowSmallFor: (rel) => Array.isArray(agent.allowSmallFiles) && agent.allowSmallFiles.includes(rel),
+              allowPartialFor: (rel, content) => String(content ?? '').length >= 900,
+            },
             // The permission gate above has already approved this call.
             approve: async () => true,
             todoWrite: (todoArgs) => {
@@ -5526,6 +5563,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // decision (nudge, then stop) runs at step end below.
       if (wroteFiles(call.name, result)) {
         wroteSinceFailure = true; stepWrote = true;
+        lastTestFailure = null;
         if (failingCheckRuns > 0) writesAfterFirstFailure += 1;
       }
       // Deliverable readback: reading a changed deliverable back
@@ -5561,9 +5599,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           observedCheckStatus(call.args.command ?? defaultTestCommand, result) === 'failed');
       if (failedCheck) {
         failingCheckRuns += 1;
+        const failingCmd = String(checkCommandText || call.args.command || defaultTestCommand || call.name).trim();
+        const commandKey = call.name === 'run_tests' && call.args?.command === undefined ? 'run_tests' : failingCmd;
         const sig = failureSignature(call.args.command ?? defaultTestCommand ?? call.name, result);
         failureRepeat = nextFailureRepeat(failureRepeat, sig, wroteSinceFailure);
+        lastTestFailure = { command: failingCmd, commandKey, tail: stderrTailOf(result), at: Date.now() };
         wroteSinceFailure = false;
+      } else if (focusedCheckRun === 'passed' || observedCheck === 'passed') {
+        lastTestFailure = null;
       }
       if (singleReadStreak >= 3 && !parallelNoteUsed) {
         parallelNoteUsed = true;
@@ -5596,6 +5639,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.
       if (ok && isToolErrorResult(result)) ok = false;
+      if (/^Error: write gate blocked /.test(String(result ?? ''))) {
+        (metrics.blockedWrites ||= []).push(String(result).split('\n')[0]);
+      }
       // Full-report step record: tool, safe target, one plain result
       // line, in the order the calls ran. Recorded facts only.
       recordReportStep(metrics.reportSteps, call, shownResult, ok);
@@ -6281,7 +6327,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         return null;
       }
       agent.escalateRoute?.();
-      messages.push({ role: 'user', content: loopBreakerNote(loopStep) + artifactDoneNote() });
+      const focusFile = [...changed].slice(-1)[0] || lastTestFailure?.file || '';
+      messages.push({ role: 'user', content: loopBreakerNote({
+        ...loopStep,
+        failingCommand: lastTestFailure?.command || (loopFirstCall?.name === 'bash' || loopFirstCall?.name === 'run_tests'
+          ? String(loopFirstCall.args?.command ?? loopFirstCall.name) : ''),
+        stderrTail: lastTestFailure?.tail || '',
+        focusFile,
+      }) + artifactDoneNote() });
       if (agent.checkpoint) await agent.checkpoint();
       stillWorking = true;
       continue;
