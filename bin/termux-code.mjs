@@ -112,6 +112,7 @@ import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
+import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
@@ -2123,7 +2124,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const SPEC_MAX_ATTEMPTS = 4;
   const SPEC_MAX_STEPS = 8;
   const specLayoutHint = layoutFromNamedFiles(bigPlan?.order || []);
+  const specFeatures = featureHintForPrompt(originalRequest);
   const specStep = root && !chatIntent.chat ? specStepEligible(originalRequest) : null;
+  const specTargetLines = Number(specStep?.targetLines) || Number(bigBuild?.targetLines) || 1000;
   const specPhase = {
     active: false, authored: false, failures: 0, steps: 0,
     lastErrors: [], lastResult: '',
@@ -4725,6 +4728,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.amber(`  [spec] Held ${call.name} on ${target}: spec step first.`));
           continue;
         }
+        // Spec step shell gate: research/scaffolding commands during spec
+        // authoring wasted all 8 spec steps in live massive attempts. Hold
+        // shell/tool execution until a valid spec exists, so the model
+        // returns to the one-call app_spec authoring path instead.
+        if (specPhase.active && root && ['bash', 'run_tests', 'process'].includes(call.name)) {
+          const last = specPhase.lastErrors?.length ? ` Last validation errors: ${specPhase.lastErrors.join('; ')}.` : '';
+          heldResults.set(call,
+            `SPEC_FIRST: ${call.name} is held because app-spec.json is not valid yet; do not research, install packages or scaffold. ` +
+            'Call app_spec with action "author" and one compact spec (app_name, title, collections with 5-7 compact fields each); ' +
+            'it validates, returns exact errors for repair, and when valid writes app-spec.json and expands the 1000+ line app. ' +
+            `Nothing was run.${last}`);
+          console.log(C.amber(`  [spec] Held ${call.name} during spec step: author app_spec first.`));
+          continue;
+        }
         // Big-build module order gate (case 11): README/docs and
         // later modules are held until the current module lands at
         // its line minimum with its test. Nothing runs for a held
@@ -5222,6 +5239,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
             guardPath: (p) => guardPathFor(call, p),
             specLayout: specLayoutHint,
+            specFeatures,
+            specTargetLines,
             specAttempt: specPhase.active ? specPhase.failures + 1 : null,
             specMaxAttempts: SPEC_MAX_ATTEMPTS,
             // Write gate: planned line floor, explicit small-file allowance,

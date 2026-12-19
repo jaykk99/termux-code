@@ -121,6 +121,36 @@ test('plain request: invalid spec repaired on the next app_spec call succeeds', 
 });
 
 
+test('plain request: shell and install commands are held during spec step, then app_spec authors the app', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tc-spec-shell-'));
+  const replies = [
+    call('bash', { command: 'mkdir -p scaffold-marker && npm install typescript' }),
+    call('app_spec', GOOD),
+    call('bash', { command: 'node --test' }),
+    { text: 'Done. built recipe box CLI', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
+  ];
+  const metrics = {};
+  const logs = [];
+  const realLog = console.log;
+  console.log = (...a) => logs.push(a.join(' '));
+  let result;
+  try {
+    result = await turn(model, [{ role: 'system', content: 'sys' }, { role: 'user', content: 'build me a recipe box CLI with tests' }],
+      null, root, async () => replies.shift() ?? { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
+      {}, {
+        metrics, qualityGates: true, maxSteps: 20, autoContinue: false, verify: { enabled: false },
+        toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+      });
+  } finally {
+    console.log = realLog;
+  }
+  assert.ok(result, 'turn returned an answer');
+  assert.equal(metrics.stopReason, 'verified_answer');
+  assert.equal(existsSync(join(root, 'scaffold-marker')), false, 'shell command held during spec phase');
+  assert.ok(logs.some((l) => l.includes('Held bash during spec step')));
+  assert.ok(existsSync(join(root, 'app-spec.json')));
+});
+
 test('plain build detection ignores filenames and test-key phrases (no false spec gate)', () => {
   assert.equal(detectBigBuild('Create api.test.js and run it').needed, false);
   assert.equal(detectBigBuild('Remember this test api key for later: abc and create note.txt saying done').needed, false);
