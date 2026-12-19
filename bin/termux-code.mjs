@@ -7306,8 +7306,9 @@ async function readStdin() {
   if (process.stdin.isTTY) return null;
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  return text || null;
+  const raw = Buffer.concat(chunks).toString('utf8');
+  const text = raw.trim();
+  return text ? { raw, text } : null;
 }
 
 /** Stand-in for readline in one-shot mode: nothing ever prompts. */
@@ -7454,10 +7455,14 @@ async function main(workspaceOverride = null) {
   // A piped prompt counts as one-shot too, and -p with no value (or "-p -")
   // reads the prompt from stdin so shell pipelines compose.
   let prompt = args.prompt;
+  let promptSource = prompt ? 'argv' : null;
+  let promptReceivedChars = prompt ? [...prompt].length : null;
   if (!prompt || prompt === '-') {
     const piped = await readStdin();
     if (piped) {
-      prompt = piped;
+      prompt = piped.text;
+      promptSource = 'stdin';
+      promptReceivedChars = [...piped.raw].length;
       approvalMode = approvalModeFor({ ...args, prompt });
     } else if (prompt === '-') {
       return startupFailure('missing_prompt', 'no prompt was provided on stdin.');
@@ -9135,6 +9140,7 @@ async function main(workspaceOverride = null) {
   // One prompt, no REPL. Exit 0 only when the turn actually produced an
   // answer, so `termux-code -p ...` is usable from a script.
   if (oneShot) {
+    const inputMeta = { source: promptSource, receivedChars: promptReceivedChars };
     // Secrets pasted into a one-shot prompt are vaulted/redacted before
     // anything else reads the prompt.
     if (prompt && /^\/(?:secret|vault)(?:\s|$)/.test(prompt.trim())) {
@@ -9149,6 +9155,9 @@ async function main(workspaceOverride = null) {
     if (prompt) {
       prompt = await scanPromptSecrets(prompt);
     }
+    inputMeta.promptChars = prompt ? [...prompt].length : 0;
+    inputMeta.utf16Chars = prompt ? prompt.length : 0;
+    if (args.verbose) console.error(C.dim(`  [input] received ${inputMeta.receivedChars} chars via ${inputMeta.source} · prompt ${inputMeta.promptChars} chars`));
     const startedAt = Date.now();
     let answer = null;
     let autopilot = null;
@@ -9317,6 +9326,7 @@ async function main(workspaceOverride = null) {
       stdoutWrite(
         JSON.stringify({
           ok,
+          input: inputMeta,
           answer: ok ? answer : null,
           model: model.id,
           provider: model.provider,
