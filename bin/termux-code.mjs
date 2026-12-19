@@ -1809,6 +1809,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const routeLabel = (event) => sanitizeNarrationText(
     `${event?.provider || 'provider'}/${event?.modelId || 'model'}`, { max: 90 });
+  // Keep the provider's queued-job handles as recorded diagnostic facts.
+  // They travel on their own callback, never through provider-status events
+  // (the normal progress screen never shows a job handle); verbose logs them
+  // so a benchmark timeout can still record the exact Horde job id.
+  const onHordeJob = (job) => {
+    if (!job || typeof job !== 'object' || !job.jobId) return;
+    const jobs = (metrics.hordeJobs ||= []);
+    let entry = jobs.find((j) => j && j.jobId === job.jobId);
+    if (!entry) {
+      entry = { jobId: job.jobId, provider: job.provider || null, model: job.modelId || null };
+      jobs.push(entry);
+      if (jobs.length > 20) jobs.splice(0, jobs.length - 20);
+    }
+    entry.status = job.status || entry.status || 'submitted';
+    if (Number.isFinite(Number(job.budgetMs))) entry.budgetMs = Number(job.budgetMs);
+    entry.updatedAt = new Date().toISOString();
+    if (agent.verbose) {
+      console.log(C.dim(`  [horde] job_id=${entry.jobId} ${entry.status} on ${entry.provider || 'horde'}/${entry.model || 'model'}`));
+    }
+  };
   const onProviderEvent = (event) => {
     if (!event || typeof event !== 'object') return;
     // A new attempt must not paint a refusing rung's stream either way.
@@ -3202,7 +3222,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.completionCalls++;
           try {
             reply = await completeFn({
-              onProviderEvent, narration, scope: providerScope,
+              onProviderEvent, onHordeJob, narration, scope: providerScope,
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
               // here and a killed process still resumes with continue.
@@ -8715,7 +8735,7 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
           rememberQuotaBackoff(tracker, m.provider, info);
           retryFor(m)(info);
-        }, onProviderStatus: extra?.onProviderStatus, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
+        }, onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, signal: extra?.signal ?? signal }),
         sessionBadModels,
         chainOpts
       );

@@ -689,6 +689,29 @@ describe('callHorde() via complete()', () => {
     assert.ok(statuses.some((s) => s.status === 'resuming'));
     assert.ok(!JSON.stringify(statuses).includes('job-keep-narrated'));
   });
+
+  it('delivers the job handle on the diagnostics callback without narrating it', async () => {
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-diagnostic-1' });
+      return jsonRes({ done: true, generations: [{ text: 'diagnostic answer' }] });
+    };
+    const statuses = [];
+    const jobs = [];
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], {
+      effort: 'balanced',
+      hordeQueueBudgetMs: 90_000,
+      onProviderStatus: (info) => statuses.push(info),
+      onHordeJob: (info) => jobs.push(info),
+    });
+    assert.equal(reply.text, 'diagnostic answer');
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].jobId, 'job-diagnostic-1');
+    assert.equal(jobs[0].provider, 'horde');
+    assert.equal(jobs[0].modelId, hordeModel.id);
+    assert.equal(jobs[0].status, 'submitted');
+    assert.ok(!JSON.stringify(statuses).includes('job-diagnostic-1'), 'job id never reaches narration');
+  });
 });
 
 it('both compact provider requests preserve the appropriate check for each benchmark case', async () => {
