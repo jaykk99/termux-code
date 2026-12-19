@@ -115,7 +115,8 @@ test('simulation must be labelled and followed by a real test', () => {
 
 test('wealth proof: Real only from live evidence, paper never mixed', () => {
   const none = wealthReportLines({}).join('\n');
-  assert.match(none, /Real: \$0 \/ unverified/);
+  assert.match(none, /Real: not verified/);
+  assert.doesNotMatch(none, /Real: \$0/);
   assert.match(none, /Paper\/sim: none recorded/);
 
   const lines = wealthReportLines({
@@ -157,18 +158,27 @@ test('check_address reads block and returns explorer link, read methods only', a
   assert.equal(r.explorerUrl, 'https://etherscan.io/address/' + ADDR);
   assert.ok(methods.includes('eth_blockNumber'));
   const viaTool = await runMoneyTool({ action: 'wealth_report', realEvidence: [], paperEvidence: [{ kind: 'paper', amount: 5, asset: 'USD' }] });
-  assert.match(viaTool, /Real: \$0 \/ unverified/);
+  assert.match(viaTool, /Real: not verified/);
+  assert.doesNotMatch(viaTool, /Real: \$0/);
   assert.match(viaTool, /SIMULATION paper: 5 USD/);
 });
 
-test('task report carries Wealth proof on money tasks, Real $0 without evidence', () => {
+test('task report omits unverified Real $0 on money tasks with no recorded evidence', () => {
   const report = taskReportText({
     reportPrompt: 'check my wallet balance and tell me my profit',
     reportSteps: [], summaryFiles: [], summaryChecks: [], summaryPlan: [],
     verification: 'not_run', stopReason: 'incomplete',
   });
-  assert.match(report, /## Wealth proof/);
-  assert.match(report, /Real: \$0 \/ unverified/);
+  assert.doesNotMatch(report, /Real: \$0/);
+  assert.doesNotMatch(report, /## Wealth proof/);
+  const mockOnly = taskReportText({
+    reportPrompt: 'build a ledger with fixture numbers',
+    mockEvidence: [{ kind: 'mock-balance', amount: '100', asset: 'CAD' }],
+    reportSteps: [], summaryFiles: [], summaryChecks: [], summaryPlan: [],
+  });
+  assert.match(mockOnly, /Real: not verified/);
+  assert.match(mockOnly, /SIMULATION mock\/fixture: 100 CAD/);
+  assert.doesNotMatch(mockOnly, /Real: \$0/);
   const withEvidence = taskReportText({
     reportPrompt: 'check my wallet',
     wealthEvidence: [{ kind: 'wallet-balance', amount: '1', asset: 'ETH', address: ADDR,
