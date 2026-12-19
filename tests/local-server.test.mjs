@@ -140,8 +140,15 @@ describe('local server startup end to end', () => {
     busy = http.createServer((req, res) => res.end('busy'));
     await new Promise((resolve) => busy.listen(0, '127.0.0.1', resolve));
     busyPort = busy.address().port;
+    // The crashing fixture binds the SAME address the busy server holds.
+    // A bare listen(port) binds the IPv6 wildcard, and on a host where
+    // IPv6 is disabled or not dual-stack (a container, a stripped Termux
+    // build) that wildcard binds alongside 127.0.0.1:port instead of
+    // failing, so no EADDRINUSE ever happened and the port diagnosis
+    // went untested. Pinning the address makes the conflict real
+    // everywhere.
     await fs.writeFile(path.join(root, 'server.js'),
-      `require('node:http').createServer((q, s) => s.end('hi')).listen(${busyPort}, () => console.log('listening on ${busyPort}'));\n`);
+      `require('node:http').createServer((q, s) => s.end('hi')).listen(${busyPort}, '127.0.0.1', () => console.log('listening on ${busyPort}'));\n`);
     await fs.writeFile(path.join(root, 'free.js'),
       "const s = require('node:http').createServer((q, r) => r.end('hi'));\n" +
       "s.listen(0, '127.0.0.1', () => console.log('listening on ' + s.address().port));\n");

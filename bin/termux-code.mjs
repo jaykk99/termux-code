@@ -1576,6 +1576,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     printAnswer(chatIntent.exact);
     return chatIntent.exact;
   }
+  // Pre-model fast lanes (CC quote, Node LTS facts, plain git/ls asks)
+  // run their tool without the per-call gate the turn loop applies, so
+  // the owner's explicit rules are enforced here instead: a deny rule
+  // (settings permissions.deny, /deny, --deny-tools) or a
+  // --allowed-tools scope that leaves the tool out makes the lane fall
+  // through to the model path, which then applies the same rule to the
+  // same call. Auto-approve is untouched: with no deny rule nothing is
+  // skipped, and every tool still runs unattended.
+  const laneBlocked = (name, args = {}) => {
+    if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, name)) {
+      return true;
+    }
+    return evaluatePermission({
+      mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
+      toolRules, name, args, isTTY,
+    }).decision === 'deny';
+  };
   // CC-to-crypto fast lane: a plain buy ask runs the deterministic
   // own script locally (~1s live quote), zero model steps, so a
   // Horde outage can never eat the money task. Build/code asks parse
@@ -1608,10 +1625,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     try {
       const { parseNodeLtsIntent, runNodeLtsFastLane } = await import('../lib/evidence.mjs');
       const ask = String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
-      if (parseNodeLtsIntent(ask)) {
+      const ltsIntent = parseNodeLtsIntent(ask);
+      if (ltsIntent) {
+        const ltsWriteAllowed = !laneBlocked('write_file', { path: ltsIntent.outputFile || 'research.md' });
         const out = await runNodeLtsFastLane({
           prompt: ask,
-          writeImpl: async (file, content) => {
+          writeImpl: ltsWriteAllowed ? async (file, content) => {
             const root = process.cwd();
             const target = path.resolve(root, file);
             if (target !== root && !target.startsWith(root + path.sep)) {
@@ -1619,7 +1638,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             await fs.mkdir(path.dirname(target), { recursive: true });
             await fs.writeFile(target, content);
-          },
+          } : null,
         });
         if (out.ok) {
           const answer = `${out.markdown.trim()}\n\n${out.written ? `written: ${out.written} · ` : ''}elapsed ${out.elapsedMs}ms · deterministic fast lane, zero model steps`;
@@ -1647,7 +1666,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (pkg.scripts?.test) command = 'npm test';
         } catch { /* no package.json: model path */ }
       }
-      if (local && command) {
+      const laneTool = local?.kind === 'run-tests' ? 'run_tests' : 'bash';
+      if (local && command && !laneBlocked(laneTool, { command })) {
         const started = Date.now();
         const out = spawnSync('sh', ['-c', command], { cwd: root, encoding: 'utf8', timeout: 180_000, maxBuffer: 4 * 1024 * 1024 });
         const body = `${out.stdout || ''}${out.stderr || ''}`.trim();
