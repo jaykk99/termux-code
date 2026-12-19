@@ -8,7 +8,7 @@
  */
 
 import readline from 'node:readline';
-import { constants as fsConstants, promises as fs, existsSync, readFileSync, realpathSync } from 'node:fs';
+import { constants as fsConstants, promises as fs, existsSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
@@ -52,7 +52,7 @@ import {
 import { selectChatContinuity, shouldUseChatContinuity, withChatContinuity } from '../lib/chat-continuity.mjs';
 import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib/headless.mjs';
 import { createLineEditor } from '../lib/line-editor.mjs';
-import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT } from '../lib/message-queue.mjs';
+import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT, saveQueue, loadQueue } from '../lib/message-queue.mjs';
 import { parseShellPrompt, expandFileMention } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
@@ -91,7 +91,8 @@ import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/resea
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
 import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
-import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, isContinuationRequest, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
@@ -185,6 +186,9 @@ const MAX_VERIFY_ATTEMPTS = 3;
  * exits 143. Plain chat prints no task report, signal or not.
  */
 let activeTurnReport = null;
+let activeCheckpointFlush = null;
+let currentSessionId = null;
+let currentWorkspace = null;
 let terminationInFlight = false;
 let terminationHandlerInstalled = false;
 export function registerActiveTurnReport(state) {
@@ -192,9 +196,22 @@ export function registerActiveTurnReport(state) {
   return () => { if (activeTurnReport === state) activeTurnReport = null; };
 }
 export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code) => process.exit(code) } = {}) {
-  if (terminationInFlight) { exit(signal === 'SIGINT' ? 130 : 143); return; }
+  if (terminationInFlight) { exit(signalExitCode(signal)); return; }
   terminationInFlight = true;
   const active = activeTurnReport;
+  // Journal first, sync: whatever happens next, the next launch can
+  // say plainly what closed this session and resume the task.
+  try {
+    writeCrashJournal({ kind: signal, workspace: currentWorkspace || process.cwd(), sessionId: currentSessionId });
+  } catch { /* journal is best effort; the exit still stands */ }
+  try {
+    // Flush the task checkpoint + session before dying: claiming
+    // "checkpoint kept" without writing it was the old lie.
+    await Promise.race([
+      Promise.resolve().then(() => active?.flush?.()).catch(() => {}),
+      new Promise((r) => setTimeout(r, 3000)),
+    ]);
+  } catch { /* bounded flush; exit proceeds */ }
   try {
     if (active?.print && !active.agent?.metrics?.plainChat) {
       const metrics = (active.agent.metrics ||= {});
@@ -209,12 +226,16 @@ export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code
       await active.print();
     }
   } catch { /* the exit code still stands */ }
-  exit(signal === 'SIGINT' ? 130 : 143);
+  exit(signalExitCode(signal));
 }
 export function installTerminationReportHandler() {
   if (terminationHandlerInstalled) return;
   terminationHandlerInstalled = true;
-  process.on('SIGTERM', () => { void handleTerminationSignal('SIGTERM'); });
+  // SIGHUP is the Termux-session-closed signal; it had no handler at
+  // all, so closing the session killed the task silently.
+  for (const signal of ['SIGTERM', 'SIGHUP', 'SIGQUIT']) {
+    process.on(signal, () => { void handleTerminationSignal(signal); });
+  }
 }
 /** Falls back to the old 3m only for callers that pass no timeout policy. */
 const VERIFY_TIMEOUT_MS = 180_000;
@@ -2069,6 +2090,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     hasImplementationChange(changed) || planSteps.length > 0 ||
     todoItems.some((t) => t.status === 'completed' || t.status === 'in_progress') ||
     progress.outputWritten || progress.tested;
+  let pendingToolState = null;
   const saveTaskCheckpoint = async (stopReason) => {
     if (!root || agent.isSubagent) return null;
     // A substantive task that died before any tool ran (provider
@@ -2114,9 +2136,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         parkedRoutes: metrics.parkedRoutes ?? resumedTask?.parkedRoutes ?? [],
         unverified: metrics.unverified ?? resumedTask?.unverified ?? null,
         toolResults: metrics.toolResults,
+        pendingTool: pendingToolState,
       }));
     } catch { return null; }
   };
+  if (!agent.isSubagent) {
+    activeCheckpointFlush = () => saveTaskCheckpoint('interrupted');
+    currentWorkspace = root || currentWorkspace;
+    if (agent.sessionId) currentSessionId = agent.sessionId;
+  }
   const reportTaskCheckpoint = async (reason) => {
     if (!metrics.unverified) {
       // Exact ending state, per reason: which check, why it has not
@@ -4815,6 +4843,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         : sanitizeNarrationText(rawArg, { max: 140 });
       console.log('\n' + toolHeader(sanitizeNarrationText(call.name, { max: 80 }), arg));
       const toolStarted = Date.now();
+      if (!heldResults.has(call) && !agent.isSubagent &&
+          ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch', 'bash', 'process', 'money', 'browser', 'phone_control'].includes(call.name)) {
+        // Intent record before a mutating/external call: if the
+        // session closes mid-call, resume verifies whether it landed
+        // instead of blindly redoing it.
+        pendingToolState = {
+          name: call.name,
+          target: String(call.args.path || call.args.command || call.args.action || '').slice(0, 200),
+          startedAt: new Date().toISOString(),
+        };
+        await saveTaskCheckpoint('interrupted').catch(() => null);
+      }
       const researchSuffix = ['web_search', 'fetch_url'].includes(call.name)
         ? ` (research call ${(progress.researchTurns ?? 0) + 1})` : '';
       const toolNarration = describeToolCall(call) + researchSuffix;
@@ -5568,6 +5608,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       appendToolResult(messages, model, call, result);
+      pendingToolState = null;
       // The todo tool is the model's own plan. Render it every time it
       // changes, so a long job can be watched step by step instead of only
       // reading the final answer. Record it in the checkpoint immediately:
@@ -6326,6 +6367,7 @@ const CONCLUDED = new Set(['model_answer', 'verified_answer']);
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
   const sessionId = agent.sessionId ?? null;
   let resumedCheckpoint = null;
+  let parkedOtherTask = false;
   // Sub-agents leave checkpoints alone. A stateless one-shot reads only
   // its own 'unsaved' record (sessionId null): it never touches another
   // session's checkpoint, and checkpointRelates still guards the resume,
@@ -6333,7 +6375,20 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // (live 2026-12-10: a stateless debug probe died on provider failure
   // after edits and a failed check, with no checkpoint to resume from).
   if (root && !agent.isSubagent) {
-    const recovered = await readTaskCheckpoint(root, sessionId);
+    let recovered = await readTaskCheckpoint(root, sessionId);
+    if (!recovered && !agent.statelessOneShot) {
+      // Relaunch orphan fix: the killed session's checkpoint is keyed
+      // by ITS session id; a fresh relaunch mints a new one and used
+      // to find nothing. Scan the workspace's open checkpoints and
+      // adopt the newest that this prompt continues (or a bare
+      // continue / same-prompt resend).
+      const open = await listOpenCheckpoints(root).catch(() => []);
+      let lastUserText0 = '';
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText0 = messages[i].content; break; }
+      }
+      recovered = open.find((r) => checkpointRelates(r, lastUserText0)) || null;
+    }
     if (recovered) {
       // Only resume when this turn is about the checkpoint's task: a fresh
       // one-shot in the same workspace must not inherit the last run's job.
@@ -6343,6 +6398,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
       if (checkpointRelates(recovered, lastUserText)) {
         resumedCheckpoint = recovered;
+        if (isSameTaskPrompt(recovered.prompt, lastUserText)) {
+          const progress = checkpointProgressLine(recovered);
+          console.log(C.amber(`  [task] Same prompt recognized; continuing the existing task${progress ? ` (${progress})` : ''}, not restarting from zero.`));
+        }
         console.log(C.amber('  [recovery] ' + recoveryNotice(recovered)));
         // Show the recorded plan, not just a note: the user should see which
         // steps are still open before the model starts working again.
@@ -6357,13 +6416,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (lastUser === -1) messages.push(note);
         else if (messages[lastUser - 1]?.content !== note.content) messages.splice(lastUser, 0, note);
       } else {
-        // Stale: this turn is about something else, so the record is
-        // superseded. Clear it now, or a later run whose prompt happens
-        // to share two words will resurrect a dead task. (A later
-        // "continue" for that task starts fresh instead — the tradeoff
-        // for scoping checkpoints per run.)
-        await clearTaskCheckpoint(root, sessionId);
-        console.log(C.dim('  [recovery] Cleared a stale task checkpoint from an earlier run.'));
+        // Different task: park the old checkpoint, never destroy it.
+        // It stays resumable by its own prompt/continue; clearing it
+        // here is how unfinished work silently vanished.
+        parkedOtherTask = true;
+        console.log(C.dim('  [recovery] An earlier unfinished task is parked in this workspace; this prompt starts its own task.'));
       }
     }
   }
@@ -6419,7 +6476,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       console.log('\n' + text);
     } catch { /* a report is optional; never break the turn for it */ }
   };
-  const clearActiveReport = registerActiveTurnReport({ agent, print: printTaskSummary });
+  const clearActiveReport = registerActiveTurnReport({
+    agent, print: printTaskSummary,
+    flush: async () => { await activeCheckpointFlush?.(); await agent.checkpoint?.(); },
+  });
   let answer;
   hotTaskRunning = true;
   try {
@@ -6577,7 +6637,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // task-checkpoint-unsaved.json open, so a later related prompt would
   // resume a finished task). Only a concluded reason clears; anything
   // else keeps the record for the next run.
-  if (root && !agent.isSubagent &&
+  if (root && !agent.isSubagent && !parkedOtherTask &&
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
     await clearTaskCheckpoint(root, sessionId);
   }
@@ -6746,14 +6806,26 @@ async function main(workspaceOverride = null) {
   // session. Report it in the same plain language as every other failure and
   // keep the REPL alive; --debug adds the stack for a report.
   const debugStacks = process.argv.includes('--debug') || process.argv.includes('--debug-tools');
-  process.on('unhandledRejection', (reason) => {
-    console.log('\n' + C.red('  [error] ') + explainError(reason) + C.dim(' The session is still running.'));
-    if (debugStacks) console.log(C.dim(String(reason?.stack || reason || '')));
-  });
-  process.on('uncaughtException', (err) => {
-    console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
-    if (debugStacks) console.log(C.dim(String(err?.stack || '')));
-  });
+  installTerminationReportHandler();
+  const crashBrake = createCrashBrake();
+  const onCrash = (kind, err) => {
+    const { tripped } = crashBrake.note();
+    try {
+      writeCrashJournal({ kind, message: explainError(err), workspace: currentWorkspace || process.cwd(), sessionId: currentSessionId });
+    } catch { /* best effort */ }
+    // Checkpoint whatever landed before the throw; never lose the task.
+    Promise.resolve().then(() => activeCheckpointFlush?.()).catch(() => {});
+    const oneShotLike = process.argv.some((a) => a === '-p' || a === '--prompt' || a.startsWith('--prompt='));
+    if (tripped || oneShotLike) {
+      console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' Checkpoint kept; relaunch resumes your task automatically.'));
+      if (debugStacks) console.log(C.dim(String(err?.stack || err || '')));
+      process.exit(1);
+    }
+    console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running; checkpoint kept.'));
+    if (debugStacks) console.log(C.dim(String(err?.stack || err || '')));
+  };
+  process.on('unhandledRejection', (reason) => onCrash('unhandled', reason));
+  process.on('uncaughtException', (err) => onCrash('uncaught', err));
   // ---- command line --------------------------------------------------
   // Before this, the CLI ignored argv entirely: `--help` and `--version`
   // started a full session and printed the banner instead.
@@ -6898,15 +6970,50 @@ async function main(workspaceOverride = null) {
       delete process.env[HOT_UPDATED_ENV];
     }
     hotReexec = (commit, { resume = false } = {}) => {
+      // Smoke the new build BEFORE leaving this one: a build that
+      // crashes on start used to close the whole session.
+      const smoke = spawnSync(process.execPath,
+        [path.join(appRoot, 'bin', 'termux-code.mjs'), '--version'],
+        { encoding: 'utf8', timeout: 20_000, cwd: mainRoot, env: { ...process.env, TERMUX_CODE_NO_HOT_UPDATE: '1' } });
+      if (smoke.status !== 0 || !String(smoke.stdout || '').includes('termux-code')) {
+        console.log(C.amber('  [update] New build failed its startup check; staying on the current build, session kept. Rerun the installer when idle.'));
+        hotPendingBuild = null;
+        process.env.TERMUX_CODE_NO_HOT_UPDATE = '1';
+        return;
+      }
       const { args: nextArgs, queuedResume } = hotReexecArgs(process.argv.slice(2), {
         resumePrompt: resume ? 'continue' : '',
       });
       const env = hotSwitchEnv(process.env, commit);
       if (resume && queuedResume) env[HOT_RESUME_ENV] = queuedResume;
       else delete env[HOT_RESUME_ENV];
+      // Same session across the switch: without this the new process
+      // minted a fresh session and orphaned the task checkpoint.
+      if (currentSessionId) env.TERMUX_CODE_SESSION_ID = currentSessionId;
+      const startedAt = Date.now();
       const child = spawnSync(process.execPath,
         [path.join(appRoot, 'bin', 'termux-code.mjs'), ...nextArgs],
         { stdio: 'inherit', cwd: mainRoot, env });
+      const elapsedMs = Date.now() - startedAt;
+      if (hotChildCrashedFast({ status: child.status, signal: child.signal, elapsedMs }) &&
+          !process.env.TERMUX_CODE_HOT_ROLLED_BACK) {
+        // Transactional rollback: installer keeps the previous build
+        // at app-prev; swap it back and resume on the known-good one.
+        const prev = path.join(path.dirname(appRoot), 'app-prev');
+        const broken = path.join(path.dirname(appRoot), 'app-broken');
+        try {
+          if (existsSync(path.join(prev, 'bin', 'termux-code.mjs'))) {
+            writeCrashJournal({ kind: 'hot_update_crash', workspace: mainRoot, sessionId: currentSessionId, build: commit });
+            renameSync(appRoot, broken);
+            renameSync(prev, appRoot);
+            console.log(C.amber('  [update] New build crashed on start; rolled back to the previous build and resuming your task.'));
+            const retry = spawnSync(process.execPath,
+              [path.join(appRoot, 'bin', 'termux-code.mjs'), ...nextArgs],
+              { stdio: 'inherit', cwd: mainRoot, env: { ...env, TERMUX_CODE_HOT_ROLLED_BACK: '1', TERMUX_CODE_NO_HOT_UPDATE: '1' } });
+            process.exit(retry.status ?? 1);
+          }
+        } catch { /* rollback best effort; exit code below stands */ }
+      }
       process.exit(child.status ?? 1);
     };
     if (running.commit && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1') {
@@ -7190,6 +7297,11 @@ async function main(workspaceOverride = null) {
     messageQueue.push(process.env[HOT_RESUME_ENV]);
     delete process.env[HOT_RESUME_ENV];
   }
+  if (process.env[RESUME_ENV]) {
+    if (!messageQueue.size) messageQueue.push('continue');
+    delete process.env[RESUME_ENV];
+  }
+  const persistQueue = () => { saveQueue(root, messageQueue, { sessionId: currentSessionId }).catch(() => {}); };
   let queueCaptureActive = false;
   let queueInterruptRequested = false;
   let queueHintShown = false;
@@ -7345,15 +7457,48 @@ async function main(workspaceOverride = null) {
     else session = await resolveOneShotSession(store, args.session || worktreeSessionId, root);
   } else if (args.resume || args.continue) {
     session = await resumeSession(store, args.resumeId || args.session || null);
-  } else if (args.session) {
-    session = await resolveOneShotSession(store, args.session, root);
+  } else if (args.session || process.env.TERMUX_CODE_SESSION_ID) {
+    session = await resolveOneShotSession(store, args.session || process.env.TERMUX_CODE_SESSION_ID, root);
+    delete process.env.TERMUX_CODE_SESSION_ID;
   } else {
-    // Fresh conversation by default. Resuming the newest session on every
-    // start appended a new prompt to the previous task, so the agent kept
-    // working on that task instead of the new one ("stuck on previous
-    // tasks"). Continuing one is explicit now: --resume, or /sessions.
     session = { meta: { id: null, title: 'untitled' }, messages: [] };
+    // Interrupted-task adoption (J 2026-12-19: session closed, then
+    // re-piecing the same prompt 18 times and it never finished).
+    // An OPEN checkpoint in this workspace is unfinished work from a
+    // session that closed; adopt its session (transcript, todos,
+    // manifest) and queue "continue" so one prompt finishes the
+    // whole task without reprompting. /new or ctrl-c escapes.
+    // A concluded task clears its checkpoint, so this never hijacks
+    // a fresh start after finished work.
+    if (process.env.TERMUX_CODE_NO_AUTO_RESUME !== '1') {
+      const open = await listOpenCheckpoints(root).catch(() => []);
+      const interrupted = open[0] || null;
+      if (interrupted) {
+        if (interrupted.sessionId) {
+          const adopted = await store.load(interrupted.sessionId).catch(() => null);
+          if (adopted?.meta?.id) session = adopted;
+        }
+        const crash = readCrashJournal();
+        const progress = checkpointProgressLine(interrupted);
+        if (crash && (!crash.workspace || crash.workspace === root)) {
+          console.log(C.amber('  ' + crashNoticeLine(crash, { resuming: true })));
+          clearCrashJournal();
+        } else {
+          console.log(C.amber(`  [session] Unfinished task found in this workspace${progress ? ` (${progress})` : ''}; resuming it automatically. Ctrl-C stops it, /new starts fresh after.`));
+        }
+        if (!messageQueue.size) messageQueue.push('continue');
+        // Queued follow-ups from the closed session merge behind the
+        // resumed task, in order, instead of being lost.
+        const savedQueue = await loadQueue(root).catch(() => null);
+        for (const item of savedQueue?.items || []) {
+          if (item.trim().toLowerCase() !== 'continue') messageQueue.push(item);
+        }
+        persistQueue();
+      }
+    }
   }
+  currentSessionId = session.meta.id || currentSessionId;
+  currentWorkspace = root;
   // Sessions saved before the gateway-shape fix can carry poisoned entries
   // (an undefined assistant message serialized as null); drop them here so
   // a poisoned session self-heals instead of failing every later message.
@@ -7848,6 +7993,7 @@ async function main(workspaceOverride = null) {
     const command = parseQueueCommand(text);
     if (command) {
       printQueueLines(applyQueueCommand(messageQueue, command, { running: true }));
+      persistQueue();
       updateQueuePrompt();
       return;
     }
@@ -7856,6 +8002,7 @@ async function main(workspaceOverride = null) {
       console.log(C.amber(`  [queue] queue is full (${QUEUE_LIMIT}); message not queued. /queue clear drops the queued ones.`));
       return;
     }
+    persistQueue();
     console.log(C.dim(`  [queue] ${queuedLine(messageQueue, text, { running: true })}`));
     updateQueuePrompt();
   }
@@ -7935,7 +8082,7 @@ async function main(workspaceOverride = null) {
   process.on('SIGINT', () => {
     if (interruptActiveTurn()) return;
     if (messageQueue.size) {
-      console.log(C.amber(`  [queue] dropping ${messageQueue.size} queued message(s) on exit.`));
+      persistQueue(); console.log(C.amber(`  [queue] ${messageQueue.size} queued message(s) kept for next launch.`));
     }
     if (rl?.close) rl.close();
   });
@@ -8703,6 +8850,7 @@ async function main(workspaceOverride = null) {
     let raw = null;
     if (messageQueue.size && !messageQueue.held) {
       raw = messageQueue.next();
+      persistQueue();
       heldQueueNotice = '';
       console.log(C.dim(`  [queue] sending queued message (${messageQueue.size} left): ${queuePreview(raw)}`));
     } else {
@@ -8719,7 +8867,7 @@ async function main(workspaceOverride = null) {
     }
     if (raw === null) {
       if (messageQueue.size) {
-        console.log(C.amber(`  [queue] dropping ${messageQueue.size} queued message(s) on exit.`));
+        persistQueue(); console.log(C.amber(`  [queue] ${messageQueue.size} queued message(s) kept for next launch.`));
       }
       break; // stdin closed (Ctrl-D / piped EOF)
     }
@@ -8728,6 +8876,7 @@ async function main(workspaceOverride = null) {
     const queueCommand = parseQueueCommand(input);
     if (queueCommand) {
       printQueueLines(applyQueueCommand(messageQueue, queueCommand));
+      persistQueue();
       continue;
     }
     if (!input) continue;
@@ -8740,6 +8889,7 @@ async function main(workspaceOverride = null) {
         continue;
       }
       messageQueue.held = false;
+      persistQueue();
       heldQueueNotice = '';
       console.log(C.dim(`  [queue] released: ${messageQueue.size} message(s) send in order, yours last.`));
       continue;
@@ -8829,7 +8979,7 @@ async function main(workspaceOverride = null) {
     if (!input) continue;
     if (input === '/exit' || input === '/quit') {
       if (messageQueue.size) {
-        console.log(C.amber(`  [queue] dropping ${messageQueue.size} queued message(s) on exit.`));
+        persistQueue(); console.log(C.amber(`  [queue] ${messageQueue.size} queued message(s) kept for next launch.`));
       }
       break;
     }

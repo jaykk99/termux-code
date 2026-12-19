@@ -149,7 +149,13 @@ if ! mv "$STAGE" "$DEST"; then
   fail_keep_old "Could not move the new install into place."
 fi
 SWAPPED=1
-rm -rf "$OLD"
+# Keep the previous build for hot-update rollback: if the new build
+# crashes on start in a running session, it swaps app-prev back and
+# resumes instead of closing the session.
+if [ -d "$OLD" ]; then
+  rm -rf "$BASE/app-prev"
+  mv "$OLD" "$BASE/app-prev" 2>/dev/null || rm -rf "$OLD"
+fi
 say "Installed $VERSION_OUT."
 
 # --- launcher (self-healing) -------------------------------------------------
@@ -208,7 +214,31 @@ if [ -n "\$broken" ]; then
   exit 1
 fi
 
-exec node "\$APP/bin/termux-code.mjs" "\$@"
+# Supervisor: a crash-shaped exit (SIGHUP/SIGTERM/OOM/abort) restarts
+# the session a bounded number of times and queues "continue" so the
+# task resumes without reprompting. Clean exits and plain errors pass
+# straight through. TERMUX_CODE_NO_SUPERVISOR=1 disables.
+if [ -n "\${TERMUX_CODE_NO_SUPERVISOR:-}" ]; then
+  exec node "\$APP/bin/termux-code.mjs" "\$@"
+fi
+restarts=0
+while :; do
+  node "\$APP/bin/termux-code.mjs" "\$@"
+  status=\$?
+  case "\$status" in
+    129|134|137|139|143) ;;
+    *) exit "\$status" ;;
+  esac
+  restarts=\$((restarts + 1))
+  if [ "\$restarts" -gt 3 ]; then
+    echo "termux-code crashed repeatedly (exit \$status); stopping instead of looping. Checkpoint kept; relaunch resumes your task." >&2
+    exit "\$status"
+  fi
+  echo "termux-code session closed (exit \$status); restarting and resuming your task (\$restarts/3)..." >&2
+  TERMUX_CODE_RESUME=1
+  export TERMUX_CODE_RESUME
+  sleep 1
+done
 LAUNCHER
 chmod +x "$LAUNCHER_TMP"
 mv "$LAUNCHER_TMP" "$BIN_DIR/termux-code"

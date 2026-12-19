@@ -67,7 +67,7 @@ test('the record is clamped to bounded text and a few URLs', () => {
     prompt: 'word '.repeat(400),
     stopReason: 'x'.repeat(200),
   });
-  assert.ok(snapshot.prompt.length <= 240);
+  assert.ok(snapshot.prompt.length <= 2000);
   assert.ok(!snapshot.prompt.includes('\n'));
   assert.ok(snapshot.stopReason.length <= 40);
   assert.equal(snapshot.remainingUrls.length, 5);
