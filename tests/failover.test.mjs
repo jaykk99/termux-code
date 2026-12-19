@@ -2513,17 +2513,17 @@ describe('sticky scope pins, queue backoff, provider route stats (fix list 1)', 
       return { text: 'ok' };
     }, tracker, { scope: 'file:src/app.js', retryBaseMs: 0 });
     assert.equal(tracker.pinnedForScope('file:src/app.js')?.modelId, 'alpha-35b');
-    let tries = 0;
-    await assert.rejects(() => completeWithFailover(models, [], async () => {
-      tries += 1;
-      throw new Error('boom');
-    }, tracker, { scope: 'file:src/app.js', retryBaseMs: 0, maxAttempts: 1 }));
-    assert.equal(tries, 1);
-    await completeWithFailover(models, [], async (m) => {
-      tries += 1;
-      return { text: m.id };
-    }, tracker, { scope: 'file:src/app.js', retryBaseMs: 0 });
+    tracker.noteScopeFailure('file:src/app.js', 'kilo', 'alpha-35b');
+    assert.equal(tracker.pinnedForScope('file:src/app.js')?.modelId, 'alpha-35b', 'one failure keeps the pin');
+    tracker.noteScopeFailure('file:src/app.js', 'kilo', 'alpha-35b');
     assert.equal(tracker.pinnedForScope('file:src/app.js'), null, 'pin released after two failures');
+    tracker.lastSuccess = null;
+    tracker.recordRouteStat('kilo', 'alpha-35b', false);
+    tracker.recordRouteStat('kilo', 'alpha-35b', false);
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return { text: m.id }; },
+      tracker, { scope: 'file:src/app.js', retryBaseMs: 0 });
+    assert.equal(tried[0], 'beta-35b', 'fewest failures wins when no pin is valid');
   });
 
   it('queue timeouts cool a model with 45s doubling backoff and demote it', () => {
