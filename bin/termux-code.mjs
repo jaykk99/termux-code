@@ -1548,6 +1548,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     printAnswer(chatIntent.exact);
     return chatIntent.exact;
   }
+  // CC-to-crypto fast lane: a plain buy ask runs the deterministic
+  // own script locally (~1s live quote), zero model steps, so a
+  // Horde outage can never eat the money task. Build/code asks parse
+  // to null and keep the full task path.
+  if (!resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true && !progress.coding) {
+    try {
+      const { parseCcIntent, runCcScript } = await import('../lib/cc-script.mjs');
+      const ccIntent = parseCcIntent(String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
+      if (ccIntent) {
+        const out = await runCcScript(ccIntent);
+        const answer = out.ok
+          ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.plan.elapsedMs}ms · dry-run, say "run it live" to advance to your tap`
+          : `CC script could not quote live: ${out.error}. No numbers guessed; retry in a minute.`;
+        metrics.stopReason = 'model_answer';
+        metrics.verification = 'not_run';
+        messages.push({ role: 'assistant', content: answer });
+        printAnswer(answer);
+        return answer;
+      }
+    } catch { /* fast lane is best-effort; model path remains */ }
+  }
   metrics.drift = { reanchors: 0, sideWork: [] };
   let driftStreak = 0;
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
