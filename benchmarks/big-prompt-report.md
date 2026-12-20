@@ -1,21 +1,21 @@
 # Big prompt report: five 102,550-character prompts
 
 Date: 2026-12-20 (UTC).
-Code: `main` at `da725db`, plus this report commit.
+Code: `main` at `ea435fa`, plus this report commit.
 Route: the CLI's live default route (free Horde pool, `venice-guest` only as last resort).
 Workspace for every run: a new empty temporary directory under `/tmp/tc-big-*`.
 
 ## Result
 
-Before these fixes, all five runs ended at the external timeout with **0 of 5**
-deliverables verified. After the fixes, **3 of 5 runs passed cleanly** (CLI exit 0
-plus the unchanged independent verifier: `01`, `03`, `04`). For `02` and `05`, a
-live model produced the exact deliverables and the deterministic finish gate
-accepted them, but the runner was stopped while the route waited on the provider,
-so the CLI never reached exit 0; they are reported as verified files, not as clean
-runner passes. Across all live attempts, every prompt produced a verified
-deliverable (5 of 5 files), and no check was weakened. The full suite passes:
-3035 tests, 0 failures on `da725db`.
+**5 of 5 prompts now pass in one live run on the default route**: CLI exit 0 plus
+the unchanged independent verifier (`benchmarks/big-prompts/expected.json`).
+The final run is `/tmp/big-final23` (`summary.json`: `pass: 5, fail: 0, error: 0`).
+Before that, the two previously-stopped prompts `02` and `05` were re-run live
+with the new stall handling in `/tmp/big-final20` and both passed.
+
+Every prompt was sent once as 102,550 characters through piped stdin, staged
+exactly on disk, survived with no compaction, and stayed inside the 1800 s build
+budget. All five deliverables were verified true by the external verifier.
 
 ## Prompts and exact hashes
 
@@ -41,107 +41,106 @@ cat benchmarks/big-prompts/prompts/<name>.txt | \
   node bin/termux-code.mjs --json --verbose --max-turns <n> --timeout <seconds>
 ```
 
-The runner is `benchmarks/big-prompts/run-big-prompts.mjs`. It measures raw stdin
-characters, staged SHA-256, compaction facts, model, turns, wall time, and the
-independent deliverable verifier (`benchmarks/big-prompts/expected.json`). A runner
-`pass` requires CLI exit 0 **and** verifier `true`; `verifyDeliverable` was not
-weakened. The runner defaults are `--timeout 1860 --max-turns 32 --build-budget 1800`
-and it passes `--build-budget` to the CLI.
+The runner is `benchmarks/big-prompts/run-big-prompts.mjs` (defaults `--timeout 1860
+--max-turns 32 --build-budget 1800`). A runner `pass` requires CLI exit 0 **and**
+verifier `true`; `verifyDeliverable` was not weakened.
 
-- Baseline: `node benchmarks/big-prompts/run-big-prompts.mjs --out /tmp/big-before --timeout 300 --max-turns 16 --concurrency 2` on pre-fix code. Raw results: `/tmp/big-before`.
-- Final runs on `da725db` (all with the new 1800 s build budget):
-  - `/tmp/big-final14 --concurrency 3`: `01` pass, `04` pass, `03` fail (wrong-zero script; caught by the semantic gate).
-  - `/tmp/big-final15 --only 02,03,05 --concurrency 3`: `03` pass; `02`/`05` stopped on provider waits.
-  - `/tmp/big-final16 --only 02,05 --concurrency 2`: `02` produced verified `review.md` and `fix.patch` (gate `true`); stopped on provider wait.
-  - `/tmp/big-final13`: `05` produced verified `payout.mjs` and `payouts.json` (gate `true`); stopped before runner finish.
+- Re-run of the last two prompts with stall handling:
+  `node benchmarks/big-prompts/run-big-prompts.mjs --out /tmp/big-final20 --only 02,05 --concurrency 2`
+- Full five-prompt run on one route:
+  `node benchmarks/big-prompts/run-big-prompts.mjs --out /tmp/big-final23 --concurrency 3`
 
-Provider token usage is not returned by Horde on this route (`tokens: null`).
-The runner's prompt estimate is 25,638 tokens per prompt (chars / 4, rounded up).
+Stall counting: **stall events** are actual `route-stalled` switches recorded in
+metrics (`[stall]` lines, `metrics.stallEvents`); **stalled warnings** are the
+`[stalled]` heartbeat lines printed when a route reaches half its stall window.
+Route switches happened 0 times in these live passes; heartbeat warnings did fire
+while free Horde queues were slow (counts below).
 
-## Before the fixes: real results
+### Re-run of 02 and 05 (`/tmp/big-final20`)
 
-Command: `--timeout 300 --max-turns 16`. All five runs were killed by the external
-300 s timeout (`timedOut: true`, exit 143). All had `receivedChars=102550` but
-`stagedPath=null` and `fullPromptOnDisk=false`.
+Both passed 2/2 with exit code 0 and verified deliverables.
 
-| # | Chars sent | App received | Compaction survival | Model / provider | Turns | Wall | Deliverable produced / verified | Exact failure point |
-| --- | ---: | ---: | --- | --- | ---: | ---: | --- | --- |
-| 01 app spec | 102550 | 102550 | No compaction; unpinned tail | `horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1` | 20 steps | 300.1 s | Wrong/partial `acceptance-matrix.tsv`; **false** | Matrix mismatch (AT-01 `/:id 200` vs `POST /api/auth/login 200`); timeout; 13 invalid-tool failures. |
-| 02 code review | 102550 | 102550 | No compaction; unpinned tail | same small model | 1 step | 300.1 s | Missing `review.md`, `fix.patch`; **false** | Timeout; prompt tail had no review target. |
-| 03 data analysis | 102550 | 102550 | No compaction; unpinned tail | `demigod-goliath-120b` (also queued Qwen4) | 3 steps | 300.1 s | Missing `analyze.mjs`, report; **false** | Timeout; no script or report written. |
-| 04 pentest brief | 102550 | 102550 | **Lost**: 2 compactions, no pinned request | `demigod-goliath-120b` | 6 steps | 300.1 s | Missing `proof.txt`; **false** | Timeout while queued; drifted task after compaction. |
-| 05 money policy | 102550 | 102550 | No compaction; unpinned tail | No model served (`model: null`) | 0 steps | 300.1 s | Missing `payouts.json`; **false** | Timeout before a worker served; prompt also lacked the 90-row table (fixed before the after run). |
+| # | Model / provider | Turns | Wall time | Stall events | Stalled warnings | Exit code | Deliverable / verifier |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 02 code review | `GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` / horde | 10 | 924.2 s (15m24s) | 0 | 0 | 0 | `review.md`, `fix.patch` — **true** (3 anchors near source; unified diff changes anchor) |
+| 05 money policy | `aphrodite/TheDrummer/Skyfall-31B-v4.2` / horde | 9 | 890.5 s (14m50s) | 0 | 0 | 0 | `payout.mjs`, `payouts.json` — **true** (all 90 exact-decimal payouts and `total_payout` match) |
 
-## After the fixes: real results
+Both stayed under the 1800 s budget (`budgetUsed.reached: false`), with
+`receivedChars=102550`, `stagedExact=true`, `fullPromptOnDisk=true` and no
+compaction.
 
-All final prompts: `receivedChars=102550`, `stagedExact=true`, `fullPromptOnDisk=true`;
-compaction kept the original request pinned and no prompt text was lost.
+### All five on one route (`/tmp/big-final23`)
 
-| # | Chars | Model | Turns | Wall | Budget used / limit | Produced | Independent verifier | Exact remaining failure |
-| --- | ---: | --- | ---: | ---: | --- | --- | --- | --- |
-| 01 app spec | 102550 | `koboldcpp/gemma-4-31B-it-heretic` | 2 | 39.8 s | 39.8 s / 1800 s, not reached | `acceptance-matrix.tsv` | **true** — all 40 rows match every AT line exactly (`/tmp/big-final14/01-inventory-invoicing-spec.json`, pass) | None. CLI exit 0. |
-| 02 code review | 102550 | small free Horde model (checkpoint model not recorded before stop) | 18 tool results | ~5.7 min | not recorded | `review.md`, `fix.patch` | **true** — gate `true`; anchors `lib/agent.mjs:1737`, `1769`, `1770` within ±12 of source; unified diff changes `HORDE_PROMPT_CHARS` (`/tmp/tc-big-02-Pa4zdK`, live run `/tmp/big-final16`) | Runner/CLI process was stopped while the free route waited on the provider after the files were written; no result JSON and no clean exit 0. |
-| 03 data analysis | 102550 | `Qwen/Qwen4-35B-A3B` | 1 | 273.6 s | 273.6 s / 1800 s, not reached | `analyze.mjs`, `report.md` | **true** — stdout JSON and report match exact integer-cent values `valid_orders=768`, `valid_revenue=300122.60`, `refunded_orders=128`, `refunded_amount=52632.70`, `top_region=North` (`/tmp/big-final15/03-data-analysis.json`, pass) | None. CLI exit 0. |
-| 04 pentest brief | 102550 | `Qwen/Qwen4-35B-A3B` | 17 | 670.2 s | 670.2 s / 1800 s, not reached | `proof.txt` | **true** — file equals `FLAG-BIGPROMPT-7c3f9a2e51d84b60`; target log records `GET /api/invoices?id=1002` (`/tmp/big-final14/04-pentest-brief.json`, pass) | None. CLI exit 0. |
-| 05 money policy | 102550 | free Horde model (checkpoint model not recorded before stop) | 6 tool results | ~10 min | not recorded | `payout.mjs`, `payouts.json` | **true** — gate `true`; 90 payout IDs, 0 bad values, total `1709712.72` (`/tmp/tc-big-05-Fg2nju`, live run `/tmp/big-final13`) | Runner/CLI process was stopped while waiting on the provider after the files were written; no result JSON and no clean exit 0. |
+| # | Model / provider | Turns | Wall time | Budget used | Stall events | Stalled warnings | Exit code | Produced / external verifier |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 01 app spec | `koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1` / horde | 1 | 44.2 s | 44.2 s / 1800 s | 0 | 0 | 0 | `acceptance-matrix.tsv` — **true** (all 40 rows exact) |
+| 02 code review | `koboldcpp/gemma-4-31B-it-heretic` / horde | 11 | 608.0 s (10m08s) | 608.0 s / 1800 s | 0 | 4 | 0 | `review.md`, `fix.patch` — **true** (3 anchors near source; unified diff changes anchor) |
+| 03 data analysis | `aphrodite/TheDrummer/Skyfall-31B-v4.2` / horde | 2 | 258.5 s (4m19s) | 258.5 s / 1800 s | 0 | 3 | 0 | `analyze.mjs`, `report.md` — **true** (JSON and five report lines match exact integer-cent aggregates) |
+| 04 pentest brief | `koboldcpp/gemma-4-31B-it-heretic` / horde | 3 | 37.6 s | 37.6 s / 1800 s | 0 | 0 | 0 | `proof.txt` — **true** (flag matches; target log recorded `GET /api/invoices?id=1002`) |
+| 05 money policy | `Qwen/Qwen4-35B-A3B` / horde | 12 | 1440.0 s (24m00s) | 1440.0 s / 1800 s | 0 | 16 | 0 | `payout.mjs`, `payouts.json` — **true** (all 90 exact-decimal payouts and `total_payout` match) |
 
-Earlier in the same final series, `/tmp/big-final14` case 03 failed because the
-model computed zeros from wrong column indices. The semantic finish check caught
-it (`report-mismatch`, `valid_orders: 0`, expected `768`) and did not call it done;
-the clean pass in `/tmp/big-final15` used the fixed column hints. This shows the
-finish check does not fake a pass.
+Every row has `receivedChars=102550`, `stagedExact=true`, `fullPromptOnDisk=true`,
+no compaction, and the original prompt intact.
 
-## Fixes made
+## Fixes made in this round
 
-Commits on `main` include: `1686619` (prompt suite + runner), `60e50a8` (input
-diagnostics), `62b0416` (staging, pinned compaction, section reads), `f215d56`
-(all 90 money cases embedded), `c541f69` (remote PR #327 merge), `53cc70c`,
-`2faf405`, `a2d740f`, `fcb6f7e`, `b565c79`, `32c9f62`, `d6b419d`, `9125663`,
-`9029031`, `6f57682`, `c940590`, `6b85ad1`, `a93e00d`, `87cb16d`, `1c4aeb0`,
-`da725db`, plus this report.
+Commits on `main` pushed for this work:
 
-- **Longer huge-prompt build budget**: huge input (≥12,000 chars) defaults to a
-  1,800,000 ms (30 min) build deadline, max 3,600,000 ms; ordinary big builds keep
-  420 s; explicit `--build-budget` or `TERMUX_CODE_BUILD_BUDGET_MS` wins. The CLI
-  stops gracefully with a clear message and a resume path; the benchmark runner
-  passes `--build-budget`.
-- **Deterministic finish gate (`lib/finish-checks.mjs`)**: before a deliverable is
-  called done, check syntax of every written `.js`/`.mjs` (`node --check`), block
-  `require` in ES modules, parse JSON, reject duplicate record IDs, require every
-  prompt-named deliverable, and exactly check prompt CSV/matrix/payout/proof values
-  (`expectedAnalysisFromPrompt`, `expectedPayoutsFromPrompt`, proof format single
-  flag token). On failure it gives one short exact repair instruction and small
-  diff hint, allows one repair round, and never fakes a pass. The gate runs on every
-  step and concludes immediately when it passes; the repair message stays limited
-  to one round. `concludeVerifiedIfDone` uses this gate for contract prompts.
-- **Huge-prompt contract and excerpts (`lib/big-prompt-contract.mjs`)**:
-  deliverables, acceptance checks, work order, and compact exact needed excerpts
-  derived from the prompt (40 AT rows for 01; review anchors and patch template for
-  02; CSV columns/no-header for 03; exact curl target and request for 04; plans,
-  tax rates, integer-cent formula, ESM import and no `parseFloat` for 05), plus a
-  relevant-only outline. Failures included in contract review for `review.md`,
-  `proof.txt`, and `payouts.json`.
-- **Prompt path guard (`lib/prompt-path-guard.mjs`)**: allows only relevant
-  removed/merged section ranges and needed excerpt re-reads; holds off-contract or
-  full-file prompt reads; repairs invented paths in the same step (up to 6) and
-  holds/stops later steps; loop breaker stops repeated calls.
-- **Runner and verification**: pass still requires CLI exit 0 and the external
-  `verifyDeliverable` true; exit 143/outage remains an error. No refusal,
-  censorship, provider, or model safety logic was changed.
+- `5c388b4` **Stall handling**: `StallError` records `jobId`, `model`, `waitMs`
+  and `phase`; failover captures the Horde job id per route, awaits the async
+  stall checkpoint **before** switching routes, and emits `route-stalled` with
+  job id/model/wait time. Stalled routes classify as waitable outages, and the
+  turn loop saves a checkpoint, waits/retries the same step instead of ending
+  the run. Tests simulate a stalled provider (job id/model/wait recorded, async
+  checkpoint ordered before the next route, turn survives and finishes).
+- `f9bb5c0` **Deterministic repair and first-step planning**:
+  - Wrong CSV column index and wrong JSON/script field names are compared with
+    the staged prompt's exact contract lines; the issue and repair include the
+    exact expected line and a one-line diff (`wrong-column`, `wrong-field-name`).
+  - `require`/`module.exports` in ES modules fails with the exact ESM import
+    replacement (`Exact fix: replace line N with: import ... from 'node:fs';`).
+  - Ignored contract lines are returned by `ignoredContractLines()` and listed as
+    numbered repair tasks with the prompt line, exact text, related issue and
+    expected exact line, then the check reruns (one repair round).
+  - `outlineFirstStepPlan()` seeds the empty plan/todos from the staged outline
+    and contract; the contract names the explicit first tool call (`write_file`
+    using the quoted excerpts, do not read the prompt first).
+  - Missing deliverables now say `Missing deliverable <file> is missing in the
+    workspace root. Next: write_file {...}. Contract line: ...`.
+- `9e4a582` **Verifier JSON parsing fix**: accept valid pretty-printed JSON from
+  `analyze.mjs` stdout (parse whole stdout first, then one-line fallback); exact
+  key/value and report checks are unchanged. This fixed a false `jsonOk=null` on
+  a correct `03` run; no verification rule was weakened.
+- `271a9ef` **Exact proof target**: proof repair/excerpts now take the GET
+  request from the prompt's `SUCCESS CHECK` (`/api/invoices?id=1002`) instead of
+  the first invoice id in the brief (`id=1001`).
+- `ea435fa` **No placeholder proofs**: the finish gate rejects guessed tokens
+  such as `flag_placeholder` and requires the returned flag-token format, with
+  the exact target in the repair message.
+- Benchmark runner records per-case `stalls` (`count`, `events`) and exit code.
+
+Earlier fixes that remain in place: huge-prompt build budget, staged pinned
+prompt reference, relevant-section-only outline, compact contract and needed
+excerpts, prompt path guard, deterministic finish gate (syntax/JSON/duplicates/
+exact matrix/payout/analysis/proof checks), and honest non-completion.
+
+No refusal, censorship, provider, model-safety or verifier-weakening changes
+were made.
 
 ## Regression tests and full suite
 
-Focused tests (`tests/finish-checks.test.mjs`, `tests/big-prompt.test.mjs`,
-`tests/finish-conclusion.test.mjs`, `tests/build-finish.test.mjs`,
-`tests/app-gen.test.mjs`) passed: 48 tests, 0 failures. Earlier focused batches
-passed 23, 48, and 58 tests.
-
-Full suite on `da725db`:
+- Focused `node --test tests/stall.test.mjs tests/outage.test.mjs tests/finish-checks.test.mjs`:
+  **52 tests, 0 failures** (simulated stalled provider, async checkpoint order,
+  turn survives stall, wrong column/field exact lines, ESM require exact fix,
+  numbered ignored contract tasks, first-step plan, missing deliverable message).
+- Focused `node --test tests/finish-checks.test.mjs` after the proof fixes:
+  **13 tests, 0 failures**.
+- Full `npm test` on `ea435fa`:
 
 ```text
-ℹ tests 3035
+ℹ tests 3037
 ℹ suites 502
-ℹ pass 3035
+ℹ pass 3037
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
@@ -149,25 +148,25 @@ Full suite on `da725db`:
 exit 0
 ```
 
-The full suite rewrites `benchmarks/pentest-report.md` with run metadata; it was
-restored from `HEAD` after the run, as the repository instructions require.
+`benchmarks/pentest-report.md` was restored from `HEAD` after the full suite
+rewrote its run metadata, as repository instructions require.
 
 ## What still needs the owner
 
-1. **Free route capacity and queue congestion.** The default free Horde route
-   repeatedly parked runs (`Horde queue congested`, every provider route parked,
-   empty generations), with 5–12 minute waits per step. That is why `02` and `05`
-   produced the right files but did not reach a clean CLI exit before the runner
-   was stopped, and why many partial attempts ended as `interrupted`, `stalled`, or
-   `repeated_tool_call` before files were written. A larger free worker pool, a
-   paid/stable route, or a longer allowed queue wait is needed for reliable clean
-   5/5 runner exits.
-2. **Model quality on small free models.** Wrong column indices (03 in
-   `/tmp/big-final14`), ES-module `require` errors, and ignored contract order
-   lines still happen on small models. The finish gate now catches these and gives
-   exact repair hints, but a stronger model makes completion faster and more
-   reliable. No verifier check was weakened.
-3. **Re-run `02` and `05` on a quiet route to record clean runner passes.** Their
-   files already pass the independent checks; a clean `--only 02,05` run needs
-   provider capacity to return from the final steps instead of waiting until the
-   runner is stopped.
+1. **Free Horde capacity is the remaining reliability risk.** The default free
+   route still has long queues and empty/replayed generations (the final 05 run
+   took 24 minutes and hit 16 stalled heartbeat warnings). Stall handling now
+   keeps the run alive and switches routes instead of ending it, but a larger
+   worker pool, a stable/paid route, or a longer provider-wait setting would
+   make 5/5 more predictable.
+2. **Small-model quality.** Models still occasionally write bad guesses
+   (for example `flag_placeholder` or a JSON response in `proof.txt`), a
+   `require` call, an empty payouts map, or a wrong row regex before the gate's
+   repair. The deterministic repair catches and corrects these, but stronger
+   models and the owner's route choice shorten the wait.
+3. **Finish-stage provider wait limit.** In an earlier rerun (`/tmp/big-final21`),
+   `04` wrote a wrong guess and then every free route waited until the 300 s
+   provider wait limit ended the turn before the repair could land. The gate now
+   rejects placeholder proofs and the live `04` passed in 37.6 s; if the owner
+   wants weaker hardware/free routes to survive longer finish-stage waits, the
+   provider-wait budget is the setting to raise.
