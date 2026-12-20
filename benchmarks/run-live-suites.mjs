@@ -347,6 +347,8 @@ async function main() {
   let index = 0;
   let stopping = false;
   const activeChildren = new Set();
+  const activeModels = new Map();
+  const inUseModels = () => [...activeModels.entries()].filter(([, n]) => n > 0).map(([id]) => id);
   const persist = async () => {
     await saveModelHealth(opts.health, health).catch(() => {});
     await queueWrite(opts.out, meta, rows, pendingMap.values());
@@ -384,7 +386,7 @@ async function main() {
             const tried = (pending.modelAttempts || []).map((a) => a.model);
             const chosen = opts.model && tried.length === 0
               ? { id: opts.model }
-              : health.choose({ tried });
+              : health.choose({ tried, avoid: inUseModels() });
             if (!chosen) {
               pending.deferred = 'no healthy untried model; will retry on next chunk';
               pending.updatedAt = new Date().toISOString();
@@ -400,10 +402,16 @@ async function main() {
           const model = pending.model;
           const timeoutMs = Math.max(1000, Math.min((opts.timeoutSec + 90) * 1000, remaining() - 4000));
           const attemptStart = Date.now();
-          const out = await runOneAttempt({
-            suite: item.suite, task: item.task, opts, pending, model, timeoutMs,
-            activeChildren, isStopping: () => stopping,
-          });
+          activeModels.set(model, (activeModels.get(model) || 0) + 1);
+          let out;
+          try {
+            out = await runOneAttempt({
+              suite: item.suite, task: item.task, opts, pending, model, timeoutMs,
+              activeChildren, isStopping: () => stopping,
+            });
+          } finally {
+            activeModels.set(model, Math.max(0, (activeModels.get(model) || 1) - 1));
+          }
           if (out.interrupted || stopping) {
             pending.interrupted = true;
             pending.updatedAt = new Date().toISOString();
