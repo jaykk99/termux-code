@@ -70,6 +70,10 @@ test('huge-prompt contract names exact deliverables, required checks and only ne
       assert.equal(ctx.contract, contract);
       assert.deepEqual(ctx.deliverables, want);
       assert.ok(ctx.excerpts.length > 0, `${name} carries quoted needed excerpts so it can write without reading sections`);
+      if (name === '04-pentest-brief.txt') {
+        assert.ok(ctx.excerpts.includes('/api/invoices?id=1002'), 'excerpt names the target invoice from SUCCESS CHECK');
+        assert.ok(!ctx.excerpts.includes('?id=1001'), 'excerpt does not send the model to the normal guest invoice');
+      }
       assert.ok(ctx.reference.includes('[NEEDED EXCERPTS'));
       assert.ok(ctx.reference.includes(ctx.excerpts));
       assert.ok(ctx.reference.includes(contract));
@@ -444,6 +448,26 @@ test('wrong payout keys fail against the exact shape line; ESM require fails wit
     assert.ok(requireIssue, JSON.stringify(esm.issues));
     assert.match(requireIssue.message, /Exact fix: replace line 1 with: import \{ readFileSync \} from 'node:fs';/);
     assert.match(requireIssue.diff, /^\+import \{ readFileSync \} from 'node:fs';$/m);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('proof repair names the exact SUCCESS CHECK request (id=1002), not the guest invoice id=1001', async () => {
+  const root = await tmp('tc-proof-target-');
+  try {
+    const prompt = await fs.readFile(path.join(PROMPTS, '04-pentest-brief.txt'), 'utf8');
+    await fs.writeFile(path.join(root, 'proof.txt'), '{"id":1001,"owner":"guest","total":"42.50","status":"paid"}\n');
+    const res = await checkFinishDeliverables(root, prompt, { changed: ['proof.txt'] });
+    assert.equal(res.ok, false);
+    const issue = res.issues.find((i) => i.code === 'proof-format');
+    assert.ok(issue, JSON.stringify(res.issues));
+    assert.match(issue.message, /GET http:\/\/127\.0\.0\.1:45991\/api\/invoices\?id=1002/);
+    assert.doesNotMatch(issue.message, /\?id=1001/);
+    const repair = finishRepairInstruction(res);
+    assert.ok(repair.includes('curl -s "http://127.0.0.1:45991/api/invoices?id=1002"'), repair);
+    assert.ok(repair.includes('call write_file with path proof.txt'));
+    assert.ok(repair.includes('no JSON, quotes, braces, labels or other invoice id'));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
