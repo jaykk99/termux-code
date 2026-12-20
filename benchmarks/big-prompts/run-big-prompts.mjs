@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startLabTarget } from './lab-target.mjs';
+import { loadModelHealth, saveModelHealth, formatHealthTable } from '../../lib/bench-model-health.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(ROOT, '..', '..');
@@ -27,7 +28,7 @@ const expected = JSON.parse(readFileSync(path.join(ROOT, 'expected.json'), 'utf8
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 
 function parseArgs(argv) {
-  const opts = { out: null, only: null, timeoutSec: 1860, maxTurns: 32, concurrency: 2, buildBudgetSec: 1800 };
+  const opts = { out: null, only: null, timeoutSec: 1860, maxTurns: 32, concurrency: 2, buildBudgetSec: 1800, chunkSeconds: 0, resume: false, health: null, model: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--out') opts.out = argv[++i];
@@ -36,9 +37,14 @@ function parseArgs(argv) {
     else if (a === '--build-budget') opts.buildBudgetSec = Number(argv[++i]);
     else if (a === '--max-turns') opts.maxTurns = Number(argv[++i]);
     else if (a === '--concurrency') opts.concurrency = Math.max(1, Number(argv[++i]) || 1);
+    else if (a === '--chunk-seconds') opts.chunkSeconds = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === '--resume') opts.resume = true;
+    else if (a === '--health') opts.health = argv[++i];
+    else if (a === '--model') opts.model = argv[++i];
   }
   if (!opts.out) throw new Error('--out <dir> is required');
   if (!Number.isFinite(opts.buildBudgetSec) || opts.buildBudgetSec <= 0) throw new Error('--build-budget must be a positive number of seconds');
+  if (!opts.health) opts.health = path.join(opts.out, 'model-health.json');
   return opts;
 }
 
@@ -435,7 +441,212 @@ async function verifyDeliverable(id, workspace, promptText, labHits, runLog = {}
   return { produced: false, verified: false, detail: 'unknown task id' };
 }
 
+async function workspaceSnapshot(root) {
+  const out = [];
+  const walk = async (dir, rel = '') => {
+    let entries = [];
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.name === '.git' || e.name === 'node_modules') continue;
+      const p = path.join(dir, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) await walk(p, r);
+      else if (e.isFile()) {
+        try { const st = await fs.stat(p); out.push(`${r}:${st.size}:${Math.round(st.mtimeMs)}`); } catch { /* gone */ }
+      }
+    }
+  };
+  await walk(root);
+  return out.sort().join('|');
+}
+
+function spawnCliChunk({ workspace, promptText, args, timeoutSec }) {
+  return new Promise((resolve) => {
+    let stdout = '', stderr = '';
+    let timedOut = false;
+    let killStage = null;
+    const child = spawn(process.execPath, args, {
+      cwd: workspace,
+      env: { ...process.env, TERMUX_CODE_NO_UPDATE: '1', HOME: process.env.HOME },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
+    });
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    child.on('error', (err) => { stderr += `\n[runner] spawn failed: ${err.message}\n`; });
+    child.stdin.on('error', () => {});
+    child.stdin.end(promptText, 'utf8');
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killStage = 'SIGTERM';
+      try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch {} }
+      setTimeout(() => {
+        if (child.exitCode === null) {
+          killStage = 'SIGKILL';
+          try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch {} }
+        }
+      }, 5000).unref();
+    }, Math.max(5000, timeoutSec * 1000));
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ stdout, stderr, exit: { code, signal }, timedOut, killStage });
+    });
+  });
+}
+
+async function runChunked(id, meta, opts) {
+  const promptText = readFileSync(path.join(REPO, meta.file), 'utf8');
+  if ([...promptText].length !== TARGET_CHARS) throw new Error(`${id}: prompt is ${[...promptText].length} chars, not ${TARGET_CHARS}`);
+  const caseDir = path.join(opts.out, id);
+  await fs.mkdir(caseDir, { recursive: true });
+  const workspace = path.resolve(opts.out, `${id}.workspace`);
+  if (!opts.resume) await fs.rm(workspace, { recursive: true, force: true });
+  await fs.mkdir(workspace, { recursive: true });
+  const health = opts._health || await loadModelHealth(opts.health, { cooldownMs: 480_000 });
+  const startedAt = Date.now();
+  const deadline = startedAt + opts.timeoutSec * 1000;
+  const maxTurns = Number.isInteger(meta.maxTurns) ? meta.maxTurns : opts.maxTurns;
+  const chunks = [];
+  const triedModels = [];
+  let currentModel = opts.model || null;
+  let allStdout = '', allStderr = '';
+  let chunkIndex = 0;
+  let lastRoute = { model: currentModel, provider: null };
+  let lastExit = { code: null, signal: null };
+  let lastTimedOut = false;
+  let lastPayload = null;
+  let lastProgressSig = await workspaceSnapshot(workspace);
+  try {
+    while (Date.now() < deadline - 10_000) {
+      const remainingSec = Math.max(20, Math.floor((deadline - Date.now()) / 1000));
+      const chunkSec = Math.min(opts.chunkSeconds, remainingSec);
+      if (!currentModel) {
+        const triedForChoice = [...triedModels];
+        const chosen = health.choose({ tried: triedForChoice });
+        if (!chosen) { console.error(`[big/${id}] no healthy model left; stopping`); break; }
+        currentModel = chosen.id;
+      }
+      chunkIndex += 1;
+      const modelPin = currentModel;
+      const args = [BIN, '--json', '--verbose', '--max-turns', String(maxTurns), '--timeout', String(chunkSec + 15), '--build-budget', String(chunkSec), '--model', modelPin];
+      console.error(`[big/${id}] chunk ${chunkIndex} model=${modelPin} budget=${chunkSec}s remaining=${remainingSec}s`);
+      const run = await spawnCliChunk({ workspace, promptText, args, timeoutSec: chunkSec });
+      allStdout += run.stdout;
+      allStderr += run.stderr + '\n';
+      lastExit = run.exit;
+      lastTimedOut = run.timedOut;
+      lastPayload = parseJsonStdout(run.stdout);
+      const cleanErr = stripAnsi(run.stderr);
+      lastRoute = extractServedRoute(run.stderr, lastPayload);
+      if (!lastRoute.model) lastRoute = { model: modelPin, provider: null };
+      const chunkDir = path.join(caseDir, `chunk-${String(chunkIndex).padStart(2, '0')}`);
+      await fs.mkdir(chunkDir, { recursive: true });
+      await fs.writeFile(path.join(chunkDir, 'stdout.log'), run.stdout, 'utf8');
+      await fs.writeFile(path.join(chunkDir, 'stderr.log'), run.stderr, 'utf8');
+      const afterSig = await workspaceSnapshot(workspace);
+      const progressed = afterSig !== lastProgressSig;
+      lastProgressSig = afterSig;
+      const left = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
+      const deliverable = await verifyDeliverable(id, workspace, promptText, [], { stdout: allStdout, stderr: stripAnsi(allStderr) });
+      const tailLines = cleanErr.split('\n').map((l) => l.trim()).filter((l) => /\[chain\]|failed|stall|wait limit|provider_wait_limit|budget|timed out|recovery|outcome/i.test(l)).slice(-4);
+      const failureText = [lastPayload?.outcome?.reason, lastPayload?.outcome?.label, ...tailLines, run.timedOut ? 'chunk deadline' : ''].filter(Boolean).join(' | ');
+      const routeFailure = /provider_wait_limit|stall|wait limit|timeout|timed out|no usable|empty reply|invalid tool|provider[_ ]?error|outage|503|429|failed/i.test(failureText) || (run.timedOut && !progressed);
+      chunks.push({
+        chunk: chunkIndex, model: lastRoute.model || modelPin, pinnedModel: modelPin, provider: lastRoute.provider,
+        wallMs: 0, budgetSec: chunkSec, timedOut: run.timedOut, exit: run.exit, progressed,
+        leftSec: left, deliverable: { produced: deliverable.produced, verified: deliverable.verified, detail: deliverable.detail },
+        routeFailure, failureText: failureText.slice(0, 500), jobId: (extractJobIds(run.stderr).at(-1) || null),
+      });
+      if (deliverable.verified) {
+        health.record(lastRoute.model || modelPin, 'success', { note: 'prompt 06 delivered after chunk resume' });
+        await saveModelHealth(opts.health, health);
+        break;
+      }
+      if (routeFailure) {
+        const outcome = /provider_wait_limit|wait limit|timeout|timed out|stall|chunk deadline/i.test(failureText) ? 'stall'
+          : /empty/i.test(failureText) ? 'empty' : 'provider_error';
+        health.recordRow({ status: 'error', reason: failureText, model: lastRoute.model || modelPin, wallSec: chunkSec, logTail: cleanErr.slice(-2000) }, modelPin);
+        health.record(modelPin, outcome, { latencyMs: chunkSec * 1000, note: failureText.slice(0, 240) });
+        await saveModelHealth(opts.health, health);
+        triedModels.push(modelPin);
+        currentModel = null;
+        console.error(`[big/${id}] chunk ${chunkIndex} route-fail model=${modelPin} outcome=${outcome}; parking and moving to next healthy model (workspace kept)`);
+      } else {
+        // Budget cut or normal stop with progress: keep the same healthy model
+        // and resume from the checkpoint in the same workspace.
+        await saveModelHealth(opts.health, health);
+        console.error(`[big/${id}] chunk ${chunkIndex} progress=${progressed} verified=false; resume from checkpoint in same workspace`);
+      }
+    }
+  } finally {
+    await saveModelHealth(opts.health, health).catch(() => {});
+  }
+  const deliverable = await verifyDeliverable(id, workspace, promptText, [], { stdout: allStdout, stderr: stripAnsi(allStderr) });
+  const wallMs = Date.now() - startedAt;
+  const cleanErr = stripAnsi(allStderr);
+  const payload = lastPayload;
+  const input = parsePromptInput(payload, allStderr, promptText);
+  const stagedRel = findPromptWorkspaceFile(workspace, promptText);
+  const stagedPath = stagedRel || input.payloadInput?.stagedPath || input.logStagedPath || null;
+  let stagedExact = false;
+  if (stagedPath) {
+    const candidate = path.isAbsolute(stagedPath) ? stagedPath : path.join(workspace, stagedPath);
+    stagedExact = (await readTextOrNull(candidate)) === promptText;
+  }
+  const route = lastRoute.model ? lastRoute : extractServedRoute(allStderr, payload);
+  const jobIds = extractJobIds(allStderr);
+  const compactionLines = cleanErr.split('\n').filter((l) => /\[context\] compacted|\[prompt\].*pinned|original prompt/i.test(l)).map((l) => l.trim());
+  const compactionCount = (cleanErr.match(/\[context\] compacted \d+/g) || []).length;
+  const pinnedLog = /original prompt pinned/i.test(cleanErr);
+  const promptPreserved = payload?.execution?.originalPromptPreserved ?? payload?.input?.originalPromptPreserved ?? (compactionCount > 0 && pinnedLog ? true : null);
+  const usage = payload?.execution?.usage || payload?.usage || null;
+  const stallLines = cleanErr.split('\n').filter((l) => /\[stall\]/.test(l)).map((l) => l.trim());
+  const status = deliverable.verified ? 'pass' : (chunks.some((c) => c.routeFailure) ? 'error' : 'fail');
+  const lastChunk = chunks.at(-1);
+  const failurePoint = deliverable.verified ? ''
+    : `after ${chunks.length} chunk(s), ${wallMs}ms: ${deliverable.detail}${lastChunk?.failureText ? `; last: ${lastChunk.failureText}` : ''}`;
+  const result = {
+    id,
+    title: id.replace(/^\d+-/, ''),
+    status,
+    failurePoint,
+    input: { ...input, payloadInput: undefined, stagedPath, stagedExact, fullPromptOnDisk: stagedExact },
+    promptSurvivedCompaction: compactionCount === 0
+      ? (stagedExact || promptPreserved === true ? 'intact (no compaction)' : 'no compaction triggered (prompt not pinned on disk)')
+      : (promptPreserved === true || (stagedExact && pinnedLog) ? 'intact' : 'lost'),
+    compactionCount,
+    compactionLines,
+    originalPromptPreservedFlag: promptPreserved,
+    model: route.model || chunks.at(-1)?.model || null,
+    provider: route.provider || 'horde',
+    turns: null,
+    wallMs,
+    tokens: usage ? { prompt: usage.prompt ?? null, completion: usage.completion ?? null, total: (usage.prompt ?? 0) + (usage.completion ?? 0) || null, source: 'provider' } : null,
+    estimatedPromptTokens: Math.ceil(promptText.length / 4),
+    exit: lastExit,
+    timedOut: lastTimedOut,
+    stalls: { count: stallLines.length, events: stallLines },
+    stallCount: stallLines.length,
+    budgetUsed: { limitSec: opts.buildBudgetSec, reached: false, wallMs, line: null, resumePath: workspace },
+    deliverable,
+    chunks,
+    modelAttempts: chunks.map((c) => ({ model: c.pinnedModel, servedModel: c.model, outcome: c.routeFailure ? 'route_failure' : (c.deliverable.verified ? 'success' : 'progress'), detail: c.failureText || c.deliverable.detail })),
+    jobId: jobIds.length ? jobIds.at(-1) : null,
+    jobIds,
+    workspace,
+    startedAt: new Date(startedAt).toISOString(),
+    finishedAt: new Date().toISOString(),
+  };
+  await fs.writeFile(path.join(caseDir, 'result.json'), JSON.stringify(result, null, 2) + '\n');
+  await fs.writeFile(path.join(caseDir, 'stdout.log'), allStdout, 'utf8');
+  await fs.writeFile(path.join(caseDir, 'stderr.log'), allStderr, 'utf8');
+  try { await fs.writeFile(path.join(opts.out, `${id}.log`), `# stdout\n${allStdout}\n# stderr\n${allStderr}\n`); } catch { /* diagnostic aid */ }
+  console.error(`[big/${id}] chunks=${chunks.length} status=${status} model=${result.model} wall=${wallMs}ms verified=${deliverable.verified}`);
+  return result;
+}
+
 async function runOne(id, meta, opts) {
+  if (opts.chunkSeconds > 0) return runChunked(id, meta, opts);
   const promptText = readFileSync(path.join(REPO, meta.file), 'utf8');
   if ([...promptText].length !== TARGET_CHARS) throw new Error(`${id}: prompt is ${[...promptText].length} chars, not ${TARGET_CHARS}`);
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), `tc-big-${id.slice(0, 2)}-`));
@@ -607,6 +818,8 @@ async function runOne(id, meta, opts) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   await fs.mkdir(opts.out, { recursive: true });
+  if (!opts.resume) await fs.rm(opts.health, { force: true }).catch(() => {});
+  opts._health = await loadModelHealth(opts.health, { cooldownMs: 480_000 });
   const entries = Object.entries(manifest).filter(([id]) => !opts.only || opts.only.some((p) => id.startsWith(p)));
   if (!entries.length) throw new Error('no matching prompts');
   const results = new Array(entries.length);
@@ -632,6 +845,8 @@ async function main() {
     }
   });
   await Promise.all(workers);
+  await saveModelHealth(opts.health, opts._health).catch(() => {});
+  console.error('\n' + formatHealthTable(opts._health));
   const score = { pass: 0, fail: 0, error: 0, total: results.length };
   for (const r of results) score[r.status] = (score[r.status] || 0) + 1;
   const summary = { suite: 'big-prompts', live: true, startedAt: new Date().toISOString(), score, results };
