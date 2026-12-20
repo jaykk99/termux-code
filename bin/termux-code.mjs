@@ -5603,18 +5603,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // already verified from real fetches. Rewriting it costs a step
           // and, in a batched write, holds the package.json write that
           // should run first (live 2026-12-20 attempt 08 chunk 2).
-          if (researchKitPrompt() &&
-              ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
-              String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') === 'research.md' &&
-              existsSync(path.join(root, 'research.md')) && existsSync(path.join(root, '.termux-code', 'research-facts.md')) &&
-              readFileSync(path.join(root, 'research.md'), 'utf8').trim().length > 500) {
-            const nextFile = !researchKitPackageOk()
-              ? 'package.json'
-              : (researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases');
-            heldResults.set(call,
-              `RESEARCH_KIT_DONE: research.md is already saved and verified from the six real RFC fetches in .termux-code/research-facts.md; do not rewrite it. Next deliverable: ${nextFile}. Call write_file for it now.`);
-            console.log(C.amber(`  [kit] Held research.md rewrite; next is ${nextFile}.`));
-            continue;
+          if (researchKitPrompt() && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+            const writeTarget = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+            if (writeTarget === 'research.md' &&
+                existsSync(path.join(root, 'research.md')) && existsSync(path.join(root, '.termux-code', 'research-facts.md')) &&
+                readFileSync(path.join(root, 'research.md'), 'utf8').trim().length > 500) {
+              const nextFile = !researchKitPackageOk()
+                ? 'package.json'
+                : (researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases');
+              heldResults.set(call,
+                `RESEARCH_KIT_DONE: research.md is already saved and verified from the six real RFC fetches in .termux-code/research-facts.md; do not rewrite it. Next deliverable: ${nextFile}. Call write_file for it now.`);
+              console.log(C.amber(`  [kit] Held research.md rewrite; next is ${nextFile}.`));
+              continue;
+            }
+            if (researchKitOrder.includes(writeTarget) && !existsSync(path.join(root, writeTarget))) {
+              const nextFile = !researchKitPackageOk()
+                ? 'package.json'
+                : researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f)));
+              if (nextFile && writeTarget !== nextFile) {
+                heldResults.set(call,
+                  `RESEARCH_KIT_ORDER: next missing deliverable is ${nextFile}; write ${nextFile} first, verify it, then move to the next file in the checklist.`);
+                console.log(C.amber(`  [kit] Held ${writeTarget} write; next is ${nextFile}.`));
+                continue;
+              }
+              const lines = nextFile && researchKitSpecLines[nextFile];
+              if (lines && (researchKitReads.get(nextFile) || 0) < 1) {
+                heldResults.set(call,
+                  `RESEARCH_KIT_ORDER: before writing ${nextFile}, read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately (a wrong guessed API costs a repair turn).`);
+                console.log(C.amber(`  [kit] Held ${nextFile} write until its spec lines ${lines[0]}-${lines[1]} are read.`));
+                continue;
+              }
+            }
           }
           // Research-kit refetch guard: the deterministic RFC preflight
           // already fetched all six sources and saved research.md + facts.
