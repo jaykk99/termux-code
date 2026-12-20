@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T14:17:22.153Z",
+    "startedAt": "2026-12-20T14:23:53.531Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -8,7 +8,7 @@
       "25"
     ],
     "model": null,
-    "chunkSeconds": 360,
+    "chunkSeconds": 600,
     "requestTimeoutSec": 240,
     "healthFile": "benchmarks/live-state.health.json",
     "rowsDir": "benchmarks/live-rows",
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T14:23:18.184Z"
+    "finishedAt": "2026-12-20T14:33:49.562Z"
   },
   "results": [
     {
@@ -994,7 +994,7 @@
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T14:23:18.178Z",
+      "updatedAt": "2026-12-20T14:33:49.554Z",
       "interrupted": true,
       "deferred": null,
       "lastOutcome": "invalid_tool_call",
