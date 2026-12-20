@@ -14,10 +14,12 @@
  *   --resume continues each pending row from its workspace/checkpoint with
  *   no repeated fixture work. A pending row is never written as a result.
  *
- * Exact command (repeat until all 35 rows are graded):
- *   node benchmarks/run-live-suites.mjs --out /tmp/live-resilient.json \
- *     --suites 25,ten --concurrency 4 --timeout 900 --max-turns 20 \
- *     --chunk-seconds 240 --request-timeout 240 --resume
+ * Exact resume command (state and row checkpoints live in the repo; repeat
+ * until all 35 rows are graded, also after a new turn or machine restart):
+ *   node benchmarks/run-live-suites.mjs --out benchmarks/live-state.json \
+ *     --suites 25,ten --concurrency 2 --timeout 900 --max-turns 20 \
+ *     --chunk-seconds 240 --request-timeout 240 \
+ *     --rows-dir benchmarks/live-rows --health benchmarks/live-state.health.json --resume
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -73,9 +75,10 @@ function parseArgs(argv) {
        [--chunk-seconds 240] [--min-attempt-seconds 20] [--request-timeout 240]
        [--health file] [--rows-dir dir] [--resume] [--retry-errors] [--no-provision]
 
-Chunked exact command (repeat until all 35 rows are graded):
-  node benchmarks/run-live-suites.mjs --out /tmp/live-resilient.json --suites 25,ten \\
-    --concurrency 4 --timeout 900 --max-turns 20 --chunk-seconds 240 --request-timeout 240 --resume`);
+Chunked exact command (repeat until all 35 rows are graded; state is in the repo):
+  node benchmarks/run-live-suites.mjs --out benchmarks/live-state.json --suites 25,ten \\
+    --concurrency 2 --timeout 900 --max-turns 20 --chunk-seconds 240 --request-timeout 240 \\
+    --rows-dir benchmarks/live-rows --health benchmarks/live-state.health.json --resume`);
       process.exit(0);
     } else throw new Error(`unknown option ${a}`);
   }

@@ -1,0 +1,273 @@
+{
+  "app": {
+    "name": "finance-tracker",
+    "title": "Personal Finance Tracker",
+    "currency": "CAD",
+    "version": 1
+  },
+  "collections": [
+    {
+      "name": "accounts",
+      "singular": "account",
+      "idPrefix": "acc",
+      "searchFields": [
+        "name",
+        "institution",
+        "notes"
+      ],
+      "sortFields": [
+        "name",
+        "institution",
+        "notes"
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "type",
+          "type": "enum",
+          "required": true,
+          "values": [
+            "checking",
+            "savings",
+            "credit"
+          ]
+        },
+        {
+          "name": "institution",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "notes",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "transactions",
+      "singular": "transaction",
+      "idPrefix": "tra",
+      "searchFields": [
+        "description"
+      ],
+      "sortFields": [
+        "date",
+        "description",
+        "amount"
+      ],
+      "fields": [
+        {
+          "name": "date",
+          "type": "date",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "amount",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "category",
+          "type": "enum",
+          "required": true,
+          "values": [
+            "groceries",
+            "dining",
+            "bills",
+            "entertainment"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "budgets",
+      "singular": "budget",
+      "idPrefix": "bud",
+      "searchFields": [
+        "name"
+      ],
+      "sortFields": [
+        "name",
+        "amount",
+        "startDate"
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "amount",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "startDate",
+          "type": "date",
+          "required": true
+        },
+        {
+          "name": "endDate",
+          "type": "date",
+          "required": true
+        },
+        {
+          "name": "status",
+          "type": "enum",
+          "required": true,
+          "values": [
+            "active",
+            "inactive"
+          ]
+        }
+      ]
+    }
+  ],
+  "domain": {
+    "primary": "accounts",
+    "taxRateBps": 0,
+    "statusField": "type",
+    "transitions": {
+      "checking": [
+        "savings"
+      ],
+      "savings": [
+        "credit"
+      ],
+      "credit": []
+    },
+    "closedStatuses": [
+      "credit"
+    ],
+    "overdueStatuses": [
+      "checking"
+    ],
+    "priceField": "priceCents"
+  },
+  "commands": [
+    {
+      "name": "add",
+      "action": "create",
+      "collection": "accounts",
+      "help": "Add a account"
+    },
+    {
+      "name": "list",
+      "action": "list",
+      "collection": "accounts",
+      "help": "List accounts"
+    },
+    {
+      "name": "show",
+      "action": "get",
+      "collection": "accounts",
+      "help": "Show one by id"
+    },
+    {
+      "name": "update",
+      "action": "update",
+      "collection": "accounts",
+      "help": "Update fields"
+    },
+    {
+      "name": "remove",
+      "action": "remove",
+      "collection": "accounts",
+      "help": "Remove by id"
+    },
+    {
+      "name": "search",
+      "action": "search",
+      "collection": "accounts",
+      "help": "Search accounts"
+    },
+    {
+      "name": "transition",
+      "action": "transition",
+      "collection": "accounts",
+      "help": "Move to a new status"
+    },
+    {
+      "name": "transactions",
+      "action": "list",
+      "collection": "transactions",
+      "help": "List transactions"
+    },
+    {
+      "name": "report",
+      "action": "summary",
+      "help": "Summary report"
+    },
+    {
+      "name": "export",
+      "action": "export",
+      "help": "Export all data as JSON"
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "action": "health"
+    },
+    {
+      "method": "GET",
+      "path": "/accounts",
+      "action": "list",
+      "collection": "accounts"
+    },
+    {
+      "method": "POST",
+      "path": "/accounts",
+      "action": "create",
+      "collection": "accounts"
+    },
+    {
+      "method": "GET",
+      "path": "/accounts/search",
+      "action": "search",
+      "collection": "accounts"
+    },
+    {
+      "method": "GET",
+      "path": "/accounts/:id",
+      "action": "get",
+      "collection": "accounts"
+    },
+    {
+      "method": "PATCH",
+      "path": "/accounts/:id",
+      "action": "update",
+      "collection": "accounts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/accounts/:id",
+      "action": "remove",
+      "collection": "accounts"
+    },
+    {
+      "method": "POST",
+      "path": "/accounts/:id/transition",
+      "action": "transition",
+      "collection": "accounts"
+    },
+    {
+      "method": "GET",
+      "path": "/reports/summary",
+      "action": "summary"
+    }
+  ],
+  "layout": {}
+}
