@@ -275,6 +275,7 @@ test('model health tracks every known model and records all five outcomes plus f
   assert.ok(health.score(b) > health.score(a));
   assert.equal(health.choose({ tried: [] }).id, b, 'picks the healthiest model');
   assert.notEqual(health.choose({ tried: [b] }).id, b, 'moves on after a real failure');
+  assert.equal(health.choose({ tried: BENCH_MODELS }).id, b, 'cycles back to the healthiest healthy model after all were tried');
   // Two consecutive route failures park a model briefly.
   const c = BENCH_MODELS[2];
   health.record(c, 'provider_error');
