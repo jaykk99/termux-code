@@ -6821,9 +6821,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       : 'the same reply';
     const loopExemptOnly = reply?.toolCalls?.length > 0
       && reply.toolCalls.every((c) => ['process', 'recon_anything', 'todo_write', 'checkpoint'].includes(c.name));
+    let loopShape = stepSignature(reply?.toolCalls, reply?.text);
+    if (stagedPromptContext && reply?.toolCalls?.length === 1) {
+      const onlyCall = reply.toolCalls[0];
+      const onlyArgs = onlyCall?.args ?? {};
+      if (onlyCall?.name === 'read_file' && String(onlyArgs.path ?? '').replace(/^\.\//, '') === stagedPromptContext.path) {
+        loopShape = `${loopShape}@${onlyArgs.start_line ?? onlyArgs.startLine ?? ''}-${onlyArgs.end_line ?? onlyArgs.endLine ?? ''}`;
+      }
+    }
     const loopStep = agent.qualityGates ? loopBreaker.note({
       fingerprint: loopExemptOnly ? null : (sig || stepSignature(reply?.toolCalls, reply?.text)),
-      shape: stepSignature(reply?.toolCalls, reply?.text),
+      shape: loopShape,
       stateKey: loopStateKey,
       progressed: loopProgressed,
       milestone: checkNowPassed && !checkPassedBeforeStep,
