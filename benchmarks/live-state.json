@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T13:35:47.383Z",
+    "startedAt": "2026-12-20T13:46:56.478Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -20,8 +20,7 @@
       "koboldcpp/gemma-4-31B-it-heretic",
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
-    ],
-    "finishedAt": "2026-12-20T13:45:43.406Z"
+    ]
   },
   "results": [
     {
@@ -858,7 +857,7 @@
       "name": "Refactor a god-file",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/25-20-fd76fe2e",
-      "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+      "model": null,
       "modelAttempts": [
         {
           "model": "Qwen/Qwen3.8-Flash-Next",
@@ -982,11 +981,12 @@
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T13:45:43.400Z",
-      "interrupted": true,
+      "updatedAt": "2026-12-20T13:55:39.717Z",
+      "interrupted": false,
       "deferred": null,
       "lastOutcome": "provider_error",
-      "lastReason": "incomplete turn (provider_error): no answer"
+      "lastReason": "incomplete turn (provider_error): no answer",
+      "lastNote": "fresh fixture reset after GLM rewrote app.js without src modules; module-first rule added"
     },
     {
       "suite": "25",
