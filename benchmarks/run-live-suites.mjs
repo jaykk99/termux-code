@@ -25,7 +25,7 @@ const LIVE_SUITES = path.join(ROOT, 'benchmarks', 'live-suites.mjs');
 function parseArgs(argv) {
   const opts = {
     out: '/tmp/live-suites.json', suites: ['25', 'ten'], concurrency: 3,
-    timeoutSec: 900, maxTurns: 20, resume: false, retryErrors: false, noProvision: false, cases: [],
+    timeoutSec: 900, maxTurns: 20, resume: false, retryErrors: false, noProvision: false, cases: [], model: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -43,8 +43,9 @@ function parseArgs(argv) {
     else if (a === '--retry-errors') opts.retryErrors = true;
     else if (a === '--no-provision') opts.noProvision = true;
     else if (a === '--case') opts.cases.push(...String(next()).split(',').map((s) => s.trim()).filter(Boolean));
+    else if (a === '--model') opts.model = next();
     else if (a === '-h' || a === '--help') {
-      console.log('usage: node benchmarks/run-live-suites.mjs [--out file] [--suites 25,ten] [--case 20,1] [--concurrency 3] [--timeout 900] [--max-turns 20] [--resume] [--retry-errors] [--no-provision]');
+      console.log('usage: node benchmarks/run-live-suites.mjs [--out file] [--suites 25,ten] [--case 20,1] [--model <horde-worker>] [--concurrency 3] [--timeout 900] [--max-turns 20] [--resume] [--retry-errors] [--no-provision]');
       process.exit(0);
     } else throw new Error(`unknown option ${a}`);
   }
@@ -80,6 +81,7 @@ async function runOne({ suite, task, opts }) {
     BIN, 'bench', suite, '--live', '--case', String(task.id),
     '--max-turns', String(opts.maxTurns), '--timeout', String(opts.timeoutSec), '--json',
   ];
+  if (opts.model) args.push('--model', opts.model);
   const started = Date.now();
   const run = await new Promise((resolve) => {
     let out = '';
@@ -209,7 +211,7 @@ async function main() {
   }
   const meta = {
     startedAt, timeoutSec: opts.timeoutSec, maxTurns: opts.maxTurns,
-    concurrency: opts.concurrency, suites: opts.suites, provision,
+    concurrency: opts.concurrency, suites: opts.suites, model: opts.model, provision,
   };
   console.error(`live runner: ${queue.length} case(s), timeout ${opts.timeoutSec}s, max-turns ${opts.maxTurns}, concurrency ${opts.concurrency}, out ${opts.out}`);
   await queueWrite(opts.out, meta, rows);
