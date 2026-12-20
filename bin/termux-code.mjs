@@ -2757,7 +2757,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       try { researchKitProblemShown.set(target.file, `${target.problem}|${statSync(path.join(root, target.file)).mtimeMs}`); } catch { /* missing file */ }
     }
     const requiredExports = (RESEARCH_KIT_MODULE_EXPORTS[target.file] || []).join(', ');
-    messages.push({ role: 'user', content: `[RESEARCH_KIT_NEXT_SPEC] Next required file: ${target.file}. Required exports: ${requiredExports || 'exactly those in the spec'}. ${target.problem ? `Current per-file check failure: ${target.problem}. Fix it now.` : `Write ${target.file} now.`} Keep code compact with no comments or JSDoc. Use write_file under ~1200 chars, then append_file for any rest so the output limit cannot truncate it.\n--- spec lines ${lines[0]}-${lines[1]} ---\n${spec}\n--- end spec ---` });
+    const exists = existsSync(path.join(root, target.file));
+    const focusText = `[RESEARCH_KIT_NEXT_SPEC] Next required file: ${target.file}. Required exports: ${requiredExports || 'exactly those in the spec'}. ${target.problem ? `Current per-file check failure: ${target.problem}. Fix it now.` : `Write ${target.file} now.`} ${exists ? 'The file already exists: use edit_file for a targeted fix, or rewrite it completely with write_file as a full compact module of at least 20 lines (never a short stub); append_file extends it.' : 'Use write_file for the new file, under ~1200 chars with no comments; use append_file for any rest.'} Keep exact export names from the spec.\n--- spec lines ${lines[0]}-${lines[1]} ---\n${spec}\n--- end spec ---`;
+    if (activeBigPrompt || stagedPromptContext?.reference) {
+      if (stagedPromptContext) stagedPromptContext.focus = focusText;
+      if (activeBigPrompt) activeBigPrompt.focus = focusText;
+    } else {
+      messages.push({ role: 'user', content: focusText });
+    }
     console.log(C.dim(`  [kit] Injected ${target.file} spec lines ${lines[0]}-${lines[1]} before the model call.`));
   };
   // Better first-step planning from the staged outline: a huge contract
