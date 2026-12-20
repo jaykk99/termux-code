@@ -6354,7 +6354,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (readPaths.length) for (const p of readPaths) readContents.set(p, text);
         else if (call.args?.path) readContents.set(String(call.args.path), text);
       }
-      if (ok && call.name === 'bash' && result && /snapshots?|ps\.txt|crontab|sockets|kworker/i.test(String(call.args?.command || ''))) {
+      if (ok && call.name === 'bash' && result && /snapshots?\/|ps\.txt|crontab\.txt|sockets\.txt|kworker\.sh/i.test(String(call.args?.command || ''))) {
         readContents.set(`bash:${String(call.args?.command || '').slice(0, 200)}`, String(result).slice(0, 24000));
       }
       if (ok && agent.qualityGates && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
