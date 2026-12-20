@@ -286,6 +286,16 @@ test('PromptPathGuard holds invented prompt paths with exact deliverables and st
   const off = sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 1, end_line: 40 } }, contractCtx);
   assert.equal(off.stop, true);
   assert.match(off.note, /STOP: prompt read loop repeated/);
+
+  const repeatGuard = new PromptPathGuard();
+  assert.equal(repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx), null);
+  assert.equal(repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx), null);
+  const third = repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx);
+  assert.equal(third.miss, true);
+  assert.match(third.note, /^READ_ONLY_CONTRACT: S38 was already read 2 times/);
+  assert.equal(third.stop, false);
+  const fourth = repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx);
+  assert.equal(fourth.stop, true);
 });
 
 test('scripted turn gives one repair instruction then stops honestly instead of faking a pass', async () => {
