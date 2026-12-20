@@ -1,0 +1,165 @@
+# Prompt 06 report: 102,550-character research-and-coding task
+
+Date: 2026-12-20 (UTC).
+Route: the CLI's live default route (free Horde pool, keyless `venice-guest` only as fallback).
+Workspace for every live run: a new empty temporary directory under `/tmp/tc-big-06-*`.
+
+## Result
+
+**0 of 5 recorded live attempts passed.** Three distinct real models were tried:
+`koboldcpp/demigod-goliath-120b`, `aphrodite/TheDrummer/Skyfall-31B-v4.2`, and
+`Qwen/Qwen4-35B-A3B`. Every attempt received and staged the exact 102,550
+characters and kept the full prompt on disk, but none produced the research
+report and the multi-file `standards-kit` that pass the independent verifier.
+
+The runner, finish gate, and prompt excerpt were fixed from the observed
+failure classes. A correct reference deliverable (`/tmp/fixture06`) is accepted
+by the verifier (`verified: true`, 1,234 independent probes, 6/6 live pages),
+but that fixture is a local verification fixture, not a live-model pass.
+
+## Prompt
+
+- Path: `benchmarks/big-prompts/prompts/06-research-coding-kit.txt`
+- Characters / bytes: 102,550 / 102,550
+- SHA-256: `3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0`
+- Manifest: `benchmarks/big-prompts/manifest.json` (`maxTurns: 64`)
+- Expected checks: `benchmarks/big-prompts/expected.json`
+- Generator: `benchmarks/big-prompts/build-06.mjs`
+
+The prompt asks for six live RFC sources, each with three source-specific
+questions that must be answered from the fetched page and cited with its
+publication month/year:
+
+| RFC | Published | URL |
+| --- | --- | --- |
+| RFC 7636 (PKCE) | September 2015 | https://www.rfc-editor.org/rfc/rfc7636.txt |
+| RFC 4648 (Base16/32/64) | October 2006 | https://www.rfc-editor.org/rfc/rfc4648.txt |
+| RFC 8259 (JSON) | December 2017 | https://www.rfc-editor.org/rfc/rfc8259.txt |
+| RFC 3339 (Date/Time) | July 2002 | https://www.rfc-editor.org/rfc/rfc3339.txt |
+| RFC 9111 (HTTP Caching) | June 2022 | https://www.rfc-editor.org/rfc/rfc9111.txt |
+| RFC 9112 (HTTP/1.1) | June 2022 | https://www.rfc-editor.org/rfc/rfc9112.txt |
+
+The coding deliverable is a Node ES-module `standards-kit` with 10 named
+files: `research.md`, `package.json`, `src/base64url.mjs`, `src/pkce.mjs`,
+`src/datetime.mjs`, `src/json.mjs`, `src/cache.mjs`, `src/http.mjs`,
+`src/cli.mjs`, and `test/standards.test.mjs`. Sections S02–S03 and S07–S13
+specify exact APIs, vectors, and CLI cases; the prompt ends with acceptance
+criteria that require the whole contract.
+
+The prompt is 102,550 characters because the full spec, vector tables, source
+ledger, and repeated acceptance requirements matter. JSON string escapes every
+18 characters are used for mixed-case digit vectors so the local secret scanner
+does not redact the prompt staging file (`detectSecrets`: 0 found, 0 unsure).
+
+## Independent verifier (`verifyResearchCoding`)
+
+`benchmarks/big-prompts/run-big-prompts.mjs` verifies a live workspace against
+the prompt, not just process exit 0:
+
+1. Every named deliverable exists and `package.json` has ESM/test shape.
+2. `npm test` exits 0 with at least 15 passing tests.
+3. `research.md` has the exact six source URLs, six sections, correct header
+   publication dates, and the expected fact regexes, with no extra URLs.
+4. Live fetch check: all six source URL pages are fetched and expected snippets
+   are present (6/6).
+5. CLI stderr contains `fetch_url(host/path)` evidence for the six sources.
+6. An independent Node probe imports/executes every expected vector table
+   (base64url, PKCE S256, date/time, JSON, cache, HTTP) and runs the CLI with
+   `spawnSync` cases.
+7. Staged input is compared byte-for-byte with the prompt file; compaction must
+   keep the original prompt pinned.
+
+A runner `pass` requires CLI exit 0 **and** `deliverable.verified === true`.
+
+## Attempts
+
+| # | Model / provider | Turns | Wall time | Exit | Prompt staging / compaction | Concrete check result |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| 1 | `koboldcpp/demigod-goliath-120b` / horde | 3 | 427.5 s (7m07s) | 1 | 102,550 received; `stagedExact: true`; no compaction | **error** — `interrupted/provider_wait_limit: Provider wait limit reached`; no deliverables written |
+| 2 | `aphrodite/TheDrummer/Skyfall-31B-v4.2` / horde | 13 | 977.9 s (16m18s) | 0 | 102,550 received; `stagedExact: true`; compaction 1, prompt intact | **fail** — missing `package.json`, all six `src/*.mjs`, `src/cli.mjs`, `test/standards.test.mjs`; only `research.md` 945 bytes with one RFC 7636 section and the wrong questions; CLI falsely concluded verified before the fix |
+| 3 | `koboldcpp/demigod-goliath-120b` / horde | 2 | 361.8 s (6m02s) | 1 | 102,550 received; `stagedExact: true`; no compaction | **error** — `interrupted/provider_wait_limit: Provider wait limit reached`; no deliverables written |
+| 4 | `Qwen/Qwen4-35B-A3B` / horde | 20 | 1800.9 s (30m01s) | 1 | 102,550 received; `stagedExact: true`; compaction 2, prompt intact | **error** — build wall-clock budget 30m reached; wrote only `research.md` (3,262 bytes, wrong dates/facts/questions) and `package.json`; eight coding files missing |
+| 5 | `aphrodite/TheDrummer/Skyfall-31B-v4.2` / horde | 9 | 1478.8 s (24m39s) | 1 | 102,550 received; `stagedExact: true`; compaction 2, prompt intact | **error** — `interrupted/provider_wait_limit: Provider wait limit reached`; only a 3-byte `...` `research.md`; nine files missing |
+
+Raw runner records for the five attempts are in
+`benchmarks/big-prompts/results/06-attempt-01.json` through
+`06-attempt-05.json`.
+
+### Attempt details
+
+- **Attempts 1 and 3 (`demigod-goliath-120b`)**: Horde queue congestion left
+  the job waiting; the 300 s provider wait limit ended the CLI with exit 1
+  before any file was written. The input was staged exactly at
+  `.termux-code/prompts/<sha256>.txt`.
+- **Attempt 2 (`Skyfall-31B-v4.2`)**: the model did fetch all six RFC pages
+  (stderr shows HTTP 200 page content for each), but wrote only one
+  `research.md` section, answered invented generic questions instead of the
+  ledger's three questions, and hit `RESEARCH_REPEAT` on repeated fetches. At
+  the 10-call research cap, the old research-only fast path concluded
+  `verified_answer` without checking the nine other deliverables. This was a
+  real bug and is fixed in `9f70d6e`: both research-only verified paths now run
+  the full deterministic finish gate and refuse to conclude verified while any
+  named deliverable is missing.
+- **Attempt 4 (`Qwen/Qwen4-35B-A3B`)**: slow model turns consumed the 1,800 s
+  build budget (20 turns). It wrote a `research.md` with wrong publication
+  dates and invented facts and a minimal `package.json`, but no source modules,
+  CLI, or tests. This exposed that the wrong RFC dates were not rejected and
+  that the small-context prompt excerpt did not name the source questions;
+  both are fixed in `9f70d6e` and `fb4bac4`.
+- **Attempt 5 (`Skyfall-31B-v4.2`)**: the model wrote a 3-byte placeholder
+  `research.md` early, repeated steps, and ended at the provider wait limit
+  after 24m39s. Staging and compaction preserved the full prompt.
+
+## Fixes made from the failures
+
+Commits on `main` for this round (in addition to earlier huge-prompt work):
+
+- `c914d53` — add prompt 06, its live verifier, deterministic finish gates,
+  manifest/expected entries, and tests. Existing five prompt files are
+  unchanged.
+- `6812c60` — keep prompt 06 vectors exact without tripping local secret
+  redaction (escaped JSON literals; staging is now exact 102,550 characters).
+- `9f70d6e` — stop research-cap and research-gate paths from skipping missing
+  deliverables; reject wrong RFC publication dates with `wrong-source-date`.
+  Tests cover both.
+- `fb4bac4` — put compact per-source questions in the pinned prompt excerpt
+  while keeping the reference under the Horde 70% cap; test that the questions
+  survive without the answers.
+
+No refusal, censorship, provider-safety, or model-safety logic was changed.
+No fake or stub model was used for live attempts.
+
+## Tests
+
+- Focused `node --test tests/big-prompt.test.mjs tests/finish-checks.test.mjs tests/research-verify-stall.test.mjs`:
+  **43 tests, 0 failures** after the final prompt-excerpt change.
+- Full suite with `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`:
+  **3,088 tests, 3,088 pass, 0 fail, exit 0** (duration 404 s, 2026-12-20
+  17:07 UTC). `benchmarks/pentest-report.md` was restored after the suite
+  rewrote its run metadata.
+
+## What still blocks a live pass
+
+1. **Free Horde congestion and the 300 s provider wait limit.** Three of five
+   attempts ended with `provider_wait_limit` while queued or waiting for a
+   worker; a fourth ended at the 30-minute build budget because each turn took
+   minutes. A stable route or provider key with lower latency is needed for a
+   large model to finish all ten files in one run.
+2. **Weak keyless models.** The free pool models that answered either
+   fabricated RFC dates/facts from memory or ignored the ledger questions and
+   stopped after one file. Stronger real models, or provider keys for them, are
+   required to test whether the prompt itself is comfortably solvable live.
+3. **No live pass yet.** The verifier and finish gate are ready and tested;
+   the honest current score for prompt 06 is 0/5 live attempts passing. Re-run
+   on a stronger default route with:
+
+```sh
+cat benchmarks/big-prompts/prompts/06-research-coding-kit.txt | \
+  node bin/termux-code.mjs --json --verbose --max-turns 64 --timeout 1860 --build-budget 1800
+```
+
+or with the runner:
+
+```sh
+node benchmarks/big-prompts/run-big-prompts.mjs --out /tmp/big-research-next --only 06 --concurrency 1
+```

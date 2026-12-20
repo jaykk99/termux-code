@@ -1,0 +1,57 @@
+{
+  "id": "06-research-coding-kit",
+  "title": "research-coding-kit",
+  "status": "error",
+  "failurePoint": "CLI exit 1; outcome interrupted/provider_wait_limit: Provider wait limit reached",
+  "input": {
+    "source": "stdin",
+    "receivedChars": 102550,
+    "promptChars": 102550,
+    "logStagedPath": ".termux-code/prompts/3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0.txt",
+    "sentChars": 102550,
+    "sha256": "3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0",
+    "stagedPath": ".termux-code/prompts/3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0.txt",
+    "stagedExact": true,
+    "fullPromptOnDisk": true
+  },
+  "promptSurvivedCompaction": "intact (no compaction)",
+  "compactionCount": 0,
+  "compactionLines": [],
+  "originalPromptPreservedFlag": true,
+  "model": "koboldcpp/demigod-goliath-120b",
+  "provider": "horde",
+  "turns": 3,
+  "wallMs": 427503,
+  "tokens": null,
+  "estimatedPromptTokens": 25638,
+  "exit": {
+    "code": 1,
+    "signal": null
+  },
+  "timedOut": false,
+  "stalls": {
+    "count": 0,
+    "events": []
+  },
+  "stallCount": 0,
+  "budgetUsed": {
+    "limitSec": 1800,
+    "reached": false,
+    "wallMs": 427503,
+    "line": null,
+    "resumePath": "[recovery] Task checkpoint saved. Re-run the same prompt in this workspace to pick up from it."
+  },
+  "deliverable": {
+    "produced": false,
+    "verified": false,
+    "detail": "missing research.md, package.json, src/base64url.mjs, src/pkce.mjs, src/datetime.mjs, src/json.mjs, src/cache.mjs, src/http.mjs, src/cli.mjs, test/standards.test.mjs"
+  },
+  "jobId": "6b2ac6cc-faa3-4de5-bd32-cc853b28af7f",
+  "jobIds": [
+    "7a8c24f8-5d6c-4915-b1f3-9144756c9043",
+    "6b2ac6cc-faa3-4de5-bd32-cc853b28af7f"
+  ],
+  "workspace": "/tmp/tc-big-06-CBHOL8",
+  "startedAt": "2026-12-20T16:35:06.588Z",
+  "finishedAt": "2026-12-20T16:42:14.108Z"
+}

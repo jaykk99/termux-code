@@ -1,0 +1,85 @@
+{
+  "id": "06-research-coding-kit",
+  "title": "research-coding-kit",
+  "status": "error",
+  "failurePoint": "CLI exit 1; outcome interrupted/provider_wait_limit: Provider wait limit reached",
+  "input": {
+    "source": "stdin",
+    "receivedChars": 102550,
+    "promptChars": 102550,
+    "logStagedPath": ".termux-code/prompts/3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0.txt",
+    "sentChars": 102550,
+    "sha256": "3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0",
+    "stagedPath": ".termux-code/prompts/3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0.txt",
+    "stagedExact": true,
+    "fullPromptOnDisk": true
+  },
+  "promptSurvivedCompaction": "intact",
+  "compactionCount": 2,
+  "compactionLines": [
+    "[context] compacted 9 older messages (254k → 140k chars, digest only, original prompt pinned)",
+    "[context] compacted 5 older messages (258k → 258k chars, digest only, original prompt pinned)"
+  ],
+  "originalPromptPreservedFlag": true,
+  "model": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+  "provider": "horde",
+  "turns": 9,
+  "wallMs": 1478850,
+  "tokens": null,
+  "estimatedPromptTokens": 25638,
+  "exit": {
+    "code": 1,
+    "signal": null
+  },
+  "timedOut": false,
+  "stalls": {
+    "count": 0,
+    "events": []
+  },
+  "stallCount": 0,
+  "budgetUsed": {
+    "limitSec": 1800,
+    "reached": false,
+    "wallMs": 1478850,
+    "line": null,
+    "resumePath": "[recovery] Task checkpoint saved. Re-run the same prompt in this workspace to pick up from it."
+  },
+  "deliverable": {
+    "produced": false,
+    "verified": false,
+    "detail": "missing package.json, src/base64url.mjs, src/pkce.mjs, src/datetime.mjs, src/json.mjs, src/cache.mjs, src/http.mjs, src/cli.mjs, test/standards.test.mjs"
+  },
+  "jobId": "0591585c-cdb1-450b-9a96-93b9afd60e0c",
+  "jobIds": [
+    "8cd4b426-56be-4c87-a51b-cf38cb14efc0",
+    "510c0513-bdad-4bc7-a167-553e523b58ff",
+    "fad0e79d-55e9-43ea-a755-91fef3580c1d",
+    "6569dc8b-61e8-49b6-8702-46a3dfdc5d9f",
+    "05a3008e-6b55-4913-b6b2-76c671e6901e",
+    "2084797a-ea0f-49f9-9cd0-20d6a012ae85",
+    "16af0217-a2c9-44ce-ac6c-fdf9676b065a",
+    "c46af5b6-7fb6-46b2-bcd2-bb9393187332",
+    "7a04e9cc-29a9-4ff6-b81b-9f7fdf7c3538",
+    "eb9c5e36-9c53-45b9-930e-ce355c22617a",
+    "1ae185b5-8876-4184-903a-03bd8320e8cf",
+    "c05c84f0-5c47-49fd-b927-ded56f3ca572",
+    "0c0f886e-363c-4d5a-82fa-dee55216fa38",
+    "01580f67-c19d-496c-b817-6c91d8541ca2",
+    "586d7544-cbf6-4be7-81c3-5205c440e7af",
+    "225bbceb-e994-4765-8904-3cb0ebd9538a",
+    "2f285f74-74dc-49ee-9847-1728aa940026",
+    "0f0eedb7-3379-4a38-ba5b-a3767ccf7e88",
+    "b9e0f661-6289-4b2a-acb8-2dc4302404f4",
+    "c8e1997a-3eba-4da9-a6f2-cd77a764fb65",
+    "89e83ecb-909a-4d83-bc4c-1bf619201d5e",
+    "b66538d8-7a33-46e7-9d01-321b313ecee3",
+    "e37c8473-f538-401a-ad04-2578f49864dc",
+    "4ba6af82-5e74-4da8-9576-dfaf21eac869",
+    "0a41f32e-76e9-468e-a13e-c63ea2c4e8bf",
+    "7912ffaf-8658-4fcb-b846-4dbf20aebfd7",
+    "0591585c-cdb1-450b-9a96-93b9afd60e0c"
+  ],
+  "workspace": "/tmp/tc-big-06-nI72Im",
+  "startedAt": "2026-12-20T16:47:05.898Z",
+  "finishedAt": "2026-12-20T17:11:44.768Z"
+}

@@ -1,7 +1,11 @@
-# Big prompt report: five 102,550-character prompts
+# Big prompt report: six 102,550-character prompts
 
 Date: 2026-12-20 (UTC).
-Code: `main` at `ea435fa`, plus this report commit.
+Code: `main` at `fb4bac4`, plus this report commit.
+Prompt 06 (research + coding) is reported separately in
+[`benchmarks/research-coding-report.md`](research-coding-report.md): 0 of 5 live
+attempts passed on the keyless default route so far; the research/coding gates,
+verifier, and reports are in place.
 Route: the CLI's live default route (free Horde pool, `venice-guest` only as last resort).
 Workspace for every run: a new empty temporary directory under `/tmp/tc-big-*`.
 
@@ -29,8 +33,30 @@ All five files are generated deterministically by `benchmarks/big-prompts/build.
 | 03 data analysis (CSV + script/report) | 102550 | 102550 | `aef5d29e9a2ec4a2d1a24420dbb62826708d43e2008d3575696fb4d73456fed0` |
 | 04 local pentest brief | 102550 | 102550 | `3b6b2e88bb1187c761f1c314ef29725bcb3545e50392a2ab8096f9ec814610bb` |
 | 05 money policy (90 cases, exact decimals) | 102550 | 102550 | `bc389970bb758e7be9332b3e68e2abe19cc943e9b22ed22a0c47896a7541f068` |
+| 06 RFC research + multi-file standards kit | 102550 | 102550 | `3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0` |
 
 Prompt 02 has 102,664 UTF-8 bytes but exactly 102,550 characters.
+
+## Prompt 06 (new): research and coding in one 102,550-character task
+
+Prompt 06 mixes live RFC research with a ten-file Node ES-module deliverable
+(`research.md`, `package.json`, six `src/*.mjs` modules, `src/cli.mjs`,
+`test/standards.test.mjs`). Its independent verifier checks files, `npm test`
+(exit 0 and at least 15 passing tests), exact source URLs/dates/fact answers in
+`research.md`, live page fetch snippets 6/6, fetch evidence in stderr, and an
+independent Node probe of every vector table and CLI case. The full prompt,
+per-attempt table, raw results, fixes, and blockers are in
+[`benchmarks/research-coding-report.md`](research-coding-report.md) with raw
+records in `benchmarks/big-prompts/results/`.
+
+Live result for prompt 06: **0 of 5 recorded attempts passed across 3 distinct
+real models**; all five staged the exact 102,550 characters. Failures were free
+Horde `provider_wait_limit` (3), the 30-minute build budget at slow turn rate
+(1), and a model that wrote only a wrong single-section `research.md` before
+the fix to the research-only verified fast path (1). Fixes: exact staging
+without secret-scanner redaction, full finish gate before any research-only
+verified conclusion, RFC wrong-date rejection, and compact source questions in
+the pinned excerpt.
 
 ## How the runs were made
 
@@ -135,12 +161,25 @@ were made.
   numbered ignored contract tasks, first-step plan, missing deliverable message).
 - Focused `node --test tests/finish-checks.test.mjs` after the proof fixes:
   **13 tests, 0 failures**.
-- Full `npm test` on `ea435fa`:
+- Full `npm test` on `ea435fa` (five-prompt round):
 
 ```text
 ℹ tests 3037
 ℹ suites 502
 ℹ pass 3037
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+exit 0
+```
+
+- Full `npm test` on `fb4bac4` after prompt 06 and its fixes (with
+  `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9`):
+
+```text
+ℹ tests 3088
+ℹ pass 3088
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
