@@ -5712,6 +5712,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             if (nextFile && writeTarget === nextFile) {
               const lines = researchKitSpecLines[nextFile];
+              const requiredExports = (RESEARCH_KIT_MODULE_EXPORTS[nextFile] || []).join(', ');
               const truncated = existsSync(path.join(root, nextFile)) && targetInfo.problem &&
                 /Unexpected end of input|missing \) after argument list|Unterminated/.test(targetInfo.problem);
               if (truncated) {
@@ -5733,8 +5734,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               if (!truncated && (needsRead || needsProblemNotice)) {
                 if (targetInfo.problem) researchKitProblemShown.set(nextFile, problemKey);
                 heldResults.set(call, targetInfo.problem
-                  ? `RESEARCH_KIT_VERIFY: ${nextFile} failed its per-file check (${targetInfo.problem}). ${needsRead ? `Read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then ` : ''}rewrite ${nextFile} now, keeping the exact required exports and worked examples. Write compact code with no comments or JSDoc, under ~1200 chars per write; use append_file for any rest so the output limit does not truncate it.`
-                  : `RESEARCH_KIT_ORDER: before writing ${nextFile}, read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately. Keep it compact with no comments; if over ~1200 chars use write_file then append_file so it is not truncated.`);
+                  ? `RESEARCH_KIT_VERIFY: ${nextFile} failed its per-file check (${targetInfo.problem}). Required exports: ${requiredExports || 'exactly those in the spec'}. ${needsRead ? `Read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then ` : ''}rewrite ${nextFile} now with those exact export names and the worked examples. Write compact code with no comments or JSDoc, under ~1200 chars per write; use append_file for any rest so the output limit does not truncate it.`
+                  : `RESEARCH_KIT_ORDER: before writing ${nextFile}, read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately. Required exports: ${requiredExports || 'exactly those in the spec'}. Keep it compact with no comments; if over ~1200 chars use write_file then append_file so it is not truncated.`);
                 console.log(C.amber(`  [kit] Held ${nextFile} write; ${targetInfo.problem ? 'showing its per-file check failure' : `spec lines ${lines[0]}-${lines[1]} not read`}.`));
                 continue;
               }
