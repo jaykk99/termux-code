@@ -1,8 +1,0 @@
-{
-  "name": "app",
-  "version": "1.0.0",
-  "type": "commonjs",
-  "scripts": {
-    "test": "node test.js"
-  }
-}

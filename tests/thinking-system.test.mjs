@@ -395,3 +395,14 @@ describe('turn: durable notes and finish refusal', () => {
     }
   });
 });
+
+test('buildThinkingNotes expands a split/refactor task into module-first plan steps', () => {
+  const notes = buildThinkingNotes({
+    prompt: 'Take a 1200-line file with tangled responsibilities, split it into modules with clear boundaries, keep the public API identical, and prove it with the existing test suite plus a coverage comparison before and after.',
+    checkCommand: 'node --test',
+  });
+  assert.equal(notes.steps.length, 4);
+  assert.match(notes.steps[1].text, /module files under src\//);
+  assert.match(notes.steps[2].text, /re-export shim/);
+  assert.match(thinkingNotesPrompt(notes), /Refactor order:/);
+});
