@@ -150,11 +150,19 @@ async function writeState(outPath, meta, rows) {
     return Number(a.id) - Number(b.id) || String(a.id).localeCompare(String(b.id));
   });
   const payload = { meta, results: sorted };
-  const tmp = `${outPath}.tmp`;
+  const tmp = `${outPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   await fs.mkdir(path.dirname(path.resolve(outPath)), { recursive: true });
   await fs.writeFile(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8');
   await fs.rename(tmp, outPath);
   return sorted;
+}
+
+let writeChain = Promise.resolve();
+function queueWrite(outPath, meta, rows) {
+  const snapshot = rows.map((r) => ({ ...r }));
+  const next = writeChain.then(() => writeState(outPath, meta, snapshot));
+  writeChain = next.catch(() => {});
+  return next;
 }
 
 async function main() {
@@ -190,7 +198,7 @@ async function main() {
     concurrency: opts.concurrency, suites: opts.suites, provision,
   };
   console.error(`live runner: ${queue.length} case(s), timeout ${opts.timeoutSec}s, max-turns ${opts.maxTurns}, concurrency ${opts.concurrency}, out ${opts.out}`);
-  await writeState(opts.out, meta, rows);
+  await queueWrite(opts.out, meta, rows);
   let index = 0;
   const worker = async () => {
     while (index < queue.length) {
@@ -210,12 +218,12 @@ async function main() {
       }
       rows = rows.filter((r) => !(r.suite === row.suite && String(r.id) === String(row.id)));
       rows.push(row);
-      await writeState(opts.out, meta, rows);
+      await queueWrite(opts.out, meta, rows);
       console.error(`[${label}] ${row.status} ${row.wallSec}s turns=${row.turns ?? '—'} exit=${row.exit ?? '—'} model=${row.model || '—'} job=${row.jobId || '—'} :: ${String(row.reason || '').slice(0, 210)}`);
     }
   };
   await Promise.all(Array.from({ length: Math.min(opts.concurrency, Math.max(1, queue.length)) }, () => worker()));
-  const sorted = await writeState(opts.out, { ...meta, finishedAt: new Date().toISOString() }, rows);
+  const sorted = await queueWrite(opts.out, { ...meta, finishedAt: new Date().toISOString() }, rows);
   for (const suite of opts.suites) {
     const rs = sorted.filter((r) => r.suite === suite);
     const counts = { pass: 0, fail: 0, error: 0, skip: 0 };
