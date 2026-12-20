@@ -118,7 +118,7 @@ import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, sal
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
 import { hasDeliverableContract, outlineFirstStepPlan } from '../lib/big-prompt-contract.mjs';
-import { RESEARCH_KIT_MODULE_EXPORTS } from '../lib/research-kit.mjs';
+import { RESEARCH_KIT_MODULE_EXPORTS, RESEARCH_KIT_SMOKE_JS } from '../lib/research-kit.mjs';
 import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
@@ -2701,6 +2701,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const res = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: root, encoding: 'utf8', timeout: 10_000 });
           if (res.status !== 0) {
             problem = `module check failed: ${String(res.stderr || res.stdout || 'import failed').replace(/\s+/g, ' ').trim().slice(0, 180)}`;
+          } else {
+            const smoke = RESEARCH_KIT_SMOKE_JS[rel];
+            if (smoke) {
+              const smokeRes = spawnSync(process.execPath, ['--input-type=module', '-e', smoke], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+              if (smokeRes.status !== 0) {
+                problem = `behavior check failed: ${String(smokeRes.stderr || smokeRes.stdout || 'probe failed').replace(/\s+/g, ' ').trim().slice(0, 220)}`;
+              }
+            }
           }
         }
       }
