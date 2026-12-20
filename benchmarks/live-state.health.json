@@ -13,22 +13,22 @@
       "lastOutcome": "provider_error",
       "lastAt": 1797772257644,
       "lastNote": "incomplete turn (provider_error): no answer",
-      "disabledUntil": 1797772377644
+      "disabledUntil": 1797772737644
     },
     "Qwen/Qwen4-35B-A3B": {
       "model": "Qwen/Qwen4-35B-A3B",
-      "attempts": 11,
+      "attempts": 12,
       "success": 1,
-      "stall": 3,
+      "stall": 4,
       "empty": 0,
       "invalid_tool_call": 0,
       "provider_error": 7,
       "latencyEmaMs": 24960,
-      "routeFailStreak": 4,
+      "routeFailStreak": 5,
       "lastOutcome": "stall",
-      "lastAt": 1797772826295,
+      "lastAt": 1797773638438,
       "lastNote": "chunk deadline with no new checkpoint progress",
-      "disabledUntil": 1797772946295
+      "disabledUntil": 1797774118438
     },
     "aphrodite/TheDrummer/Skyfall-31B-v4.2": {
       "model": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
@@ -43,7 +43,7 @@
       "lastOutcome": "stall",
       "lastAt": 1797772299073,
       "lastNote": "chunk deadline with no new checkpoint progress",
-      "disabledUntil": 1797772419073
+      "disabledUntil": 1797772779073
     },
     "koboldcpp/gemma-4-31B-it-heretic": {
       "model": "koboldcpp/gemma-4-31B-it-heretic",
@@ -58,7 +58,7 @@
       "lastOutcome": "provider_error",
       "lastAt": 1797765970997,
       "lastNote": "incomplete turn (provider_error): no answer",
-      "disabledUntil": 1797766090997
+      "disabledUntil": 1797766450997
     },
     "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3": {
       "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
@@ -73,7 +73,7 @@
       "lastOutcome": "stall",
       "lastAt": 1797773334031,
       "lastNote": "chunk deadline with no new checkpoint progress",
-      "disabledUntil": 1797773454031
+      "disabledUntil": 1797773814031
     },
     "koboldcpp/demigod-goliath-120b": {
       "model": "koboldcpp/demigod-goliath-120b",
@@ -88,7 +88,7 @@
       "lastOutcome": "provider_error",
       "lastAt": 1797767923320,
       "lastNote": "incomplete turn (provider_error): no answer",
-      "disabledUntil": 1797768043320
+      "disabledUntil": 1797768403320
     }
   }
 }

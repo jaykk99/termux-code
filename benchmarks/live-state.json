@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T13:24:58.012Z",
+    "startedAt": "2026-12-20T13:30:02.413Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T13:28:54.039Z"
+    "finishedAt": "2026-12-20T13:33:58.445Z"
   },
   "results": [
     {
@@ -955,10 +955,22 @@
           "wallSec": 236,
           "exit": null,
           "at": "2026-12-20T13:28:54.031Z"
+        },
+        {
+          "model": "Qwen/Qwen4-35B-A3B",
+          "pinnedModel": "Qwen/Qwen4-35B-A3B",
+          "outcome": "stall",
+          "status": "error",
+          "reason": "chunk deadline 236s with no new checkpoint progress",
+          "jobId": null,
+          "turns": null,
+          "wallSec": 236,
+          "exit": null,
+          "at": "2026-12-20T13:33:58.438Z"
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T13:28:54.031Z",
+      "updatedAt": "2026-12-20T13:33:58.438Z",
       "interrupted": true,
       "deferred": "chunk deadline after stall",
       "lastOutcome": "stall",
