@@ -89,8 +89,8 @@ import { browserDiagnostic } from '../lib/browser.mjs';
 import { connectGithubRepo, resolveLocalRepo } from '../lib/repo-connector.mjs';
 import { createTaskProgress, observeTaskTool, requestContinuation, continuationInstruction } from '../lib/task-progress.mjs';
 import { resolveSafe } from '../lib/safe-path.mjs';
-import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText, isResearchDeliverable, researchOnlyChanges, sideVerifyScriptInCommand } from '../lib/stage-flow.mjs';
-import { citationNudge, distinctDomains, finalUrlFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
+import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText, howYouKnowRequired, chatHowYouKnowCheck, researchHowYouKnowCheck, isResearchDeliverable, researchOnlyChanges, sideVerifyScriptInCommand } from '../lib/stage-flow.mjs';
+import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResult, sourceDateFromFetchResult, fetchedAtFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
 import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
@@ -3855,6 +3855,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
           const fetched = flow.fetchedSources?.length ? flow.fetchedSources
             : (flow.fetchedUrls || []).map((url) => ({ url, text: '' }));
+          if (howYouKnowRequired(flow)) {
+            const know = researchHowYouKnowCheck(flow, check.text);
+            if (!know.ok) {
+              if (citationNudges < 2 && claimFinishNudge()) {
+                citationNudges += 1;
+                messages.push({ role: 'user', content: howYouKnowNudge(know) });
+                stillWorking = true;
+                continue;
+              }
+              const note = `Turn incomplete: ${progress.outputFile} does not show the fetched excerpt it used.`;
+              if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+              metrics.stopReason = 'research_no_excerpt';
+              metrics.remainingDeliverables = [note];
+              await reportTaskCheckpoint('research_no_excerpt');
+              if (agent.checkpoint) await agent.checkpoint();
+              return null;
+            }
+          }
           let analysis = analyzeResearch(check.text, { fetched });
           if (analysis.mechanical.length) {
             const repaired = repairResearch(check.text);
@@ -4491,7 +4509,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         workStatus.checkingClaims?.('checking claims against evidence');
         for (const f of flow.fetchedSources || []) {
           if (!evidenceLedger.entries.some((e) => e.source === f.url)) {
-            evidenceLedger.add({ kind: 'fetch', source: f.url, text: f.text || '' });
+            evidenceLedger.add({ kind: 'fetch', source: f.url, text: `${f.text || ''}${f.sourceDate ? `\nSource date: ${f.sourceDate}` : ''}` });
           }
         }
         for (const c of metrics.summaryChecks || []) {
@@ -4571,6 +4589,32 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           return null;
         }
         for (const url of check.present) recordStageEvidence(flow, { kind: 'cited', value: url });
+      }
+      // "How do you know?" gate: when the user asks how the answer knows
+      // or to show the excerpt, the answer must show a verbatim excerpt
+      // from fetched text with its source URL and date. Never a memory
+      // paraphrase. Bounded with the shared citation nudge budget.
+      if (agent.qualityGates && !progress.outputFile && !progress.coding &&
+          !changed.size && !progress.blocked && !progress.recon &&
+          reply.text?.trim() && !/\?\s*$/.test(reply.text.trim()) &&
+          howYouKnowRequired(flow)) {
+        const know = chatHowYouKnowCheck(flow, reply.text);
+        if (!know.ok) {
+          if (citationNudges < 2 && claimFinishNudge()) {
+            citationNudges += 1;
+            console.log(C.amber('  [citations] The answer did not show the fetched excerpt it used; asking for the quoted excerpt before finishing.'));
+            messages.push({ role: 'user', content: howYouKnowNudge(know) });
+            stillWorking = true;
+            continue;
+          }
+          const note = 'Turn incomplete: the answer did not show the fetched excerpt it used.';
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.amber('  [citations] ' + note));
+          metrics.stopReason = 'answer_no_excerpt';
+          await reportTaskCheckpoint('answer_no_excerpt');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
       }
       // Stage gate removed here (Dec 10): the understand-stage hard stop
       // broke pinned finish-path contracts (unverified-changes report,
@@ -5834,7 +5878,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Research evidence counts success, not the call: a failed
         // search (verification page, 429) recorded as 'searched' let
         // a guessed integration conclude as researched.
-        if (call.name === 'web_search' && isSearchSuccess(result)) recordStageEvidence(flow, { kind: 'searched', value: String(call.args?.query ?? '') });
+        if (call.name === 'web_search' && isSearchSuccess(result)) {
+          recordStageEvidence(flow, { kind: 'searched', value: String(call.args?.query ?? '') });
+          // web_search reads the top pages in full: record each page it
+          // read as fetched evidence so citations, dates and "show the
+          // excerpt" checks work from the page text itself, not snippets.
+          const status = searchStatus();
+          for (const page of status?.fetched ?? []) {
+            if (page?.url && page?.text) {
+              recordStageEvidence(flow, { kind: 'fetched', value: {
+                url: page.url, text: page.text,
+                sourceDate: page.sourceDate || '', fetchedAt: page.fetchedAt || '',
+              } });
+            }
+          }
+        }
         else if (call.name === 'web_search' && isSearchUnavailable(result)) {
           // Recorded for the citation gate (honest gap, no invented
           // citations) and the full report (backends tried).
@@ -5844,11 +5902,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         else if (call.name === 'fetch_url' &&
             /^HTTP 2\d{2} https?:\/\/[^\r\n]+\r?\n\s*\S/.test(String(result ?? '')) &&
-            !String(result ?? '').split('\n', 1)[0].includes(' returned no readable text:')) {
+            !String(result ?? '').split('\n', 1)[0].includes(' returned no readable text:') &&
+            !String(result ?? '').split('\n', 1)[0].includes(' returned a paywall')) {
           // Evidence is the canonical final URL the fetch landed on
           // (post-redirect, from the result header), not the requested
-          // URL: a redirecting source must be citable as read.
-          recordStageEvidence(flow, { kind: 'fetched', value: { url: finalUrlFromFetchResult(result, call.args?.url), text: String(result ?? '').split('\n').slice(1).join('\n') } });
+          // URL: a redirecting source must be citable as read. Keep the
+          // source date and fetch time from the header for dated citations.
+          recordStageEvidence(flow, { kind: 'fetched', value: {
+            url: finalUrlFromFetchResult(result, call.args?.url),
+            text: String(result ?? '').split('\n').slice(1).join('\n'),
+            sourceDate: sourceDateFromFetchResult(result),
+            fetchedAt: fetchedAtFromFetchResult(result),
+          } });
         }
         else if (['read_file', 'read_files', 'read_range', 'grep', 'glob', 'outline', 'project_map', 'list_dir', 'recon_anything'].includes(call.name)) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args?.path || call.args?.pattern || call.args?.query || call.args?.url || call.name) });
         else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
