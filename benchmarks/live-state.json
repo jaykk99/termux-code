@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T13:30:02.413Z",
+    "startedAt": "2026-12-20T13:35:47.383Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -8,7 +8,7 @@
       "25"
     ],
     "model": null,
-    "chunkSeconds": 240,
+    "chunkSeconds": 600,
     "requestTimeoutSec": 240,
     "healthFile": "benchmarks/live-state.health.json",
     "rowsDir": "benchmarks/live-rows",
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T13:33:58.445Z"
+    "finishedAt": "2026-12-20T13:45:43.406Z"
   },
   "results": [
     {
@@ -858,7 +858,7 @@
       "name": "Refactor a god-file",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/25-20-fd76fe2e",
-      "model": null,
+      "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "modelAttempts": [
         {
           "model": "Qwen/Qwen3.8-Flash-Next",
@@ -967,14 +967,26 @@
           "wallSec": 236,
           "exit": null,
           "at": "2026-12-20T13:33:58.438Z"
+        },
+        {
+          "model": "koboldcpp/gemma-4-31B-it-heretic",
+          "pinnedModel": "koboldcpp/gemma-4-31B-it-heretic",
+          "outcome": "provider_error",
+          "status": "error",
+          "reason": "incomplete turn (provider_error): no answer",
+          "jobId": "25851f1a-008c-460f-8e87-53e7cbc8b764",
+          "turns": 3,
+          "wallSec": 263.3,
+          "exit": 2,
+          "at": "2026-12-20T13:40:10.695Z"
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T13:33:58.438Z",
+      "updatedAt": "2026-12-20T13:45:43.400Z",
       "interrupted": true,
-      "deferred": "chunk deadline after stall",
-      "lastOutcome": "stall",
-      "lastReason": "chunk deadline 236s with no new checkpoint progress"
+      "deferred": null,
+      "lastOutcome": "provider_error",
+      "lastReason": "incomplete turn (provider_error): no answer"
     },
     {
       "suite": "25",

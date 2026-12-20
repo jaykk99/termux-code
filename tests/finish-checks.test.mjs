@@ -542,3 +542,21 @@ test('scripted turn gives one repair instruction then stops honestly instead of 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('a placeholder deliverable is rejected and real content clears the gate', async () => {
+  const root = await tmp('tc-placeholder-deliverable-');
+  try {
+    const prompt = 'DELIVERABLE: Write ARCHITECTURE.md with Mermaid diagrams and API endpoints.\nSUCCESS CHECK: ARCHITECTURE.md is complete.';
+    await fs.writeFile(path.join(root, 'ARCHITECTURE.md'), 'This file will contain the architecture diagrams and endpoints.');
+    const stub = await checkFinishDeliverables(root, prompt, { changed: ['ARCHITECTURE.md'] });
+    assert.equal(stub.ok, false);
+    const issue = stub.issues.find((i) => i.code === 'placeholder-deliverable' && i.file === 'ARCHITECTURE.md');
+    assert.ok(issue, JSON.stringify(stub.issues));
+    assert.match(issue.message, /still a placeholder/);
+    await fs.writeFile(path.join(root, 'ARCHITECTURE.md'), '# Architecture\n\n```mermaid\nflowchart LR\n  Client --> Server\n```\n\nEndpoints: `GET /health`.\n');
+    const real = await checkFinishDeliverables(root, prompt, { changed: ['ARCHITECTURE.md'] });
+    assert.equal(real.ok, true, JSON.stringify(real.issues));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

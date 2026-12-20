@@ -47,18 +47,18 @@
     },
     "koboldcpp/gemma-4-31B-it-heretic": {
       "model": "koboldcpp/gemma-4-31B-it-heretic",
-      "attempts": 7,
+      "attempts": 8,
       "success": 0,
       "stall": 0,
       "empty": 0,
       "invalid_tool_call": 0,
-      "provider_error": 7,
+      "provider_error": 8,
       "latencyEmaMs": 0,
-      "routeFailStreak": 7,
+      "routeFailStreak": 8,
       "lastOutcome": "provider_error",
-      "lastAt": 1797765970997,
+      "lastAt": 1797774010695,
       "lastNote": "incomplete turn (provider_error): no answer",
-      "disabledUntil": 1797766450997
+      "disabledUntil": 1797774490695
     },
     "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3": {
       "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
