@@ -118,6 +118,7 @@ import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, sal
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
 import { hasDeliverableContract, outlineFirstStepPlan } from '../lib/big-prompt-contract.mjs';
+import { RESEARCH_KIT_MODULE_EXPORTS } from '../lib/research-kit.mjs';
 import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
@@ -2676,6 +2677,50 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         String(pkg?.scripts?.test || '').trim() === 'node --test test/standards.test.mjs';
     } catch { return false; }
   };
+  // Per-file verification before moving on: a just-written module must pass
+  // node --check and export its required functions. A bad rewrite (live
+  // 2026-12-20: pkce.mjs overwritten with a 301-byte syntax error) becomes
+  // the next target, so it is repaired before later files are written.
+  const researchKitBadCache = new Map();
+  const researchKitFileProblem = (rel) => {
+    if (!/\.[cm]?js$/.test(rel)) return null;
+    const abs = path.join(root, rel);
+    let st;
+    try { st = fs.statSync(abs); } catch { return null; }
+    const key = `${rel}:${st.size}:${st.mtimeMs}`;
+    if (researchKitBadCache.has(key)) return researchKitBadCache.get(key);
+    let problem = null;
+    try {
+      const syn = spawnSync(process.execPath, ['--check', abs], { encoding: 'utf8', timeout: 10_000 });
+      if (syn.status !== 0) {
+        problem = `syntax check failed: ${String(syn.stderr || syn.stdout || '').replace(/\s+/g, ' ').trim().slice(-180)}`;
+      } else {
+        const exportsNeeded = RESEARCH_KIT_MODULE_EXPORTS[rel];
+        if (exportsNeeded?.length) {
+          const probe = `const m = await import('./${rel}'); const missing = ${JSON.stringify(exportsNeeded)}.filter((k) => typeof m[k] !== 'function'); if (missing.length) { console.error('missing exports: ' + missing.join(', ')); process.exit(2); }`;
+          const res = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+          if (res.status !== 0) {
+            problem = `module check failed: ${String(res.stderr || res.stdout || 'import failed').replace(/\s+/g, ' ').trim().slice(0, 180)}`;
+          }
+        }
+      }
+    } catch (err) { problem = String(err?.message || err).slice(0, 180); }
+    researchKitBadCache.set(key, problem);
+    return problem;
+  };
+  const researchKitNextTarget = () => {
+    if (!researchKitPackageOk()) return { file: 'package.json', problem: null };
+    for (const f of researchKitOrder.slice(1)) {
+      if (existsSync(path.join(root, f))) {
+        const problem = researchKitFileProblem(f);
+        if (problem) return { file: f, problem };
+      }
+    }
+    for (const f of researchKitOrder.slice(1)) {
+      if (!existsSync(path.join(root, f))) return { file: f, problem: null };
+    }
+    return { file: null, problem: null };
+  };
   const stagedPromptContext = agent.promptContext || activeBigPrompt;
   // Better first-step planning from the staged outline: a huge contract
   // prompt starts with a concrete plan naming the exact deliverables,
@@ -2714,7 +2759,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (file === 'package.json') return researchKitPackageOk();
       try {
         const abs = path.join(root, file);
-        return existsSync(abs) && readFileSync(abs, 'utf8').trim().length > 0;
+        return existsSync(abs) && readFileSync(abs, 'utf8').trim().length > 0 && !researchKitFileProblem(file);
       } catch { return false; }
     };
     const stepLanded = (text) => {
@@ -5623,44 +5668,45 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               continue;
             }
           }
-          // Research-kit saved-report guard: the preflight report is
-          // already verified from real fetches. Rewriting it costs a step
-          // and, in a batched write, holds the package.json write that
-          // should run first (live 2026-12-20 attempt 08 chunk 2).
+          // Research-kit saved-report and next-target guards: the preflight
+          // report is already verified; each write must target the next
+          // missing or broken deliverable, after reading that file's spec.
           if (researchKitPrompt() && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const writeTarget = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+            const targetInfo = researchKitNextTarget();
+            const nextFile = targetInfo.file;
+            const nextLabel = nextFile || 'npm test and CLI cases';
             if (writeTarget === 'package.json' && researchKitPackageOk()) {
-              const nextFile = researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases';
               heldResults.set(call,
-                `RESEARCH_KIT_ORDER: package.json already has the exact requested fields; do not rewrite it. Next deliverable: ${nextFile}.`);
-              console.log(C.amber(`  [kit] Held package.json rewrite; next is ${nextFile}.`));
+                `RESEARCH_KIT_ORDER: package.json already has the exact requested fields; do not rewrite it. Next deliverable: ${nextLabel}.`);
+              console.log(C.amber(`  [kit] Held package.json rewrite; next is ${nextLabel}.`));
               continue;
             }
             if (writeTarget === 'research.md' &&
                 existsSync(path.join(root, 'research.md')) && existsSync(path.join(root, '.termux-code', 'research-facts.md')) &&
                 readFileSync(path.join(root, 'research.md'), 'utf8').trim().length > 500) {
-              const nextFile = !researchKitPackageOk()
-                ? 'package.json'
-                : (researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases');
               heldResults.set(call,
-                `RESEARCH_KIT_DONE: research.md is already saved and verified from the six real RFC fetches in .termux-code/research-facts.md; do not rewrite it. Next deliverable: ${nextFile}. Call write_file for it now.`);
-              console.log(C.amber(`  [kit] Held research.md rewrite; next is ${nextFile}.`));
+                `RESEARCH_KIT_DONE: research.md is already saved and verified from the six real RFC fetches in .termux-code/research-facts.md; do not rewrite it. Next deliverable: ${nextLabel}. Call write_file for it now.`);
+              console.log(C.amber(`  [kit] Held research.md rewrite; next is ${nextLabel}.`));
               continue;
             }
-            if (researchKitOrder.includes(writeTarget) && !existsSync(path.join(root, writeTarget))) {
-              const nextFile = !researchKitPackageOk()
-                ? 'package.json'
-                : researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f)));
-              if (nextFile && writeTarget !== nextFile) {
-                heldResults.set(call,
-                  `RESEARCH_KIT_ORDER: next missing deliverable is ${nextFile}; write ${nextFile} first, verify it, then move to the next file in the checklist.`);
-                console.log(C.amber(`  [kit] Held ${writeTarget} write; next is ${nextFile}.`));
-                continue;
-              }
-              const lines = nextFile && researchKitSpecLines[nextFile];
+            if (researchKitOrder.includes(writeTarget) && nextFile && writeTarget !== nextFile) {
+              const lines = researchKitSpecLines[nextFile];
+              const reason = existsSync(path.join(root, writeTarget))
+                ? `${writeTarget} is already written`
+                : `write ${nextFile} before ${writeTarget}`;
+              heldResults.set(call, targetInfo.problem
+                ? `RESEARCH_KIT_VERIFY: ${nextFile} failed its per-file check (${targetInfo.problem}). ${reason}. Read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}} and rewrite ${nextFile} correctly before moving on.`
+                : `RESEARCH_KIT_ORDER: ${reason}; next deliverable is ${nextFile}. Write ${nextFile}, verify it, then move on.`);
+              console.log(C.amber(`  [kit] Held ${writeTarget} write; next is ${nextFile}.`));
+              continue;
+            }
+            if (nextFile && writeTarget === nextFile) {
+              const lines = researchKitSpecLines[nextFile];
               if (lines && (researchKitReads.get(nextFile) || 0) < 1) {
-                heldResults.set(call,
-                  `RESEARCH_KIT_ORDER: before writing ${nextFile}, read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately (a wrong guessed API costs a repair turn).`);
+                heldResults.set(call, targetInfo.problem
+                  ? `RESEARCH_KIT_VERIFY: ${nextFile} failed its per-file check (${targetInfo.problem}). Read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then rewrite ${nextFile} correctly before moving on.`
+                  : `RESEARCH_KIT_ORDER: before writing ${nextFile}, read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately.`);
                 console.log(C.amber(`  [kit] Held ${nextFile} write until its spec lines ${lines[0]}-${lines[1]} are read.`));
                 continue;
               }
@@ -5671,9 +5717,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Search/fetch calls here burned a whole chunk and micro-compacted
           // 88k chars of results (live 2026-12-20 attempt 08 chunk 1).
           if (researchKitPrompt() && ['fetch_url', 'web_search'].includes(call.name)) {
-            const nextFile = !researchKitPackageOk()
-              ? 'package.json'
-              : (researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases');
+            const nextFile = researchKitNextTarget().file || 'npm test and CLI cases';
             heldResults.set(call,
               'RESEARCH_KIT_DONE: research.md and .termux-code/research-facts.md are already saved from the six real RFC fetches by preflight; do not research or refetch. ' +
               `Next deliverable: ${nextFile}. Call write_file for it now (or run the next required check if all files exist).`);
@@ -5683,14 +5727,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Research-kit next-file section gate (see researchKitOrder above).
           if (researchKitPrompt() && ['read_file', 'read_range'].includes(call.name)) {
             const targetRel = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
-            const nextFile = !researchKitPackageOk()
-              ? 'package.json'
-              : researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f)));
+            const targetInfo = researchKitNextTarget();
+            const nextFile = targetInfo.file;
             const isOutlineOrFacts = targetRel === '.termux-code/research-facts.md' ||
               targetRel === stagedPromptContext.outlinePath;
             if (nextFile && isOutlineOrFacts) {
               heldResults.set(call,
-                `RESEARCH_KIT_WRITE: do not read ${targetRel}; research.md is already saved. Next deliverable is ${nextFile}; write it now, verify it, then move to the next file.`);
+                `RESEARCH_KIT_WRITE: do not read ${targetRel}; research.md is already saved. ${targetInfo.problem ? `${nextFile} failed its check (${targetInfo.problem}); repair it` : `Next deliverable is ${nextFile}; write it now, verify it, then move on`}.`);
               console.log(C.amber(`  [kit] Held ${targetRel} read; next is ${nextFile}.`));
               continue;
             }
@@ -5721,8 +5764,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                   researchKitReads.set(nextFile, seen + 1);
                 } else {
                   heldResults.set(call, inRange
-                    ? `RESEARCH_KIT_WRITE: you already read lines ${lines[0]}-${lines[1]} for ${nextFile}; write ${nextFile} now with write_file, verify it with node --check (or node --test), then move to the next file.`
-                    : `RESEARCH_KIT_ORDER: do not read other prompt sections. Next missing deliverable is ${nextFile}; read ONLY lines ${lines[0]}-${lines[1]} once, write ${nextFile} immediately, verify that file, then move to the next file.`);
+                    ? `RESEARCH_KIT_WRITE: you already read lines ${lines[0]}-${lines[1]} for ${nextFile}; ${targetInfo.problem ? 'rewrite' : 'write'} ${nextFile} now with write_file, verify it with node --check (or node --test), then move to the next file.`
+                    : `RESEARCH_KIT_ORDER: do not read other prompt sections. Next deliverable is ${nextFile}; read ONLY lines ${lines[0]}-${lines[1]} once, ${targetInfo.problem ? 'rewrite' : 'write'} ${nextFile} immediately, verify that file, then move to the next file.`);
                   console.log(C.amber(`  [kit] Held prompt read; next file is ${nextFile} (lines ${lines[0]}-${lines[1]}).`));
                   continue;
                 }
