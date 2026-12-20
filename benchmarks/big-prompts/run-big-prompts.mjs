@@ -550,7 +550,14 @@ async function runChunked(id, meta, opts) {
       const deliverable = await verifyDeliverable(id, workspace, promptText, [], { stdout: allStdout, stderr: stripAnsi(allStderr) });
       const tailLines = cleanErr.split('\n').map((l) => l.trim()).filter((l) => /\[chain\]|failed|stall|wait limit|provider_wait_limit|budget|timed out|recovery|outcome/i.test(l)).slice(-4);
       const failureText = [lastPayload?.outcome?.reason, lastPayload?.outcome?.label, ...tailLines, run.timedOut ? 'chunk deadline' : ''].filter(Boolean).join(' | ');
-      const routeFailure = /provider_wait_limit|stall|wait limit|timeout|timed out|no usable|empty reply|invalid tool|provider[_ ]?error|outage|503|429|failed/i.test(failureText) || (run.timedOut && !progressed);
+      // Progress on disk wins over a chunk deadline or a transient queue
+      // timeout earlier in the same chunk: keep the same healthy model and
+      // resume the checkpoint. Only a chunk with no file progress is a
+      // route failure that parks the model (live 2026-12-20 attempt 08:
+      // Qwen4 wrote package.json then was parked for a chunk deadline).
+      const routeFailure = !progressed && (
+        /provider_wait_limit|stall|wait limit|timeout|timed out|chunk deadline|no usable|empty reply|empty generation|invalid tool|provider[_ ]?error|outage|503|429|failed/i.test(failureText) ||
+        run.timedOut);
       chunks.push({
         chunk: chunkIndex, model: lastRoute.model || modelPin, pinnedModel: modelPin, provider: lastRoute.provider,
         wallMs: 0, budgetSec: chunkSec, timedOut: run.timedOut, exit: run.exit, progressed,
