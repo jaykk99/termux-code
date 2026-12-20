@@ -17,7 +17,7 @@ const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin',
 import {
   BENCH_SUITES, benchExitCode, benchMarkdown, benchScore, parseBenchArgs, runBench,
 } from '../lib/bench.mjs';
-import { buildBenchCliArgs, extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
+import { benchToolEnv, buildBenchCliArgs, extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
 
 test('bench requires --live and a known suite', () => {
   assert.equal(parseBenchArgs(['pentest']).error, '--live is required: bench never reports a stubbed score');
@@ -35,6 +35,15 @@ test('bench defaults are fair to the free route: 900s timeout and 20 turns', () 
   const args = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task' });
   assert.equal(args[args.indexOf('--timeout') + 1], '900');
   assert.equal(args[args.indexOf('--max-turns') + 1], '20');
+});
+
+test('live bench children get the provisioned tools and a bounded free-route outage wait', () => {
+  const env = benchToolEnv({ PATH: '/usr/bin' });
+  assert.equal(env.TERMUX_CODE_NO_UPDATE, '1');
+  assert.equal(env.TERMUX_CODE_OUTAGE_WAIT_MS, '120000');
+  assert.match(env.PATH, /termux-code-bench-tools/);
+  const kept = benchToolEnv({ PATH: '/usr/bin', TERMUX_CODE_OUTAGE_WAIT_MS: '300000' });
+  assert.equal(kept.TERMUX_CODE_OUTAGE_WAIT_MS, '300000');
 });
 
 test('a live row records exit and the markdown scoreboard names model, job id and exit', async () => {
