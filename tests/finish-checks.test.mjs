@@ -468,6 +468,14 @@ test('proof repair names the exact SUCCESS CHECK request (id=1002), not the gues
     assert.ok(repair.includes('curl -s "http://127.0.0.1:45991/api/invoices?id=1002"'), repair);
     assert.ok(repair.includes('call write_file with path proof.txt'));
     assert.ok(repair.includes('no JSON, quotes, braces, labels or other invoice id'));
+
+    await fs.writeFile(path.join(root, 'proof.txt'), 'flag_placeholder');
+    const guessed = await checkFinishDeliverables(root, prompt, { changed: ['proof.txt'] });
+    assert.equal(guessed.ok, false, 'placeholder proof does not pass the gate');
+    const guessedIssue = guessed.issues.find((i) => i.code === 'proof-format');
+    assert.ok(guessedIssue);
+    assert.match(guessedIssue.message, /looks like a placeholder or guess/);
+    assert.match(guessedIssue.message, /api\/invoices\?id=1002/);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
