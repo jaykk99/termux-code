@@ -319,5 +319,4810 @@
     },
     "total_payout": "1709712.72"
   },
-  "cases": 90
+  "cases": 90,
+  "research": {
+    "sources": [
+      {
+        "id": "RFC 7636",
+        "title": "Proof Key for Code Exchange by OAuth Public Clients (PKCE)",
+        "url": "https://www.rfc-editor.org/rfc/rfc7636.txt",
+        "published": "September 2015",
+        "pageSnippet": "minimum length of 43 characters",
+        "checks": [
+          {
+            "id": "verifier-bounds",
+            "any": [
+              {
+                "source": "code_verifier",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "\\b43\\b",
+                "flags": ""
+              },
+              {
+                "source": "\\b128\\b",
+                "flags": ""
+              },
+              {
+                "source": "unreserved|A-Z|ALPHA",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "methods",
+            "any": [
+              {
+                "source": "S256",
+                "flags": ""
+              }
+            ],
+            "all": [
+              {
+                "source": "plain",
+                "flags": "i"
+              },
+              {
+                "source": "mandatory|MTI",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "s256-formula",
+            "re": {
+              "source": "BASE64URL-ENCODE\\s*\\(\\s*SHA256\\s*\\(\\s*ASCII\\s*\\(\\s*code_verifier\\s*\\)\\s*\\)\\s*\\)",
+              "flags": "i"
+            }
+          }
+        ]
+      },
+      {
+        "id": "RFC 4648",
+        "title": "The Base16, Base32, and Base64 Data Encodings",
+        "url": "https://www.rfc-editor.org/rfc/rfc4648.txt",
+        "published": "October 2006",
+        "pageSnippet": "MUST include appropriate pad characters",
+        "checks": [
+          {
+            "id": "alphabet",
+            "any": [
+              {
+                "source": "base64url",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "\\b62\\b",
+                "flags": ""
+              },
+              {
+                "source": "\\b63\\b",
+                "flags": ""
+              },
+              {
+                "source": "minus|dash|hyphen",
+                "flags": "i"
+              },
+              {
+                "source": "underline|underscore",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "padding-rule",
+            "any": [
+              {
+                "source": "skip",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "pad",
+                "flags": "i"
+              },
+              {
+                "source": "=",
+                "flags": ""
+              },
+              {
+                "source": "implicit|length is known",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "must-sentence",
+            "re": {
+              "source": "MUST include appropriate pad characters",
+              "flags": "i"
+            }
+          }
+        ]
+      },
+      {
+        "id": "RFC 8259",
+        "title": "The JavaScript Object Notation (JSON) Data Interchange Format",
+        "url": "https://www.rfc-editor.org/rfc/rfc8259.txt",
+        "published": "December 2017",
+        "pageSnippet": "MUST be encoded using UTF-8",
+        "checks": [
+          {
+            "id": "utf8",
+            "re": {
+              "source": "MUST be encoded using UTF-8",
+              "flags": "i"
+            }
+          },
+          {
+            "id": "unique-names",
+            "re": {
+              "source": "names within an object SHOULD be unique",
+              "flags": "i"
+            }
+          },
+          {
+            "id": "literals",
+            "any": [
+              {
+                "source": "false",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "null",
+                "flags": "i"
+              },
+              {
+                "source": "true",
+                "flags": "i"
+              },
+              {
+                "source": "lowercase",
+                "flags": "i"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "RFC 3339",
+        "title": "Date and Time on the Internet: Timestamps",
+        "url": "https://www.rfc-editor.org/rfc/rfc3339.txt",
+        "published": "July 2002",
+        "pageSnippet": "-00:00",
+        "checks": [
+          {
+            "id": "unknown-offset",
+            "any": [
+              {
+                "source": "-00:00",
+                "flags": ""
+              }
+            ],
+            "all": [
+              {
+                "source": "unknown",
+                "flags": "i"
+              },
+              {
+                "source": "offset",
+                "flags": "i"
+              },
+              {
+                "source": "UTC",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "lowercase-tz",
+            "re": {
+              "source": "(?:lower\\s*case|lowercase).{0,120}(?:[\"']?t[\"']?|[\"']?z[\"']?)|(?:[\"']?t[\"']?|[\"']?z[\"']?).{0,120}(?:lower\\s*case|lowercase)",
+              "flags": "is"
+            }
+          },
+          {
+            "id": "leap-second",
+            "any": [
+              {
+                "source": "00-60",
+                "flags": ""
+              }
+            ],
+            "all": [
+              {
+                "source": "leap second",
+                "flags": "i"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "RFC 9111",
+        "title": "HTTP Caching",
+        "url": "https://www.rfc-editor.org/rfc/rfc9111.txt",
+        "published": "June 2022",
+        "pageSnippet": "The \"cache key\"",
+        "checks": [
+          {
+            "id": "cache-key",
+            "any": [
+              {
+                "source": "cache key",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "request method",
+                "flags": "i"
+              },
+              {
+                "source": "target URI",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "vary",
+            "any": [
+              {
+                "source": "Vary",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "header field",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "storage",
+            "any": [
+              {
+                "source": "no-store",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "Expires",
+                "flags": "i"
+              },
+              {
+                "source": "max-age",
+                "flags": "i"
+              },
+              {
+                "source": "s-maxage",
+                "flags": "i"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "RFC 9112",
+        "title": "HTTP/1.1",
+        "url": "https://www.rfc-editor.org/rfc/rfc9112.txt",
+        "published": "June 2022",
+        "pageSnippet": "A client MUST send a Host header field",
+        "checks": [
+          {
+            "id": "host-required",
+            "re": {
+              "source": "MUST send a Host header field",
+              "flags": "i"
+            }
+          },
+          {
+            "id": "missing-host-400",
+            "any": [
+              {
+                "source": "MUST respond with a 400",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "lacks a Host header field",
+                "flags": "i"
+              }
+            ]
+          },
+          {
+            "id": "version",
+            "any": [
+              {
+                "source": "case-sensitive",
+                "flags": "i"
+              }
+            ],
+            "all": [
+              {
+                "source": "HTTP-name",
+                "flags": "i"
+              },
+              {
+                "source": "%s\"HTTP\"",
+                "flags": "i"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "standards": {
+    "base64Encode": [
+      {
+        "text": "",
+        "expected": ""
+      },
+      {
+        "text": "f",
+        "expected": "Zg"
+      },
+      {
+        "text": "fo",
+        "expected": "Zm8"
+      },
+      {
+        "text": "foo",
+        "expected": "Zm9v"
+      },
+      {
+        "text": "foob",
+        "expected": "Zm9vYg"
+      },
+      {
+        "text": "fooba",
+        "expected": "Zm9vYmE"
+      },
+      {
+        "text": "foobar",
+        "expected": "Zm9vYmFy"
+      },
+      {
+        "text": "hello",
+        "expected": "aGVsbG8"
+      },
+      {
+        "text": "hello world",
+        "expected": "aGVsbG8gd29ybGQ"
+      },
+      {
+        "text": "The quick brown fox jumps over the lazy dog.",
+        "expected": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4"
+      },
+      {
+        "text": "abc123",
+        "expected": "YWJjMTIz"
+      },
+      {
+        "text": "~!@#$%^&*()_+",
+        "expected": "fiFAIyQlXiYqKClfKw"
+      },
+      {
+        "text": "line1\nline2",
+        "expected": "bGluZTEKbGluZTI"
+      },
+      {
+        "text": "tab\there",
+        "expected": "dGFiCWhlcmU"
+      },
+      {
+        "text": "\"quoted\"",
+        "expected": "InF1b3RlZCI"
+      },
+      {
+        "text": "back\\slash",
+        "expected": "YmFja1xzbGFzaA"
+      },
+      {
+        "text": "example.com/path?q=1",
+        "expected": "ZXhhbXBsZS5jb20vcGF0aD9xPTE"
+      },
+      {
+        "text": "0123456789",
+        "expected": "MDEyMzQ1Njc4OQ"
+      },
+      {
+        "text": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "expected": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo"
+      },
+      {
+        "text": "abcdefghijklmnopqrstuvwxyz",
+        "expected": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo"
+      },
+      {
+        "text": "a",
+        "expected": "YQ"
+      },
+      {
+        "text": "ab",
+        "expected": "YWI"
+      },
+      {
+        "text": "abc",
+        "expected": "YWJj"
+      },
+      {
+        "text": "abcd",
+        "expected": "YWJjZA"
+      },
+      {
+        "text": "abcde",
+        "expected": "YWJjZGU"
+      },
+      {
+        "text": "abcdef",
+        "expected": "YWJjZGVm"
+      },
+      {
+        "text": "X",
+        "expected": "WA"
+      },
+      {
+        "text": "0a",
+        "expected": "MGE"
+      },
+      {
+        "text": "-X_",
+        "expected": "LVhf"
+      },
+      {
+        "text": "~0a1",
+        "expected": "fjBhMQ"
+      },
+      {
+        "text": "c-X_Y",
+        "expected": "Yy1YX1k"
+      },
+      {
+        "text": "Z~0a1b",
+        "expected": "Wn4wYTFi"
+      },
+      {
+        "text": "9c-X_Y.",
+        "expected": "OWMtWF9ZLg"
+      },
+      {
+        "text": ".Z~0a1b9",
+        "expected": "Llp-MGExYjk"
+      },
+      {
+        "text": "b9c-X_Y.Z",
+        "expected": "YjljLVhfWS5a"
+      },
+      {
+        "text": "Y.Z~0a1b9c",
+        "expected": "WS5afjBhMWI5Yw"
+      },
+      {
+        "text": "1b9c-X_Y.Z~",
+        "expected": "MWI5Yy1YX1kuWn4"
+      },
+      {
+        "text": "_Y.Z~0a1b9c-",
+        "expected": "X1kuWn4wYTFiOWMt"
+      },
+      {
+        "text": "a1b9c-X_Y.Z~0",
+        "expected": "YTFiOWMtWF9ZLlp-MA"
+      },
+      {
+        "text": "X_Y.Z~0a1b9c-X",
+        "expected": "WF9ZLlp-MGExYjljLVg"
+      },
+      {
+        "text": "0a1b9c-X_Y.Z~0a",
+        "expected": "MGExYjljLVhfWS5afjBh"
+      },
+      {
+        "text": "-X_Y.Z~0a1b9c-X_",
+        "expected": "LVhfWS5afjBhMWI5Yy1YXw"
+      },
+      {
+        "text": "~0a1b9c-X_Y.Z~0a1",
+        "expected": "fjBhMWI5Yy1YX1kuWn4wYTE"
+      },
+      {
+        "text": "c-X_Y.Z~0a1b9c-X_Y",
+        "expected": "Yy1YX1kuWn4wYTFiOWMtWF9Z"
+      },
+      {
+        "text": "Z~0a1b9c-X_Y.Z~0a1b",
+        "expected": "Wn4wYTFiOWMtWF9ZLlp-MGExYg"
+      },
+      {
+        "text": "9c-X_Y.Z~0a1b9c-X_Y.",
+        "expected": "OWMtWF9ZLlp-MGExYjljLVhfWS4"
+      },
+      {
+        "text": ".Z~0a1b9c-X_Y.Z~0a1b9",
+        "expected": "Llp-MGExYjljLVhfWS5afjBhMWI5"
+      },
+      {
+        "text": "b9c-X_Y.Z~0a1b9c-X_Y.Z",
+        "expected": "YjljLVhfWS5afjBhMWI5Yy1YX1kuWg"
+      },
+      {
+        "text": "Y.Z~0a1b9c-X_Y.Z~0a1b9c",
+        "expected": "WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWM"
+      },
+      {
+        "text": "1b9c-X_Y.Z~0a1b9c-X_Y.Z~",
+        "expected": "MWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-"
+      },
+      {
+        "text": "_Y.Z~0a1b9c-X_Y.Z~0a1b9c-",
+        "expected": "X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLQ"
+      },
+      {
+        "text": "a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0",
+        "expected": "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjA"
+      },
+      {
+        "text": "X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X",
+        "expected": "WF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1Y"
+      },
+      {
+        "text": "0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a",
+        "expected": "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYQ"
+      },
+      {
+        "text": "-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_",
+        "expected": "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF8"
+      },
+      {
+        "text": "~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1",
+        "expected": "fjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGEx"
+      },
+      {
+        "text": "c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y",
+        "expected": "Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWQ"
+      },
+      {
+        "text": "Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b",
+        "expected": "Wn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI"
+      },
+      {
+        "text": "9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.",
+        "expected": "OWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1ku"
+      },
+      {
+        "text": ".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9",
+        "expected": "Llp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOQ"
+      },
+      {
+        "text": "b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z",
+        "expected": "YjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlo"
+      },
+      {
+        "text": "Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c",
+        "expected": "WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjlj"
+      },
+      {
+        "text": "1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~",
+        "expected": "MWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afg"
+      },
+      {
+        "text": "_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-",
+        "expected": "X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy0"
+      },
+      {
+        "text": "a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0",
+        "expected": "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4w"
+      },
+      {
+        "text": "X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X",
+        "expected": "WF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWA"
+      },
+      {
+        "text": "0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a",
+        "expected": "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGE"
+      },
+      {
+        "text": "-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_",
+        "expected": "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhf"
+      },
+      {
+        "text": "~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1",
+        "expected": "fjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMQ"
+      },
+      {
+        "text": "c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y",
+        "expected": "Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1k"
+      },
+      {
+        "text": "Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b",
+        "expected": "Wn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFi"
+      },
+      {
+        "text": "9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.",
+        "expected": "OWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLg"
+      },
+      {
+        "text": ".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9",
+        "expected": "Llp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjk"
+      },
+      {
+        "text": "b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z",
+        "expected": "YjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5a"
+      },
+      {
+        "text": "Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c",
+        "expected": "WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yw"
+      },
+      {
+        "text": "1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~",
+        "expected": "MWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4"
+      },
+      {
+        "text": "_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-",
+        "expected": "X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMt"
+      },
+      {
+        "text": "a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0",
+        "expected": "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MA"
+      },
+      {
+        "text": "X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X",
+        "expected": "WF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVg"
+      },
+      {
+        "text": "0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a",
+        "expected": "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBh"
+      },
+      {
+        "text": "-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_",
+        "expected": "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YXw"
+      }
+    ],
+    "base64Decode": [
+      {
+        "text": "Zm9v",
+        "expected": "foo"
+      },
+      {
+        "text": "Zm9vYmFy",
+        "expected": "foobar"
+      },
+      {
+        "text": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4",
+        "expected": "The quick brown fox jumps over the lazy dog."
+      },
+      {
+        "text": "bGluZTEKbGluZTI",
+        "expected": "line1\nline2"
+      },
+      {
+        "text": "YmFja1xzbGFzaA",
+        "expected": "back\\slash"
+      },
+      {
+        "text": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo",
+        "expected": "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      },
+      {
+        "text": "YWI",
+        "expected": "ab"
+      },
+      {
+        "text": "YWJjZGU",
+        "expected": "abcde"
+      },
+      {
+        "text": "MGE",
+        "expected": "0a"
+      },
+      {
+        "text": "Yy1YX1k",
+        "expected": "c-X_Y"
+      },
+      {
+        "text": "Llp-MGExYjk",
+        "expected": ".Z~0a1b9"
+      },
+      {
+        "text": "MWI5Yy1YX1kuWn4",
+        "expected": "1b9c-X_Y.Z~"
+      },
+      {
+        "text": "WF9ZLlp-MGExYjljLVg",
+        "expected": "X_Y.Z~0a1b9c-X"
+      },
+      {
+        "text": "fjBhMWI5Yy1YX1kuWn4wYTE",
+        "expected": "~0a1b9c-X_Y.Z~0a1"
+      },
+      {
+        "text": "OWMtWF9ZLlp-MGExYjljLVhfWS4",
+        "expected": "9c-X_Y.Z~0a1b9c-X_Y."
+      },
+      {
+        "text": "WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWM",
+        "expected": "Y.Z~0a1b9c-X_Y.Z~0a1b9c"
+      },
+      {
+        "text": "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjA",
+        "expected": "a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0"
+      },
+      {
+        "text": "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF8",
+        "expected": "-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_"
+      },
+      {
+        "text": "Wn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI",
+        "expected": "Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b"
+      },
+      {
+        "text": "YjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlo",
+        "expected": "b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z"
+      },
+      {
+        "text": "X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy0",
+        "expected": "_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-"
+      },
+      {
+        "text": "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGE",
+        "expected": "0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a"
+      },
+      {
+        "text": "Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1k",
+        "expected": "c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y"
+      }
+    ],
+    "base64Invalid": [
+      "a",
+      "ab=",
+      "a+b",
+      "a/b",
+      "a b",
+      "****",
+      "AAAA=",
+      "====",
+      "a===",
+      "abcde",
+      "z!",
+      "=",
+      "aGVsbG8=",
+      "aGVs bG8"
+    ],
+    "pkce": [
+      {
+        "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        "valid": true,
+        "method": "S256",
+        "expected": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "valid": true,
+        "method": "S256",
+        "expected": "DwBzhbb51LfusnSGBa_hqYSgo7-j8BTQnip4TOnlzRo"
+      },
+      {
+        "verifier": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "valid": true,
+        "method": "S256",
+        "expected": "_-BU_nrgy23GXDr5th1SCfQ5hR20PQulmXM33xVGaOs"
+      },
+      {
+        "verifier": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "valid": true,
+        "method": "S256",
+        "expected": "RXJXkcR7MmGMxXuIND4rzuw7CgG4O8l9FEosvBGiDD0"
+      },
+      {
+        "verifier": "abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~",
+        "valid": true,
+        "method": "S256",
+        "expected": "RKXEy60x7ac78hIvjt3usQuBPm13yP6ktfJEGF_UoGc"
+      },
+      {
+        "verifier": "anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fs",
+        "valid": true,
+        "method": "S256",
+        "expected": "zOvPGNE00S5mA5p1mRti19lhCVR06dNIEJ_SWN0AgLc"
+      },
+      {
+        "verifier": "fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxK",
+        "valid": true,
+        "method": "S256",
+        "expected": "c6_zr_lS952nPlMSt_O6rib4NjVlqA1Vilq6Fll4L80"
+      },
+      {
+        "verifier": "kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1",
+        "valid": true,
+        "method": "S256",
+        "expected": "owRlSX2Tbpw1AAGMhFHFTKtrn41n6M-d_V_OUzPUUmw"
+      },
+      {
+        "verifier": "pCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ",
+        "valid": true,
+        "method": "S256",
+        "expected": "Ugc3ifNoTzBlGb4xNnxiK6MoScsDvNpflCdRQjsyXbY"
+      },
+      {
+        "verifier": "uHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2b",
+        "valid": true,
+        "method": "S256",
+        "expected": "YxYJbBC_04Oecr7EFnMUubVfAbz5HbKWahurOzr4E4Q"
+      },
+      {
+        "verifier": "zMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1an",
+        "valid": true,
+        "method": "S256",
+        "expected": "DLpXVvxj-K4ZUsMaTsxERVOoFUG3hPZ2lPsAQQfwg_M"
+      },
+      {
+        "verifier": "ER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsF",
+        "valid": true,
+        "method": "S256",
+        "expected": "EstKxGnPmdWUkvHIYFlng5tAcsY7WrR3T9NWrVvQgFw"
+      },
+      {
+        "verifier": "JW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1",
+        "valid": true,
+        "method": "S256",
+        "expected": "Q_aO0GifFzUdX3ESj8c3ARqHfTVQpnPRbbKG9UxghDM"
+      },
+      {
+        "verifier": "O1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6f",
+        "valid": true,
+        "method": "S256",
+        "expected": "QHHgh2AL4yHGQT0WuzEhAVVslEbRXrpeifo6hZ4Xap4"
+      },
+      {
+        "verifier": "T6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw",
+        "valid": true,
+        "method": "S256",
+        "expected": "2qalqIwIxVeaqBJqHIs9oA0PJf3INjwKwEwM-48i5pI"
+      },
+      {
+        "verifier": "Y.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_l",
+        "valid": true,
+        "method": "S256",
+        "expected": "uYcLy6zzntO04DcjXWvVe5ahBz7bxCt0yDcF-56bkIM"
+      },
+      {
+        "verifier": "3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxK",
+        "valid": true,
+        "method": "S256",
+        "expected": "V_J30M4WtPGotWUH-m3YUmz7j2h59NU7IZxE3tc73E0"
+      },
+      {
+        "verifier": "8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW",
+        "valid": true,
+        "method": "S256",
+        "expected": "uuOjdTgN5BOeXfCbdJl3HyTZVVF0wCchIs8EXQpalFk"
+      },
+      {
+        "verifier": "~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1a",
+        "valid": true,
+        "method": "S256",
+        "expected": "r9a0g5AuCmznJHMNdfSGnnnwGtCLHcIv_Iai3T8Ydjw"
+      },
+      {
+        "verifier": "erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw",
+        "valid": true,
+        "method": "S256",
+        "expected": "5Z0fi_oUxsqIYIDhmfqIFSVk4yLvr2fCkWvzygUDnsY"
+      },
+      {
+        "verifier": "jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO",
+        "valid": true,
+        "method": "S256",
+        "expected": "6vX-2RSsFKFRaORVgNAoCNHVfYCvEMiYKlh2i-CQfnY"
+      },
+      {
+        "verifier": "oBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5",
+        "valid": true,
+        "method": "S256",
+        "expected": "cYgaCWaMjCjb5VbhumaV6_3C4vQHVTNTuzawb4LlM1I"
+      },
+      {
+        "verifier": "tGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU",
+        "valid": true,
+        "method": "S256",
+        "expected": "luDyubNh2iuNJVjBdDe0G-L5XZ_OOZMDA5Xl0c8aTHI"
+      },
+      {
+        "verifier": "",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "short",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAA+AAAAAAAAAAAAAAAAAAAAAA",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAA/AAAAAAAAAAAAAAAAAAAAAA",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAA=AAAAAAAAAAAAAAAAAAAAAA",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "AAAAAAAAAAAAAAAAAAAA!AAAAAAAAAAAAAAAAAAAAAA",
+        "valid": false,
+        "method": "S256",
+        "expected": null
+      },
+      {
+        "verifier": "plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "valid": true,
+        "method": "plain",
+        "expected": "plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    ],
+    "datetime": [
+      {
+        "value": "1970-01-01t00:00:00Z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01t00:00:00.5z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01t00:00:00.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01t00:00:00.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01t00:00:00.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01t00:00:00-08:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01t00:00:00.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01t00:00:00.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56.5Z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56.87z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56+05:30",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T12:34:56.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50.87Z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50.123z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50-00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:20:50.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59.123Z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59.123456789z",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59+00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "1970-01-01T23:59:59-23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00.5Z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00.87z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00+05:30",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T00:00:00.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56.87Z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56.123z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56-00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T12:34:56.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50.123Z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50.123456789z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50+00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:20:50-23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59+23:59",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12T23:59:59.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00.87Z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00.123z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00-00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T00:00:00.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56.123Z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56.123456789z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56+00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T12:34:56-23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50+23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19T23:20:50.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59Z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59.5z",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59-08:00",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "1996-12-19t23:59:59.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00.123Z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00.123456789z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00+00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T00:00:00-23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56+23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T12:34:56.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50Z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50.5z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50-08:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29t23:20:50.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59.5Z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59.87z",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59+05:30",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "2000-02-29T23:59:59.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00+23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T00:00:00.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56Z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56.5z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56-08:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29t12:34:56.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50.5Z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50.87z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50+05:30",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:20:50.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59.87Z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59.123z",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59-00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:59.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00Z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00.5z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00-08:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20t00:00:00.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56.5Z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56.87z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56+05:30",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T12:34:56.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50.87Z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50.123z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50-00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:20:50.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59.123Z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59.123456789z",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59+00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "2026-12-20T23:59:59-23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00.5Z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00.87z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00+05:30",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T00:00:00.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56.87Z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56.123z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56-00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T12:34:56.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50.123Z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50.123456789z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50+00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:20:50-23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59z",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59+23:59",
+        "valid": true
+      },
+      {
+        "value": "1999-12-31T23:59:59.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00.87Z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00.123z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00-00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T00:00:00.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56.123Z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56.123456789z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56+00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T12:34:56-23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50+23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01T23:20:50.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59Z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59.5z",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59-08:00",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "2100-03-01t23:59:59.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00.123Z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00.123456789z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00+00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00.5-00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00.87+05:30",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00.123-08:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00.123456789+23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T00:00:00-23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56+23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T12:34:56.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50Z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50.5z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50-08:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01t23:20:50.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59.5Z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59.87z",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59+05:30",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "0001-01-01T23:59:59.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00.123456789Z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00.5+00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00.87-00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00.123+05:30",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00.123456789-08:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00+23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T00:00:00.5-23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56Z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56.5z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56.87+00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56.123-00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56.123456789+05:30",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56-08:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56.5+23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31t12:34:56.87-23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50.5Z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50.87z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50.123+00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50.123456789-00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50+05:30",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50.5-08:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50.87+23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:20:50.123-23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59.87Z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59.123z",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59.123456789+00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59-00:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59.5+05:30",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59.87-08:00",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59.123+23:59",
+        "valid": true
+      },
+      {
+        "value": "9999-12-31T23:59:59.123456789-23:59",
+        "valid": true
+      },
+      {
+        "value": "1990-12-31T23:59:60Z",
+        "valid": true
+      },
+      {
+        "value": "1990-12-31T23:59:60z",
+        "valid": true
+      },
+      {
+        "value": "1990-12-31T23:59:60+00:00",
+        "valid": true
+      },
+      {
+        "value": "1990-12-31T23:59:60-00:00",
+        "valid": true
+      },
+      {
+        "value": "2024-02-29T23:59:60.500Z",
+        "valid": true
+      },
+      {
+        "value": "1985-04-12 23:20:50Z",
+        "valid": false
+      },
+      {
+        "value": "1985-04-12T23:20:50",
+        "valid": false
+      },
+      {
+        "value": "1985-04-12T23:20:50+24:00",
+        "valid": false
+      },
+      {
+        "value": "1985-04-12T23:20:50+00:60",
+        "valid": false
+      },
+      {
+        "value": "1985-04-12T24:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "1985-04-12T23:60:00Z",
+        "valid": false
+      },
+      {
+        "value": "1985-04-12T23:20:61Z",
+        "valid": false
+      },
+      {
+        "value": "2023-02-29T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "1900-02-29T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-00-01T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-13-01T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-00T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-32T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-04-31T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00.Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00.1234567890Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00+5:30",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:60Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T23:58:60Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T23:59:60+01:00",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T23:59:60-08:00",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00 Z",
+        "valid": false
+      },
+      {
+        "value": " 2000-01-01T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00Z ",
+        "valid": false
+      },
+      {
+        "value": "2000-1-01T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "00-01-01T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T0:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00+0000",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00ZZ",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00+23:60",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00-24:00",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01",
+        "valid": false
+      },
+      {
+        "value": "T00:00:00Z",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00.123Zextra",
+        "valid": false
+      },
+      {
+        "value": "2000-01-01T00:00:00z+00:00",
+        "valid": false
+      }
+    ],
+    "json": [
+      {
+        "text": "{}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"a\":1,\"b\":2}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"a\":1,\"a\":2}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"a\":{\"x\":1},\"b\":{\"x\":2}}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"a\":{\"x\":1,\"x\":2}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "[{\"k\":1},{\"k\":2}]",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"a\":1,\"\\u0061\":2}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"x\":1,\"y\":{\"x\":2,\"z\":[{\"q\":1,\"q\":2}]}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"arr\":[1,2,3],\"obj\":{\"nested\":{\"deep\":true}}}",
+        "expectation": "ok"
+      },
+      {
+        "text": "\"plain\"",
+        "expectation": "ok"
+      },
+      {
+        "text": "123",
+        "expectation": "ok"
+      },
+      {
+        "text": "true",
+        "expectation": "ok"
+      },
+      {
+        "text": "null",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"\":1,\"\":2}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"a\":1,}",
+        "expectation": "invalid"
+      },
+      {
+        "text": "{\"a\":1} trailing",
+        "expectation": "invalid"
+      },
+      {
+        "text": "{\"a\":1,/*x*/\"b\":2}",
+        "expectation": "invalid"
+      },
+      {
+        "text": "{a:1}",
+        "expectation": "invalid"
+      },
+      {
+        "text": "{'a':1}",
+        "expectation": "invalid"
+      },
+      {
+        "text": "[1,2,]",
+        "expectation": "invalid"
+      },
+      {
+        "text": "NaN",
+        "expectation": "invalid"
+      },
+      {
+        "text": "",
+        "expectation": "invalid"
+      },
+      {
+        "text": "{\"a\" 1}",
+        "expectation": "invalid"
+      },
+      {
+        "text": "{\"a\":1,\"b\":{\"c\":1,\"c\":2},\"d\":3}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"same\":1,\"other\":{\"same\":2},\"third\":{\"same\":3}}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key1\":1,\"v\":1}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key1\":1,\"key1\":2}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key1\":1,\"key1\":2}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key2\":2,\"v\":2}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key2\":2,\"key2\":3}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key2\":2,\"key2\":3}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key3\":3,\"v\":3}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key3\":3,\"key3\":4}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key3\":3,\"key3\":4}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key4\":4,\"v\":4}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key4\":4,\"key4\":5}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key4\":4,\"key4\":5}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key5\":5,\"v\":5}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key5\":5,\"key5\":6}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key5\":5,\"key5\":6}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key6\":6,\"v\":6}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key6\":6,\"key6\":7}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key6\":6,\"key6\":7}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key7\":7,\"v\":7}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key7\":7,\"key7\":8}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key7\":7,\"key7\":8}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key8\":8,\"v\":8}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key8\":8,\"key8\":9}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key8\":8,\"key8\":9}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key9\":9,\"v\":9}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key9\":9,\"key9\":10}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key9\":9,\"key9\":10}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key10\":10,\"v\":10}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key10\":10,\"key10\":11}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key10\":10,\"key10\":11}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key11\":11,\"v\":11}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key11\":11,\"key11\":12}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key11\":11,\"key11\":12}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key12\":12,\"v\":12}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key12\":12,\"key12\":13}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key12\":12,\"key12\":13}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key13\":13,\"v\":13}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key13\":13,\"key13\":14}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key13\":13,\"key13\":14}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key14\":14,\"v\":14}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key14\":14,\"key14\":15}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key14\":14,\"key14\":15}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key15\":15,\"v\":15}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key15\":15,\"key15\":16}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key15\":15,\"key15\":16}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key16\":16,\"v\":16}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key16\":16,\"key16\":17}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key16\":16,\"key16\":17}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key17\":17,\"v\":17}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key17\":17,\"key17\":18}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key17\":17,\"key17\":18}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key18\":18,\"v\":18}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key18\":18,\"key18\":19}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key18\":18,\"key18\":19}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key19\":19,\"v\":19}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key19\":19,\"key19\":20}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key19\":19,\"key19\":20}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key20\":20,\"v\":20}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key20\":20,\"key20\":21}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key20\":20,\"key20\":21}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key21\":21,\"v\":21}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key21\":21,\"key21\":22}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key21\":21,\"key21\":22}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key22\":22,\"v\":22}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key22\":22,\"key22\":23}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key22\":22,\"key22\":23}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key23\":23,\"v\":23}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key23\":23,\"key23\":24}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key23\":23,\"key23\":24}}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"key24\":24,\"v\":24}",
+        "expectation": "ok"
+      },
+      {
+        "text": "{\"key24\":24,\"key24\":25}",
+        "expectation": "dup"
+      },
+      {
+        "text": "{\"wrap\":{\"key24\":24,\"key24\":25}}",
+        "expectation": "dup"
+      }
+    ],
+    "cache": [
+      {
+        "header": "",
+        "directives": {},
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "no-cache",
+        "directives": {
+          "no-cache": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "no-store",
+        "directives": {
+          "no-store": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "private",
+        "directives": {
+          "private": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "public",
+        "directives": {
+          "public": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "no-cache, no-store, must-revalidate",
+        "directives": {
+          "no-cache": true,
+          "no-store": true,
+          "must-revalidate": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "max-age=0",
+        "directives": {
+          "max-age": "0"
+        },
+        "ttl": 0,
+        "sharedTtl": 0
+      },
+      {
+        "header": "max-age=60",
+        "directives": {
+          "max-age": "60"
+        },
+        "ttl": 60,
+        "sharedTtl": 60
+      },
+      {
+        "header": "max-age=3600, public",
+        "directives": {
+          "max-age": "3600",
+          "public": true
+        },
+        "ttl": 3600,
+        "sharedTtl": 3600
+      },
+      {
+        "header": "s-maxage=120",
+        "directives": {
+          "s-maxage": "120"
+        },
+        "ttl": null,
+        "sharedTtl": 120
+      },
+      {
+        "header": "max-age=30, s-maxage=90",
+        "directives": {
+          "max-age": "30",
+          "s-maxage": "90"
+        },
+        "ttl": 30,
+        "sharedTtl": 90
+      },
+      {
+        "header": "private, max-age=\"600\"",
+        "directives": {
+          "private": true,
+          "max-age": "600"
+        },
+        "ttl": 600,
+        "sharedTtl": 600
+      },
+      {
+        "header": "public, immutable",
+        "directives": {
+          "public": true,
+          "immutable": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "max-age=5, no-cache",
+        "directives": {
+          "max-age": "5",
+          "no-cache": true
+        },
+        "ttl": 5,
+        "sharedTtl": 5
+      },
+      {
+        "header": "no-cache=\"Set-Cookie, Authorization\", max-age=15",
+        "directives": {
+          "no-cache": "Set-Cookie, Authorization",
+          "max-age": "15"
+        },
+        "ttl": 15,
+        "sharedTtl": 15
+      },
+      {
+        "header": "extension=abc, max-age=7",
+        "directives": {
+          "extension": "abc",
+          "max-age": "7"
+        },
+        "ttl": 7,
+        "sharedTtl": 7
+      },
+      {
+        "header": "public, max-age=10, max-age=20",
+        "directives": {
+          "public": true,
+          "max-age": "20"
+        },
+        "ttl": 20,
+        "sharedTtl": 20
+      },
+      {
+        "header": "no-cache, max-age=0",
+        "directives": {
+          "no-cache": true,
+          "max-age": "0"
+        },
+        "ttl": 0,
+        "sharedTtl": 0
+      },
+      {
+        "header": "public, no-cache",
+        "directives": {
+          "public": true,
+          "no-cache": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "no-store, max-age=17",
+        "directives": {
+          "no-store": true,
+          "max-age": "17"
+        },
+        "ttl": 17,
+        "sharedTtl": 17
+      },
+      {
+        "header": "public, no-store",
+        "directives": {
+          "public": true,
+          "no-store": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "private, max-age=34",
+        "directives": {
+          "private": true,
+          "max-age": "34"
+        },
+        "ttl": 34,
+        "sharedTtl": 34
+      },
+      {
+        "header": "public, private",
+        "directives": {
+          "public": true,
+          "private": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "public, max-age=51",
+        "directives": {
+          "public": true,
+          "max-age": "51"
+        },
+        "ttl": 51,
+        "sharedTtl": 51
+      },
+      {
+        "header": "public, public",
+        "directives": {
+          "public": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "must-revalidate, max-age=68",
+        "directives": {
+          "must-revalidate": true,
+          "max-age": "68"
+        },
+        "ttl": 68,
+        "sharedTtl": 68
+      },
+      {
+        "header": "public, must-revalidate",
+        "directives": {
+          "public": true,
+          "must-revalidate": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "proxy-revalidate, max-age=85",
+        "directives": {
+          "proxy-revalidate": true,
+          "max-age": "85"
+        },
+        "ttl": 85,
+        "sharedTtl": 85
+      },
+      {
+        "header": "public, proxy-revalidate",
+        "directives": {
+          "public": true,
+          "proxy-revalidate": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "immutable, max-age=102",
+        "directives": {
+          "immutable": true,
+          "max-age": "102"
+        },
+        "ttl": 102,
+        "sharedTtl": 102
+      },
+      {
+        "header": "no-transform, max-age=119",
+        "directives": {
+          "no-transform": true,
+          "max-age": "119"
+        },
+        "ttl": 119,
+        "sharedTtl": 119
+      },
+      {
+        "header": "public, no-transform",
+        "directives": {
+          "public": true,
+          "no-transform": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "only-if-cached, max-age=136",
+        "directives": {
+          "only-if-cached": true,
+          "max-age": "136"
+        },
+        "ttl": 136,
+        "sharedTtl": 136
+      },
+      {
+        "header": "public, only-if-cached",
+        "directives": {
+          "public": true,
+          "only-if-cached": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "max-stale, max-age=153",
+        "directives": {
+          "max-stale": true,
+          "max-age": "153"
+        },
+        "ttl": 153,
+        "sharedTtl": 153
+      },
+      {
+        "header": "public, max-stale",
+        "directives": {
+          "public": true,
+          "max-stale": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "min-fresh, max-age=170",
+        "directives": {
+          "min-fresh": true,
+          "max-age": "170"
+        },
+        "ttl": 170,
+        "sharedTtl": 170
+      },
+      {
+        "header": "public, min-fresh",
+        "directives": {
+          "public": true,
+          "min-fresh": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "stale-if-error, max-age=187",
+        "directives": {
+          "stale-if-error": true,
+          "max-age": "187"
+        },
+        "ttl": 187,
+        "sharedTtl": 187
+      },
+      {
+        "header": "public, stale-if-error",
+        "directives": {
+          "public": true,
+          "stale-if-error": true
+        },
+        "ttl": null,
+        "sharedTtl": null
+      },
+      {
+        "header": "max-age=0, public",
+        "directives": {
+          "max-age": "0",
+          "public": true
+        },
+        "ttl": 0,
+        "sharedTtl": 0
+      },
+      {
+        "header": "max-age=7, public",
+        "directives": {
+          "max-age": "7",
+          "public": true
+        },
+        "ttl": 7,
+        "sharedTtl": 7
+      },
+      {
+        "header": "max-age=14, public",
+        "directives": {
+          "max-age": "14",
+          "public": true
+        },
+        "ttl": 14,
+        "sharedTtl": 14
+      },
+      {
+        "header": "max-age=21, public",
+        "directives": {
+          "max-age": "21",
+          "public": true
+        },
+        "ttl": 21,
+        "sharedTtl": 21
+      },
+      {
+        "header": "max-age=28, public",
+        "directives": {
+          "max-age": "28",
+          "public": true
+        },
+        "ttl": 28,
+        "sharedTtl": 28
+      },
+      {
+        "header": "max-age=35, public",
+        "directives": {
+          "max-age": "35",
+          "public": true
+        },
+        "ttl": 35,
+        "sharedTtl": 35
+      },
+      {
+        "header": "max-age=42, public",
+        "directives": {
+          "max-age": "42",
+          "public": true
+        },
+        "ttl": 42,
+        "sharedTtl": 42
+      },
+      {
+        "header": "max-age=49, public",
+        "directives": {
+          "max-age": "49",
+          "public": true
+        },
+        "ttl": 49,
+        "sharedTtl": 49
+      },
+      {
+        "header": "max-age=56, public",
+        "directives": {
+          "max-age": "56",
+          "public": true
+        },
+        "ttl": 56,
+        "sharedTtl": 56
+      },
+      {
+        "header": "max-age=63, public",
+        "directives": {
+          "max-age": "63",
+          "public": true
+        },
+        "ttl": 63,
+        "sharedTtl": 63
+      },
+      {
+        "header": "max-age=70, public",
+        "directives": {
+          "max-age": "70",
+          "public": true
+        },
+        "ttl": 70,
+        "sharedTtl": 70
+      },
+      {
+        "header": "max-age=77, public",
+        "directives": {
+          "max-age": "77",
+          "public": true
+        },
+        "ttl": 77,
+        "sharedTtl": 77
+      },
+      {
+        "header": "max-age=84, public",
+        "directives": {
+          "max-age": "84",
+          "public": true
+        },
+        "ttl": 84,
+        "sharedTtl": 84
+      },
+      {
+        "header": "max-age=91, public",
+        "directives": {
+          "max-age": "91",
+          "public": true
+        },
+        "ttl": 91,
+        "sharedTtl": 91
+      },
+      {
+        "header": "max-age=98, public",
+        "directives": {
+          "max-age": "98",
+          "public": true
+        },
+        "ttl": 98,
+        "sharedTtl": 98
+      },
+      {
+        "header": "max-age=105, public",
+        "directives": {
+          "max-age": "105",
+          "public": true
+        },
+        "ttl": 105,
+        "sharedTtl": 105
+      },
+      {
+        "header": "max-age=112, public",
+        "directives": {
+          "max-age": "112",
+          "public": true
+        },
+        "ttl": 112,
+        "sharedTtl": 112
+      },
+      {
+        "header": "max-age=119, public",
+        "directives": {
+          "max-age": "119",
+          "public": true
+        },
+        "ttl": 119,
+        "sharedTtl": 119
+      },
+      {
+        "header": "public, max-age=11, ext=v1",
+        "directives": {
+          "public": true,
+          "max-age": "11",
+          "ext": "v1"
+        },
+        "ttl": 11,
+        "sharedTtl": 11
+      },
+      {
+        "header": "public, max-age=22, ext=v2",
+        "directives": {
+          "public": true,
+          "max-age": "22",
+          "ext": "v2"
+        },
+        "ttl": 22,
+        "sharedTtl": 22
+      },
+      {
+        "header": "public, max-age=33, ext=v3",
+        "directives": {
+          "public": true,
+          "max-age": "33",
+          "ext": "v3"
+        },
+        "ttl": 33,
+        "sharedTtl": 33
+      },
+      {
+        "header": "public, max-age=44, ext=v4",
+        "directives": {
+          "public": true,
+          "max-age": "44",
+          "ext": "v4"
+        },
+        "ttl": 44,
+        "sharedTtl": 44
+      },
+      {
+        "header": "public, max-age=55, ext=v5",
+        "directives": {
+          "public": true,
+          "max-age": "55",
+          "ext": "v5"
+        },
+        "ttl": 55,
+        "sharedTtl": 55
+      },
+      {
+        "header": "public, max-age=66, ext=v6",
+        "directives": {
+          "public": true,
+          "max-age": "66",
+          "ext": "v6"
+        },
+        "ttl": 66,
+        "sharedTtl": 66
+      },
+      {
+        "header": "public, max-age=77, ext=v7",
+        "directives": {
+          "public": true,
+          "max-age": "77",
+          "ext": "v7"
+        },
+        "ttl": 77,
+        "sharedTtl": 77
+      },
+      {
+        "header": "public, max-age=88, ext=v8",
+        "directives": {
+          "public": true,
+          "max-age": "88",
+          "ext": "v8"
+        },
+        "ttl": 88,
+        "sharedTtl": 88
+      },
+      {
+        "header": "public, max-age=99, ext=v9",
+        "directives": {
+          "public": true,
+          "max-age": "99",
+          "ext": "v9"
+        },
+        "ttl": 99,
+        "sharedTtl": 99
+      },
+      {
+        "header": "public, max-age=110, ext=v10",
+        "directives": {
+          "public": true,
+          "max-age": "110",
+          "ext": "v10"
+        },
+        "ttl": 110,
+        "sharedTtl": 110
+      },
+      {
+        "header": "public, max-age=121, ext=v11",
+        "directives": {
+          "public": true,
+          "max-age": "121",
+          "ext": "v11"
+        },
+        "ttl": 121,
+        "sharedTtl": 121
+      },
+      {
+        "header": "public, max-age=132, ext=v12",
+        "directives": {
+          "public": true,
+          "max-age": "132",
+          "ext": "v12"
+        },
+        "ttl": 132,
+        "sharedTtl": 132
+      },
+      {
+        "header": "public, max-age=143, ext=v13",
+        "directives": {
+          "public": true,
+          "max-age": "143",
+          "ext": "v13"
+        },
+        "ttl": 143,
+        "sharedTtl": 143
+      },
+      {
+        "header": "public, max-age=154, ext=v14",
+        "directives": {
+          "public": true,
+          "max-age": "154",
+          "ext": "v14"
+        },
+        "ttl": 154,
+        "sharedTtl": 154
+      },
+      {
+        "header": "public, max-age=165, ext=v15",
+        "directives": {
+          "public": true,
+          "max-age": "165",
+          "ext": "v15"
+        },
+        "ttl": 165,
+        "sharedTtl": 165
+      },
+      {
+        "header": "public, max-age=176, ext=v16",
+        "directives": {
+          "public": true,
+          "max-age": "176",
+          "ext": "v16"
+        },
+        "ttl": 176,
+        "sharedTtl": 176
+      },
+      {
+        "header": "public, max-age=187, ext=v17",
+        "directives": {
+          "public": true,
+          "max-age": "187",
+          "ext": "v17"
+        },
+        "ttl": 187,
+        "sharedTtl": 187
+      },
+      {
+        "header": "public, max-age=198, ext=v18",
+        "directives": {
+          "public": true,
+          "max-age": "198",
+          "ext": "v18"
+        },
+        "ttl": 198,
+        "sharedTtl": 198
+      },
+      {
+        "header": "public, max-age=209, ext=v19",
+        "directives": {
+          "public": true,
+          "max-age": "209",
+          "ext": "v19"
+        },
+        "ttl": 209,
+        "sharedTtl": 209
+      },
+      {
+        "header": "public, max-age=220, ext=v20",
+        "directives": {
+          "public": true,
+          "max-age": "220",
+          "ext": "v20"
+        },
+        "ttl": 220,
+        "sharedTtl": 220
+      },
+      {
+        "header": "public, max-age=231, ext=v21",
+        "directives": {
+          "public": true,
+          "max-age": "231",
+          "ext": "v21"
+        },
+        "ttl": 231,
+        "sharedTtl": 231
+      },
+      {
+        "header": "public, max-age=242, ext=v22",
+        "directives": {
+          "public": true,
+          "max-age": "242",
+          "ext": "v22"
+        },
+        "ttl": 242,
+        "sharedTtl": 242
+      },
+      {
+        "header": "public, max-age=253, ext=v23",
+        "directives": {
+          "public": true,
+          "max-age": "253",
+          "ext": "v23"
+        },
+        "ttl": 253,
+        "sharedTtl": 253
+      },
+      {
+        "header": "public, max-age=264, ext=v24",
+        "directives": {
+          "public": true,
+          "max-age": "264",
+          "ext": "v24"
+        },
+        "ttl": 264,
+        "sharedTtl": 264
+      },
+      {
+        "header": "public, max-age=275, ext=v25",
+        "directives": {
+          "public": true,
+          "max-age": "275",
+          "ext": "v25"
+        },
+        "ttl": 275,
+        "sharedTtl": 275
+      },
+      {
+        "header": "public, max-age=286, ext=v26",
+        "directives": {
+          "public": true,
+          "max-age": "286",
+          "ext": "v26"
+        },
+        "ttl": 286,
+        "sharedTtl": 286
+      },
+      {
+        "header": "public, max-age=297, ext=v27",
+        "directives": {
+          "public": true,
+          "max-age": "297",
+          "ext": "v27"
+        },
+        "ttl": 297,
+        "sharedTtl": 297
+      },
+      {
+        "header": "public, max-age=308, ext=v28",
+        "directives": {
+          "public": true,
+          "max-age": "308",
+          "ext": "v28"
+        },
+        "ttl": 308,
+        "sharedTtl": 308
+      },
+      {
+        "header": "public, max-age=319, ext=v29",
+        "directives": {
+          "public": true,
+          "max-age": "319",
+          "ext": "v29"
+        },
+        "ttl": 319,
+        "sharedTtl": 319
+      },
+      {
+        "header": "public, max-age=330, ext=v30",
+        "directives": {
+          "public": true,
+          "max-age": "330",
+          "ext": "v30"
+        },
+        "ttl": 330,
+        "sharedTtl": 330
+      },
+      {
+        "header": "public, max-age=341, ext=v31",
+        "directives": {
+          "public": true,
+          "max-age": "341",
+          "ext": "v31"
+        },
+        "ttl": 341,
+        "sharedTtl": 341
+      },
+      {
+        "header": "public, max-age=352, ext=v32",
+        "directives": {
+          "public": true,
+          "max-age": "352",
+          "ext": "v32"
+        },
+        "ttl": 352,
+        "sharedTtl": 352
+      },
+      {
+        "header": "public, max-age=363, ext=v33",
+        "directives": {
+          "public": true,
+          "max-age": "363",
+          "ext": "v33"
+        },
+        "ttl": 363,
+        "sharedTtl": 363
+      },
+      {
+        "header": "public, max-age=374, ext=v34",
+        "directives": {
+          "public": true,
+          "max-age": "374",
+          "ext": "v34"
+        },
+        "ttl": 374,
+        "sharedTtl": 374
+      },
+      {
+        "header": "public, max-age=385, ext=v35",
+        "directives": {
+          "public": true,
+          "max-age": "385",
+          "ext": "v35"
+        },
+        "ttl": 385,
+        "sharedTtl": 385
+      },
+      {
+        "header": "public, max-age=396, ext=v36",
+        "directives": {
+          "public": true,
+          "max-age": "396",
+          "ext": "v36"
+        },
+        "ttl": 396,
+        "sharedTtl": 396
+      },
+      {
+        "header": "public, max-age=407, ext=v37",
+        "directives": {
+          "public": true,
+          "max-age": "407",
+          "ext": "v37"
+        },
+        "ttl": 407,
+        "sharedTtl": 407
+      },
+      {
+        "header": "public, max-age=418, ext=v38",
+        "directives": {
+          "public": true,
+          "max-age": "418",
+          "ext": "v38"
+        },
+        "ttl": 418,
+        "sharedTtl": 418
+      },
+      {
+        "header": "public, max-age=429, ext=v39",
+        "directives": {
+          "public": true,
+          "max-age": "429",
+          "ext": "v39"
+        },
+        "ttl": 429,
+        "sharedTtl": 429
+      },
+      {
+        "header": "public, max-age=440, ext=v40",
+        "directives": {
+          "public": true,
+          "max-age": "440",
+          "ext": "v40"
+        },
+        "ttl": 440,
+        "sharedTtl": 440
+      }
+    ],
+    "cacheInvalid": [
+      "max-age=",
+      "=5",
+      "public,,private",
+      "public, no-cache=\"unterminated",
+      "pub lic",
+      "max-age=5, =x",
+      "no-cache=\"a\\",
+      "public, max-age=5,",
+      ",public",
+      "extension=abc;def, max-age=7"
+    ],
+    "host": [
+      {
+        "value": "example.com",
+        "valid": true
+      },
+      {
+        "value": "EXAMPLE.COM",
+        "valid": true
+      },
+      {
+        "value": "localhost",
+        "valid": true
+      },
+      {
+        "value": "sub.example.com",
+        "valid": true
+      },
+      {
+        "value": "a.b.c.d.example",
+        "valid": true
+      },
+      {
+        "value": "example.com.",
+        "valid": true
+      },
+      {
+        "value": "xn--bcher-kva.example",
+        "valid": true
+      },
+      {
+        "value": "example.com:80",
+        "valid": true
+      },
+      {
+        "value": "example.com:8080",
+        "valid": true
+      },
+      {
+        "value": "example.com:65535",
+        "valid": true
+      },
+      {
+        "value": "example.com:1",
+        "valid": true
+      },
+      {
+        "value": "127.0.0.1",
+        "valid": true
+      },
+      {
+        "value": "127.0.0.1:8080",
+        "valid": true
+      },
+      {
+        "value": "0.0.0.0",
+        "valid": true
+      },
+      {
+        "value": "255.255.255.255:65535",
+        "valid": true
+      },
+      {
+        "value": "10.0.0.1:443",
+        "valid": true
+      },
+      {
+        "value": "3com.com",
+        "valid": true
+      },
+      {
+        "value": "a-b.example",
+        "valid": true
+      },
+      {
+        "value": "123.example",
+        "valid": true
+      },
+      {
+        "value": "",
+        "valid": false
+      },
+      {
+        "value": " example.com",
+        "valid": false
+      },
+      {
+        "value": "example.com ",
+        "valid": false
+      },
+      {
+        "value": "exa mple.com",
+        "valid": false
+      },
+      {
+        "value": "example.com:",
+        "valid": false
+      },
+      {
+        "value": "example.com:0",
+        "valid": false
+      },
+      {
+        "value": "example.com:65536",
+        "valid": false
+      },
+      {
+        "value": "example.com:99999",
+        "valid": false
+      },
+      {
+        "value": "example.com:abc",
+        "valid": false
+      },
+      {
+        "value": "example.com:-1",
+        "valid": false
+      },
+      {
+        "value": "example.com:+80",
+        "valid": false
+      },
+      {
+        "value": "example.com:080",
+        "valid": false
+      },
+      {
+        "value": "-example.com",
+        "valid": false
+      },
+      {
+        "value": "example-.com",
+        "valid": false
+      },
+      {
+        "value": "exa_mple.com",
+        "valid": false
+      },
+      {
+        "value": "example..com",
+        "valid": false
+      },
+      {
+        "value": ".example.com",
+        "valid": false
+      },
+      {
+        "value": "example.com..",
+        "valid": false
+      },
+      {
+        "value": "http://example.com",
+        "valid": false
+      },
+      {
+        "value": "example.com/path",
+        "valid": false
+      },
+      {
+        "value": "user@example.com",
+        "valid": false
+      },
+      {
+        "value": "example.com?q=1",
+        "valid": false
+      },
+      {
+        "value": "example.com#x",
+        "valid": false
+      },
+      {
+        "value": "[::1]",
+        "valid": false
+      },
+      {
+        "value": "[2001:db8::1]:443",
+        "valid": false
+      },
+      {
+        "value": "2001:db8::1",
+        "valid": false
+      },
+      {
+        "value": "256.0.0.1",
+        "valid": false
+      },
+      {
+        "value": "1.2.3",
+        "valid": false
+      },
+      {
+        "value": "1.2.3.4.5",
+        "valid": false
+      },
+      {
+        "value": "01.2.3.4",
+        "valid": false
+      },
+      {
+        "value": "1.2.3.999",
+        "valid": false
+      },
+      {
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "valid": false
+      },
+      {
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "valid": false
+      },
+      {
+        "value": "host1.example:1001",
+        "valid": true
+      },
+      {
+        "value": "host2.example:1002",
+        "valid": true
+      },
+      {
+        "value": "host3.example:1003",
+        "valid": true
+      },
+      {
+        "value": "host4.example:1004",
+        "valid": true
+      },
+      {
+        "value": "host5.example:1005",
+        "valid": true
+      },
+      {
+        "value": "host6.example:1006",
+        "valid": true
+      },
+      {
+        "value": "host7.example:1007",
+        "valid": true
+      },
+      {
+        "value": "host8.example:1008",
+        "valid": true
+      },
+      {
+        "value": "host9.example:1009",
+        "valid": true
+      },
+      {
+        "value": "host10.example:1010",
+        "valid": true
+      },
+      {
+        "value": "host11.example:1011",
+        "valid": true
+      },
+      {
+        "value": "host12.example:1012",
+        "valid": true
+      },
+      {
+        "value": "host13.example:1013",
+        "valid": true
+      },
+      {
+        "value": "host14.example:1014",
+        "valid": true
+      },
+      {
+        "value": "host15.example:1015",
+        "valid": true
+      },
+      {
+        "value": "host16.example:1016",
+        "valid": true
+      },
+      {
+        "value": "host17.example:1017",
+        "valid": true
+      },
+      {
+        "value": "host18.example:1018",
+        "valid": true
+      },
+      {
+        "value": "host19.example:1019",
+        "valid": true
+      },
+      {
+        "value": "host20.example:1020",
+        "valid": true
+      },
+      {
+        "value": "host21.example:1021",
+        "valid": true
+      },
+      {
+        "value": "host22.example:1022",
+        "valid": true
+      },
+      {
+        "value": "host23.example:1023",
+        "valid": true
+      },
+      {
+        "value": "host24.example:1024",
+        "valid": true
+      },
+      {
+        "value": "host25.example:1025",
+        "valid": true
+      },
+      {
+        "value": "host26.example:1026",
+        "valid": true
+      },
+      {
+        "value": "host27.example:1027",
+        "valid": true
+      },
+      {
+        "value": "host28.example:1028",
+        "valid": true
+      },
+      {
+        "value": "host29.example:1029",
+        "valid": true
+      },
+      {
+        "value": "host30.example:1030",
+        "valid": true
+      },
+      {
+        "value": "host31.example:1031",
+        "valid": true
+      },
+      {
+        "value": "host32.example:1032",
+        "valid": true
+      },
+      {
+        "value": "host33.example:1033",
+        "valid": true
+      },
+      {
+        "value": "host34.example:1034",
+        "valid": true
+      },
+      {
+        "value": "host35.example:1035",
+        "valid": true
+      },
+      {
+        "value": "host36.example:1036",
+        "valid": true
+      },
+      {
+        "value": "node-1.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "node-2.sub2.test",
+        "valid": true
+      },
+      {
+        "value": "node-3.sub3.test",
+        "valid": true
+      },
+      {
+        "value": "node-4.sub4.test",
+        "valid": true
+      },
+      {
+        "value": "node-5.sub0.test",
+        "valid": true
+      },
+      {
+        "value": "node-6.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "node-7.sub2.test",
+        "valid": true
+      },
+      {
+        "value": "node-8.sub3.test",
+        "valid": true
+      },
+      {
+        "value": "node-9.sub4.test",
+        "valid": true
+      },
+      {
+        "value": "node-10.sub0.test",
+        "valid": true
+      },
+      {
+        "value": "node-11.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "node-12.sub2.test",
+        "valid": true
+      },
+      {
+        "value": "node-13.sub3.test",
+        "valid": true
+      },
+      {
+        "value": "node-14.sub4.test",
+        "valid": true
+      },
+      {
+        "value": "node-15.sub0.test",
+        "valid": true
+      },
+      {
+        "value": "node-16.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "node-17.sub2.test",
+        "valid": true
+      },
+      {
+        "value": "node-18.sub3.test",
+        "valid": true
+      },
+      {
+        "value": "node-19.sub4.test",
+        "valid": true
+      },
+      {
+        "value": "node-20.sub0.test",
+        "valid": true
+      },
+      {
+        "value": "node-21.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "node-22.sub2.test",
+        "valid": true
+      },
+      {
+        "value": "node-23.sub3.test",
+        "valid": true
+      },
+      {
+        "value": "node-24.sub4.test",
+        "valid": true
+      },
+      {
+        "value": "node-25.sub0.test",
+        "valid": true
+      },
+      {
+        "value": "node-26.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "node-27.sub2.test",
+        "valid": true
+      },
+      {
+        "value": "node-28.sub3.test",
+        "valid": true
+      },
+      {
+        "value": "node-29.sub4.test",
+        "valid": true
+      },
+      {
+        "value": "node-30.sub0.test",
+        "valid": true
+      },
+      {
+        "value": "node-31.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "node-32.sub2.test",
+        "valid": true
+      },
+      {
+        "value": "node-33.sub3.test",
+        "valid": true
+      },
+      {
+        "value": "node-34.sub4.test",
+        "valid": true
+      },
+      {
+        "value": "node-35.sub0.test",
+        "valid": true
+      },
+      {
+        "value": "node-36.sub1.test",
+        "valid": true
+      },
+      {
+        "value": "0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "6aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "gaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "haaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "iaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "jaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "kaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "laaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "oaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "qaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "raaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "saaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "vaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "waaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "yaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "zaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "11aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "12aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "13aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "14aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "15aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "16aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "17aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "18aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "19aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1gaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1haaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1iaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1jaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1kaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1laaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1oaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1qaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1raaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1saaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1vaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1waaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1yaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      },
+      {
+        "value": "1zaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "valid": true
+      }
+    ],
+    "hostHeaders": [
+      {
+        "lines": [
+          "Host: example.com"
+        ],
+        "expected": true
+      },
+      {
+        "lines": [
+          "host: example.com"
+        ],
+        "expected": true
+      },
+      {
+        "lines": [
+          "Host: example.com:8080",
+          "Accept: */*"
+        ],
+        "expected": true
+      },
+      {
+        "lines": [
+          "Accept: */*"
+        ],
+        "expected": false
+      },
+      {
+        "lines": [
+          "Host: a.example",
+          "Host: b.example"
+        ],
+        "expected": false
+      },
+      {
+        "lines": [
+          "Host: bad host"
+        ],
+        "expected": false
+      },
+      {
+        "lines": [
+          "Host : example.com"
+        ],
+        "expected": false
+      },
+      {
+        "lines": [
+          "Host: example.com",
+          "badline"
+        ],
+        "expected": false
+      }
+    ],
+    "cli": [
+      {
+        "command": "encode-base64url",
+        "arg": {
+          "text": "hello"
+        },
+        "exitCode": 0,
+        "output": {
+          "result": "aGVsbG8"
+        }
+      },
+      {
+        "command": "encode-base64url",
+        "arg": {
+          "text": "RFC 4648 base64url"
+        },
+        "exitCode": 0,
+        "output": {
+          "result": "UkZDIDQ2NDggYmFzZTY0dXJs"
+        }
+      },
+      {
+        "command": "decode-base64url",
+        "arg": {
+          "text": "aGVsbG8"
+        },
+        "exitCode": 0,
+        "output": {
+          "text": "hello"
+        }
+      },
+      {
+        "command": "decode-base64url",
+        "arg": {
+          "text": "bGluZTEKbGluZTI"
+        },
+        "exitCode": 0,
+        "output": {
+          "text": "line1\nline2"
+        }
+      },
+      {
+        "command": "pkce",
+        "arg": {
+          "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+          "method": "S256"
+        },
+        "exitCode": 0,
+        "output": {
+          "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        }
+      },
+      {
+        "command": "pkce",
+        "arg": {
+          "verifier": "plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "method": "plain"
+        },
+        "exitCode": 0,
+        "output": {
+          "challenge": "plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      {
+        "command": "rfc3339",
+        "arg": {
+          "value": "2024-02-29T12:00:00Z"
+        },
+        "exitCode": 0,
+        "output": {
+          "valid": true
+        }
+      },
+      {
+        "command": "rfc3339",
+        "arg": {
+          "value": "2023-02-29T12:00:00Z"
+        },
+        "exitCode": 0,
+        "output": {
+          "valid": false
+        }
+      },
+      {
+        "command": "json",
+        "arg": {
+          "text": "{\"a\":1,\"a\":2}"
+        },
+        "exitCode": 0,
+        "output": {
+          "duplicateKeys": true
+        }
+      },
+      {
+        "command": "json",
+        "arg": {
+          "text": "{\"a\":1,\"b\":2}"
+        },
+        "exitCode": 0,
+        "output": {
+          "duplicateKeys": false
+        }
+      },
+      {
+        "command": "cache",
+        "arg": {
+          "header": "public, max-age=60"
+        },
+        "exitCode": 0,
+        "output": {
+          "directives": {
+            "public": true,
+            "max-age": "60"
+          },
+          "ttl": 60
+        }
+      },
+      {
+        "command": "cache",
+        "arg": {
+          "header": "s-maxage=90, max-age=30"
+        },
+        "exitCode": 0,
+        "output": {
+          "directives": {
+            "s-maxage": "90",
+            "max-age": "30"
+          },
+          "ttl": 30
+        }
+      },
+      {
+        "command": "host",
+        "arg": {
+          "value": "example.com:8080"
+        },
+        "exitCode": 0,
+        "output": {
+          "valid": true
+        }
+      },
+      {
+        "command": "host",
+        "arg": {
+          "value": "bad host"
+        },
+        "exitCode": 0,
+        "output": {
+          "valid": false
+        }
+      },
+      {
+        "command": "host-headers",
+        "arg": {
+          "lines": [
+            "Host: example.com"
+          ]
+        },
+        "exitCode": 0,
+        "output": {
+          "valid": true
+        }
+      },
+      {
+        "command": "host-headers",
+        "arg": {
+          "lines": [
+            "Accept: */*"
+          ]
+        },
+        "exitCode": 0,
+        "output": {
+          "valid": false
+        }
+      },
+      {
+        "command": "pkce",
+        "arg": {
+          "verifier": "short",
+          "method": "S256"
+        },
+        "exitCode": 1,
+        "output": {
+          "error": "invalid code_verifier"
+        }
+      },
+      {
+        "command": "pkce",
+        "arg": {
+          "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+          "method": "MD5"
+        },
+        "exitCode": 1,
+        "output": {
+          "error": "unsupported code_challenge_method"
+        }
+      },
+      {
+        "command": "json",
+        "arg": {
+          "text": "{bad}"
+        },
+        "exitCode": 1,
+        "output": {
+          "error": "invalid json"
+        }
+      },
+      {
+        "command": "cache",
+        "arg": {
+          "header": "max-age="
+        },
+        "exitCode": 1,
+        "output": {
+          "error": "invalid cache-control"
+        }
+      },
+      {
+        "command": "unknown",
+        "arg": {},
+        "exitCode": 1,
+        "output": {
+          "error": "unknown command"
+        }
+      }
+    ]
+  }
 }

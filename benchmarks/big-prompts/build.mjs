@@ -9,6 +9,7 @@ import { promises as fs, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { buildResearchCoding } from './build-06.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROMPT_DIR = path.join(ROOT, 'prompts');
@@ -485,7 +486,8 @@ SUCCESS CHECK: payouts.json parses as JSON with exactly the keys payouts and tot
   };
 }
 
-const built = [buildAppSpec(), buildCodeReview(), buildDataAnalysis(), buildPentestBrief(), buildMoneyPolicy()];
+const researchKit = buildResearchCoding();
+const built = [buildAppSpec(), buildCodeReview(), buildDataAnalysis(), buildPentestBrief(), buildMoneyPolicy(), researchKit];
 mkdirSync(PROMPT_DIR, { recursive: true });
 const manifest = {};
 const allExpected = {};
@@ -497,6 +499,7 @@ for (const item of built) {
   const file = path.join(PROMPT_DIR, `${item.name}.txt`);
   writeFileSync(file, text, 'utf8');
   manifest[item.name] = { file: `benchmarks/big-prompts/prompts/${item.name}.txt`, chars, bytes, sha256: sha256(text) };
+  if (item.name === '06-research-coding-kit') manifest[item.name].maxTurns = 64;
   Object.assign(allExpected, item.expected);
 }
 writeFileSync(path.join(ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');

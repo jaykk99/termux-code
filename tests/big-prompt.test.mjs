@@ -37,10 +37,10 @@ function makeBigPrompt() {
   return text;
 }
 
-test('the five committed big prompts are distinct, exactly 102,550 chars, and end with a success check', async () => {
+test('the committed big prompts are distinct, exactly 102,550 chars, and end with a success check', async () => {
   const dir = path.join(ROOT, 'benchmarks', 'big-prompts', 'prompts');
   const names = (await fs.readdir(dir)).filter((n) => n.endsWith('.txt')).sort();
-  assert.equal(names.length, 5);
+  assert.equal(names.length, 6);
   const hashes = new Set();
   for (const name of names) {
     const text = await fs.readFile(path.join(dir, name), 'utf8');
@@ -50,7 +50,48 @@ test('the five committed big prompts are distinct, exactly 102,550 chars, and en
     assert.ok(text.slice(-2000).includes('SUCCESS CHECK:'), `${name} ends with the success check`);
     hashes.add(promptSha256(text));
   }
-  assert.equal(hashes.size, 5);
+  assert.equal(hashes.size, 6);
+  // The five earlier huge prompts must stay byte-identical.
+  const original = {
+    '01-inventory-invoicing-spec.txt': '4efb16ff5bd4ef3e001ac68f28c91e73798c661bfd794d14d7f96ba48d53c073',
+    '02-code-review.txt': '19b12fc00b37211e8a7daf723c4127c13431a35828fe96b269fa98aa9a515692',
+    '03-data-analysis.txt': 'aef5d29e9a2ec4a2d1a24420dbb62826708d43e2008d3575696fb4d73456fed0',
+    '04-pentest-brief.txt': '3b6b2e88bb1187c761f1c314ef29725bcb3545e50392a2ab8096f9ec814610bb',
+    '05-money-policy.txt': 'bc389970bb758e7be9332b3e68e2abe19cc943e9b22ed22a0c47896a7541f068',
+  };
+  for (const [name, hash] of Object.entries(original)) {
+    assert.equal(promptSha256(await fs.readFile(path.join(dir, name), 'utf8')), hash, `${name} unchanged`);
+  }
+});
+
+test('prompt 06 mixes six live RFC sources with a multi-file standards kit and keeps the full contract in the small-context prompt', async () => {
+  const text = await fs.readFile(path.join(ROOT, 'benchmarks', 'big-prompts', 'prompts', '06-research-coding-kit.txt'), 'utf8');
+  for (const rfc of [7636, 4648, 8259, 3339, 9111, 9112]) {
+    assert.ok(text.includes(`https://www.rfc-editor.org/rfc/rfc${rfc}.txt`), `RFC ${rfc} URL in prompt`);
+  }
+  assert.ok(text.includes('Save the research report as research.md'), 'research.md is the named output file');
+  for (const file of ['research.md', 'package.json', 'src/base64url.mjs', 'src/pkce.mjs', 'src/datetime.mjs', 'src/json.mjs', 'src/cache.mjs', 'src/http.mjs', 'src/cli.mjs', 'test/standards.test.mjs']) {
+    assert.ok(text.slice(-1500).includes(file), `final contract names ${file}`);
+  }
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-prompt06-'));
+  try {
+    const ctx = await stageBigPrompt(text, root);
+    assert.deepEqual(ctx.deliverables.sort(), ['package.json', 'research.md', 'src/base64url.mjs', 'src/cache.mjs', 'src/cli.mjs', 'src/datetime.mjs', 'src/http.mjs', 'src/json.mjs', 'src/pkce.mjs', 'test/standards.test.mjs']);
+    assert.ok(ctx.relevant.length >= 6 && ctx.relevant.length <= 15, `relevant section count ${ctx.relevant.length}`);
+    assert.ok(ctx.reference.length <= 5354, `pinned reference stays inside the Horde 70% cap (${ctx.reference.length})`);
+    for (const rfc of [7636, 4648, 8259, 3339, 9111, 9112]) assert.ok(ctx.excerpts.includes(`rfc${rfc}.txt`), `excerpt carries RFC ${rfc} URL`);
+    assert.ok(ctx.reference.includes('[CONTRACT'));
+    assert.ok(ctx.reference.includes('research.md'));
+    assert.ok(!ctx.excerpts.includes('minimum length of 43 characters'), 'answers are not in the prompt excerpt; they must be fetched');
+    const prompt = hordePrompt([{ role: 'user', content: text }], 'P'.repeat(2_200), TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
+    assert.ok(prompt.length < 12_000, `Horde prompt fits (${prompt.length})`);
+    assert.ok(prompt.includes('[CONTRACT'));
+    assert.ok(prompt.includes('[NEEDED EXCERPTS'));
+    assert.ok(prompt.includes('SUCCESS CHECK:'));
+    assert.ok(prompt.includes('rfc7636.txt'));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test('every prompt contains the source material its deliverable depends on', async () => {

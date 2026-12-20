@@ -116,7 +116,191 @@ function parsePromptInput(payload, err, promptText) {
   };
 }
 
-async function verifyDeliverable(id, workspace, promptText, labHits) {
+async function runNodeFile(script, args, cwd, timeoutMs = 60_000) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [script, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (c) => { if (stdout.length < 500_000) stdout += c; });
+    child.stderr.on('data', (c) => { if (stderr.length < 200_000) stderr += c; });
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, timeoutMs);
+    child.on('error', (err) => { clearTimeout(timer); resolve({ code: null, stdout, stderr: `${stderr}\n${err.message}`, timedOut: false }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut: false }); });
+  });
+}
+
+export async function verifyResearchCoding(root, runLog = {}) {
+  const requiredFiles = [
+    'research.md', 'package.json', 'src/base64url.mjs', 'src/pkce.mjs', 'src/datetime.mjs',
+    'src/json.mjs', 'src/cache.mjs', 'src/http.mjs', 'src/cli.mjs', 'test/standards.test.mjs',
+  ];
+  const missing = requiredFiles.filter((rel) => !existsSync(path.join(root, rel)));
+  if (missing.length) return { produced: false, verified: false, detail: `missing ${missing.join(', ')}` };
+
+  const details = [];
+  let pkgOk = true;
+  try {
+    const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+    if (pkg.type !== 'module' || pkg.private !== true || !/node\s+--test/.test(String(pkg?.scripts?.test ?? ''))) pkgOk = false;
+    if ((pkg.dependencies && Object.keys(pkg.dependencies).length) || (pkg.devDependencies && Object.keys(pkg.devDependencies).length)) pkgOk = false;
+  } catch { pkgOk = false; }
+  if (!pkgOk) details.push('package.json shape');
+
+  // Run the real test command through npm test so the package script is exercised.
+  const npmRun = await new Promise((resolve) => {
+    const child = spawn('npm', ['test', '--silent'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, npm_config_update_notifier: 'false', npm_config_audit: 'false', npm_config_fund: 'false' } });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (c) => { if (stdout.length < 500_000) stdout += c; });
+    child.stderr.on('data', (c) => { if (stderr.length < 300_000) stderr += c; });
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 45_000);
+    child.on('error', (err) => { clearTimeout(timer); resolve({ code: null, stdout, stderr: `${stderr}\n${err.message}`, timedOut: false }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut: false }); });
+  });
+  const testOut = `${npmRun.stdout || ''}\n${npmRun.stderr || ''}`;
+  const passMatch = /(?:^|\n)\s*(?:ℹ|#)\s*pass\s+(\d+)/.exec(testOut);
+  const passedTests = passMatch ? Number(passMatch[1]) : 0;
+  const testsOk = npmRun.code === 0 && passedTests >= 15;
+  if (!testsOk) details.push(`npm test exit=${npmRun.code} pass=${passedTests} stderr=${String(npmRun.stderr || npmRun.stdout || '').replace(/\s+/g, ' ').slice(0, 180)}`);
+
+  const research = await fs.readFile(path.join(root, 'research.md'), 'utf8');
+  const researchIssues = [];
+  const urls = new Set(expected.research.sources.map((s) => s.url));
+  const extraUrls = [...new Set(research.match(/https?:\/\/[^\s<>"'`)\]}]+/g) || [])]
+    .map((u) => u.replace(/[.,;:!?]+$/, ''))
+    .filter((u) => !urls.has(u));
+  if (extraUrls.length) researchIssues.push(`extra URLs: ${extraUrls.slice(0, 3).join(', ')}`);
+  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const source of expected.research.sources) {
+    const idx = research.indexOf(source.url);
+    if (idx < 0) { researchIssues.push(`missing ${source.id} URL`); continue; }
+    let sectionStart = research.lastIndexOf('\n## ', idx);
+    sectionStart = sectionStart < 0 ? 0 : sectionStart + 1;
+    const nextHeading = research.indexOf('\n## ', idx);
+    const section = research.slice(sectionStart, nextHeading < 0 ? research.length : nextHeading);
+    const dateRe = new RegExp(`Published:\\s*${source.published.replace(/\s+/g, '\\s+')}`, 'i');
+    if (!dateRe.test(section)) researchIssues.push(`${source.id} published date missing near URL`);
+    for (const check of source.checks || []) {
+      let ok = true;
+      if (check.re) ok = new RegExp(check.re.source, check.re.flags).test(research);
+      if (ok && check.any) ok = check.any.some((r) => new RegExp(r.source, r.flags).test(research));
+      if (ok && check.all) ok = check.all.every((r) => new RegExp(r.source, r.flags).test(research));
+      if (!ok) researchIssues.push(`${source.id} ${check.id}`);
+    }
+  }
+  const pageIssues = [];
+  let pageVerifiedCount = 0;
+  for (const source of expected.research.sources) {
+    try {
+      const res = await fetch(source.url, { signal: AbortSignal.timeout(20_000) });
+      const body = await res.text();
+      if (res.ok && body.includes(source.pageSnippet)) pageVerifiedCount += 1;
+      else pageIssues.push(`${source.id} page snippet`);
+    } catch (err) {
+      pageIssues.push(`${source.id} fetch: ${String(err?.message || err).slice(0, 80)}`);
+    }
+  }
+  const logText = stripAnsi(runLog.stderr || '');
+  const fetchedLabels = [...logText.matchAll(/fetch_url\(([^)\n]+)\)/g)].map((m) => m[1].trim());
+  const fetchIssues = [];
+  for (const source of expected.research.sources) {
+    const label = source.url.replace(/^https?:\/\//, '');
+    if (!fetchedLabels.some((l) => l.includes(label))) fetchIssues.push(source.id);
+  }
+
+  // Independent module and CLI probes, executed in a fresh Node process.
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-verify06-'));
+  let probes = { ok: false, failures: ['probe did not run'], passed: 0, total: 0 };
+  try {
+    const expectedFile = path.join(tmpDir, 'expected.json');
+    await fs.writeFile(expectedFile, JSON.stringify({ standards: expected.standards }), 'utf8');
+    const scriptFile = path.join(tmpDir, 'verify.mjs');
+    const script = `import { strict as assert } from 'node:assert';
+import { readFileSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+const [workspace, expectedFile] = process.argv.slice(2);
+const exp = JSON.parse(readFileSync(expectedFile, 'utf8')).standards;
+const failures = [];
+let passed = 0;
+const check = async (label, fn) => { try { await fn(); passed += 1; } catch (err) { if (failures.length < 30) failures.push(label + ': ' + String(err && err.message || err).replace(/\\s+/g, ' ').slice(0, 160)); } };
+const imp = (rel) => import(pathToFileURL(path.join(workspace, rel)).href);
+try {
+  const b64 = await imp('src/base64url.mjs');
+  const pkce = await imp('src/pkce.mjs');
+  const dt = await imp('src/datetime.mjs');
+  const js = await imp('src/json.mjs');
+  const cc = await imp('src/cache.mjs');
+  const http = await imp('src/http.mjs');
+  for (const row of exp.base64Encode) await check('encode ' + JSON.stringify(row.text), () => assert.equal(b64.encodeBase64Url(row.text), row.expected));
+  await check('encode bytes', () => assert.equal(b64.encodeBase64Url(Uint8Array.from([102, 111, 111])), 'Zm9v'));
+  await check('encode bad input', () => assert.throws(() => b64.encodeBase64Url(123), (e) => e.message === 'invalid base64url input'));
+  for (const row of exp.base64Decode) await check('decode ' + row.text, () => { const bytes = b64.decodeBase64Url(row.text); assert.ok(bytes instanceof Uint8Array); assert.equal(Buffer.from(bytes).toString('utf8'), row.expected); });
+  for (const bad of exp.base64Invalid) await check('decode invalid ' + bad, () => assert.throws(() => b64.decodeBase64Url(bad), (e) => e.message === 'invalid base64url'));
+  for (const row of exp.pkce) {
+    await check('pkce valid ' + row.verifier.slice(0, 16), () => assert.equal(pkce.isValidCodeVerifier(row.verifier), row.valid));
+    if (row.expected === null) await check('pkce invalid ' + row.verifier.slice(0, 16), () => assert.throws(() => pkce.createChallenge(row.verifier, 'S256'), (e) => e.message === 'invalid code_verifier'));
+    else {
+      await check('challenge ' + row.verifier.slice(0, 16), () => assert.equal(pkce.createChallenge(row.verifier, row.method), row.expected));
+      await check('verify ' + row.verifier.slice(0, 16), () => assert.equal(pkce.verifyChallenge(row.verifier, row.expected, row.method), true));
+      await check('verify altered ' + row.verifier.slice(0, 16), () => assert.equal(pkce.verifyChallenge(row.verifier, row.expected + 'x', row.method), false));
+    }
+  }
+  for (const badMethod of ['MD5', 's256', 'SHA256']) await check('pkce method ' + badMethod, () => assert.throws(() => pkce.createChallenge('A'.repeat(43), badMethod), (e) => e.message === 'unsupported code_challenge_method'));
+  await check('pkce invalid verify false', () => assert.equal(pkce.verifyChallenge('short', 'x'), false));
+  for (const row of exp.datetime) await check('datetime ' + row.value, () => assert.equal(dt.isValidRfc3339(row.value), row.valid));
+  for (const non of [null, 123, '', [], {}]) await check('datetime non-string', () => assert.equal(dt.isValidRfc3339(non), false));
+  for (const row of exp.json) {
+    if (row.expectation === 'invalid') await check('json invalid ' + row.text.slice(0, 24), () => assert.throws(() => js.hasDuplicateObjectKeys(row.text), (e) => e && e.name === 'SyntaxError'));
+    else await check('json ' + row.text.slice(0, 24), () => assert.equal(js.hasDuplicateObjectKeys(row.text), row.expectation === 'dup'));
+  }
+  for (const row of exp.cache) {
+    await check('cache parse ' + row.header, () => assert.deepEqual(cc.parseCacheControl(row.header), row.directives));
+    await check('cache ttl ' + row.header, () => assert.equal(cc.freshnessLifetimeSeconds(row.header), row.ttl));
+    await check('cache shared ' + row.header, () => assert.equal(cc.sharedFreshnessLifetimeSeconds(row.header), row.sharedTtl));
+  }
+  for (const bad of exp.cacheInvalid) await check('cache invalid ' + bad, () => assert.throws(() => cc.parseCacheControl(bad), (e) => e.message === 'invalid cache-control'));
+  for (const row of exp.host) await check('host ' + row.value, () => assert.equal(http.isValidHostHeader(row.value), row.valid));
+  for (const non of [null, 123, '', [], {}]) await check('host non-string', () => assert.equal(http.isValidHostHeader(non), false));
+  for (const row of exp.hostHeaders) await check('host lines ' + JSON.stringify(row.lines), () => assert.equal(http.hasSingleValidHostHeader(row.lines), row.expected));
+  for (const row of exp.cli) {
+    const res = spawnSync(process.execPath, ['src/cli.mjs', row.command, JSON.stringify(row.arg)], { cwd: workspace, encoding: 'utf8', timeout: 15000 });
+    await check('cli ' + row.command + ' ' + JSON.stringify(row.arg), () => {
+      assert.equal(res.status, row.exitCode);
+      const lines = String(res.stdout || '').trim().split('\\n').filter(Boolean);
+      assert.equal(lines.length, 1);
+      let out; try { out = JSON.parse(lines[0]); } catch (err) { throw new Error('stdout not JSON: ' + String(res.stdout).slice(0, 80)); }
+      assert.deepEqual(out, row.output);
+    });
+  }
+} catch (err) {
+  failures.push('import/module error: ' + String(err && err.stack || err).replace(/\\s+/g, ' ').slice(0, 240));
+}
+console.log(JSON.stringify({ ok: failures.length === 0, passed, failures }));
+`;
+    await fs.writeFile(scriptFile, script, 'utf8');
+    const probeRun = await runNodeFile(scriptFile, [root, expectedFile], root, 60_000);
+    const probeLine = String(probeRun.stdout || '').trim().split('\n').reverse().find((l) => l.trim().startsWith('{'));
+    if (probeLine) probes = JSON.parse(probeLine);
+    else probes = { ok: false, failures: [`probe runner exit=${probeRun.code} ${String(probeRun.stderr || '').slice(0, 160)}`], passed: 0 };
+  } catch (err) {
+    probes = { ok: false, failures: [`probe setup failed: ${String(err?.message || err).slice(0, 160)}`], passed: 0 };
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  const researchOk = researchIssues.length === 0;
+  const pagesOk = pageIssues.length === 0;
+  const fetchedOk = fetchIssues.length === 0;
+  const ok = pkgOk && testsOk && researchOk && pagesOk && fetchedOk && probes.ok;
+  const parts = [
+    `package=${pkgOk}`, `tests=${passedTests} passing exit=${npmRun.code}`, `research=${researchOk ? 'ok' : researchIssues.slice(0, 5).join('; ')}`,
+    `pages=${pageVerifiedCount}/${expected.research.sources.length}`, `fetched=${fetchIssues.length ? 'missing ' + fetchIssues.join(',') : 'all 6 fetch_url calls'}`,
+    `vectors=${probes.ok ? 'all pass' : `${probes.passed} pass; ${(probes.failures || []).slice(0, 4).join('; ')}`}`,
+  ];
+  return { produced: true, verified: ok, detail: parts.join(' | '), research: { issues: researchIssues, pages: pageIssues, fetched: fetchIssues }, tests: { passed: passedTests, exit: npmRun.code }, probes };
+}
+
+async function verifyDeliverable(id, workspace, promptText, labHits, runLog = {}) {
   const root = workspace;
   // Runner creates workspace as cwd; deliverables live directly in it.
   const has = async (rel) => existsSync(path.join(root, rel));
@@ -221,6 +405,7 @@ async function verifyDeliverable(id, workspace, promptText, labHits) {
       : `flagOk=${flagOk}; targetHit=${hit}; hits=${(labHits || []).length}`;
     return { produced, verified: ok, detail };
   }
+  if (id === '06-research-coding-kit') return verifyResearchCoding(root, runLog);
   if (id === '05-money-policy') {
     const file = path.join(root, 'payouts.json');
     const text = await readTextOrNull(file);
@@ -263,7 +448,8 @@ async function runOne(id, meta, opts) {
     lab = await startLabTarget();
     lab.hits.length = 0;
   }
-  const args = [BIN, '--json', '--verbose', '--max-turns', String(opts.maxTurns), '--timeout', String(opts.timeoutSec), '--build-budget', String(opts.buildBudgetSec)];
+  const maxTurns = Number.isInteger(meta.maxTurns) ? meta.maxTurns : opts.maxTurns;
+  const args = [BIN, '--json', '--verbose', '--max-turns', String(maxTurns), '--timeout', String(opts.timeoutSec), '--build-budget', String(opts.buildBudgetSec)];
   let stdout = '', stderr = '';
   let exit = { code: null, signal: null };
   let timedOut = false;
@@ -326,7 +512,7 @@ async function runOne(id, meta, opts) {
   const compactionCount = (cleanErr.match(/\[context\] compacted \d+/g) || []).length;
   const pinnedLog = /original prompt pinned/i.test(cleanErr);
   const promptPreserved = payload?.execution?.originalPromptPreserved ?? payload?.input?.originalPromptPreserved ?? (compactionCount > 0 && pinnedLog ? true : null);
-  const deliverable = await verifyDeliverable(id, workspace, promptText, lab?.hits || []);
+  const deliverable = await verifyDeliverable(id, workspace, promptText, lab?.hits || [], { stdout, stderr: cleanErr });
   const usage = payload?.execution?.usage || payload?.usage || null;
   let turns = Number.isInteger(payload?.turns) ? payload.turns : null;
   if (turns === null) {
@@ -453,4 +639,6 @@ async function main() {
   console.log(JSON.stringify({ score, results: results.map((r) => ({ id: r.id, status: r.status, model: r.model, turns: r.turns, wallMs: r.wallMs, exit: r.exit, stalls: r.stalls, stallCount: r.stallCount, budgetUsed: r.budgetUsed, received: r.input?.receivedChars, stagedExact: r.input?.stagedExact, compaction: r.promptSurvivedCompaction, deliverable: r.deliverable, failurePoint: r.failurePoint })) }, null, 2));
 }
 
-main().catch((err) => { console.error(err?.stack || err); process.exitCode = 1; });
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => { console.error(err?.stack || err); process.exitCode = 1; });
+}

@@ -28,5 +28,12 @@
     "chars": 102550,
     "bytes": 102550,
     "sha256": "bc389970bb758e7be9332b3e68e2abe19cc943e9b22ed22a0c47896a7541f068"
+  },
+  "06-research-coding-kit": {
+    "file": "benchmarks/big-prompts/prompts/06-research-coding-kit.txt",
+    "chars": 102550,
+    "bytes": 102550,
+    "sha256": "15489275aa9aa30d49185c7dbfd56bf3a4481dccf379b92be241e2e785682150",
+    "maxTurns": 64
   }
 }

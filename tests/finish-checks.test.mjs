@@ -564,3 +564,75 @@ test('a placeholder deliverable is rejected and real content clears the gate', a
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('research gate requires every ledger URL with a Published date, a module package, and at least the stated passing tests', async () => {
+  const root = await tmp('tc-research-gate-');
+  try {
+    const prompt = [
+      'URL: https://example.com/a',
+      'URL: https://example.com/b',
+      'DELIVERABLE: Write research.md and package.json.',
+      'DELIVERABLE: Write test/standards.test.mjs.',
+      'SUCCESS CHECK: research.md cites both URLs with Published dates and npm test passes with at least 2 passing tests.',
+    ].join('\n');
+    const report = [
+      '## Source A',
+      'URL: https://example.com/a',
+      'Published: January 2020',
+      'Facts: Source A states a concrete fact.',
+      '',
+      '## Source B',
+      'URL: https://example.com/b',
+      'Published: February 2021',
+      'Facts: Source B states another concrete fact.',
+    ].join('\n');
+    const pkg = { name: 'standards-kit', version: '1.0.0', private: true, type: 'module', scripts: { test: 'node --test test/standards.test.mjs' } };
+    const twoTests = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport '../src/a.mjs';\ntest('one', () => assert.equal(1, 1));\ntest('two', () => assert.equal(2, 2));\n";
+    await fs.mkdir(path.join(root, 'src'), { recursive: true });
+    await fs.mkdir(path.join(root, 'test'), { recursive: true });
+    await fs.writeFile(path.join(root, 'src/a.mjs'), 'export const a = 1;\n');
+    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify(pkg));
+    await fs.writeFile(path.join(root, 'test/standards.test.mjs'), twoTests);
+    await fs.writeFile(path.join(root, 'research.md'), report.replace(/## Source B[\s\S]*/, ''));
+    const missing = await checkFinishDeliverables(root, prompt, { changed: ['research.md', 'package.json', 'test/standards.test.mjs'] });
+    assert.equal(missing.ok, false);
+    assert.ok(missing.issues.some((i) => i.code === 'missing-source' && i.file === 'research.md'), JSON.stringify(missing.issues));
+    await fs.writeFile(path.join(root, 'research.md'), report.replace('Published: February 2021\n', ''));
+    const noDate = await checkFinishDeliverables(root, prompt, { changed: ['research.md'] });
+    assert.equal(noDate.ok, false);
+    assert.ok(noDate.issues.some((i) => i.code === 'missing-source-date' && i.file === 'research.md'), JSON.stringify(noDate.issues));
+    await fs.writeFile(path.join(root, 'research.md'), report);
+    const good = await checkFinishDeliverables(root, prompt, { changed: ['research.md'] });
+    assert.equal(good.ok, true, JSON.stringify(good.issues));
+    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+    const badPkg = await checkFinishDeliverables(root, prompt, { changed: ['package.json'] });
+    assert.ok(badPkg.issues.some((i) => i.code === 'package-shape'), JSON.stringify(badPkg.issues));
+    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify(pkg));
+    await fs.writeFile(path.join(root, 'test/standards.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('one', () => assert.equal(1, 1));\n");
+    const few = await checkFinishDeliverables(root, prompt, { changed: ['test/standards.test.mjs'] });
+    assert.ok(few.issues.some((i) => i.code === 'too-few-tests'), JSON.stringify(few.issues));
+    await fs.writeFile(path.join(root, 'test/standards.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport '../src/missing.mjs';\ntest('one', () => assert.equal(1, 1));\ntest('two', () => assert.equal(2, 2));\n");
+    const failed = await checkFinishDeliverables(root, prompt, { changed: ['test/standards.test.mjs'] });
+    assert.ok(failed.issues.some((i) => i.code === 'test-command-failed'), JSON.stringify(failed.issues));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a CLI usage line with a <command> placeholder is not auto-run by the finish gate', async () => {
+  const root = await tmp('tc-cli-placeholder-');
+  try {
+    const prompt = [
+      'DELIVERABLE: Write src/cli.mjs.',
+      'SUCCESS CHECK: src/cli.mjs prints one JSON object.',
+      'Run node src/cli.mjs <command> "<json>" for every command.',
+    ].join('\n');
+    await fs.mkdir(path.join(root, 'src'), { recursive: true });
+    await fs.writeFile(path.join(root, 'src/cli.mjs'), "import { writeFileSync } from 'node:fs';\nwriteFileSync('ran.txt', 'yes');\nconsole.log('{}');\n");
+    const res = await checkFinishDeliverables(root, prompt, { changed: ['src/cli.mjs'] });
+    assert.equal(res.scriptRuns.length, 0, JSON.stringify(res.scriptRuns));
+    assert.equal(await fs.access(path.join(root, 'ran.txt')).then(() => true, () => false), false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
