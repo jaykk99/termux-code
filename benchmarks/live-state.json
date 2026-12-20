@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T15:03:22.254Z",
+    "startedAt": "2026-12-20T15:10:56.686Z",
     "timeoutSec": 600,
     "maxTurns": 30,
     "concurrency": 1,
@@ -26,7 +26,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T15:10:18.286Z"
+    "finishedAt": "2026-12-20T15:17:52.713Z"
   },
   "results": [
     {
@@ -1002,12 +1002,39 @@
       "name": "Legacy codebase resurrection",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/ten-2-3cd16557",
-      "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
-      "modelAttempts": [],
+      "model": null,
+      "modelAttempts": [
+        {
+          "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "pinnedModel": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "outcome": "provider_error",
+          "status": "error",
+          "reason": "incomplete turn (provider_error): no answer",
+          "jobId": "94545592-2f73-4753-beec-0b5886e298d3",
+          "turns": 15,
+          "wallSec": 249.2,
+          "exit": 2,
+          "at": "2026-12-20T15:15:05.934Z"
+        },
+        {
+          "model": "Qwen/Qwen4-35B-A3B",
+          "pinnedModel": "Qwen/Qwen4-35B-A3B",
+          "outcome": "stall",
+          "status": "error",
+          "reason": "chunk deadline 166.8s with no new checkpoint progress",
+          "jobId": null,
+          "turns": null,
+          "wallSec": 166.8,
+          "exit": null,
+          "at": "2026-12-20T15:17:52.703Z"
+        }
+      ],
       "startedAt": "2026-12-20T15:03:22.281Z",
-      "updatedAt": "2026-12-20T15:10:18.277Z",
+      "updatedAt": "2026-12-20T15:17:52.703Z",
       "interrupted": true,
-      "deferred": null
+      "deferred": "chunk deadline after stall",
+      "lastOutcome": "stall",
+      "lastReason": "chunk deadline 166.8s with no new checkpoint progress"
     },
     {
       "suite": "ten",

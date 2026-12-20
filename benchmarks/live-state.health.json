@@ -17,18 +17,18 @@
     },
     "Qwen/Qwen4-35B-A3B": {
       "model": "Qwen/Qwen4-35B-A3B",
-      "attempts": 14,
+      "attempts": 15,
       "success": 1,
-      "stall": 6,
+      "stall": 7,
       "empty": 0,
       "invalid_tool_call": 0,
       "provider_error": 7,
       "latencyEmaMs": 24960,
-      "routeFailStreak": 7,
+      "routeFailStreak": 8,
       "lastOutcome": "stall",
-      "lastAt": 1797778514502,
+      "lastAt": 1797779872703,
       "lastNote": "chunk deadline with no new checkpoint progress",
-      "disabledUntil": 1797778994502
+      "disabledUntil": 1797780352703
     },
     "aphrodite/TheDrummer/Skyfall-31B-v4.2": {
       "model": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
@@ -62,17 +62,17 @@
     },
     "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3": {
       "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
-      "attempts": 14,
+      "attempts": 15,
       "success": 2,
       "stall": 5,
       "empty": 0,
       "invalid_tool_call": 1,
-      "provider_error": 6,
+      "provider_error": 7,
       "latencyEmaMs": 68433,
-      "routeFailStreak": 0,
-      "lastOutcome": "success",
-      "lastAt": 1797778863158,
-      "lastNote": "architecture map incomplete",
+      "routeFailStreak": 1,
+      "lastOutcome": "provider_error",
+      "lastAt": 1797779705933,
+      "lastNote": "incomplete turn (provider_error): no answer",
       "disabledUntil": 0
     },
     "koboldcpp/demigod-goliath-120b": {
