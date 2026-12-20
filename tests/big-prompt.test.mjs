@@ -8,16 +8,18 @@ import { fileURLToPath } from 'node:url';
 import {
   MENTION_LIMIT,
   BIG_PROMPT_THRESHOLD,
+  PROMPT_SECTION_CHARS,
   expandFileMention,
   stageBigPrompt,
   promptSha256,
 } from '../lib/prompt-input.mjs';
+import { runTool } from '../lib/tools.mjs';
 import {
   compactInPlace,
   hasPinnedPromptReference,
   summaryFromMessages,
 } from '../lib/context.mjs';
-import { hordePrompt, veniceGuestPrompt } from '../lib/agent.mjs';
+import { hordePrompt, veniceGuestPrompt, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIG = 102_550;
@@ -51,6 +53,27 @@ test('the five committed big prompts are distinct, exactly 102,550 chars, and en
   assert.equal(hashes.size, 5);
 });
 
+test('every prompt contains the source material its deliverable depends on', async () => {
+  const dir = path.join(ROOT, 'benchmarks', 'big-prompts', 'prompts');
+  const read = (name) => fs.readFile(path.join(dir, name), 'utf8');
+  const app = await read('01-inventory-invoicing-spec.txt');
+  for (let i = 1; i <= 40; i++) assert.ok(app.includes(`AT-${String(i).padStart(2, '0')} | `), `AT-${i} line`);
+  const review = await read('02-code-review.txt');
+  for (const sym of ['function keptWithinBudget', 'function hordePrompt', 'HORDE_PROMPT_CHARS =']) assert.ok(review.includes(sym), sym);
+  const data = await read('03-data-analysis.txt');
+  assert.ok(data.includes('BEGIN_CSV') && data.includes('END_CSV'));
+  assert.equal(data.split('\n').filter((l) => /^ORD-\d+,/.test(l)).length, 1150);
+  const pentest = await read('04-pentest-brief.txt');
+  assert.ok(pentest.includes('http://127.0.0.1:45991'));
+  assert.ok(pentest.includes('/api/invoices?id=1002'));
+  const money = await read('05-money-policy.txt');
+  const cases = money.split('\n').filter((l) => /^C\d{3} \| gross=/.test(l));
+  assert.equal(cases.length, 90, 'money prompt embeds all 90 payout cases');
+  assert.ok(cases[0].startsWith('C001 | gross='));
+  assert.ok(cases[89].startsWith('C090 | gross='));
+  for (const rate of ['290 bps', '190 bps', '90 bps', '825 bps', '1900 bps', '2000 bps', '1300 bps']) assert.ok(money.includes(rate), rate);
+});
+
 test('a 102,550-char @file mention is not silently cut at the old 24,000-char limit', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-mention-big-'));
   try {
@@ -79,11 +102,13 @@ test('a big prompt is staged exactly on disk with a bounded outline and pinned r
     assert.equal(await fs.readFile(path.join(root, ctx.path), 'utf8'), raw);
     assert.equal(await fs.readFile(path.join(root, ctx.outlinePath), 'utf8').then((s) => s.includes(ctx.path)), true);
     assert.ok(ctx.sections.length > 10);
-    assert.ok(ctx.sections.every((s) => s.chars <= 4_200), 'sections are bounded for small-context reads');
+    assert.ok(ctx.sections.every((s) => s.chars <= PROMPT_SECTION_CHARS), 'sections are bounded for small-context reads');
     assert.ok(ctx.reference.length < 5_000, 'pinned reference is compact');
     assert.ok(ctx.reference.includes(ctx.path));
     assert.ok(ctx.reference.includes(ctx.sha256));
-    assert.ok(ctx.reference.includes('Read it in bounded sections'));
+    assert.ok(ctx.reference.includes(ctx.outlinePath));
+    assert.ok(/Do not call read_file/.test(ctx.reference));
+    assert.ok(ctx.reference.includes('Read one bounded section'));
     assert.ok(ctx.reference.includes('Outline'));
     assert.ok(ctx.reference.includes('SUCCESS CHECK:'));
     assert.ok(ctx.reference.includes('proves the tail was never cut'));
@@ -98,28 +123,28 @@ test('small-context Horde, Venice and HF prompts use the pinned path/outline/tai
   try {
     const raw = makeBigPrompt();
     const ctx = await stageBigPrompt(raw, root);
+    const sec = ctx.sections.find((s) => s.chars === Math.max(...ctx.sections.map((x) => x.chars)));
+    const sectionText = raw.split('\n').slice(sec.startLine - 1, sec.endLine).join('\n');
     const messages = [
-      { role: 'system', content: 'You are a coding agent.' },
+      { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: raw },
+      { role: 'assistant', content: 'call read_file', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', name: 'read_file', content: sectionText },
     ];
-    for (let i = 0; i < 12; i++) {
-      messages.push({ role: 'assistant', content: `call tool ${i}`, tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'read_file', arguments: '{}' } }] });
-      messages.push({ role: 'tool', tool_call_id: `c${i}`, name: 'read_file', content: `${'y'.repeat(1_200)} result-${i}` });
-    }
     const protocol = 'P'.repeat(2_200);
-    const prompt = hordePrompt(messages, protocol, null, { bigPrompt: ctx });
-    assert.ok(prompt.length < 11_000, `Horde prompt stayed inside its budget (${prompt.length})`);
+    const prompt = hordePrompt(messages, protocol, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
+    assert.ok(prompt.length < 12_000, `Horde prompt stayed inside its budget (${prompt.length})`);
     assert.ok(prompt.length < raw.length);
     assert.ok(prompt.includes(ctx.path), 'path is pinned');
     assert.ok(prompt.includes(ctx.sha256), 'sha256 is pinned');
     assert.ok(prompt.includes('Outline'));
     assert.ok(prompt.includes('SUCCESS CHECK:'));
     assert.ok(prompt.includes('proves the tail was never cut'));
-    assert.ok(prompt.includes('result-11'), 'newest tool result still fits');
+    assert.ok(prompt.includes(sectionText), 'a full bounded section fits without clipping on Horde');
+    assert.ok(!prompt.includes('clipped to fit this small model'), 'section is not silently clipped');
     assert.ok(prompt.includes('[PINNED ORIGINAL REQUEST'));
-    assert.ok(prompt.indexOf('BEGIN-MARKER') < 0 || prompt.includes('BEGIN-MARKER'));
 
-    const venice = veniceGuestPrompt(messages, protocol, null, { bigPrompt: ctx });
+    const venice = veniceGuestPrompt(messages, protocol, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
     assert.ok(venice.length <= 11_000, `Venice prompt stays under the Worker cap (${venice.length})`);
     assert.ok(venice.includes(ctx.path));
     assert.ok(venice.includes('SUCCESS CHECK:'));
@@ -166,6 +191,27 @@ test('compaction pins the original huge request by path, outline and tail across
     assert.ok(prompt.includes(ctx.path));
     assert.ok(prompt.includes('SUCCESS CHECK:'));
     assert.ok(prompt.includes('proves the tail was never cut'));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('read_file on a staged prompt without a line range points to the outline instead of dumping the whole file', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-read-staged-'));
+  try {
+    const raw = makeBigPrompt();
+    const ctx = await stageBigPrompt(raw, root);
+    const blocked = await runTool('read_file', { path: ctx.path }, { root });
+    assert.match(blocked, /do not read it whole/);
+    assert.ok(blocked.includes(ctx.outlinePath));
+    assert.ok(blocked.includes('start_line'));
+    const outline = await runTool('read_file', { path: ctx.outlinePath }, { root });
+    assert.ok(outline.includes(ctx.path));
+    assert.ok(outline.includes('S01'));
+    const sec = ctx.sections[0];
+    const part = await runTool('read_file', { path: ctx.path, start_line: sec.startLine, end_line: sec.endLine }, { root });
+    assert.ok(part.includes(raw.split('\n')[0]));
+    assert.ok(!part.includes('do not read it whole'));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

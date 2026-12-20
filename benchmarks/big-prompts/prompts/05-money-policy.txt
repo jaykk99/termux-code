@@ -37,6 +37,97 @@ This brief defines the payout calculation for creator earnings in USD. Every mon
 
 ## Payout case table
 Each line has format: id | gross=<decimal> | country=<code> | plan=<name>. Apply the rules above independently to every row. Do not round intermediate values beyond the stated steps.
+C001 | gross=32877.58 | country=US | plan=basic
+C002 | gross=20903.33 | country=DE | plan=pro
+C003 | gross=15001.01 | country=FR | plan=basic
+C004 | gross=11095.87 | country=GB | plan=enterprise
+C005 | gross=10962.30 | country=CA | plan=pro
+C006 | gross=17150.98 | country=US | plan=basic
+C007 | gross=38477.43 | country=DE | plan=enterprise
+C008 | gross=14339.59 | country=FR | plan=pro
+C009 | gross=18440.74 | country=GB | plan=pro
+C010 | gross=14628.71 | country=CA | plan=basic
+C011 | gross=8771.11 | country=US | plan=basic
+C012 | gross=37651.15 | country=DE | plan=pro
+C013 | gross=36849.53 | country=FR | plan=pro
+C014 | gross=35199.01 | country=GB | plan=enterprise
+C015 | gross=7637.55 | country=CA | plan=pro
+C016 | gross=27879.41 | country=US | plan=basic
+C017 | gross=35267.81 | country=DE | plan=enterprise
+C018 | gross=33522.81 | country=FR | plan=basic
+C019 | gross=7788.21 | country=GB | plan=basic
+C020 | gross=38762.41 | country=CA | plan=pro
+C021 | gross=2599.58 | country=US | plan=enterprise
+C022 | gross=11085.52 | country=DE | plan=enterprise
+C023 | gross=30628.89 | country=FR | plan=enterprise
+C024 | gross=24341.80 | country=GB | plan=enterprise
+C025 | gross=19084.60 | country=CA | plan=pro
+C026 | gross=6983.21 | country=US | plan=basic
+C027 | gross=38896.63 | country=DE | plan=basic
+C028 | gross=13559.62 | country=FR | plan=enterprise
+C029 | gross=8867.64 | country=GB | plan=basic
+C030 | gross=27687.55 | country=CA | plan=pro
+C031 | gross=8118.72 | country=US | plan=pro
+C032 | gross=2755.03 | country=DE | plan=enterprise
+C033 | gross=7481.99 | country=FR | plan=enterprise
+C034 | gross=36849.12 | country=GB | plan=basic
+C035 | gross=2838.74 | country=CA | plan=pro
+C036 | gross=24244.51 | country=US | plan=pro
+C037 | gross=3468.81 | country=DE | plan=pro
+C038 | gross=20348.51 | country=FR | plan=enterprise
+C039 | gross=37299.10 | country=GB | plan=basic
+C040 | gross=4276.83 | country=CA | plan=pro
+C041 | gross=23544.31 | country=US | plan=basic
+C042 | gross=21413.07 | country=DE | plan=basic
+C043 | gross=26741.73 | country=FR | plan=pro
+C044 | gross=11201.73 | country=GB | plan=pro
+C045 | gross=34453.49 | country=CA | plan=pro
+C046 | gross=3533.38 | country=US | plan=pro
+C047 | gross=30280.57 | country=DE | plan=basic
+C048 | gross=10789.47 | country=FR | plan=enterprise
+C049 | gross=9664.04 | country=GB | plan=enterprise
+C050 | gross=15068.92 | country=CA | plan=basic
+C051 | gross=5741.26 | country=US | plan=basic
+C052 | gross=35879.73 | country=DE | plan=pro
+C053 | gross=9182.19 | country=FR | plan=enterprise
+C054 | gross=17092.92 | country=GB | plan=pro
+C055 | gross=28632.70 | country=CA | plan=enterprise
+C056 | gross=11626.60 | country=US | plan=pro
+C057 | gross=30535.74 | country=DE | plan=basic
+C058 | gross=28202.32 | country=FR | plan=basic
+C059 | gross=30578.79 | country=GB | plan=pro
+C060 | gross=26430.72 | country=CA | plan=basic
+C061 | gross=31669.82 | country=US | plan=pro
+C062 | gross=16359.52 | country=DE | plan=enterprise
+C063 | gross=27999.52 | country=FR | plan=basic
+C064 | gross=16480.86 | country=GB | plan=basic
+C065 | gross=30336.82 | country=CA | plan=enterprise
+C066 | gross=940.10 | country=US | plan=pro
+C067 | gross=12333.40 | country=DE | plan=basic
+C068 | gross=31219.15 | country=FR | plan=pro
+C069 | gross=33332.99 | country=GB | plan=pro
+C070 | gross=30211.52 | country=CA | plan=enterprise
+C071 | gross=26305.63 | country=US | plan=enterprise
+C072 | gross=3268.72 | country=DE | plan=pro
+C073 | gross=28082.46 | country=FR | plan=pro
+C074 | gross=3840.35 | country=GB | plan=pro
+C075 | gross=10430.54 | country=CA | plan=basic
+C076 | gross=1086.22 | country=US | plan=basic
+C077 | gross=11445.65 | country=DE | plan=enterprise
+C078 | gross=6841.58 | country=FR | plan=enterprise
+C079 | gross=26534.00 | country=GB | plan=basic
+C080 | gross=29170.72 | country=CA | plan=pro
+C081 | gross=21967.22 | country=US | plan=pro
+C082 | gross=17664.81 | country=DE | plan=basic
+C083 | gross=14735.68 | country=FR | plan=basic
+C084 | gross=12468.26 | country=GB | plan=enterprise
+C085 | gross=24287.24 | country=CA | plan=enterprise
+C086 | gross=23989.82 | country=US | plan=basic
+C087 | gross=34367.16 | country=DE | plan=basic
+C088 | gross=36538.86 | country=FR | plan=basic
+C089 | gross=24746.69 | country=GB | plan=pro
+C090 | gross=16675.05 | country=CA | plan=basic
+
 - Policy rule 1: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
 - Policy rule 2: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
 - Policy rule 3: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
@@ -490,28 +581,7 @@ Each line has format: id | gross=<decimal> | country=<code> | plan=<name>. Apply
 - Policy rule 451: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
 - Policy rule 452: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
 - Policy rule 453: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 454: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 455: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 456: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 457: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 458: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 459: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 460: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 461: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 462: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 463: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 464: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 465: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 466: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 467: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 468: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 469: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 470: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 471: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 472: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 473: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 474: parse decimal inputs to integer cents, apply each rate with round-half-up to the nearest cent, subtract fees and tax before holdback, and emit two decimal places without a currency symbol.
-- Policy rule 475: parse decimal inputs to integer cents, apply each rate 
+- Policy rule 454: parse decimal inputs to integer cents, apply each rate with round-half
 ## Required output shape
 payouts.json must be a JSON object with this exact shape:
 {"payouts":{"C001":"<two-decimal string>", ... every id through C090 ...},"total_payout":"<two-decimal string>"}

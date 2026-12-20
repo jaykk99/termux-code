@@ -429,6 +429,7 @@ function buildMoneyPolicy() {
     cases.push({ id, gross, country, plan, payout: payoutStr });
   }
   const expected = { payouts, total_payout: decimalFromCents(totalPayout) };
+  const table = cases.map((c) => `${c.id} | gross=${c.gross} | country=${c.country} | plan=${c.plan}`).join('\n') + '\n';
   const body = `# Prompt 5: money policy brief - fees, tax and exact-decimal payouts
 
 ## Policy purpose
@@ -468,8 +469,8 @@ This brief defines the payout calculation for creator earnings in USD. Every mon
 
 ## Payout case table
 Each line has format: id | gross=<decimal> | country=<code> | plan=<name>. Apply the rules above independently to every row. Do not round intermediate values beyond the stated steps.
+${table}
 `;
-  const table = cases.map((c) => `${c.id} | gross=${c.gross} | country=${c.country} | plan=${c.plan}`).join('\n') + '\n';
   const tail = `\n## Required output shape\npayouts.json must be a JSON object with this exact shape:
 {"payouts":{"C001":"<two-decimal string>", ... every id through C090 ...},"total_payout":"<two-decimal string>"}
 Use only strings for money values. Include every case id exactly once, preserve the id names, and set total_payout to the exact sum of all 90 payouts.
