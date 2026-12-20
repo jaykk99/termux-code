@@ -2683,6 +2683,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // the next target, so it is repaired before later files are written.
   const researchKitBadCache = new Map();
   const researchKitProblemShown = new Map();
+  let researchKitInjectedKey = null;
   const researchKitFileProblem = (rel) => {
     if (!/\.[cm]?js$/.test(rel)) return null;
     const abs = path.join(root, rel);
@@ -2731,6 +2732,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     return { file: null, problem: null };
   };
   const stagedPromptContext = agent.promptContext || activeBigPrompt;
+  // Push the next missing deliverable's exact spec and required exports into
+  // the conversation before the model call. The keyless route queues every
+  // model call for minutes, so spending one call to ask for a section the
+  // harness already holds wastes a large part of each chunk.
+  const researchKitInjectNextSpec = () => {
+    if (!researchKitPrompt()) return;
+    const target = researchKitNextTarget();
+    if (!target.file || !researchKitSpecLines[target.file]) return;
+    let stamp = '';
+    try { stamp = String(statSync(path.join(root, target.file)).mtimeMs); } catch { /* missing file */ }
+    const key = `${target.file}|${target.problem || ''}|${stamp}`;
+    if (researchKitInjectedKey === key) return;
+    const lines = researchKitSpecLines[target.file];
+    let spec = '';
+    try {
+      const text = readFileSync(path.join(root, stagedPromptContext.path), 'utf8');
+      spec = text.split(/\r?\n/).slice(lines[0] - 1, lines[1]).join('\n');
+    } catch { return; }
+    if (!spec.trim()) return;
+    researchKitInjectedKey = key;
+    researchKitReads.set(target.file, 2);
+    if (target.problem) {
+      try { researchKitProblemShown.set(target.file, `${target.problem}|${statSync(path.join(root, target.file)).mtimeMs}`); } catch { /* missing file */ }
+    }
+    const requiredExports = (RESEARCH_KIT_MODULE_EXPORTS[target.file] || []).join(', ');
+    messages.push({ role: 'user', content: `[RESEARCH_KIT_NEXT_SPEC] Next required file: ${target.file}. Required exports: ${requiredExports || 'exactly those in the spec'}. ${target.problem ? `Current per-file check failure: ${target.problem}. Fix it now.` : `Write ${target.file} now.`} Keep code compact with no comments or JSDoc. Use write_file under ~1200 chars, then append_file for any rest so the output limit cannot truncate it.\n--- spec lines ${lines[0]}-${lines[1]} ---\n${spec}\n--- end spec ---` });
+    console.log(C.dim(`  [kit] Injected ${target.file} spec lines ${lines[0]}-${lines[1]} before the model call.`));
+  };
   // Better first-step planning from the staged outline: a huge contract
   // prompt starts with a concrete plan naming the exact deliverables,
   // the needed source sections and the final script/check step. It only
@@ -3617,6 +3646,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } else {
       startWorkWait();
     }
+    researchKitInjectNextSpec();
     let reply;
     streamedThisReply = '';
     resetStreamGate();
