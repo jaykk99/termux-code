@@ -398,6 +398,14 @@ describe('big-build budgets from named target (281/229/148-line class)', () => {
     assert.match(s.packageJson.content, /"test": "node --test"/);
     assert.deepEqual(JSON.parse(s.packageJson.content).scripts, { test: 'node --test' });
   });
+  it('scaffold uses the exact package fields requested by prompt 06', () => {
+    const s = bigBuildScaffold({ order: ['src/base64url.mjs', 'test/standards.test.mjs'] },
+      'package.json must be valid JSON with exactly these fields in effect: name "standards-kit", version "1.0.0", private true, type "module", scripts {"test": "node --test test/standards.test.mjs"}.');
+    assert.deepEqual(JSON.parse(s.packageJson.content), {
+      name: 'standards-kit', version: '1.0.0', type: 'module', private: true,
+      scripts: { test: 'node --test test/standards.test.mjs' },
+    });
+  });
 });
 
 describe('target parsing: per-module minimum is not the total', () => {
