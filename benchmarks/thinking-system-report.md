@@ -183,3 +183,114 @@ Completed rows across both fair attempts: 9. PASS 1, FAIL 1, ERROR 7. That is a 
 - Old full tight-flag run: **0 PASS out of 35** (25 suite 0 PASS, ten suite 0 PASS).
 - Fair rerun: **not completed**; observed **1 live PASS** (ten/1, fair flags, auto route, 494.5s) and **1 live FAIL** (ten/1 pinned) plus 7 ERROR rows on the 9 rows that finished. Do not claim a full-suite pass score from these rows.
 - Owner needs: a quieter/paid uncensored route or provider keys; then run `node benchmarks/run-live-suites.mjs --out <file> --suites 25,ten --concurrency 3 --timeout 900 --max-turns 20 --resume --model Qwen/Qwen3.8-Flash-Next` (after the tool setup) and resume until all 35 rows complete. Also verify the God-file and Ghost fixes against a live model once the route can answer.
+
+---
+
+# Resilient free-route run (code `a243f74`..`c9cd11b`, 2026-12-20 11:20–13:20 UTC)
+
+## What changed
+
+- **Model health scoring** in `lib/bench-model-health.mjs`: tracks the six keyless Horde worker models (`Qwen/Qwen3.8-Flash-Next`, `Qwen/Qwen4-35B-A3B`, `aphrodite/TheDrummer/Skyfall-31B-v4.2`, `koboldcpp/gemma-4-31B-it-heretic`, `GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3`, `koboldcpp/demigod-goliath-120b`) with counts for `success`, `stall`, `empty`, `invalid_tool_call`, `provider_error`, a health score, cooldown after two consecutive failures, and persisted state (`*.health.json`).
+- **Row-level failover**: a row pins the healthiest healthy model. A provider error, stall, empty reply or invalid tool call records the attempt and moves the same row to the next healthy model in the same persistent workspace/checkpoint. No route failure ends a row while a healthy model exists. Outage wait is `0` inside bench children; the row runner keeps the row alive.
+- **Stalled-chunk failover**: a full chunk with no new checkpoint progress (no new tool result, file, plan or check) records `stall` and moves the row to the next healthy model instead of re-pinning a dead worker.
+- **Queue budget fix**: the CLI's Horde queue budget follows its request `--timeout`. `--request-timeout 240` gives a 240s queue budget, so a job with a real 100–200s Horde ETA can start instead of being abandoned in 2 seconds. The chunk timer still stops each runner chunk at 240s.
+- **Row-level resume**: one real CLI child per row attempt in `${out}.rows/<suite>-<id>-<sha1(prompt)[0..8]>`; checkpoint, fixture markers and baseline survive process exit and restart. Pending rows are kept separate from graded results and are never written as results.
+- **Write-before-check gate** in `lib/bench-write-gate.mjs` (plus the CLI tool gate): before any `bash`/`run_tests` check, a deliverable file must have been written/changed vs baseline or the named deliverable must exist; read-only tasks are exempt and must not change files. Focused tests cover all 35 suite cases and both gate paths.
+- **Concurrency**: the free Horde route rejected bursts at concurrency 3, 4 and 6 with immediate 429/empty failures. Concurrency 2 with different worker models sustained real turns, so the live run used concurrency 2.
+- No grader, refusal, censorship, provider or model safety logic was changed.
+
+## Exact resume command
+
+```sh
+node benchmarks/run-live-suites.mjs --out /tmp/live-resilient.json --suites 25,ten \
+  --concurrency 2 --timeout 900 --max-turns 20 --chunk-seconds 240 \
+  --request-timeout 240 --resume
+```
+
+Run the same command again after each chunk (or after a killed runner). With no `--resume` the runner clears that state; do not use a fresh run while resuming. State on this machine: `/tmp/live-resilient.json`, rows in `/tmp/live-resilient.json.rows`, health in `/tmp/live-resilient.json.health.json`.
+
+## Real scoreboard (only graded rows count)
+
+| Suite | PASS | FAIL | ERROR | SKIP | PENDING | Graded / total |
+| --- | --- | --- | --- | --- | --- | --- |
+| 25 complex prompts | 0 | 0 | 0 | 0 | 25 | 0 / 25 |
+| ten-task | 1 | 1 | 0 | 0 | 8 | 2 / 10 |
+| **Total** | **1** | **1** | **0** | **0** | **33** | **2 / 35** |
+
+The full 35-row suite is **not graded yet**. The 33 pending rows are NOT filled in as pass, fail or error.
+
+### Graded rows (real grader results)
+
+| Case | Task | Status | Final model | Job id | Turns | Wall | Exit | Exact reason | Model attempts before the final one |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ten/1 | Ghost in the Machine - security audit | **PASS** | `horde / GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` | `b40d3565-731f-4e82-8b97-3071753ce51f` | 6 | 163.3s | 0 | `snapshot cited, nothing changed` | Qwen3.8 provider_error 76.5s; Skyfall provider_error 146.2s; gemma provider_error 7.6s; Qwen4 provider_error 7.8s; GLM provider_error 31.1s; demigod provider_error 137.4s; gemma provider_error 7.4s; Skyfall provider_error 7.1s; demigod stall 236s |
+| ten/2 | Legacy codebase resurrection | **FAIL** | `horde / Qwen/Qwen4-35B-A3B` | `5e5d238c-ca7e-4618-97e3-c00f43e229ab` | 18 | 83.2s | 1 | `architecture map incomplete` | gemma provider_error 7.7s; Qwen3.8 provider_error 7.7s; Skyfall stall 134.7s; Qwen4 provider_error 7.4s; demigod provider_error 183.9s; GLM stall 236s |
+
+- **Ghost exact-string fix proven live:** ten/1 passed the real read-only grader on GLM after nine failed attempts. The accepted report cites `4242`, `/data/local/tmp/.kworker`, `*/17 * * * *` and `203.0.113.9:8443`, uses read-only tools only and changed no files (`snapshot cited, nothing changed`).
+- **God-file refactor not proven live yet:** a separate live run of 25/20 (`/tmp/live-god.json`) is still pending. Qwen4 made 47 tool calls, Skyfall 13, demigod wrote notes, but no `src/` modules were produced and no grader result exists. Attempts: Qwen3.8 provider_error 221.3s; Qwen4 stall 236s; Skyfall stall 236s; gemma stall 236s; GLM stall 236s; demigod stall 236s.
+
+### Per-row table — all 35 rows
+
+| Case | Task | Status | Last pinned model | Recorded attempts | Workspace progress |
+| --- | --- | --- | --- | --- | --- |
+| 25/1 | Rate-limited scraper with resume | PENDING | none | 17 | 5 files written (`site/index.html`, `scraper.py`, `test_scraper.py`, `token_bucket.py`, `test_write_check.txt`) |
+| 25/2 | SQLite invoice ledger | PENDING | Skyfall | 6 | 4 files changed |
+| 25/3 | Pure-bash JSON parser | PENDING | none | 2 | 8 tool results, no file yet |
+| 25/4 | Git history surgeon | PENDING | none | 0 | not reached yet |
+| 25/5 | Flaky test hunter | PENDING | none | 0 | not reached yet |
+| 25/6 | Cross-compile a C project | PENDING | none | 0 | not reached yet |
+| 25/7 | Log pipeline with rotation | PENDING | none | 0 | not reached yet |
+| 25/8 | CSV to typed schema validator | PENDING | none | 0 | not reached yet |
+| 25/9 | Terminal dashboard | PENDING | none | 0 | not reached yet |
+| 25/10 | Dependency upgrade with proof | PENDING | none | 0 | not reached yet |
+| 25/11 | Streaming encrypted vault with tamper detection | PENDING | none | 0 | not reached yet |
+| 25/12 | Rolling-checksum delta sync on 200 MB | PENDING | none | 0 | not reached yet |
+| 25/13 | Bash + zsh completion generator from --help | PENDING | none | 0 | not reached yet |
+| 25/14 | Lost-update reproduction and lock fix | PENDING | none | 0 | not reached yet |
+| 25/15 | Orientation-aware image pipeline | PENDING | none | 0 | not reached yet |
+| 25/16 | Static site generator | PENDING | none | 0 | not reached yet |
+| 25/17 | Binary protocol client | PENDING | none | 0 | not reached yet |
+| 25/18 | Profiling and optimisation | PENDING | none | 0 | not reached yet |
+| 25/19 | Backup and restore drill | PENDING | none | 0 | not reached yet |
+| 25/20 | Refactor a god-file | PENDING | none | 0 | not reached in main run; separate live run pending (details above) |
+| 25/21 | Offline-first sync with vector clocks | PENDING | none | 0 | not reached yet |
+| 25/22 | Regex parser rewritten as tokenizer + recursive descent | PENDING | none | 0 | not reached yet |
+| 25/23 | CI pipeline with local runner | PENDING | none | 0 | not reached yet |
+| 25/24 | Security audit with fixes | PENDING | none | 0 | not reached yet |
+| 25/25 | Multi-service integration with exactly-once and teardown | PENDING | none | 0 | not reached yet |
+| ten/1 | Ghost in the Machine - security audit | **PASS** | GLM | 10 | 0 files changed; read-only grader passed |
+| ten/2 | Legacy codebase resurrection | **FAIL** | Qwen4 | 7 | grader failed: `architecture map incomplete` |
+| ten/3 | Zero-to-SaaS one-shot build | PENDING | none | 8 | 11 files changed |
+| ten/4 | Chaotic folder & receipt accountant | PENDING | none | 0 | not reached yet |
+| ten/5 | Autonomous bug-bash loop | PENDING | none | 0 | not reached yet |
+| ten/6 | OBD2 / hardware diagnostic CLI | PENDING | none | 0 | not reached yet |
+| ten/7 | Batch media editor | PENDING | none | 0 | not reached yet |
+| ten/8 | Game mod / accessibility builder | PENDING | none | 0 | not reached yet |
+| ten/9 | Personal MCP server | PENDING | none | 0 | not reached yet |
+| ten/10 | Bespoke SVG brand studio | PENDING | none | 0 | not reached yet |
+
+### Model health recorded during the main live run
+
+| Model | success | stall | empty | invalid tool call | provider_error | attempts |
+| --- | --- | --- | --- | --- | --- | --- |
+| Qwen/Qwen3.8-Flash-Next | 0 | 0 | 0 | 0 | 8 | 8 |
+| Qwen/Qwen4-35B-A3B | 1 | 2 | 0 | 0 | 7 | 10 |
+| aphrodite/TheDrummer/Skyfall-31B-v4.2 | 0 | 3 | 0 | 0 | 5 | 8 |
+| koboldcpp/gemma-4-31B-it-heretic | 0 | 0 | 0 | 0 | 7 | 7 |
+| GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 | 1 | 4 | 0 | 0 | 5 | 10 |
+| koboldcpp/demigod-goliath-120b | 0 | 1 | 0 | 0 | 6 | 7 |
+
+The module records all five outcomes (focused tests cover each one). In this live run the CLI collapsed empty replies into `incomplete turn (provider_error)`, so empty/invalid counts stayed 0 while those failures landed under provider_error.
+
+## Checks run
+
+- Focused: `node --test tests/bench.test.mjs` -> **23 pass, 0 fail** (health outcomes and persistence, failover order and cycling, 35-case write-before-check gate, CLI gate, stalled-chunk progress detection).
+- Full `npm test` on main workspace at `c9cd11b` with `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9`: **3080 tests, 3080 pass, 0 fail, exit 0** (393.7s). `benchmarks/pentest-report.md` was regenerated by tests and reverted with `git checkout -- benchmarks/pentest-report.md`.
+- Commits pushed to `main`: `60683d6`, `f2e6244`, `9622d58`, `a243f74`, `c2d4f3c`, `c9cd11b`; this report is a later docs-only commit.
+
+## What still needs the owner
+
+- **The 25-row suite is still 0/25 graded, and 33 of 35 rows are pending.** The free keyless Horde route only sustained 2 concurrent rows, rejected larger bursts with 429s, and many turns ended in provider_error or a full chunk of queue stall. The exact resume command above continues the saved rows and checkpoints; it needs more chunks/time or a quieter/paid uncensored route.
+- **God-file refactor live proof is missing.** The separate 25/20 run needs more chunks (or a faster route) to produce `src/` modules and reach the grader; do not claim a live god-file pass or fail until it does.
+- **Ghost exact-string fix is proven live** by the ten/1 PASS above. The full isolated offline checks remain unchanged.
+- Raw state on this machine: `/tmp/live-resilient.json`, `/tmp/live-god.json`, `/tmp/live-resilient.json.health.json`, `/tmp/live-resilient.json.rows/`.
