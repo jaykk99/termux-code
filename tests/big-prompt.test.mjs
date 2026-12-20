@@ -83,6 +83,8 @@ test('prompt 06 mixes six live RFC sources with a multi-file standards kit and k
     assert.ok(ctx.relevant.length >= 6 && ctx.relevant.length <= 15, `relevant section count ${ctx.relevant.length}`);
     assert.ok(ctx.reference.length <= 5354, `pinned reference stays inside the Horde 70% cap (${ctx.reference.length})`);
     for (const rfc of [7636, 4648, 8259, 3339, 9111, 9112]) assert.ok(ctx.excerpts.includes(`rfc${rfc}.txt`), `excerpt carries RFC ${rfc} URL`);
+    assert.ok(ctx.excerpts.includes('length bounds + allowed chars'), 'excerpt names the questions without giving the answers');
+    assert.ok(ctx.excerpts.includes('Host-required sentence'), 'excerpt names the Host source question');
     assert.ok(ctx.reference.includes('[CONTRACT'));
     assert.ok(ctx.reference.includes('research.md'));
     assert.ok(!ctx.excerpts.includes('minimum length of 43 characters'), 'answers are not in the prompt excerpt; they must be fetched');
@@ -92,6 +94,7 @@ test('prompt 06 mixes six live RFC sources with a multi-file standards kit and k
     assert.ok(prompt.includes('[NEEDED EXCERPTS'));
     assert.ok(prompt.includes('SUCCESS CHECK:'));
     assert.ok(prompt.includes('rfc7636.txt'));
+    assert.ok(prompt.includes('length bounds + allowed chars'), 'small-context prompt carries the source questions');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
