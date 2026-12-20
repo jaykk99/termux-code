@@ -5597,6 +5597,37 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               continue;
             }
           }
+          // Research-kit saved-report guard: the preflight report is
+          // already verified from real fetches. Rewriting it costs a step
+          // and, in a batched write, holds the package.json write that
+          // should run first (live 2026-12-20 attempt 08 chunk 2).
+          if (researchKitPrompt() &&
+              ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
+              String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') === 'research.md' &&
+              existsSync(path.join(root, 'research.md')) && existsSync(path.join(root, '.termux-code', 'research-facts.md')) &&
+              readFileSync(path.join(root, 'research.md'), 'utf8').trim().length > 500) {
+            const nextFile = !researchKitPackageOk()
+              ? 'package.json'
+              : (researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases');
+            heldResults.set(call,
+              `RESEARCH_KIT_DONE: research.md is already saved and verified from the six real RFC fetches in .termux-code/research-facts.md; do not rewrite it. Next deliverable: ${nextFile}. Call write_file for it now.`);
+            console.log(C.amber(`  [kit] Held research.md rewrite; next is ${nextFile}.`));
+            continue;
+          }
+          // Research-kit refetch guard: the deterministic RFC preflight
+          // already fetched all six sources and saved research.md + facts.
+          // Search/fetch calls here burned a whole chunk and micro-compacted
+          // 88k chars of results (live 2026-12-20 attempt 08 chunk 1).
+          if (researchKitPrompt() && ['fetch_url', 'web_search'].includes(call.name)) {
+            const nextFile = !researchKitPackageOk()
+              ? 'package.json'
+              : (researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases');
+            heldResults.set(call,
+              'RESEARCH_KIT_DONE: research.md and .termux-code/research-facts.md are already saved from the six real RFC fetches by preflight; do not research or refetch. ' +
+              `Next deliverable: ${nextFile}. Call write_file for it now (or run the next required check if all files exist).`);
+            console.log(C.amber(`  [kit] Held ${call.name}; research.md is already saved, next is ${nextFile}.`));
+            continue;
+          }
           // Research-kit next-file section gate (see researchKitOrder above).
           if (researchKitPrompt() && ['read_file', 'read_range'].includes(call.name) &&
               String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') === stagedPromptContext.path) {
