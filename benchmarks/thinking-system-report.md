@@ -294,3 +294,29 @@ The module records all five outcomes (focused tests cover each one). In this liv
 - **God-file refactor live proof is missing.** The separate 25/20 run needs more chunks (or a faster route) to produce `src/` modules and reach the grader; do not claim a live god-file pass or fail until it does.
 - **Ghost exact-string fix is proven live** by the ten/1 PASS above. The full isolated offline checks remain unchanged.
 - Raw state on this machine: `/tmp/live-resilient.json`, `/tmp/live-god.json`, `/tmp/live-resilient.json.health.json`, `/tmp/live-resilient.json.rows/`.
+
+---
+
+# One long run from repo state (started 2026-12-20 13:15 UTC)
+
+## State and resume command
+
+- The live results, pending rows, health and every row workspace now live in the repo: `benchmarks/live-state.json`, `benchmarks/live-state.health.json` and `benchmarks/live-rows/<suite>-<id>-<sha1>/`. Commit `2b7a6f9` moved them from `/tmp`; the pending 25/20 workspace was merged into the main state first.
+- Exact resume command (works from a fresh process, new turn or restarted machine):
+  ```sh
+  node benchmarks/run-live-suites.mjs --out benchmarks/live-state.json --suites 25,ten \
+    --concurrency 2 --timeout 900 --max-turns 20 --chunk-seconds 240 \
+    --request-timeout 240 --rows-dir benchmarks/live-rows \
+    --health benchmarks/live-state.health.json --resume
+  ```
+- 25/20 is run first with `--suites 25 --case 20 --concurrency 1 --max-turns 60 --chunk-seconds 360` (or 600 in a background terminal) and the same `--out/--rows-dir/--health --resume`.
+- A finished model is parked for an 8-minute cooldown recomputed from its last failure, so a 240s chunk no longer picks the same dead model again.
+
+## Failure classes seen in live rows and fixes
+
+1. **Placeholder deliverable left behind (ten/2 FAIL).** `ARCHITECTURE.md` contained only `This file will contain ...` while the model put diagram text in `mermaid_diagrams.txt`. `lib/finish-checks.mjs` and `lib/thinking-system.mjs` now reject short placeholder deliverables (`placeholder-deliverable` / “still a placeholder”) and keep the turn working; test in `tests/finish-checks.test.mjs`.
+2. **God-file refactor rewritten as one block, no `src/` modules (25/20 live rows).** The thinking notes now give an explicit module-first refactor order (`Refactor order: create the new module files under src/ first ... re-export shim ...`), and `buildThinkingNotes` expands a split/refactor prompt into four concrete plan-first steps: inspect, create `src/` modules keeping exports, replace original with a re-export shim, then tests + coverage comparison. Test in `tests/thinking-system.test.mjs`. The 25/20 workspace was reset to a fresh fixture for a clean plan-first attempt with `--max-turns 60`; attempt history is kept in the state.
+
+## Current real scoreboard (mid-run)
+
+Only real grader results count. The graded rows are unchanged so far: **ten/1 PASS** (GLM, 163.3s, job `b40d3565-731f-4e82-8b97-3071753ce51f`, `snapshot cited, nothing changed`) and **ten/2 FAIL** (Qwen4, 83.2s, job `5e5d238c-ca7e-4618-97e3-c00f43e229ab`, `architecture map incomplete`). Suite totals: 25-suite 0/25 graded; ten-suite 2/10 graded; overall **2/35 graded, 33 pending**. 25/20 is still pending while its fresh module-first attempt runs; it is not filled in as pass or fail.

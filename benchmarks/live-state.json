@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T14:10:05.386Z",
+    "startedAt": "2026-12-20T14:17:22.153Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T14:16:02.197Z"
+    "finishedAt": "2026-12-20T14:23:18.184Z"
   },
   "results": [
     {
@@ -858,7 +858,7 @@
       "name": "Refactor a god-file",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/25-20-fd76fe2e",
-      "model": null,
+      "model": "Qwen/Qwen4-35B-A3B",
       "modelAttempts": [
         {
           "model": "Qwen/Qwen3.8-Flash-Next",
@@ -994,7 +994,7 @@
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T14:16:52.367Z",
+      "updatedAt": "2026-12-20T14:23:18.178Z",
       "interrupted": true,
       "deferred": null,
       "lastOutcome": "invalid_tool_call",
