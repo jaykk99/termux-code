@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T13:20:44.548Z",
+    "startedAt": "2026-12-20T13:24:58.012Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T13:24:40.573Z"
+    "finishedAt": "2026-12-20T13:28:54.039Z"
   },
   "results": [
     {
@@ -858,7 +858,7 @@
       "name": "Refactor a god-file",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/25-20-fd76fe2e",
-      "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+      "model": null,
       "modelAttempts": [
         {
           "model": "Qwen/Qwen3.8-Flash-Next",
@@ -943,12 +943,24 @@
           "wallSec": 236,
           "exit": null,
           "at": "2026-12-20T13:20:26.295Z"
+        },
+        {
+          "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "pinnedModel": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "outcome": "stall",
+          "status": "error",
+          "reason": "chunk deadline 236s with no new checkpoint progress",
+          "jobId": null,
+          "turns": null,
+          "wallSec": 236,
+          "exit": null,
+          "at": "2026-12-20T13:28:54.031Z"
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T13:24:40.567Z",
+      "updatedAt": "2026-12-20T13:28:54.031Z",
       "interrupted": true,
-      "deferred": null,
+      "deferred": "chunk deadline after stall",
       "lastOutcome": "stall",
       "lastReason": "chunk deadline 236s with no new checkpoint progress"
     },

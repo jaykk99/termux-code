@@ -301,7 +301,9 @@ async function main() {
   if (opts.suites.includes('ten')) {
     provision = await ensureBenchTools({ provision: !opts.noProvision, log: (s) => process.stderr.write(s) });
   }
-  const health = await loadModelHealth(opts.health, { cooldownMs: 120_000 });
+  // Park a model for longer than one 240s chunk so a row that failed twice
+  // moves to the next healthy model instead of retrying the same dead worker.
+  const health = await loadModelHealth(opts.health, { cooldownMs: 480_000 });
   const mod = await import(pathToFileURL(LIVE_SUITES).href);
   const perSuite = [];
   const wantedCases = opts.cases.length ? new Set(opts.cases) : null;

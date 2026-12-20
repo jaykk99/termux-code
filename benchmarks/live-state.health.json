@@ -62,18 +62,18 @@
     },
     "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3": {
       "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
-      "attempts": 10,
+      "attempts": 11,
       "success": 1,
-      "stall": 4,
+      "stall": 5,
       "empty": 0,
       "invalid_tool_call": 0,
       "provider_error": 5,
       "latencyEmaMs": 48990,
-      "routeFailStreak": 4,
+      "routeFailStreak": 5,
       "lastOutcome": "stall",
-      "lastAt": 1797772299071,
+      "lastAt": 1797773334031,
       "lastNote": "chunk deadline with no new checkpoint progress",
-      "disabledUntil": 1797772419071
+      "disabledUntil": 1797773454031
     },
     "koboldcpp/demigod-goliath-120b": {
       "model": "koboldcpp/demigod-goliath-120b",
