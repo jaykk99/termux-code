@@ -332,6 +332,12 @@ async function runOne(id, meta, opts) {
     turns = report ? Number(report[1]) : (steps.length ? Math.max(...steps) : null);
   }
   const clip = (s, n = 180) => s.length > n ? `${s.slice(0, n - 1)}…` : s;
+  const stallEvents = Array.isArray(payload?.execution?.stallEvents) ? payload.execution.stallEvents : [];
+  const stallLogLines = cleanErr.split('\n').filter((l) => /\[stall\]/.test(l)).map((l) => l.trim());
+  const stalls = {
+    count: stallEvents.length || stallLogLines.length,
+    events: stallEvents.length ? stallEvents : stallLogLines,
+  };
   let status;
   let failurePoint = '';
   if (!timedOut && payload?.ok === false && payload?.outcome) {
@@ -391,6 +397,8 @@ async function runOne(id, meta, opts) {
     estimatedPromptTokens: Math.ceil(promptText.length / 4),
     exit,
     timedOut,
+    stalls,
+    stallCount: stalls.count,
     budgetUsed,
     deliverable,
     jobId,
@@ -438,7 +446,7 @@ async function main() {
   for (const r of results) score[r.status] = (score[r.status] || 0) + 1;
   const summary = { suite: 'big-prompts', live: true, startedAt: new Date().toISOString(), score, results };
   await fs.writeFile(path.join(opts.out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n');
-  console.log(JSON.stringify({ score, results: results.map((r) => ({ id: r.id, status: r.status, model: r.model, turns: r.turns, wallMs: r.wallMs, budgetUsed: r.budgetUsed, received: r.input?.receivedChars, stagedExact: r.input?.stagedExact, compaction: r.promptSurvivedCompaction, deliverable: r.deliverable, failurePoint: r.failurePoint })) }, null, 2));
+  console.log(JSON.stringify({ score, results: results.map((r) => ({ id: r.id, status: r.status, model: r.model, turns: r.turns, wallMs: r.wallMs, exit: r.exit, stalls: r.stalls, stallCount: r.stallCount, budgetUsed: r.budgetUsed, received: r.input?.receivedChars, stagedExact: r.input?.stagedExact, compaction: r.promptSurvivedCompaction, deliverable: r.deliverable, failurePoint: r.failurePoint })) }, null, 2));
 }
 
 main().catch((err) => { console.error(err?.stack || err); process.exitCode = 1; });

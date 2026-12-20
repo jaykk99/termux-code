@@ -15,12 +15,17 @@ import {
   extractDeliverables,
   relevantSections,
   buildBigPromptContract,
+  outlineFirstStepPlan,
 } from '../lib/big-prompt-contract.mjs';
 import {
   checkFinishDeliverables,
   finishRepairInstruction,
   findEsmRequire,
   findDuplicateJsonKeys,
+  extractContractLines,
+  expectedJsonFields,
+  expectedCsvColumns,
+  ignoredContractLines,
 } from '../lib/finish-checks.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
 import { hordePrompt, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
@@ -310,6 +315,159 @@ test('PromptPathGuard holds invented prompt paths with exact deliverables and st
   const repeatGuard = new PromptPathGuard();
   for (let i = 0; i < 4; i += 1) {
     assert.equal(repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx), null, 'needed section reads stay allowed; repeated loops are stopped by the loop breaker');
+  }
+});
+
+test('outline first-step plan seeds concrete deliverables and contract names the exact first tool call', async () => {
+  const expected = {
+    '01-inventory-invoicing-spec.txt': ['acceptance-matrix.tsv'],
+    '02-code-review.txt': ['review.md', 'fix.patch'],
+    '03-data-analysis.txt': ['analyze.mjs', 'report.md'],
+    '04-pentest-brief.txt': ['proof.txt'],
+    '05-money-policy.txt': ['payouts.json'],
+  };
+  const root = await tmp('tc-first-step-');
+  try {
+    for (const [name, files] of Object.entries(expected)) {
+      const text = await fs.readFile(path.join(PROMPTS, name), 'utf8');
+      const sections = outlinePrompt(text);
+      const plan = outlineFirstStepPlan(text, sections, text.split('\n'));
+      assert.ok(plan.length >= 3, `${name} plan has concrete steps`);
+      assert.match(plan[0], /^Write .*using the exact \[NEEDED EXCERPTS\] and contract lines; do not read the prompt first\./);
+      for (const f of files) assert.ok(plan[0].includes(f), `${name} first step names ${f}`);
+      if (files.some((f) => f.endsWith('.mjs'))) {
+        assert.match(plan[1], /Run bash node .*\.mjs <staged prompt \.txt path from the pinned reference>/);
+      }
+      const contract = buildBigPromptContract(text, sections, text.split('\n'));
+      assert.match(contract, /Order of work: 1\) First tool call: Write /);
+      assert.match(contract, /do NOT call read_file first/);
+    }
+    const text = await fs.readFile(path.join(PROMPTS, '03-data-analysis.txt'), 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    const metrics = {};
+    let seeded = null;
+    const out = await turn(
+      model,
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: text }],
+      null, root,
+      async () => {
+        if (!seeded) seeded = JSON.parse(JSON.stringify(metrics.summaryPlan ?? null));
+        return plain('Done.');
+      },
+      {},
+      { metrics, qualityGates: false, verify: { enabled: false }, maxSteps: 2, promptContext: ctx },
+    );
+    void out;
+    assert.ok(Array.isArray(seeded) && seeded.length >= 3, 'turn seeded the staged-outline first-step plan');
+    const seededText = JSON.stringify(seeded);
+    assert.match(seededText, /analyze\.mjs/);
+    assert.match(seededText, /report\.md/);
+    assert.match(seededText, /Run bash node analyze\.mjs/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('deterministic repair names wrong columns/fields with exact prompt lines and numbered ignored contract tasks', async () => {
+  const root = await tmp('tc-repair-contract-');
+  try {
+    const text = await fs.readFile(path.join(PROMPTS, '03-data-analysis.txt'), 'utf8');
+    const promptFile = path.join(root, 'prompt.txt');
+    await fs.writeFile(promptFile, 'BEGIN_CSV\nORD-10001,2025-01-01,North,web,paid,2,10.50,Widget\nEND_CSV\n');
+    const script = [
+      "import fs from 'node:fs';",
+      "const lines = fs.readFileSync(process.argv[2], 'utf8').split('\\n');",
+      "const row = lines[lines.indexOf('BEGIN_CSV') + 1];",
+      'const parts = row.split(",");',
+      'const region = parts[3];',
+      'const out = {};',
+      'out.validOrders = 1;',
+      "fs.writeFileSync('report.md', 'valid_orders: 1\\nvalid_revenue: 21.00\\nrefunded_orders: 0\\nrefunded_amount: 0.00\\ntop_region: ' + region + '\\n');",
+      'console.log(JSON.stringify(out));',
+    ].join('\n');
+    await fs.writeFile(path.join(root, 'analyze.mjs'), script);
+    const res = await checkFinishDeliverables(root, text, {
+      changed: ['analyze.mjs'], promptContext: { path: 'prompt.txt', absPath: promptFile },
+    });
+    assert.equal(res.ok, false);
+    const cols = expectedCsvColumns(text);
+    assert.equal(cols.find((c) => c.name === 'region')?.index, 2);
+    assert.ok(expectedJsonFields(text).includes('valid_orders'));
+    const colIssue = res.issues.find((i) => i.code === 'wrong-column');
+    assert.ok(colIssue, JSON.stringify(res.issues));
+    assert.equal(colIssue.file, 'analyze.mjs');
+    assert.match(colIssue.message, /region to CSV column 3.*index 2/);
+    assert.match(colIssue.expectedLine, /^order_id,date,region,channel,status,units,unit_price,product$/);
+    assert.match(colIssue.diff, /^\+const region = parts\[2\];$/m);
+    const fieldIssue = res.issues.find((i) => i.code === 'wrong-field-name' && i.file === 'analyze.mjs');
+    assert.ok(fieldIssue, JSON.stringify(res.issues));
+    assert.match(fieldIssue.message, /requires "valid_orders"/);
+    assert.ok(fieldIssue.expectedLine && fieldIssue.expectedLine.includes('valid_orders:'), fieldIssue.expectedLine);
+    assert.match(fieldIssue.diff, /\+out\.valid_orders = 1;/);
+    const ignored = ignoredContractLines(res);
+    assert.ok(ignored.length >= 3, `ignored contract lines ${ignored.map((c) => c.kind).join(',')}`);
+    const repair = finishRepairInstruction(res);
+    assert.match(repair, /Ignored contract lines \(numbered repair tasks; fix each task, then the check reruns\):/);
+    ignored.forEach((c, index) => {
+      assert.ok(repair.includes(`${index + 1}. [prompt line ${c.line}] ${c.text}`), `numbered task ${index + 1} lists prompt line ${c.line}`);
+    });
+    assert.ok(repair.includes(colIssue.expectedLine));
+    assert.ok(repair.includes('Expected exact line:'));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('wrong payout keys fail against the exact shape line; ESM require fails with its exact import fix', async () => {
+  const root = await tmp('tc-repair-fields-');
+  try {
+    const money = await fs.readFile(path.join(PROMPTS, '05-money-policy.txt'), 'utf8');
+    await fs.writeFile(path.join(root, 'payouts.json'), JSON.stringify({ payout: { C001: '0.00' }, total: '0.00' }));
+    const res = await checkFinishDeliverables(root, money, { changed: ['payouts.json'] });
+    assert.equal(res.ok, false);
+    const keyIssue = res.issues.find((i) => i.code === 'wrong-field-name' && i.file === 'payouts.json');
+    assert.ok(keyIssue, JSON.stringify(res.issues));
+    assert.match(keyIssue.message, /requires exactly \[payouts, total_payout\]/);
+    assert.match(keyIssue.expectedLine, /payouts\.json must be a JSON object with this exact shape/);
+    assert.match(keyIssue.diff, /^\+ payouts, total_payout$/m);
+    const ignored = ignoredContractLines(res);
+    assert.ok(ignored.some((c) => /exactly the keys payouts and total_payout/.test(c.text)));
+    const repair = finishRepairInstruction(res);
+    ignored.forEach((c, index) => {
+      assert.ok(repair.includes(`${index + 1}. [prompt line ${c.line}] ${c.text}`));
+    });
+
+    await fs.writeFile(path.join(root, 'payout.mjs'), "const data = require('fs').readFileSync('a', 'utf8');\nexport default data;\n");
+    const esmPrompt = 'DELIVERABLE: Write payout.mjs.\nSUCCESS CHECK: payout.mjs runs as an ES module.';
+    const esm = await checkFinishDeliverables(root, esmPrompt, { changed: ['payout.mjs'] });
+    const requireIssue = esm.issues.find((i) => i.code === 'esm-require' && i.file === 'payout.mjs');
+    assert.ok(requireIssue, JSON.stringify(esm.issues));
+    assert.match(requireIssue.message, /Exact fix: replace line 1 with: import \{ readFileSync \} from 'node:fs';/);
+    assert.match(requireIssue.diff, /^\+import \{ readFileSync \} from 'node:fs';$/m);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('missing deliverable gives a clear next write_file step and every ignored contract line is a numbered task', async () => {
+  const root = await tmp('tc-repair-missing-');
+  try {
+    const prompt = 'DELIVERABLE: Write result.json with ok=true.\nSUCCESS CHECK: result.json parses and ok is true.';
+    const res = await checkFinishDeliverables(root, prompt, { changed: [] });
+    assert.equal(res.ok, false);
+    const missing = res.issues.find((i) => i.code === 'missing-deliverable' && i.file === 'result.json');
+    assert.ok(missing);
+    assert.match(missing.message, /^Missing deliverable result\.json is missing in the workspace root\. Next: write_file \{"path":"result\.json","content":"<exact content required by the contract>"\}\./);
+    assert.match(missing.message, /Contract line: DELIVERABLE: Write result\.json with ok=true\./);
+    assert.equal(missing.expectedLine, 'DELIVERABLE: Write result.json with ok=true.');
+    const ignored = ignoredContractLines(res);
+    assert.equal(ignored.length, 2);
+    const repair = finishRepairInstruction(res);
+    assert.ok(repair.includes('1. [prompt line 1] DELIVERABLE: Write result.json with ok=true.'));
+    assert.ok(repair.includes('2. [prompt line 2] SUCCESS CHECK: result.json parses and ok is true.'));
+    assert.ok(repair.includes('Expected exact line: DELIVERABLE: Write result.json with ok=true.'));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });
 

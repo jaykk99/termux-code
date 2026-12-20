@@ -116,7 +116,7 @@ import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
-import { hasDeliverableContract } from '../lib/big-prompt-contract.mjs';
+import { hasDeliverableContract, outlineFirstStepPlan } from '../lib/big-prompt-contract.mjs';
 import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
@@ -1840,12 +1840,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (event.type === 'route-stalled') {
       // The one provider event the default screen always shows: a
       // stuck route was cancelled and the same step resumes on the
-      // next route. Once per route per step, never a pile.
+      // next route. Record job id, model and wait time for the report.
       const key = routeLabel(event);
+      const waitMs = Number(event.waitMs ?? event.idleMs);
+      const stallRecord = {
+        at: new Date().toISOString(),
+        phase: event.phase || null,
+        provider: event.provider || null,
+        model: event.modelId || null,
+        route: key,
+        jobId: event.jobId || null,
+        waitMs: Number.isFinite(waitMs) ? waitMs : null,
+        idleMs: Number.isFinite(waitMs) ? waitMs : null,
+        ceiling: event.ceiling === true,
+      };
+      (metrics.stallEvents ||= []).push(stallRecord);
+      metrics.lastStall = stallRecord;
+      if (agent.verbose) {
+        console.log(C.dim(`  [stall] route=${key} job_id=${stallRecord.jobId || 'none'} wait=${Math.round((stallRecord.waitMs || 0) / 1000)}s phase=${stallRecord.phase || 'first'}`));
+      }
       if (!stallNotedRoutes.has(key)) {
         stallNotedRoutes.add(key);
         metrics.stallSwitches = (metrics.stallSwitches || 0) + 1;
-        narration.note(stallNarrationLine({ routeLabel: key, idleMs: event.idleMs }));
+        narration.note(stallNarrationLine({ routeLabel: key, idleMs: event.idleMs, jobId: stallRecord.jobId }));
       }
       workStatus.failed('that route stalled with no progress, switching route');
       startWorkWait();
@@ -2516,6 +2533,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const repeatGuard = new RepeatGuard();
   const promptPathGuard = new PromptPathGuard();
   const stagedPromptContext = agent.promptContext || activeBigPrompt;
+  // Better first-step planning from the staged outline: a huge contract
+  // prompt starts with a concrete plan naming the exact deliverables,
+  // the needed source sections and the final script/check step. It only
+  // fills an empty plan, so a resumed/model-authored plan always wins.
+  if (stagedPromptContext && !todoItems.length && !planSteps.length && hasDeliverableContract(originalRequest)) {
+    const plan = outlineFirstStepPlan(originalRequest, stagedPromptContext.sections || [], originalRequest.split('\n'));
+    if (plan.length) {
+      planSteps = plan.map((text) => ({ text, done: false }));
+      todoItems = plan.map((content) => ({ content, status: 'pending' }));
+      agent._turnTodos = todoItems;
+      metrics.summaryPlan = planRecord(planSteps);
+    }
+  }
   let finishCheckTries = 0;
   let repeatHeldThisStep = false;
   // Varied path guesses (lib/repeat-guard.mjs PathMissTracker): the
@@ -3273,7 +3303,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
               // here and a killed process still resumes with continue.
-              onStallCheckpoint: () => { saveTaskCheckpoint('stall_switch').catch(() => null); },
+              onStallCheckpoint: () => saveTaskCheckpoint('stall_switch').catch(() => null),
             });
             outage.noteSuccess();
             break;
