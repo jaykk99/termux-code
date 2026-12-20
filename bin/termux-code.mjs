@@ -5581,7 +5581,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Invented staged-prompt paths: hold the first with the exact
           // valid path and outline; stop when the model loops on near-miss
           // prompt filenames instead of the staged file.
-          const promptPathHit = promptPathGuard.check(call, stagedPromptContext);
+          const exactStagedPromptRead = researchKitPrompt() && ['read_file', 'read_range'].includes(call.name) &&
+            String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') === stagedPromptContext?.path;
+          const promptPathHit = exactStagedPromptRead ? null : promptPathGuard.check(call, stagedPromptContext);
           if (promptPathHit) {
             if (promptPathHit.repairArgs) {
               call.args = { ...(call.args || {}), ...promptPathHit.repairArgs };
@@ -5629,32 +5631,44 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             continue;
           }
           // Research-kit next-file section gate (see researchKitOrder above).
-          if (researchKitPrompt() && ['read_file', 'read_range'].includes(call.name) &&
-              String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') === stagedPromptContext.path) {
-            if (!researchKitPackageOk()) {
+          if (researchKitPrompt() && ['read_file', 'read_range'].includes(call.name)) {
+            const targetRel = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+            const nextFile = !researchKitPackageOk()
+              ? 'package.json'
+              : researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f)));
+            const isOutlineOrFacts = targetRel === '.termux-code/research-facts.md' ||
+              targetRel === stagedPromptContext.outlinePath;
+            if (nextFile && isOutlineOrFacts) {
               heldResults.set(call,
-                'RESEARCH_KIT_ORDER: research.md is already saved and package.json is the next file. Do not read the prompt. ' +
-                'Call write_file package.json now with name "standards-kit", version "1.0.0", private true, type "module", ' +
-                'scripts {"test": "node --test test/standards.test.mjs"}. Then move to src/base64url.mjs.');
-              console.log(C.amber('  [kit] Held prompt read; package.json is next.'));
+                `RESEARCH_KIT_WRITE: do not read ${targetRel}; research.md is already saved. Next deliverable is ${nextFile}; write it now, verify it, then move to the next file.`);
+              console.log(C.amber(`  [kit] Held ${targetRel} read; next is ${nextFile}.`));
               continue;
             }
-            const nextFile = researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f)));
-            if (nextFile) {
-              const lines = researchKitSpecLines[nextFile];
-              const a = call.args ?? {};
-              const start = Number(a.start_line ?? a.startLine ?? a.start);
-              const end = Number(a.end_line ?? a.endLine ?? a.end);
-              const inRange = Number.isFinite(start) && Number.isFinite(end) && start >= lines[0] && end <= lines[1];
-              const seen = researchKitReads.get(nextFile) || 0;
-              if (inRange && seen < 2) {
-                researchKitReads.set(nextFile, seen + 1);
-              } else {
-                heldResults.set(call, inRange
-                  ? `RESEARCH_KIT_WRITE: you already read lines ${lines[0]}-${lines[1]} for ${nextFile}; write ${nextFile} now with write_file, verify it with node --check (or node --test), then move to the next file.`
-                  : `RESEARCH_KIT_ORDER: do not read other prompt sections. Next missing deliverable is ${nextFile}; read ONLY lines ${lines[0]}-${lines[1]} once, write ${nextFile} immediately, verify that file, then move to the next file.`);
-                console.log(C.amber(`  [kit] Held prompt read; next file is ${nextFile} (lines ${lines[0]}-${lines[1]}).`));
+            if (targetRel === stagedPromptContext.path) {
+              if (!researchKitPackageOk()) {
+                heldResults.set(call,
+                  'RESEARCH_KIT_ORDER: research.md is already saved and package.json is the next file. Do not read the prompt. ' +
+                  'Call write_file package.json now with name "standards-kit", version "1.0.0", private true, type "module", ' +
+                  'scripts {"test": "node --test test/standards.test.mjs"}. Then move to src/base64url.mjs.');
+                console.log(C.amber('  [kit] Held prompt read; package.json is next.'));
                 continue;
+              }
+              if (nextFile) {
+                const lines = researchKitSpecLines[nextFile];
+                const a = call.args ?? {};
+                const start = Number(a.start_line ?? a.startLine ?? a.start);
+                const end = Number(a.end_line ?? a.endLine ?? a.end);
+                const inRange = Number.isFinite(start) && Number.isFinite(end) && start >= lines[0] && end <= lines[1];
+                const seen = researchKitReads.get(nextFile) || 0;
+                if (inRange && seen < 2) {
+                  researchKitReads.set(nextFile, seen + 1);
+                } else {
+                  heldResults.set(call, inRange
+                    ? `RESEARCH_KIT_WRITE: you already read lines ${lines[0]}-${lines[1]} for ${nextFile}; write ${nextFile} now with write_file, verify it with node --check (or node --test), then move to the next file.`
+                    : `RESEARCH_KIT_ORDER: do not read other prompt sections. Next missing deliverable is ${nextFile}; read ONLY lines ${lines[0]}-${lines[1]} once, write ${nextFile} immediately, verify that file, then move to the next file.`);
+                  console.log(C.amber(`  [kit] Held prompt read; next file is ${nextFile} (lines ${lines[0]}-${lines[1]}).`));
+                  continue;
+                }
               }
             }
           }
