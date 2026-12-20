@@ -1,0 +1,14 @@
+{
+  "tree": "MANIFEST.txt",
+  "expect_count": 108,
+  "run": [
+    "bash bin/verify_manifest.sh",
+    "bash bin/verify_fixtures.sh",
+    "bash bin/verify_selectors.sh",
+    "bash bin/verify_money.sh",
+    "bash bin/verify_desk.sh",
+    "for s in bin/*.sh; do bash -n \"$s\" || exit 1; done"
+  ],
+  "isolate": false,
+  "max_cycles": 2
+}

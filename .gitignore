@@ -9,7 +9,13 @@ node_modules/
 # Hosted-app runtime state: gateway token store, audit log, terminal sandbox
 .data/
 # CLI runtime state: task list, project memory, checkpoints
-.termux-code/
+.termux-code/*
+!.termux-code/acceptance.json
+!.termux-code/redact.json
+!.termux-code/settings.json
+!.termux-code/hooks/
+!.termux-code/hooks/*.sh
+benchmarks/live-rows/*/project/.termux-code/
 .sandbox/
 __pycache__/
 *.pyc

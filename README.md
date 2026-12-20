@@ -388,11 +388,14 @@ Every hook gets exactly this JSON on stdin and runs in the project folder:
 ```
 
 `PostToolUse` fills `tool_response` with the tool's result; `Stop` sets
-`tool_name` to null and `tool_response` to the final message. Exit `0` allows,
-exit `2` blocks — for a tool hook the call does not run and the hook's stderr
-becomes the tool result the model sees; for `Stop` the model gets the stderr
-back and must keep working (at most two vetoes, so a broken hook cannot keep
-the turn alive). Any other exit is a warning and the turn continues. A hook
+`tool_name` to null and `tool_response` to the final message. Exit `0` allows.
+For `PreToolUse`, exit `2` blocks the call before it runs and the hook's stderr
+becomes the tool result. For `PostToolUse`, exit `2` with non-empty stderr
+replaces the tool result with that stderr (the tool has already run). For
+`Stop`, exit `2` vetoes the stop; the model gets stderr back and must keep
+working (at most two vetoes, so a broken hook cannot keep the turn alive).
+`PostToolUse` stdout is appended as a note; any other exit is a warning and the
+turn continues. A hook
 that hangs is killed at its `timeoutMs` (default 30 s, hard cap 120 s, also
 `TERMUX_CODE_HOOK_TIMEOUT_MS` / `TERMUX_CODE_HOOK_MAX_MS`) and never kills the
 session. `matcher` is an anchored regex (`bash|write_file`) or a glob
@@ -400,6 +403,16 @@ session. `matcher` is an anchored regex (`bash|write_file`) or a glob
 `/hooks test PreToolUse bash` runs the matching hook against a sample payload.
 A legacy `.termux-code/hooks.json` is still read when neither settings file
 defines `hooks`.
+
+This repo's project hooks are templates for a project that wants a finish
+gate and secret scrubbing. `.termux-code/acceptance.json` defines the Stop
+gate: a `tree` manifest with `expect_count`, a `run` command list, optional
+`isolate` for `run/*.json` artifacts, and a `max_cycles` budget. The
+`accept.sh` hook skips a missing manifest or missing example verifier script
+and releases the turn after the budget, so a new project is not stuck red.
+`.termux-code/redact.json` lists `pattern`/`replace` sed rules; `redact.sh`
+runs as a `PostToolUse` hook and replaces the tool result with the scrubbed
+body when a rule changes it.
 
 ## Custom slash commands
 

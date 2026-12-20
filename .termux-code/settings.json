@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "matcher": "*",
+        "command": "bash .termux-code/hooks/accept.sh",
+        "timeoutMs": 120000
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "bash|read_file|grep",
+        "command": "bash .termux-code/hooks/redact.sh"
+      }
+    ]
+  }
+}
