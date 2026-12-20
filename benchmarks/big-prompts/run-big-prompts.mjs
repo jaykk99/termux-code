@@ -555,9 +555,11 @@ async function runChunked(id, meta, opts) {
       // resume the checkpoint. Only a chunk with no file progress is a
       // route failure that parks the model (live 2026-12-20 attempt 08:
       // Qwen4 wrote package.json then was parked for a chunk deadline).
-      const routeFailure = !progressed && (
-        /provider_wait_limit|stall|wait limit|timeout|timed out|chunk deadline|no usable|empty reply|empty generation|invalid tool|provider[_ ]?error|outage|503|429|failed/i.test(failureText) ||
-        run.timedOut);
+      // A chunk that wrote no deliverable made no useful progress, even if
+      // the turn ended cleanly with prose or a failed parse. Treating that
+      // as a non-failure spun 29 chunks in seconds on one model; park it and
+      // move to the next healthy model instead.
+      const routeFailure = !progressed;
       chunks.push({
         chunk: chunkIndex, model: lastRoute.model || modelPin, pinnedModel: modelPin, provider: lastRoute.provider,
         wallMs: 0, budgetSec: chunkSec, timedOut: run.timedOut, exit: run.exit, progressed,
@@ -570,8 +572,9 @@ async function runChunked(id, meta, opts) {
         break;
       }
       if (routeFailure) {
-        const outcome = /provider_wait_limit|wait limit|timeout|timed out|stall|chunk deadline/i.test(failureText) ? 'stall'
-          : /empty/i.test(failureText) ? 'empty' : 'provider_error';
+        const outcome = /empty generation|empty reply|no usable/i.test(failureText) && !/timeout|timed out|stall|chunk deadline/i.test(failureText) ? 'empty'
+          : /invalid tool/i.test(failureText) && !/timeout|timed out|stall|chunk deadline/i.test(failureText) ? 'invalid_tool_call'
+          : /provider[_ ]?error|outage/i.test(failureText) && !/timeout|timed out|stall|chunk deadline/i.test(failureText) ? 'provider_error' : 'stall';
         health.recordRow({ status: 'error', reason: failureText, model: lastRoute.model || modelPin, wallSec: chunkSec, logTail: cleanErr.slice(-2000) }, modelPin);
         health.record(modelPin, outcome, { latencyMs: chunkSec * 1000, note: failureText.slice(0, 240) });
         await saveModelHealth(opts.health, health);
