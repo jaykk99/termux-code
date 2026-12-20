@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T14:23:53.531Z",
+    "startedAt": "2026-12-20T14:34:31.219Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -9,7 +9,7 @@
     ],
     "model": null,
     "chunkSeconds": 600,
-    "requestTimeoutSec": 240,
+    "requestTimeoutSec": 180,
     "healthFile": "benchmarks/live-state.health.json",
     "rowsDir": "benchmarks/live-rows",
     "provision": null,
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T14:33:49.562Z"
+    "finishedAt": "2026-12-20T14:44:27.248Z"
   },
   "results": [
     {
@@ -858,7 +858,7 @@
       "name": "Refactor a god-file",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/25-20-fd76fe2e",
-      "model": "Qwen/Qwen4-35B-A3B",
+      "model": null,
       "modelAttempts": [
         {
           "model": "Qwen/Qwen3.8-Flash-Next",
@@ -991,14 +991,26 @@
           "wallSec": 318.5,
           "exit": 2,
           "at": "2026-12-20T14:08:19.783Z"
+        },
+        {
+          "model": "Qwen/Qwen4-35B-A3B",
+          "pinnedModel": "Qwen/Qwen4-35B-A3B",
+          "outcome": "stall",
+          "status": "error",
+          "reason": "chunk deadline 596s with no new checkpoint progress",
+          "jobId": null,
+          "turns": null,
+          "wallSec": 596,
+          "exit": null,
+          "at": "2026-12-20T14:44:27.240Z"
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T14:33:49.554Z",
+      "updatedAt": "2026-12-20T14:44:27.240Z",
       "interrupted": true,
-      "deferred": null,
-      "lastOutcome": "invalid_tool_call",
-      "lastReason": "incomplete turn (repeated_tool_call): no answer",
+      "deferred": "chunk deadline after stall",
+      "lastOutcome": "stall",
+      "lastReason": "chunk deadline 596s with no new checkpoint progress",
       "lastNote": "fresh plan-first split attempt after concrete src module steps"
     },
     {
