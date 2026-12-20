@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T14:55:43.577Z",
+    "startedAt": "2026-12-20T15:03:22.254Z",
     "timeoutSec": 600,
     "maxTurns": 30,
     "concurrency": 1,
@@ -26,7 +26,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T15:01:03.162Z"
+    "finishedAt": "2026-12-20T15:10:18.286Z"
   },
   "results": [
     {
@@ -994,6 +994,19 @@
       "startedAt": "2026-12-20T11:10:18.524Z",
       "updatedAt": "2026-12-20T11:10:18.524Z",
       "interrupted": false,
+      "deferred": null
+    },
+    {
+      "suite": "ten",
+      "id": 2,
+      "name": "Legacy codebase resurrection",
+      "status": "pending",
+      "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/ten-2-3cd16557",
+      "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+      "modelAttempts": [],
+      "startedAt": "2026-12-20T15:03:22.281Z",
+      "updatedAt": "2026-12-20T15:10:18.277Z",
+      "interrupted": true,
       "deferred": null
     },
     {
