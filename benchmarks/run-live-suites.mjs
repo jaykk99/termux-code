@@ -16,8 +16,8 @@
  *
  * Exact command (repeat until all 35 rows are graded):
  *   node benchmarks/run-live-suites.mjs --out /tmp/live-resilient.json \
- *     --suites 25,ten --concurrency 3 --timeout 900 --max-turns 20 \
- *     --chunk-seconds 210 --resume
+ *     --suites 25,ten --concurrency 4 --timeout 900 --max-turns 20 \
+ *     --chunk-seconds 240 --request-timeout 240 --resume
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -42,7 +42,7 @@ function parseArgs(argv) {
     out: '/tmp/live-suites.json', suites: ['25', 'ten'], concurrency: 3,
     timeoutSec: 900, maxTurns: 20, resume: false, retryErrors: false, noProvision: false,
     cases: [], model: null,
-    chunkSeconds: 210, minAttemptSeconds: 20, requestTimeoutSec: 90,
+    chunkSeconds: 240, minAttemptSeconds: 20, requestTimeoutSec: 240,
     health: null, rowsDir: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -59,7 +59,7 @@ function parseArgs(argv) {
     else if (a === '--max-turns') opts.maxTurns = Math.max(1, Number(next()) || 20);
     else if (a === '--chunk-seconds') opts.chunkSeconds = Math.max(0, Number(next()) || 0);
     else if (a === '--min-attempt-seconds') opts.minAttemptSeconds = Math.max(1, Number(next()) || 20);
-    else if (a === '--request-timeout') opts.requestTimeoutSec = Math.max(5, Number(next()) || 90);
+    else if (a === '--request-timeout') opts.requestTimeoutSec = Math.max(5, Number(next()) || 240);
     else if (a === '--health') opts.health = next();
     else if (a === '--rows-dir') opts.rowsDir = next();
     else if (a === '--resume') opts.resume = true;
@@ -70,12 +70,12 @@ function parseArgs(argv) {
     else if (a === '-h' || a === '--help') {
       console.log(`usage: node benchmarks/run-live-suites.mjs [--out file] [--suites 25,ten] [--case 20,1]
        [--model <horde-worker>] [--concurrency 3] [--timeout 900] [--max-turns 20]
-       [--chunk-seconds 210] [--min-attempt-seconds 20] [--request-timeout 90]
+       [--chunk-seconds 240] [--min-attempt-seconds 20] [--request-timeout 240]
        [--health file] [--rows-dir dir] [--resume] [--retry-errors] [--no-provision]
 
 Chunked exact command (repeat until all 35 rows are graded):
   node benchmarks/run-live-suites.mjs --out /tmp/live-resilient.json --suites 25,ten \\
-    --concurrency 3 --timeout 900 --max-turns 20 --chunk-seconds 210 --resume`);
+    --concurrency 4 --timeout 900 --max-turns 20 --chunk-seconds 240 --request-timeout 240 --resume`);
       process.exit(0);
     } else throw new Error(`unknown option ${a}`);
   }

@@ -44,7 +44,7 @@ test('live bench children get the provisioned tools and a bounded free-route out
   const env = benchToolEnv({ PATH: '/usr/bin' });
   assert.equal(env.TERMUX_CODE_NO_UPDATE, '1');
   assert.equal(env.TERMUX_CODE_OUTAGE_WAIT_MS, '0');
-  assert.equal(env.TERMUX_CODE_PROVIDER_WAIT_MS, '90000');
+  assert.equal(env.TERMUX_CODE_PROVIDER_WAIT_MS, '300000');
   assert.equal(env.TERMUX_CODE_BENCH_WRITE_FIRST, '1');
   assert.match(env.PATH, /termux-code-bench-tools/);
   const kept = benchToolEnv({ PATH: '/usr/bin', TERMUX_CODE_OUTAGE_WAIT_MS: '300000' });
