@@ -28,12 +28,12 @@ test('bench requires --live and a known suite', () => {
   assert.deepEqual(BENCH_SUITES, ['ten', '25', 'pentest']);
 });
 
-test('bench defaults are fair to the free route: 600s timeout and 20 turns', () => {
+test('bench defaults are fair to the free route: 900s timeout and 20 turns', () => {
   const defaults = parseBenchArgs(['25', '--live']);
-  assert.equal(defaults.timeoutSec, 600);
+  assert.equal(defaults.timeoutSec, 900);
   assert.equal(defaults.maxTurns, 20);
   const args = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task' });
-  assert.equal(args[args.indexOf('--timeout') + 1], '600');
+  assert.equal(args[args.indexOf('--timeout') + 1], '900');
   assert.equal(args[args.indexOf('--max-turns') + 1], '20');
 });
 

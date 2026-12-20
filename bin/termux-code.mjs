@@ -128,7 +128,7 @@ import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TU
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf } from '../lib/loop-breaker.mjs';
-import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateRequestLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
+import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
 import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
@@ -2804,11 +2804,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ...(flow.fetchedUrls || []),
       ...((flow.fetchedSources || []).map((s) => s?.url).filter(Boolean)),
     ].map(String).filter(Boolean))];
+    const sourceFiles = [];
+    if (root) {
+      const skipDirs = new Set(['node_modules', '.git', '.termux-code', 'test', 'tests', '__tests__', 'coverage', 'dist', 'build', '.cache']);
+      const exts = /\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|rb|php|c|cc|cpp|h)$/i;
+      const walk = async (dir, rel, depth) => {
+        if (depth > 3 || sourceFiles.length >= 300) return;
+        let entries = [];
+        try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          if (sourceFiles.length >= 300) return;
+          if (ent.isDirectory()) {
+            if (skipDirs.has(ent.name) || ent.name.startsWith('.')) continue;
+            await walk(path.join(dir, ent.name), rel ? `${rel}/${ent.name}` : ent.name, depth + 1);
+          } else if (ent.isFile() && exts.test(ent.name)) {
+            sourceFiles.push(rel ? `${rel}/${ent.name}` : ent.name);
+          }
+        }
+      };
+      await walk(root, '', 0);
+    }
     return {
       changed: [...changed],
       contentsByFile,
       checks,
       pages,
+      sourceFiles,
+      readContents: Object.fromEntries(readContents),
       exists: (f) => { try { return Boolean(root && existsSync(path.join(root, f))); } catch { return false; } },
       outputFile: progress.outputFile || null,
       outputWritten: progress.outputWritten === true,
@@ -2822,10 +2844,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (!thinkingNotes || !root || chatIntent.chat || progress.recon || researchOnlyNow()) {
       return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
     }
-    // Only judge observed implementation, check or page work. A resumed turn
-    // with no work, a read-only inspection (no_change_evidence) and a pure
-    // todo/chat task already have their own gates.
-    if (!(changed.size || (metrics.summaryChecks || []).length || progress.outputWritten ||
+    // Only judge observed implementation, check or page work. A read-only
+    // audit still needs the checklist gate when files were inspected.
+    const auditNeedsCheck = /\b(?:inspect|audit|review|report|flag)\b/i.test(originalRequest) &&
+      /\b(?:process(?:es)?|cron|network|connection|suspicious|unusual|high[- ]cpu|unknown)\b/i.test(originalRequest) &&
+      (readContents.size > 0 || seenReads.size > 0 || metrics.toolResults > 0 || progress.inspected === true);
+    if (!auditNeedsCheck && !(changed.size || (metrics.summaryChecks || []).length || progress.outputWritten ||
         (flow.fetchedUrls || []).length || (flow.fetchedSources || []).length)) {
       return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
     }
@@ -2848,12 +2872,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
     }
     const evidence = await buildRequestEvidence(answer);
-    const result = evaluateRequestLines(originalRequest, evidence);
+    const base = evaluateRequestLines(originalRequest, evidence);
+    const checklist = evaluateAnswerChecklist(originalRequest, evidence);
+    const checklistUnmet = checklist.filter((c) => !c.ok).map((c) => ({
+      line: 'requirement', text: c.text, reason: c.reason || 'not checked', kind: 'checklist', id: c.id,
+    }));
+    const unmet = [...base.unmet, ...checklistUnmet];
+    const result = {
+      ...base,
+      ok: unmet.length === 0,
+      unmet,
+      unmetText: formatUnmetLines(unmet),
+      checklist,
+      summary: {
+        total: base.summary.total + checklist.length,
+        proven: base.summary.proven + checklist.filter((c) => c.ok).length,
+        unmet: unmet.length,
+      },
+    };
     lastSelfCheck = result;
     metrics.requestSelfCheck = {
       ok: result.ok,
       summary: result.summary,
       unmet: result.unmet.map((u) => ({ line: u.line, text: u.text, reason: u.reason })),
+      checklist,
       tested: result.tested,
       assumed: result.assumed,
     };
@@ -3198,6 +3240,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     await saveTaskCheckpoint('in_progress');
   }
   const seenReads = new Map();
+  const readContents = new Map();
   // Files whose covering-test note already fired this turn.
   const relatedTestNoted = new Set();
   const recentCalls = [];
@@ -6276,6 +6319,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (rkey && ok) {
         if (seenReads.has(rkey)) qualityNotes += alreadyReadNote(seenReads.get(rkey));
         else seenReads.set(rkey, spent);
+      }
+      if (ok && ['read_file', 'read_files', 'read_range'].includes(call.name) && result) {
+        const text = String(result).slice(0, 24000);
+        const readPaths = pathsFromCall(call);
+        if (readPaths.length) for (const p of readPaths) readContents.set(p, text);
+        else if (call.args?.path) readContents.set(String(call.args.path), text);
       }
       if (ok && agent.qualityGates && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
         // Context packing: surface the test file covering the edited

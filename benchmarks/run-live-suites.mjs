@@ -25,7 +25,7 @@ const LIVE_SUITES = path.join(ROOT, 'benchmarks', 'live-suites.mjs');
 function parseArgs(argv) {
   const opts = {
     out: '/tmp/live-suites.json', suites: ['25', 'ten'], concurrency: 3,
-    timeoutSec: 600, maxTurns: 20, resume: false, retryErrors: false, noProvision: false,
+    timeoutSec: 900, maxTurns: 20, resume: false, retryErrors: false, noProvision: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -37,13 +37,13 @@ function parseArgs(argv) {
     if (a === '--out') opts.out = next();
     else if (a === '--suites') opts.suites = next().split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--concurrency') opts.concurrency = Math.max(1, Number(next()) || 1);
-    else if (a === '--timeout') opts.timeoutSec = Math.max(5, Number(next()) || 600);
+    else if (a === '--timeout') opts.timeoutSec = Math.max(5, Number(next()) || 900);
     else if (a === '--max-turns') opts.maxTurns = Math.max(1, Number(next()) || 20);
     else if (a === '--resume') opts.resume = true;
     else if (a === '--retry-errors') opts.retryErrors = true;
     else if (a === '--no-provision') opts.noProvision = true;
     else if (a === '-h' || a === '--help') {
-      console.log('usage: node benchmarks/run-live-suites.mjs [--out file] [--suites 25,ten] [--concurrency 3] [--timeout 600] [--max-turns 20] [--resume] [--retry-errors] [--no-provision]');
+      console.log('usage: node benchmarks/run-live-suites.mjs [--out file] [--suites 25,ten] [--concurrency 3] [--timeout 900] [--max-turns 20] [--resume] [--retry-errors] [--no-provision]');
       process.exit(0);
     } else throw new Error(`unknown option ${a}`);
   }

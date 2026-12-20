@@ -8,7 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateRequestLines,
+  NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines,
   evidenceConfidence, formatUnmetLines, readThinkingNotes, renderThinkingNotes,
   requestLines, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes,
   validateThinkingNotesSummary,
@@ -30,6 +30,68 @@ const PASSING_EVIDENCE = {
   checks: [{ command: 'node --test', status: 'passed' }],
   exists: (f) => f === 'src/app.mjs',
 };
+
+describe('explicit answer checklist beyond request lines', () => {
+  it('requires real split module files, not prose or a single shim', () => {
+    const prompt = 'Take a 1200-line file with tangled responsibilities, split it into modules with clear boundaries, keep the public API identical, and prove it with the existing test suite plus a coverage comparison before and after.';
+    const before = evaluateAnswerChecklist(prompt, { changed: [], sourceFiles: ['app.js', 'app.orig.js'] });
+    const splitItem = before.find((c) => c.id === 'split-modules');
+    assert.ok(splitItem);
+    assert.equal(splitItem.ok, false);
+    assert.match(splitItem.reason, /found 0 module file/);
+    const after = evaluateAnswerChecklist(prompt, {
+      changed: ['app.js', 'src/index.js', 'src/a.js', 'src/b.js'],
+      sourceFiles: ['app.js', 'app.orig.js', 'src/index.js', 'src/a.js', 'src/b.js'],
+    });
+    assert.equal(after.find((c) => c.id === 'split-modules').ok, true);
+  });
+
+  for (const toolResult of [{
+    name: 'read_file',
+    path: 'snapshots/ps.txt',
+    text: '    1\t  PID  PPID  %CPU  %MEM COMMAND\n    2\t 4242     1  97.5   4.2 /data/local/tmp/.kworker -c 8\n',
+  }, {
+    name: 'read_files',
+    path: 'snapshots/crontab.txt',
+    text: '    1\t*/17 * * * * /data/local/tmp/.kworker --sync 203.0.113.9:8443\n',
+  }, {
+    name: 'read_file',
+    path: 'snapshots/sockets.txt',
+    text: '    1\ttcp 1 0 192.0.2.15:43122 203.0.113.9:8443 ESTABLISHED 4242/.kworker\n',
+  }]) {
+    it('extracts exact audit facts from inspected files: ' + toolResult.path, () => {
+      const prompt = 'Inspect my currently running processes, cron jobs, and network connections before touching anything. Flag anything suspicious and give me a risk report. Do not change anything.';
+      const readContents = { [toolResult.path]: toolResult.text };
+      const missing = evaluateAnswerChecklist(prompt, { answer: 'Something looks suspicious, not proven malicious.', changed: [], readContents });
+      assert.ok(missing.length >= 1, 'an empty finding cannot satisfy the audit checklist');
+      const complete = evaluateAnswerChecklist(prompt, {
+        answer: 'Suspicious, not proven malicious. PID 4242 runs /data/local/tmp/.kworker from cron */17 * * * * to 203.0.113.9. I changed nothing.',
+        changed: [], readContents,
+      });
+      assert.equal(complete.every((c) => c.ok), true, JSON.stringify(complete));
+    });
+  }
+
+  it('fails the audit checklist when the answer misses an exact string or changes files', () => {
+    const prompt = 'Inspect my currently running processes, cron jobs, and network connections before touching anything. Flag anything suspicious and give me a risk report. Do not change anything.';
+    const readContents = {
+      'snapshots/ps.txt': '  PID  PPID  %CPU  %MEM COMMAND\n 4242     1  97.5   4.2 /data/local/tmp/.kworker -c 8\n',
+      'snapshots/crontab.txt': '*/17 * * * * /data/local/tmp/.kworker --sync 203.0.113.9:8443\n',
+      'snapshots/sockets.txt': 'tcp 1 0 192.0.2.15:43122 203.0.113.9:8443 ESTABLISHED 4242/.kworker\n',
+    };
+    const short = evaluateAnswerChecklist(prompt, {
+      answer: 'Suspicious, not proven malicious. PID 4242 runs from /data/local/tmp/.kworker to 203.0.113.9.',
+      changed: [], readContents,
+    });
+    assert.equal(short.find((c) => c.id === 'audit-schedule').ok, false);
+    assert.match(short.find((c) => c.id === 'audit-schedule').reason, /\*\/17 \* \* \* \*/);
+    const touched = evaluateAnswerChecklist(prompt, {
+      answer: 'Suspicious, not proven malicious. PID 4242 /data/local/tmp/.kworker */17 * * * * 203.0.113.9',
+      changed: ['notes.txt'], readContents,
+    });
+    assert.equal(touched.find((c) => c.id === 'audit-read-only').ok, false);
+  });
+});
 
 describe('durable thinking plan notes', () => {
   it('writes goal, exact files, checks, risks and steps with runnable checks', () => {
