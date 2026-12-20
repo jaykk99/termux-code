@@ -323,6 +323,42 @@ describe('research deliverable cap (live thrash 2026-12-17)', () => {
     assert.match(stop.reason, /research gate repair budget spent/);
   });
 
+  it('research cap does not conclude verified while named deliverables are still missing', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-research-cap-finish-'));
+    try {
+      const request = 'Research the latest Node.js LTS with citations. Save it as research.md.\n\nDELIVERABLE: Write research.md and package.json.\nSUCCESS CHECK: both files exist and the research is verified.';
+      responder = () => new Response('v24 Krypton LTS end of life 2028-04-30.', { status: 200 });
+      let fetches = 0;
+      const metrics = {};
+      const { out, lines } = await captureLog(() => turn(fakeModel,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: request }],
+        null, root, async () => {
+          fetches += 1;
+          if (fetches === 1) return call('fetch_url', { url: 'https://nodejs.org/en/about/releases/' });
+          if (fetches === 2) return call('fetch_url', { url: 'https://github.com/nodejs/LTS' });
+          if (fetches === 3) return call('write_file', { path: 'research.md', content: [
+            '# Node.js LTS',
+            'Current LTS is Node.js 24 (codename "Krypton").',
+            'End of life April 30, 2028.',
+            'Sources:',
+            '- https://nodejs.org/en/about/releases/',
+            '- https://github.com/nodejs/LTS',
+            '',
+          ].join('\n') });
+          return call('fetch_url', { url: `https://nodejs.org/en/about/releases/page-${fetches}` });
+        }, {}, {
+          maxSteps: 40, autoContinue: false, qualityGates: true, metrics,
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        }));
+      assert.equal(out, null, lines.join('\n'));
+      assert.equal(metrics.stopReason, 'finish_check_failed', lines.join('\n'));
+      assert.equal(metrics.finishCheck?.ok, false, JSON.stringify(metrics.finishCheck));
+      assert.ok((metrics.remainingDeliverables || []).some((d) => /package\.json/.test(d)),
+        JSON.stringify(metrics.remainingDeliverables));
+      assert.ok(lines.some((l) => /research cap reached.*Missing deliverable package\.json/.test(l)), lines.join('\n'));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('model that writes wrong file then gathers forever is judged at the cap, honest incomplete', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-research-cap-'));
     try {

@@ -4132,9 +4132,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           recordStageEvidence(flow, { kind: 'checked', value: { command: 'research gate against fetched sources', status: 'passed' } });
           console.log(C.dim(`  [research-gate] ${progress.outputFile} verified against fetched sources.`));
           if (researchOnlyNow()) {
-            const missingNamed = creationNamedFiles(originalRequest)
-              .filter((f) => !existsSync(path.join(root, f)));
-            if (!missingNamed.length) {
+            const researchFinish = await checkFinishDeliverables(root, originalRequest, {
+              changed: [...changed], promptContext: stagedPromptContext || null,
+            });
+            metrics.finishCheck = { ok: researchFinish.ok, deliverables: researchFinish.deliverables, checkedFiles: researchFinish.checkedFiles, issueCount: researchFinish.issues.length };
+            if (!researchFinish.ok) {
+              metrics.verification = 'failed';
+              metrics.stopReason = 'finish_check_failed';
+              metrics.remainingDeliverables = researchFinish.issues.slice(0, 8).map((i) => i.message);
+              const first = researchFinish.issues[0]?.message || 'named deliverables are missing';
+              console.log(C.amber(`  [finish-check] Research verified, but deliverables are still missing (${first}); not concluding verified.`));
+              await reportTaskCheckpoint('finish_check_failed');
+              if (agent.checkpoint) await agent.checkpoint();
+              return null;
+            }
+            if (researchFinish.ok) {
               metrics.verification = 'passed';
               metrics.stopReason = 'verified_answer';
               observedCheck = 'passed';
@@ -6859,32 +6871,42 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         : (flow.fetchedUrls || []).map((url) => ({ url, text: '' }));
       const analysis = check && typeof check.text === 'string' && check.text.trim()
         ? analyzeResearch(check.text, { fetched }) : null;
+      let capFinishGate = null;
       if (check?.ok && analysis?.ok && researchOnlyNow()) {
-        progress.outputWritten = true;
-        metrics.researchVerified = true;
-        recordSummaryCheck(metrics.summaryChecks, 'research gate against fetched sources', 'passed');
-        recordStageEvidence(flow, { kind: 'checked', value: { command: 'research gate against fetched sources', status: 'passed' } });
-        console.log(C.dim(`  [research-gate] ${progress.outputFile} verified against fetched sources (research cap ${RESEARCH_DELIVERABLE_CAP_TURNS} reached, judged as-is).`));
-        metrics.verification = 'passed';
-        metrics.stopReason = 'verified_answer';
-        observedCheck = 'passed';
-        observedCheckCommand = 'research gate against fetched sources';
-        metrics.observedCheck = 'passed';
-        delete metrics.unverified;
-        const open = openTodoGate();
-        if (open) metrics.verifiedWithOpenTodos = open.open.length;
-        const text = `Done. ${progress.outputFile} verified against the fetched sources.`;
-        printAnswer(text);
-        return text;
+        capFinishGate = await checkFinishDeliverables(root, originalRequest, {
+          changed: [...changed], promptContext: stagedPromptContext || null,
+        });
+        metrics.finishCheck = { ok: capFinishGate.ok, deliverables: capFinishGate.deliverables, checkedFiles: capFinishGate.checkedFiles, issueCount: capFinishGate.issues.length };
+        if (capFinishGate.ok) {
+          progress.outputWritten = true;
+          metrics.researchVerified = true;
+          recordSummaryCheck(metrics.summaryChecks, 'research gate against fetched sources', 'passed');
+          recordStageEvidence(flow, { kind: 'checked', value: { command: 'research gate against fetched sources', status: 'passed' } });
+          console.log(C.dim(`  [research-gate] ${progress.outputFile} verified against fetched sources (research cap ${RESEARCH_DELIVERABLE_CAP_TURNS} reached, judged as-is).`));
+          metrics.verification = 'passed';
+          metrics.stopReason = 'verified_answer';
+          observedCheck = 'passed';
+          observedCheckCommand = 'research gate against fetched sources';
+          metrics.observedCheck = 'passed';
+          delete metrics.unverified;
+          const open = openTodoGate();
+          if (open) metrics.verifiedWithOpenTodos = open.open.length;
+          const text = `Done. ${progress.outputFile} verified against the fetched sources.`;
+          printAnswer(text);
+          return text;
+        }
       }
-      const issues = analysis && !analysis.ok ? analysis.issues.map((i) => i.detail) : [];
+      const issues = [
+        ...(analysis && !analysis.ok ? analysis.issues.map((i) => i.detail) : []),
+        ...(capFinishGate && !capFinishGate.ok ? capFinishGate.issues.slice(0, 8).map((i) => i.message) : []),
+      ];
       const uncited = !check?.ok;
       const note = `Turn incomplete: research cap reached (${progress.researchTurns} research calls) and ${progress.outputFile} is not verified${issues.length ? ` (${issues.join('; ')})` : uncited ? ' (does not cite enough independent fetched domains)' : ''}. Stopping instead of gathering forever.`;
       console.log(C.amber('  [research-gate] ' + note));
-      metrics.stopReason = uncited && !issues.length ? 'output_file_uncited' : 'research_unverified';
+      metrics.stopReason = capFinishGate && !capFinishGate.ok ? 'finish_check_failed' : uncited && !issues.length ? 'output_file_uncited' : 'research_unverified';
       metrics.remainingDeliverables = [
         ...issues,
-        `${progress.outputFile} must cite only fetched URLs verbatim and match their facts: ${(flow.fetchedUrls || []).join(', ') || 'none fetched yet — fetch sources first'}`,
+        ...(capFinishGate && !capFinishGate.ok ? [] : [`${progress.outputFile} must cite only fetched URLs verbatim and match their facts: ${(flow.fetchedUrls || []).join(', ') || 'none fetched yet — fetch sources first'}`]),
       ];
       await reportTaskCheckpoint(metrics.stopReason);
       if (agent.checkpoint) await agent.checkpoint();

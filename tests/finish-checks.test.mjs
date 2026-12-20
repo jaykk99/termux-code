@@ -619,6 +619,27 @@ test('research gate requires every ledger URL with a Published date, a module pa
   }
 });
 
+test('research gate rejects a wrong RFC publication date from memory and accepts the fetched date', async () => {
+  const root = await tmp('tc-rfc-date-');
+  try {
+    const prompt = [
+      'URL: https://www.rfc-editor.org/rfc/rfc7636.txt',
+      'DELIVERABLE: Write research.md.',
+      'SUCCESS CHECK: research.md cites the RFC URL with its Published Month YYYY date.',
+    ].join('\n');
+    const wrong = '## RFC 7636\nURL: https://www.rfc-editor.org/rfc/rfc7636.txt\nPublished: October 2015\nFacts:\n- Real fact one.\n- Real fact two.\n- Real fact three.\n';
+    await fs.writeFile(path.join(root, 'research.md'), wrong);
+    const bad = await checkFinishDeliverables(root, prompt, { changed: ['research.md'] });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.issues.some((i) => i.code === 'wrong-source-date' && i.file === 'research.md'), JSON.stringify(bad.issues));
+    await fs.writeFile(path.join(root, 'research.md'), wrong.replace('October 2015', 'September 2015'));
+    const good = await checkFinishDeliverables(root, prompt, { changed: ['research.md'] });
+    assert.equal(good.ok, true, JSON.stringify(good.issues));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('a CLI usage line with a <command> placeholder is not auto-run by the finish gate', async () => {
   const root = await tmp('tc-cli-placeholder-');
   try {
