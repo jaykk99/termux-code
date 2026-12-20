@@ -175,13 +175,15 @@ async function main() {
     provision = await ensureBenchTools({ provision: !opts.noProvision, log: (s) => process.stderr.write(s) });
   }
   const mod = await import(pathToFileURL(LIVE_SUITES).href);
-  const queue = [];
+  const perSuite = [];
   for (const suite of opts.suites) {
     const tasks = await mod.loadLiveSuite(suite);
-    for (const task of tasks) {
-      if (done.has(doneKey(suite, task.id))) continue;
-      queue.push({ suite, task });
-    }
+    perSuite.push(tasks.filter((task) => !done.has(doneKey(suite, task.id))).map((task) => ({ suite, task })));
+  }
+  // Interleave suites so one long 25-suite case cannot starve the ten-task run.
+  const queue = [];
+  for (let i = 0; perSuite.some((list) => i < list.length); i++) {
+    for (const list of perSuite) if (i < list.length) queue.push(list[i]);
   }
   const meta = {
     startedAt, timeoutSec: opts.timeoutSec, maxTurns: opts.maxTurns,
