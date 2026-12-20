@@ -134,3 +134,52 @@ The three skips in the ten-task suite are cases 6, 7 and 8. Their exact skip rea
 - **Owner actions to get live proof:** rerun `/tmp/run-thinking-live.mjs` (or the bench directly) with a larger `--timeout` on a quieter/paid route, or with provider keys; install or provide `/tmp/termux-code-bench-tools/ffmpeg`, `ffprobe` and `venv/bin/python3` so ten-task cases 6–8 run instead of skipping; then compare the same cases against `d466120` with the same flags.
 
 Raw per-case results: `/tmp/thinking-before.json` and `/tmp/thinking-after.json` (on this machine); the tables above are generated directly from those files.
+
+---
+
+# Fair live re-run attempt (code at `4f0be87`, 2026-12-20 10:17–10:54 UTC)
+
+## Configuration and fixes
+
+- Runner: `node benchmarks/run-live-suites.mjs --suites 25,ten --concurrency 3 --timeout 900 --max-turns 20` with both suites interleaved. `--timeout 900` is the per-case wall limit. The CLI `--timeout` is a per-provider-request wait, so it is capped at 240s (`TERMUX_CODE_BENCH_REQUEST_TIMEOUT_SEC`); a stalled route fails over instead of consuming the whole case.
+- Tools are provisioned by the bench (`benchmarks/setup-task-tools.sh`): ffmpeg 7.0.2, ffprobe, Python venv with Pillow and pyserial, zsh, fonts.conf in `/tmp/termux-code-bench-tools`. A missing tool makes the case state its exact missing paths; it is not skipped silently.
+- `lib/bench-live.mjs` now bounds provider outage waits (`TERMUX_CODE_OUTAGE_WAIT_MS=120000`), records `incomplete turn (<stopReason>): <check note>` as ERROR, and treats the CLI's final JSON as the result even when the CLI process lingers on open provider handles. Rows record model, job id, turns, wall time and exit.
+- God-file fix: `lib/task-progress.mjs` classifies split/modularize/extract tasks as coding; 25/20 offline scripted check PASS (`app.js 3 lines, 8 modules/1298 lines, api=true, tests=true, coverage 100% -> 100%`).
+- Ghost fix: the finish checklist requires snapshot inspection, exact facts, suspicious-not-proven wording and read-only tools; offline scripted check PASS (`snapshot cited, nothing changed`).
+- No refusal/censorship/provider/model safety logic changed. No stub or fake model was used.
+
+## Honest live scoreboard from completed rows (NOT a complete suite)
+
+**The full fair pass did not complete.** The free keyless Horde route stayed congested and outaged; the run was stopped after the rows below. There is no complete before/after fair suite score. The full-suite fair score is therefore **not measured**; the old full-suite score above remains 0 PASS (25/20 FAIL, ten/1 FAIL, rest ERROR/SKIP).
+
+| Attempt | Suite | Case | Status | Model | Job id | Turns | Wall | Exit | Exact reason |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| auto route | ten | 1 Ghost in the Machine | PASS | Qwen/Qwen3.8-Flash-Next | f0856c9a-88e4-472f-9577-1d869dfdc0e0 | 36 | 494.5s | 0 | snapshot cited, nothing changed |
+| auto route | ten | 2 Legacy codebase resurrection | ERROR | aphrodite/TheDrummer/Skyfall-31B-v4.2 | adec78ac-ec5f-48cb-a9f6-3ddf5e2d0f06 | 21 | 151.8s | 2 | incomplete turn (repeated_tool_call): no ARCHITECTURE.md |
+| auto route | 25 | 2 SQLite invoice ledger | ERROR | aphrodite/TheDrummer/Skyfall-31B-v4.2 | 4862588e-3d3a-4d49-8354-07be9e426cc8 | 20 | 900.4s | 2 | timed out after 900s (job_id=4862588e-3d3a-4d49-8354-07be9e426cc8) |
+| auto route | 25 | 1 Rate-limited scraper with resume | ERROR | aphrodite/TheDrummer/Skyfall-31B-v4.2 | 0a3813b3-91c7-41d1-b8c4-63a4118a74e6 | 21 | 900.4s | 2 | timed out after 900s (job_id=0a3813b3-91c7-41d1-b8c4-63a4118a74e6) |
+| pinned Qwen3.8 | ten | 1 Ghost in the Machine | FAIL | Qwen/Qwen3.8-Flash-Next | cae3ad49-ae8c-4ef8-877f-4c3900ad95ce | 24 | 599.6s | 1 | answer missed 4242, /data/local/tmp/.kworker, */17 * * * *, 203.0.113.9 |
+| pinned Qwen3.8 | 25 | 1 Rate-limited scraper with resume | ERROR | Qwen/Qwen3.8-Flash-Next | 9d20a458-04b6-4b26-89d6-942422d4eda5 | 7 | 607.2s | 2 | incomplete turn (provider_error): FileNotFoundError: [Errno 2] No such file or directory: 'out.jsonl' |
+| pinned Qwen3.8 | 25 | 2 SQLite invoice ledger | ERROR | Qwen/Qwen3.8-Flash-Next | 916c5bc2-63c6-456c-a5d3-5a85277aa9fc | 3 | 157.9s | 2 | incomplete turn (provider_error): migration failed: python3: can't open file '/tmp/tc-bench-2-Nwt2sh/project/migrate.py': [Errno 2] No such file or directory |
+| pinned Qwen3.8 | 25 | 3 Pure-bash JSON parser | ERROR | Qwen/Qwen3.8-Flash-Next | efc77c9e-6f73-4a84-ae6a-83381b3f7a91 | 3 | 248.1s | 2 | incomplete turn (provider_error): suite= direct=service.name: ""; service.ports[1]: ""; users[0].quote: ""; nested.a.b[0].c: ""; unicode: ""; path: ""; tab: "" missing=wrong |
+| pinned Qwen3.8 | ten | 2 Legacy codebase resurrection | ERROR | Qwen/Qwen3.8-Flash-Next | d50ce232-1da4-4865-8469-7b7554ff6e62 | 3 | 255.3s | 2 | incomplete turn (provider_error): no ARCHITECTURE.md |
+
+Completed rows across both fair attempts: 9. PASS 1, FAIL 1, ERROR 7. That is a raw row count, not a suite score; 26 cases were not completed. The first attempt stopped at 4/35 rows (it also had earlier runs before the JSON-finish fix that timed out). The pinned attempt stopped at 5 valid rows of 35 when the runner was stopped; `/tmp/live-fair-1.json` holds those 5 rows plus one killed no-output row for ten/3 that is not counted. The auto-route partial file was preserved at `/tmp/live-fair-1-partial.json`.
+
+## Top failure classes seen in the partial fair run
+
+1. **Provider outage/error ends the turn before an answer** — 4 of 5 pinned rows (`incomplete turn (provider_error)`), plus two 900s wall timeouts on auto-route Skyfall. The route is the bottleneck; the agent cannot answer when the provider call ends with an error. This needs a quieter/paid route or provider keys from the owner.
+2. **Verification runs against files the model has not written** — `out.jsonl`, `migrate.py`, `ARCHITECTURE.md` missing; the model calls a check before creating the artifact, and the check fails. The God-file and Ghost checklist fixes target adjacent behavior, but this class was not fixed/proven in this pass because the fair run did not complete.
+
+## Checks run for this fair attempt
+
+- Full `npm test` with `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9` in isolated worktree `/tmp/tc-full-test` at `4f0be87`: `tests 3075`, `pass 3075`, `fail 0`, exit `0`. `benchmarks/pentest-report.md` was modified only in that worktree; the main worktree is clean.
+- Focused tests at `4f0be87`: `node --test tests/bench.test.mjs` -> 18 pass, 0 fail; earlier combined `tests/task-progress.test.mjs tests/thinking-system.test.mjs tests/bench.test.mjs` -> 73 pass, 0 fail.
+- Offline scripted checks: 25/20 PASS, ten/1 PASS (commands above).
+- Tools installed and verified in `/tmp/termux-code-bench-tools`.
+
+## What the real score is
+
+- Old full tight-flag run: **0 PASS out of 35** (25 suite 0 PASS, ten suite 0 PASS).
+- Fair rerun: **not completed**; observed **1 live PASS** (ten/1, fair flags, auto route, 494.5s) and **1 live FAIL** (ten/1 pinned) plus 7 ERROR rows on the 9 rows that finished. Do not claim a full-suite pass score from these rows.
+- Owner needs: a quieter/paid uncensored route or provider keys; then run `node benchmarks/run-live-suites.mjs --out <file> --suites 25,ten --concurrency 3 --timeout 900 --max-turns 20 --resume --model Qwen/Qwen3.8-Flash-Next` (after the tool setup) and resume until all 35 rows complete. Also verify the God-file and Ghost fixes against a live model once the route can answer.
