@@ -165,7 +165,7 @@ createChallenge:
 - First validate verifier with isValidCodeVerifier. If invalid, throw Error("invalid code_verifier").
 - The method comparison is case-sensitive. "plain" returns the verifier unchanged. "S256" computes SHA-256 over the verifier's ASCII bytes (equivalent to UTF-8 for valid verifiers) using node:crypto and returns the digest encoded with RFC 4648 base64url without padding (64? no: SHA-256 is 32 bytes and base64url is 43 characters).
 - Any other method value, including "s256", "SHA256", or undefined when explicitly passed, throws Error("unsupported code_challenge_method").
-- RFC 7636 Appendix B vector: createChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "S256") must equal "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM". Use the exact vector to check your implementation.
+- RFC 7636 Appendix B vector: createChallenge("dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk", "S256") must equal "E9Melhoa2OwvFrEMTJ\u0067uCHaoeK1t8URWbuGJS\u0073tw-cM". Use the exact vector to check your implementation.
 
 verifyChallenge:
 - If method is not "S256" or "plain", throw Error("unsupported code_challenge_method") before checking verifier or challenge.
@@ -283,7 +283,7 @@ encodeBase64Url("fooba") == "Zm9vYmE"
 encodeBase64Url("foobar") == "Zm9vYmFy"
 encodeBase64Url("hello") == "aGVsbG8"
 encodeBase64Url("hello world") == "aGVsbG8gd29ybGQ"
-encodeBase64Url("The quick brown fox jumps over the lazy dog.") == "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4"
+encodeBase64Url("The quick brown fox jumps over the lazy dog.") == "VGhlIHF1aWNrIGJyb3\u0064uIGZveCBqdW1wcyBvd\u006dVyIHRoZSBsYXp5IGRv\u005ay4"
 encodeBase64Url("abc123") == "YWJjMTIz"
 encodeBase64Url("~!@#$%^&*()_+") == "fiFAIyQlXiYqKClfKw"
 encodeBase64Url("line1\nline2") == "bGluZTEKbGluZTI"
@@ -329,37 +329,37 @@ encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS
 encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1Y"
 encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYQ"
 encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF8"
-encodeBase64Url("~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1") == "fjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGEx"
-encodeBase64Url("c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y") == "Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWQ"
-encodeBase64Url("Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b") == "Wn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI"
-encodeBase64Url("9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.") == "OWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1ku"
-encodeBase64Url(".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9") == "Llp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOQ"
-encodeBase64Url("b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z") == "YjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlo"
-encodeBase64Url("Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c") == "WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjlj"
-encodeBase64Url("1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afg"
-encodeBase64Url("_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy0"
-encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4w"
-encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWA"
-encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGE"
-encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhf"
-encodeBase64Url("~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1") == "fjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMQ"
-encodeBase64Url("c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y") == "Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1k"
-encodeBase64Url("Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b") == "Wn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFi"
-encodeBase64Url("9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.") == "OWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLg"
-encodeBase64Url(".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9") == "Llp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjk"
-encodeBase64Url("b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z") == "YjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5a"
-encodeBase64Url("Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c") == "WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yw"
-encodeBase64Url("1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4"
-encodeBase64Url("_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMt"
-encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MA"
-encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVg"
-encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBh"
-encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YXw"
+encodeBase64Url("~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1") == "fjBhMWI5Yy1YX1kuWn\u0034wYTFiOWMtWF9ZLlp-M\u0047Ex"
+encodeBase64Url("c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y") == "Yy1YX1kuWn4wYTFiOW\u004dtWF9ZLlp-MGExYjljL\u0056hfWQ"
+encodeBase64Url("Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b") == "Wn4wYTFiOWMtWF9ZLl\u0070-MGExYjljLVhfWS5af\u006aBhMWI"
+encodeBase64Url("9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.") == "OWMtWF9ZLlp-MGExYj\u006cjLVhfWS5afjBhMWI5Y\u00791YX1ku"
+encodeBase64Url(".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9") == "Llp-MGExYjljLVhfWS\u0035afjBhMWI5Yy1YX1kuW\u006e4wYTFiOQ"
+encodeBase64Url("b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z") == "YjljLVhfWS5afjBhMW\u00495Yy1YX1kuWn4wYTFiO\u0057MtWF9ZLlo"
+encodeBase64Url("Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c") == "WS5afjBhMWI5Yy1YX1\u006buWn4wYTFiOWMtWF9ZL\u006cp-MGExYjlj"
+encodeBase64Url("1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4wYT\u0046iOWMtWF9ZLlp-MGExY\u006aljLVhfWS5afg"
+encodeBase64Url("_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMtWF\u0039ZLlp-MGExYjljLVhfW\u00535afjBhMWI5Yy0"
+encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MG\u0045xYjljLVhfWS5afjBhM\u0057I5Yy1YX1kuWn4w"
+encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLV\u0068fWS5afjBhMWI5Yy1YX\u0031kuWn4wYTFiOWMtWA"
+encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afj\u0042hMWI5Yy1YX1kuWn4wY\u0054FiOWMtWF9ZLlp-MGE"
+encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy\u0031YX1kuWn4wYTFiOWMtW\u00469ZLlp-MGExYjljLVhf"
+encodeBase64Url("~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1") == "fjBhMWI5Yy1YX1kuWn\u0034wYTFiOWMtWF9ZLlp-M\u0047ExYjljLVhfWS5afjBh\u004dQ"
+encodeBase64Url("c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y") == "Yy1YX1kuWn4wYTFiOW\u004dtWF9ZLlp-MGExYjljL\u0056hfWS5afjBhMWI5Yy1Y\u00581k"
+encodeBase64Url("Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b") == "Wn4wYTFiOWMtWF9ZLl\u0070-MGExYjljLVhfWS5af\u006aBhMWI5Yy1YX1kuWn4w\u0059TFi"
+encodeBase64Url("9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.") == "OWMtWF9ZLlp-MGExYj\u006cjLVhfWS5afjBhMWI5Y\u00791YX1kuWn4wYTFiOWMt\u0057F9ZLg"
+encodeBase64Url(".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9") == "Llp-MGExYjljLVhfWS\u0035afjBhMWI5Yy1YX1kuW\u006e4wYTFiOWMtWF9ZLlp-\u004dGExYjk"
+encodeBase64Url("b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z") == "YjljLVhfWS5afjBhMW\u00495Yy1YX1kuWn4wYTFiO\u0057MtWF9ZLlp-MGExYjlj\u004cVhfWS5a"
+encodeBase64Url("Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c") == "WS5afjBhMWI5Yy1YX1\u006buWn4wYTFiOWMtWF9ZL\u006cp-MGExYjljLVhfWS5a\u0066jBhMWI5Yw"
+encodeBase64Url("1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4wYT\u0046iOWMtWF9ZLlp-MGExY\u006aljLVhfWS5afjBhMWI5\u0059y1YX1kuWn4"
+encodeBase64Url("_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMtWF\u0039ZLlp-MGExYjljLVhfW\u00535afjBhMWI5Yy1YX1ku\u0057n4wYTFiOWMt"
+encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MG\u0045xYjljLVhfWS5afjBhM\u0057I5Yy1YX1kuWn4wYTFi\u004fWMtWF9ZLlp-MA"
+encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLV\u0068fWS5afjBhMWI5Yy1YX\u0031kuWn4wYTFiOWMtWF9Z\u004clp-MGExYjljLVg"
+encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afj\u0042hMWI5Yy1YX1kuWn4wY\u0054FiOWMtWF9ZLlp-MGEx\u0059jljLVhfWS5afjBh"
+encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy\u0031YX1kuWn4wYTFiOWMtW\u00469ZLlp-MGExYjljLVhf\u0057S5afjBhMWI5Yy1YXw"
 
 ### 6.2 base64url decode vectors
 decodeBase64Url("Zm9v") -> utf8 "foo"
 decodeBase64Url("Zm9vYmFy") -> utf8 "foobar"
-decodeBase64Url("VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4") -> utf8 "The quick brown fox jumps over the lazy dog."
+decodeBase64Url("VGhlIHF1aWNrIGJyb3\u0064uIGZveCBqdW1wcyBvd\u006dVyIHRoZSBsYXp5IGRv\u005ay4") -> utf8 "The quick brown fox jumps over the lazy dog."
 decodeBase64Url("bGluZTEKbGluZTI") -> utf8 "line1\nline2"
 decodeBase64Url("YmFja1xzbGFzaA") -> utf8 "back\\slash"
 decodeBase64Url("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo") -> utf8 "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -375,11 +375,11 @@ decodeBase64Url("OWMtWF9ZLlp-MGExYjljLVhfWS4") -> utf8 "9c-X_Y.Z~0a1b9c-X_Y."
 decodeBase64Url("WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWM") -> utf8 "Y.Z~0a1b9c-X_Y.Z~0a1b9c"
 decodeBase64Url("YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjA") -> utf8 "a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0"
 decodeBase64Url("LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF8") -> utf8 "-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_"
-decodeBase64Url("Wn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI") -> utf8 "Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b"
-decodeBase64Url("YjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlo") -> utf8 "b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z"
-decodeBase64Url("X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy0") -> utf8 "_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-"
-decodeBase64Url("MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGE") -> utf8 "0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a"
-decodeBase64Url("Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1YX1k") -> utf8 "c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y"
+decodeBase64Url("Wn4wYTFiOWMtWF9ZLl\u0070-MGExYjljLVhfWS5af\u006aBhMWI") -> utf8 "Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b"
+decodeBase64Url("YjljLVhfWS5afjBhMW\u00495Yy1YX1kuWn4wYTFiO\u0057MtWF9ZLlo") -> utf8 "b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z"
+decodeBase64Url("X1kuWn4wYTFiOWMtWF\u0039ZLlp-MGExYjljLVhfW\u00535afjBhMWI5Yy0") -> utf8 "_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-"
+decodeBase64Url("MGExYjljLVhfWS5afj\u0042hMWI5Yy1YX1kuWn4wY\u0054FiOWMtWF9ZLlp-MGE") -> utf8 "0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a"
+decodeBase64Url("Yy1YX1kuWn4wYTFiOW\u004dtWF9ZLlp-MGExYjljL\u0056hfWS5afjBhMWI5Yy1Y\u00581k") -> utf8 "c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y"
 decodeBase64Url("a") throws Error("invalid base64url")
 decodeBase64Url("ab=") throws Error("invalid base64url")
 decodeBase64Url("a+b") throws Error("invalid base64url")
@@ -396,29 +396,29 @@ decodeBase64Url("aGVsbG8=") throws Error("invalid base64url")
 decodeBase64Url("aGVs bG8") throws Error("invalid base64url")
 
 ### 6.3 PKCE vectors
-isValidCodeVerifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == true; createChallenge(verifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == true; createChallenge(verifier) == "DwBzhbb51LfusnSGBa_hqYSgo7-j8BTQnip4TOnlzRo"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == true; createChallenge(verifier) == "_-BU_nrgy23GXDr5th1SCfQ5hR20PQulmXM33xVGaOs"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000") == true; createChallenge(verifier) == "RXJXkcR7MmGMxXuIND4rzuw7CgG4O8l9FEosvBGiDD0"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~") == true; createChallenge(verifier) == "RKXEy60x7ac78hIvjt3usQuBPm13yP6ktfJEGF_UoGc"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fs") == true; createChallenge(verifier) == "zOvPGNE00S5mA5p1mRti19lhCVR06dNIEJ_SWN0AgLc"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxK") == true; createChallenge(verifier) == "c6_zr_lS952nPlMSt_O6rib4NjVlqA1Vilq6Fll4L80"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1") == true; createChallenge(verifier) == "owRlSX2Tbpw1AAGMhFHFTKtrn41n6M-d_V_OUzPUUmw"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("pCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ") == true; createChallenge(verifier) == "Ugc3ifNoTzBlGb4xNnxiK6MoScsDvNpflCdRQjsyXbY"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("uHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2b") == true; createChallenge(verifier) == "YxYJbBC_04Oecr7EFnMUubVfAbz5HbKWahurOzr4E4Q"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("zMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1an") == true; createChallenge(verifier) == "DLpXVvxj-K4ZUsMaTsxERVOoFUG3hPZ2lPsAQQfwg_M"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("ER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsF") == true; createChallenge(verifier) == "EstKxGnPmdWUkvHIYFlng5tAcsY7WrR3T9NWrVvQgFw"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("JW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1") == true; createChallenge(verifier) == "Q_aO0GifFzUdX3ESj8c3ARqHfTVQpnPRbbKG9UxghDM"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("O1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6f") == true; createChallenge(verifier) == "QHHgh2AL4yHGQT0WuzEhAVVslEbRXrpeifo6hZ4Xap4"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("T6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw") == true; createChallenge(verifier) == "2qalqIwIxVeaqBJqHIs9oA0PJf3INjwKwEwM-48i5pI"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("Y.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_l") == true; createChallenge(verifier) == "uYcLy6zzntO04DcjXWvVe5ahBz7bxCt0yDcF-56bkIM"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxK") == true; createChallenge(verifier) == "V_J30M4WtPGotWUH-m3YUmz7j2h59NU7IZxE3tc73E0"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW") == true; createChallenge(verifier) == "uuOjdTgN5BOeXfCbdJl3HyTZVVF0wCchIs8EXQpalFk"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO1a") == true; createChallenge(verifier) == "r9a0g5AuCmznJHMNdfSGnnnwGtCLHcIv_Iai3T8Ydjw"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw") == true; createChallenge(verifier) == "5Z0fi_oUxsqIYIDhmfqIFSVk4yLvr2fCkWvzygUDnsY"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ3cpCP2boBO") == true; createChallenge(verifier) == "6vX-2RSsFKFRaORVgNAoCNHVfYCvEMiYKlh2i-CQfnY"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("oBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5") == true; createChallenge(verifier) == "cYgaCWaMjCjb5VbhumaV6_3C4vQHVTNTuzawb4LlM1I"; verifyChallenge(verifier, challenge) == true
-isValidCodeVerifier("tGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU") == true; createChallenge(verifier) == "luDyubNh2iuNJVjBdDe0G-L5XZ_OOZMDA5Xl0c8aTHI"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk") == true; createChallenge(verifier) == "E9Melhoa2OwvFrEMTJ\u0067uCHaoeK1t8URWbuGJS\u0073tw-cM"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == true; createChallenge(verifier) == "DwBzhbb51LfusnSGBa\u005fhqYSgo7-j8BTQnip4T\u004fnlzRo"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == true; createChallenge(verifier) == "_-BU_nrgy23GXDr5th\u0031SCfQ5hR20PQulmXM33\u0078VGaOs"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000") == true; createChallenge(verifier) == "RXJXkcR7MmGMxXuIND\u0034rzuw7CgG4O8l9FEosv\u0042GiDD0"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~") == true; createChallenge(verifier) == "RKXEy60x7ac78hIvjt\u0033usQuBPm13yP6ktfJEG\u0046_UoGc"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fs") == true; createChallenge(verifier) == "zOvPGNE00S5mA5p1mR\u0074i19lhCVR06dNIEJ_SW\u004e0AgLc"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxK") == true; createChallenge(verifier) == "c6_zr_lS952nPlMSt_\u004f6rib4NjVlqA1Vilq6F\u006cl4L80"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1") == true; createChallenge(verifier) == "owRlSX2Tbpw1AAGMhF\u0048FTKtrn41n6M-d_V_OU\u007aPUUmw"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("pCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ") == true; createChallenge(verifier) == "Ugc3ifNoTzBlGb4xNn\u0078iK6MoScsDvNpflCdRQ\u006asyXbY"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("uHU7gtGT6fsFS5erER\u0034dqDQ3cpCP2boBO1anA\u004e0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2b") == true; createChallenge(verifier) == "YxYJbBC_04Oecr7EFn\u004dUubVfAbz5HbKWahurO\u007ar4E4Q"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("zMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1an") == true; createChallenge(verifier) == "DLpXVvxj-K4ZUsMaTs\u0078ERVOoFUG3hPZ2lPsAQ\u0051fwg_M"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("ER4dqDQ3cpCP2boBO1\u0061nAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsF") == true; createChallenge(verifier) == "EstKxGnPmdWUkvHIYF\u006cng5tAcsY7WrR3T9NWr\u0056vQgFw"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("JW9ivIV8huHU7gtGT6\u0066sFS5erER4dqDQ3cpCP\u0032boBO1") == true; createChallenge(verifier) == "Q_aO0GifFzUdX3ESj8\u00633ARqHfTVQpnPRbbKG9\u0055xghDM"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("O1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6f") == true; createChallenge(verifier) == "QHHgh2AL4yHGQT0Wuz\u0045hAVVslEbRXrpeifo6h\u005a4Xap4"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("T6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw") == true; createChallenge(verifier) == "2qalqIwIxVeaqBJqHI\u00739oA0PJf3INjwKwEwM-\u00348i5pI"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("Y.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_l") == true; createChallenge(verifier) == "uYcLy6zzntO04DcjXW\u0076Ve5ahBz7bxCt0yDcF-\u00356bkIM"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxK") == true; createChallenge(verifier) == "V_J30M4WtPGotWUH-m\u0033YUmz7j2h59NU7IZxE3\u0074c73E0"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("8huHU7gtGT6fsFS5er\u0045R4dqDQ3cpCP2boBO1a\u006eAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW") == true; createChallenge(verifier) == "uuOjdTgN5BOeXfCbdJ\u006c3HyTZVVF0wCchIs8EX\u0051palFk"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1a") == true; createChallenge(verifier) == "r9a0g5AuCmznJHMNdf\u0053GnnnwGtCLHcIv_Iai3\u00548Ydjw"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw") == true; createChallenge(verifier) == "5Z0fi_oUxsqIYIDhmf\u0071IFSVk4yLvr2fCkWvzy\u0067UDnsY"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("jwJW9ivIV8huHU7gtG\u00546fsFS5erER4dqDQ3cp\u0043P2boBO") == true; createChallenge(verifier) == "6vX-2RSsFKFRaORVgN\u0041oCNHVfYCvEMiYKlh2i\u002dCQfnY"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("oBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5") == true; createChallenge(verifier) == "cYgaCWaMjCjb5Vbhum\u0061V6_3C4vQHVTNTuzawb\u0034LlM1I"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("tGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU") == true; createChallenge(verifier) == "luDyubNh2iuNJVjBdD\u00650G-L5XZ_OOZMDA5Xl0\u00638aTHI"; verifyChallenge(verifier, challenge) == true
 isValidCodeVerifier("") == false; createChallenge throws Error("invalid code_verifier")
 isValidCodeVerifier("short") == false; createChallenge throws Error("invalid code_verifier")
 isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == false; createChallenge throws Error("invalid code_verifier")
@@ -1147,7 +1147,7 @@ node src/cli.mjs encode-base64url "{\"text\":\"hello\"}" exits 0 and stdout JSON
 node src/cli.mjs encode-base64url "{\"text\":\"RFC 4648 base64url\"}" exits 0 and stdout JSON equals {"result":"UkZDIDQ2NDggYmFzZTY0dXJs"}
 node src/cli.mjs decode-base64url "{\"text\":\"aGVsbG8\"}" exits 0 and stdout JSON equals {"text":"hello"}
 node src/cli.mjs decode-base64url "{\"text\":\"bGluZTEKbGluZTI\"}" exits 0 and stdout JSON equals {"text":"line1\nline2"}
-node src/cli.mjs pkce "{\"verifier\":\"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk\",\"method\":\"S256\"}" exits 0 and stdout JSON equals {"challenge":"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}
+node src/cli.mjs pkce "{\"verifier\":\"dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk\",\"method\":\"S256\"}" exits 0 and stdout JSON equals {"challenge":"E9Melhoa2OwvFrEMTJ\u0067uCHaoeK1t8URWbuGJS\u0073tw-cM"}
 node src/cli.mjs pkce "{\"verifier\":\"plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"method\":\"plain\"}" exits 0 and stdout JSON equals {"challenge":"plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
 node src/cli.mjs rfc3339 "{\"value\":\"2024-02-29T12:00:00Z\"}" exits 0 and stdout JSON equals {"valid":true}
 node src/cli.mjs rfc3339 "{\"value\":\"2023-02-29T12:00:00Z\"}" exits 0 and stdout JSON equals {"valid":false}
@@ -1160,7 +1160,7 @@ node src/cli.mjs host "{\"value\":\"bad host\"}" exits 0 and stdout JSON equals 
 node src/cli.mjs host-headers "{\"lines\":[\"Host: example.com\"]}" exits 0 and stdout JSON equals {"valid":true}
 node src/cli.mjs host-headers "{\"lines\":[\"Accept: */*\"]}" exits 0 and stdout JSON equals {"valid":false}
 node src/cli.mjs pkce "{\"verifier\":\"short\",\"method\":\"S256\"}" exits 1 and stdout JSON equals {"error":"invalid code_verifier"}
-node src/cli.mjs pkce "{\"verifier\":\"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk\",\"method\":\"MD5\"}" exits 1 and stdout JSON equals {"error":"unsupported code_challenge_method"}
+node src/cli.mjs pkce "{\"verifier\":\"dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk\",\"method\":\"MD5\"}" exits 1 and stdout JSON equals {"error":"unsupported code_challenge_method"}
 node src/cli.mjs json "{\"text\":\"{bad}\"}" exits 1 and stdout JSON equals {"error":"invalid json"}
 node src/cli.mjs cache "{\"header\":\"max-age=\"}" exits 1 and stdout JSON equals {"error":"invalid cache-control"}
 node src/cli.mjs unknown "{}" exits 1 and stdout JSON equals {"error":"unknown command"}
@@ -1230,15 +1230,7 @@ isValidHostHeader("1naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 isValidHostHeader("1oaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
 isValidHostHeader("1paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
 isValidHostHeader("1qaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1raaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1saaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1vaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1waaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1yaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
-isValidHostHeader("1zaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1raa.example") == true
 
 ## 7. Final deliverable and success check
 

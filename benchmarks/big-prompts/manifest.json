@@ -33,7 +33,7 @@
     "file": "benchmarks/big-prompts/prompts/06-research-coding-kit.txt",
     "chars": 102550,
     "bytes": 102550,
-    "sha256": "15489275aa9aa30d49185c7dbfd56bf3a4481dccf379b92be241e2e785682150",
+    "sha256": "3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0",
     "maxTurns": 64
   }
 }

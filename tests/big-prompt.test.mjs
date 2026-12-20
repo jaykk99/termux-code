@@ -20,6 +20,7 @@ import {
   summaryFromMessages,
 } from '../lib/context.mjs';
 import { hordePrompt, veniceGuestPrompt, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { detectSecrets } from '../lib/secrets-vault.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIG = 102_550;
@@ -70,6 +71,8 @@ test('prompt 06 mixes six live RFC sources with a multi-file standards kit and k
     assert.ok(text.includes(`https://www.rfc-editor.org/rfc/rfc${rfc}.txt`), `RFC ${rfc} URL in prompt`);
   }
   assert.ok(text.includes('Save the research report as research.md'), 'research.md is the named output file');
+  const secrets = detectSecrets(text);
+  assert.equal(secrets.found.length + secrets.unsure.length, 0, 'prompt 06 vectors must not trigger the local secret scanner/redaction');
   for (const file of ['research.md', 'package.json', 'src/base64url.mjs', 'src/pkce.mjs', 'src/datetime.mjs', 'src/json.mjs', 'src/cache.mjs', 'src/http.mjs', 'src/cli.mjs', 'test/standards.test.mjs']) {
     assert.ok(text.slice(-1500).includes(file), `final contract names ${file}`);
   }
