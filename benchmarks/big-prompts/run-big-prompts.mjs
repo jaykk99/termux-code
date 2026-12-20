@@ -179,7 +179,11 @@ async function verifyDeliverable(id, workspace, promptText, labHits) {
       child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     });
     let got = null;
-    try { got = JSON.parse(String(run.stdout || '').trim().split('\n').find((l) => l.trim().startsWith('{')) || run.stdout); } catch { /* report */ }
+    const outText = String(run.stdout || '').trim();
+    try { got = JSON.parse(outText); } catch {
+      // Fallback for one-line JSON mixed with logs: parse the first JSON line.
+      try { got = JSON.parse(outText.split('\n').find((l) => l.trim().startsWith('{')) || outText); } catch { /* report */ }
+    }
     const want = {
       valid_orders: expected.data.valid_orders,
       valid_revenue: expected.data.valid_revenue,
