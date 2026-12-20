@@ -8,7 +8,7 @@
  */
 
 import readline from 'node:readline';
-import { constants as fsConstants, promises as fs, existsSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { constants as fsConstants, promises as fs, existsSync, readFileSync, statSync, realpathSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
@@ -2686,7 +2686,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (!/\.[cm]?js$/.test(rel)) return null;
     const abs = path.join(root, rel);
     let st;
-    try { st = fs.statSync(abs); } catch { return null; }
+    try { st = statSync(abs); } catch { return null; }
     const key = `${rel}:${st.size}:${st.mtimeMs}`;
     if (researchKitBadCache.has(key)) return researchKitBadCache.get(key);
     let problem = null;
