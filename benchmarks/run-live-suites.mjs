@@ -207,7 +207,7 @@ async function main() {
       const started = Date.now();
       let row;
       try {
-        row = await runOne(item);
+        row = await runOne({ ...item, opts });
       } catch (e) {
         row = {
           suite: item.suite, id: item.task.id, name: item.task.name || item.task.id,
