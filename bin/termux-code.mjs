@@ -38,6 +38,8 @@ import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
 import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
+import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
+import { checkFinishDeliverables, finishRepairInstruction } from '../lib/finish-checks.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { readVeniceGuestState, veniceGuestStatusLine, veniceGuestParkRemainingMs } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
@@ -2382,6 +2384,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         task_blocked: 'the task is blocked',
         no_implementation_evidence: 'no implementation was observed',
         no_change_evidence: 'no successful edit was observed',
+        finish_check_failed: 'the deterministic finish check failed (a named deliverable is missing or invalid)',
       };
       noteUnverified(observedCheckCommand || agent.verify?.command || 'project check',
         (reasons[reason] || `turn stopped before finishing (${reason})`) +
@@ -2456,13 +2459,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const budgetText = agent.buildBudgetMs
       ? `Build wall-clock budget (${buildBudgetLabel(agent.buildBudgetMs)}) reached`
       : 'Time budget reached';
+    const resumePath = agent.oneShot
+      ? (agent.sessionId
+        ? `termux-code --resume ${agent.sessionId} -p "continue"`
+        : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
+      : 'say "continue" in this session, or rerun with a larger --build-budget';
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
     metrics.wallBudgetReached = true;
+    metrics.budgetResume = resumePath;
+    metrics.budgetLimitMs = agent.buildBudgetMs || null;
     noteUnverified(observedCheckCommand || agent.verify?.command || 'build verification',
       `${budgetText.toLowerCase()} before the build was verified; stopped without asking the model for more work`,
-      're-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget');
-    console.log(C.amber(`  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded).`));
+      `re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: ${resumePath}`);
+    console.log(C.amber(`  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
@@ -2498,6 +2508,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // third run, route escalated on the second failure, honest stop
   // with checkpoint when the model repeats anyway.
   const repeatGuard = new RepeatGuard();
+  const promptPathGuard = new PromptPathGuard();
+  const stagedPromptContext = agent.promptContext || activeBigPrompt;
+  let finishCheckTries = 0;
   let repeatHeldThisStep = false;
   // Varied path guesses (lib/repeat-guard.mjs PathMissTracker): the
   // repeat guard only sees the same target; this counts every
@@ -2711,6 +2724,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (deficiencies.length) {
       console.log(C.amber(`  [spec] Check passed but spec gaps remain (${deficiencies.join('; ')}); not concluding verified.`));
       return null;
+    }
+    if (root && !agent.isSubagent && !chatIntent.chat &&
+        (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
+      const gate = await checkFinishDeliverables(root, originalRequest, {
+        changed: [...changed], promptContext: stagedPromptContext || null,
+      });
+      metrics.finishCheck = { ok: gate.ok, deliverables: gate.deliverables, checkedFiles: gate.checkedFiles, issueCount: gate.issues.length };
+      if (!gate.ok) {
+        console.log(C.amber(`  [finish-check] Check passed but deterministic deliverable check failed (${gate.issues[0]?.message || 'finish check failed'}); not concluding verified.`));
+        return null;
+      }
     }
     const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
     delete metrics.unverified;
@@ -4523,6 +4547,40 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      // Deterministic finish checks for named deliverables. A model may not
+      // call a deliverable done while a named file is missing, JS/ESM syntax
+      // or require rules fail, JSON does not parse, record IDs duplicate, or
+      // a required script fails. One short repair instruction with a small
+      // diff is given; a second failure stops incomplete (never a fake pass).
+      if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat &&
+          (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
+        const gate = await checkFinishDeliverables(root, originalRequest, {
+          changed: [...changed], promptContext: stagedPromptContext || null,
+        });
+        if (!gate.ok) {
+          metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
+          if (finishCheckTries < 1 && claimFinishNudge()) {
+            finishCheckTries += 1;
+            const repair = finishRepairInstruction(gate);
+            console.log(C.amber(`  [finish-check] ${gate.issues.length} blocking issue(s): ${gate.issues[0].message}; giving one repair instruction.`));
+            messages.push({ role: 'user', content: repair });
+            stillWorking = true;
+            continue;
+          }
+          const note = `Turn incomplete: deterministic finish check failed: ${gate.issues[0].message}`;
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.red(`  [finish-check] ${note}`));
+          metrics.stopReason = 'finish_check_failed';
+          metrics.verification = 'failed';
+          noteUnverified('deterministic finish check', gate.issues.map((i) => i.message).join('; ').slice(0, 600),
+            'fix the exact issue(s) in the finish-check repair message, then say continue to resume');
+          await reportTaskCheckpoint('finish_check_failed');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
+        metrics.finishCheck = { ok: true, deliverables: gate.deliverables, checkedFiles: gate.checkedFiles, scriptRuns: gate.scriptRuns };
+        console.log(C.dim(`  [finish-check] Passed: ${gate.deliverables.length ? gate.deliverables.join(', ') : `${gate.checkedFiles.length} file(s) checked`}.`));
+      }
       await refreshVerifyCommand();
       const v = agent.verify;
       const repairCoversConfiguredCheck = !v?.enabled || !v.command || repairedProjectChecks.has(v.command.trim());
@@ -5060,6 +5118,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               rec.recovered = true;
               rec.recovery = `valid ${call.name} call followed`;
             }
+          }
+          // Invented staged-prompt paths: hold the first with the exact
+          // valid path and outline; stop when the model loops on near-miss
+          // prompt filenames instead of the staged file.
+          const promptPathHit = promptPathGuard.check(call, stagedPromptContext);
+          if (promptPathHit) {
+            heldResults.set(call, promptPathHit.note);
+            if (promptPathHit.stop) {
+              repeatHeldThisStep = true;
+              console.log(C.amber('  [prompt-guard] Invented prompt paths repeated; holding the call and stopping this loop.'));
+            }
+            if (agent.verbose || agent.debugTools) console.log(C.amber(`  [prompt-guard] Held invented prompt path (${promptPathHit.count}/${promptPathGuard.max}).`));
+            continue;
           }
           // Identical failing call, nothing written since: hold it
           // before it runs. Running it again buys the same error
@@ -6078,7 +6149,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // are model-facing detail: the gate already narrated the fix in
       // plain words, so the raw block never paints on the default
       // screen. Verbose/debug shows it in full.
-      const heldRaw = heldResults.has(call) && /^(?:INVALID_ARGS|REPEAT_ERROR|UNKNOWN_TOOL|RESEARCH_REPEAT):/.test(String(result ?? ''));
+      const heldRaw = heldResults.has(call) && /^(?:INVALID_ARGS|REPEAT_ERROR|UNKNOWN_TOOL|RESEARCH_REPEAT|INVENTED_PROMPT_PATH):/.test(String(result ?? ''));
       if ((unrecoveredMiss || heldRaw) && !agent.verbose && !agent.debugTools) {
         if (miss.screenLine) console.log(`  ${C.grey('⎿')}  ${C.dim(miss.screenLine)}`);
       } else {
@@ -6236,6 +6307,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         await reportTaskCheckpoint('repeated_tool_call');
         if (agent.checkpoint) await agent.checkpoint();
         return null;
+      }
+    }
+
+    // Post-write deterministic finish check: as soon as all named
+    // deliverables exist or a written file has a hard contract error
+    // (ESM require, syntax, JSON, duplicate IDs, wrong matrix, failing
+    // script), give the model its one exact repair instruction with a small
+    // diff now instead of waiting for a final answer that may never come.
+    if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat && finishCheckTries < 1 &&
+        (stepWrote || changed.size > changedBefore) &&
+        (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
+      const gate = await checkFinishDeliverables(root, originalRequest, {
+        changed: [...changed], promptContext: stagedPromptContext || null,
+      });
+      if (!gate.ok) {
+        const allExist = gate.deliverables.length > 0 && gate.deliverables.every((d) =>
+          !gate.issues.some((i) => i.file === d && i.code === 'missing-deliverable'));
+        const hardIssue = gate.issues.some((i) =>
+          ['esm-require', 'syntax-error', 'syntax-timeout', 'json-invalid', 'duplicate-json-key',
+            'duplicate-record-id', 'matrix-mismatch', 'script-failed', 'script-timeout', 'stdout-json-invalid'].includes(i.code));
+        if (allExist || hardIssue) {
+          finishCheckTries += 1;
+          metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
+          console.log(C.amber(`  [finish-check] ${gate.issues[0].message}; giving one repair instruction before finish.`));
+          messages.push({ role: 'user', content: finishRepairInstruction(gate) });
+          stillWorking = true;
+          continue;
+        }
       }
     }
 
@@ -9300,6 +9399,8 @@ async function main(workspaceOverride = null) {
     activeTurnAbort = oneShotCtl;
     const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
       seconds: args.buildBudget, env: process.env, bigBuild: detectBigBuild(prompt).needed,
+      hugeInput: Number(inputMeta.receivedChars || 0) >= BIG_PROMPT_THRESHOLD || Boolean(activeBigPrompt),
+      chars: Number(inputMeta.promptChars || 0),
     });
     const buildDeadlineMs = buildBudgetMs ? startedAt + buildBudgetMs : null;
     let buildBudgetTimer = null;

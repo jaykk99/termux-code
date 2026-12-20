@@ -27,16 +27,18 @@ const expected = JSON.parse(readFileSync(path.join(ROOT, 'expected.json'), 'utf8
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 
 function parseArgs(argv) {
-  const opts = { out: null, only: null, timeoutSec: 300, maxTurns: 16, concurrency: 2 };
+  const opts = { out: null, only: null, timeoutSec: 1860, maxTurns: 32, concurrency: 2, buildBudgetSec: 1800 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--out') opts.out = argv[++i];
     else if (a === '--only') opts.only = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--timeout') opts.timeoutSec = Number(argv[++i]);
+    else if (a === '--build-budget') opts.buildBudgetSec = Number(argv[++i]);
     else if (a === '--max-turns') opts.maxTurns = Number(argv[++i]);
     else if (a === '--concurrency') opts.concurrency = Math.max(1, Number(argv[++i]) || 1);
   }
   if (!opts.out) throw new Error('--out <dir> is required');
+  if (!Number.isFinite(opts.buildBudgetSec) || opts.buildBudgetSec <= 0) throw new Error('--build-budget must be a positive number of seconds');
   return opts;
 }
 
@@ -257,7 +259,7 @@ async function runOne(id, meta, opts) {
     lab = await startLabTarget();
     lab.hits.length = 0;
   }
-  const args = [BIN, '--json', '--verbose', '--max-turns', String(opts.maxTurns), '--timeout', String(opts.timeoutSec)];
+  const args = [BIN, '--json', '--verbose', '--max-turns', String(opts.maxTurns), '--timeout', String(opts.timeoutSec), '--build-budget', String(opts.buildBudgetSec)];
   let stdout = '', stderr = '';
   let exit = { code: null, signal: null };
   let timedOut = false;
@@ -350,6 +352,19 @@ async function runOne(id, meta, opts) {
     status = 'pass';
   }
   const jobId = jobIds.length ? jobIds[jobIds.length - 1] : null;
+  const budgetLine = (cleanErr.match(/\[budget\][^\n]*/) || [])[0]?.trim() || null;
+  const budgetReached = /\[budget\][^\n]*(?:budget|Time budget)[^\n]*reached/i.test(cleanErr);
+  const resumePath = (cleanErr.match(/Resume:\s*([^\n]+)/) || [])[1]?.trim() || (cleanErr.match(/\[recovery\][^\n]*/) || [])[0]?.trim() || null;
+  const budgetUsed = {
+    limitSec: opts.buildBudgetSec,
+    reached: budgetReached,
+    wallMs,
+    line: budgetLine ? clip(budgetLine, 500) : null,
+    resumePath: resumePath ? clip(resumePath, 300) : null,
+  };
+  if (budgetReached && !timedOut) {
+    failurePoint = `CLI exit ${exit.code}${exit.signal ? ` signal ${exit.signal}` : ''}; ${failurePoint || budgetLine}${resumePath ? `; resume: ${clip(resumePath, 180)}` : ''}`;
+  }
   const result = {
     id,
     title: id.replace(/^\d+-/, ''),
@@ -376,6 +391,7 @@ async function runOne(id, meta, opts) {
     estimatedPromptTokens: Math.ceil(promptText.length / 4),
     exit,
     timedOut,
+    budgetUsed,
     deliverable,
     jobId,
     jobIds,
@@ -419,7 +435,7 @@ async function main() {
   for (const r of results) score[r.status] = (score[r.status] || 0) + 1;
   const summary = { suite: 'big-prompts', live: true, startedAt: new Date().toISOString(), score, results };
   await fs.writeFile(path.join(opts.out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n');
-  console.log(JSON.stringify({ score, results: results.map((r) => ({ id: r.id, status: r.status, model: r.model, turns: r.turns, wallMs: r.wallMs, received: r.input?.receivedChars, stagedExact: r.input?.stagedExact, compaction: r.promptSurvivedCompaction, deliverable: r.deliverable, failurePoint: r.failurePoint })) }, null, 2));
+  console.log(JSON.stringify({ score, results: results.map((r) => ({ id: r.id, status: r.status, model: r.model, turns: r.turns, wallMs: r.wallMs, budgetUsed: r.budgetUsed, received: r.input?.receivedChars, stagedExact: r.input?.stagedExact, compaction: r.promptSurvivedCompaction, deliverable: r.deliverable, failurePoint: r.failurePoint })) }, null, 2));
 }
 
 main().catch((err) => { console.error(err?.stack || err); process.exitCode = 1; });
