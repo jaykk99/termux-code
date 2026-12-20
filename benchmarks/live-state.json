@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T13:46:56.478Z",
+    "startedAt": "2026-12-20T13:55:56.797Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -8,7 +8,7 @@
       "25"
     ],
     "model": null,
-    "chunkSeconds": 600,
+    "chunkSeconds": 360,
     "requestTimeoutSec": 240,
     "healthFile": "benchmarks/live-state.health.json",
     "rowsDir": "benchmarks/live-rows",
@@ -20,7 +20,8 @@
       "koboldcpp/gemma-4-31B-it-heretic",
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
-    ]
+    ],
+    "finishedAt": "2026-12-20T14:01:52.827Z"
   },
   "results": [
     {
@@ -857,7 +858,7 @@
       "name": "Refactor a god-file",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/25-20-fd76fe2e",
-      "model": null,
+      "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "modelAttempts": [
         {
           "model": "Qwen/Qwen3.8-Flash-Next",
@@ -981,8 +982,8 @@
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T13:55:39.717Z",
-      "interrupted": false,
+      "updatedAt": "2026-12-20T14:01:52.821Z",
+      "interrupted": true,
       "deferred": null,
       "lastOutcome": "provider_error",
       "lastReason": "incomplete turn (provider_error): no answer",

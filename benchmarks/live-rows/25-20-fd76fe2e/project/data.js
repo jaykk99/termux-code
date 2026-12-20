@@ -1,0 +1,1 @@
+export function processData(data) { /* Complex data processing logic */ return { result: data.toUpperCase() }; }

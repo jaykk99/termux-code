@@ -1,0 +1,1 @@
+export function fetchData(endpoint) { /* API fetching logic */ return { data: 'fetched data' }; }
