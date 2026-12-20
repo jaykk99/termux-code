@@ -2704,6 +2704,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
   }
+  // Files that already landed in earlier chunks count as done in the
+  // restored plan/todos. Without this the model saw 0/13 done on every
+  // resume and rewrote package.json instead of the next missing module
+  // (live 2026-12-20 attempt 08: three wasted package rewrites).
+  if (researchKitPrompt() && !chatIntent.chat) {
+    const fileLanded = (file) => {
+      if (file === 'research.md') return existsSync(path.join(root, 'research.md'));
+      if (file === 'package.json') return researchKitPackageOk();
+      try {
+        const abs = path.join(root, file);
+        return existsSync(abs) && readFileSync(abs, 'utf8').trim().length > 0;
+      } catch { return false; }
+    };
+    const stepLanded = (text) => {
+      const m = /^Step\s+(\d+)\/10\s+([^:]+):/.exec(String(text || ''));
+      return Boolean(m && fileLanded(m[2].trim()));
+    };
+    planSteps = planSteps.map((s) => (stepLanded(s.text) ? { ...s, done: true } : s));
+    todoItems = todoItems.map((t) => (stepLanded(t.content) ? { ...t, status: 'completed' } : t));
+    if (todoItems.length) {
+      agent._turnTodos = todoItems;
+      metrics.summaryPlan = planRecord(planSteps);
+    }
+  }
   let finishCheckTries = 0;
   let repeatHeldThisStep = false;
   // Varied path guesses (lib/repeat-guard.mjs PathMissTracker): the
@@ -5605,6 +5629,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // should run first (live 2026-12-20 attempt 08 chunk 2).
           if (researchKitPrompt() && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const writeTarget = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+            if (writeTarget === 'package.json' && researchKitPackageOk()) {
+              const nextFile = researchKitOrder.slice(1).find((f) => !existsSync(path.join(root, f))) || 'npm test and CLI cases';
+              heldResults.set(call,
+                `RESEARCH_KIT_ORDER: package.json already has the exact requested fields; do not rewrite it. Next deliverable: ${nextFile}.`);
+              console.log(C.amber(`  [kit] Held package.json rewrite; next is ${nextFile}.`));
+              continue;
+            }
             if (writeTarget === 'research.md' &&
                 existsSync(path.join(root, 'research.md')) && existsSync(path.join(root, '.termux-code', 'research-facts.md')) &&
                 readFileSync(path.join(root, 'research.md'), 'utf8').trim().length > 500) {
@@ -5661,6 +5692,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               heldResults.set(call,
                 `RESEARCH_KIT_WRITE: do not read ${targetRel}; research.md is already saved. Next deliverable is ${nextFile}; write it now, verify it, then move to the next file.`);
               console.log(C.amber(`  [kit] Held ${targetRel} read; next is ${nextFile}.`));
+              continue;
+            }
+            if (nextFile && targetRel === nextFile && researchKitSpecLines[nextFile] && !existsSync(path.join(root, nextFile))) {
+              const lines = researchKitSpecLines[nextFile];
+              heldResults.set(call,
+                `RESEARCH_KIT_READ_SPEC: ${nextFile} does not exist yet. Read its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately.`);
+              console.log(C.amber(`  [kit] Redirected missing ${nextFile} read to its spec lines ${lines[0]}-${lines[1]}.`));
               continue;
             }
             if (targetRel === stagedPromptContext.path) {
