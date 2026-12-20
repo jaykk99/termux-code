@@ -6354,7 +6354,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           !gate.issues.some((i) => i.file === d && i.code === 'missing-deliverable'));
         const hardIssue = gate.issues.some((i) =>
           ['esm-require', 'syntax-error', 'syntax-timeout', 'json-invalid', 'duplicate-json-key',
-            'duplicate-record-id', 'matrix-mismatch', 'script-failed', 'script-timeout', 'stdout-json-invalid', 'proof-format'].includes(i.code));
+            'duplicate-record-id', 'matrix-mismatch', 'script-failed', 'script-timeout', 'stdout-json-invalid', 'proof-format',
+            'script-output-mismatch', 'report-mismatch', 'payouts-mismatch'].includes(i.code));
         if (allExist || hardIssue || stepWrote || changed.size > changedBefore) {
           finishCheckTries += 1;
           metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
