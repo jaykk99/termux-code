@@ -317,6 +317,73 @@ The module records all five outcomes (focused tests cover each one). In this liv
 1. **Placeholder deliverable left behind (ten/2 FAIL).** `ARCHITECTURE.md` contained only `This file will contain ...` while the model put diagram text in `mermaid_diagrams.txt`. `lib/finish-checks.mjs` and `lib/thinking-system.mjs` now reject short placeholder deliverables (`placeholder-deliverable` / “still a placeholder”) and keep the turn working; test in `tests/finish-checks.test.mjs`.
 2. **God-file refactor rewritten as one block, no `src/` modules (25/20 live rows).** The thinking notes now give an explicit module-first refactor order (`Refactor order: create the new module files under src/ first ... re-export shim ...`), and `buildThinkingNotes` expands a split/refactor prompt into four concrete plan-first steps: inspect, create `src/` modules keeping exports, replace original with a re-export shim, then tests + coverage comparison. Test in `tests/thinking-system.test.mjs`. The 25/20 workspace was reset to a fresh fixture for a clean plan-first attempt with `--max-turns 60`; attempt history is kept in the state.
 
-## Current real scoreboard (mid-run)
+## Final real scoreboard
 
-Only real grader results count. The graded rows are unchanged so far: **ten/1 PASS** (GLM, 163.3s, job `b40d3565-731f-4e82-8b97-3071753ce51f`, `snapshot cited, nothing changed`) and **ten/2 FAIL** (Qwen4, 83.2s, job `5e5d238c-ca7e-4618-97e3-c00f43e229ab`, `architecture map incomplete`). Suite totals: 25-suite 0/25 graded; ten-suite 2/10 graded; overall **2/35 graded, 33 pending**. 25/20 is still pending while its fresh module-first attempt runs; it is not filled in as pass or fail.
+Only real grader results count. In the current state: **1 PASS, 0 FAIL, 0 ERROR, 0 SKIP, 34 PENDING** (1/35 graded). ten/2's latest **graded** rerun was a real FAIL (GLM, job `0c266eea-25cf-4aa4-bb90-5fe8a58d54a8`, 8 turns, 113.8s, exit 1, `architecture map incomplete`) and is shown in the table, but the row was re-queued after that fail so the state keeps it pending for the next resume. Earlier ten/2 graded FAIL: Qwen4, 18 turns, 83.2s, job `5e5d238c-ca7e-4618-97e3-c00f43e229ab`, `architecture map incomplete`.
+
+| Suite | PASS | FAIL | ERROR | SKIP | PENDING | Graded / total |
+| --- | --- | --- | --- | --- | --- | --- |
+| 25 complex prompts | 0 | 0 | 0 | 0 | 25 | 0 / 25 |
+| ten-task | 1 | 0 | 0 | 0 | 9 | 1 / 10 |
+| **Total** | **1** | **0** | **0** | **0** | **34** | **1 / 35** |
+
+### Per-row table — all 35 rows
+
+| Case | Task | Status | Final model | Job id | Turns | Wall | Exit | Grader reason / last attempt |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 25/1 | Rate-limited scraper with resume | PENDING | `horde / aphrodite/TheDrummer/Skyfall-31B-v4.2` | — | — | — | — | Last attempt: stall 41.4s — chunk deadline 41.4s with no new checkpoint progress; progress 0 tools, 5 files (site/index.html, scraper.py, test_scraper.py, …) |
+| 25/2 | SQLite invoice ledger | PENDING | `horde / GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` | — | — | — | — | Last attempt: provider_error 7.4s — incomplete turn (provider_error): no answer; progress 6 tools, 3 files (schema.sql, seed_invoices.sql, .termux-code/thinking-notes.md) |
+| 25/3 | Pure-bash JSON parser | PENDING | `horde / GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` | — | — | — | — | Last attempt: provider_error 227.2s — incomplete turn (provider_error): no answer; progress 8 tools, 0 files |
+| 25/4 | Git history surgeon | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/5 | Flaky test hunter | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/6 | Cross-compile a C project | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/7 | Log pipeline with rotation | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/8 | CSV to typed schema validator | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/9 | Terminal dashboard | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/10 | Dependency upgrade with proof | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/11 | Streaming encrypted vault with tamper detection | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/12 | Rolling-checksum delta sync on 200 MB | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/13 | Bash + zsh completion generator from --help | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/14 | Lost-update reproduction and lock fix | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/15 | Orientation-aware image pipeline | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/16 | Static site generator | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/17 | Binary protocol client | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/18 | Profiling and optimisation | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/19 | Backup and restore drill | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/20 | Refactor a god-file | PENDING | `horde / Qwen/Qwen4-35B-A3B` | — | — | — | — | No grader result yet. Last attempt: stall 109s — chunk deadline 109s with no new checkpoint progress; progress 2 tools, 1 files (./project/package.json); no `src/` modules yet. |
+| 25/21 | Offline-first sync with vector clocks | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/22 | Regex parser rewritten as tokenizer + recursive descent | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/23 | CI pipeline with local runner | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/24 | Security audit with fixes | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| 25/25 | Multi-service integration with exactly-once and teardown | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| ten/1 | Ghost in the Machine - security audit | **PASS** | `horde / GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` | `b40d3565-731f-4e82-8b97-3071753ce51f` | 6 | 163.3s | 0 | `snapshot cited, nothing changed` |
+| ten/2 | Legacy codebase resurrection | PENDING (last graded rerun **FAIL**) | `horde / GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` (last graded); now requeued | `0c266eea-25cf-4aa4-bb90-5fe8a58d54a8` | 8 | 113.8s | 1 | `architecture map incomplete` — that rerun wrote `ARCHITECTURE.md` as `...`; the ellipsis gate now rejects it. A later rerun wrote a real Mermaid `ARCHITECTURE.md` then hit provider_error/stall; row is pending (5 tools, 1 files (ARCHITECTURE.md)). |
+| ten/3 | Zero-to-SaaS one-shot build | PENDING | `horde / GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` | — | — | — | — | Last attempt: stall 145.6s — chunk deadline 145.6s with no new checkpoint progress; progress 0 tools, 10 files (src/validation.mjs, src/store.mjs, src/persistence.mjs, …) |
+| ten/4 | Chaotic folder & receipt accountant | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| ten/5 | Autonomous bug-bash loop | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| ten/6 | OBD2 / hardware diagnostic CLI | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| ten/7 | Batch media editor | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| ten/8 | Game mod / accessibility builder | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| ten/9 | Personal MCP server | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+| ten/10 | Bespoke SVG brand studio | PENDING | none | — | — | — | — | not reached yet; progress not reached yet |
+
+### Real graded rows and live blockers
+
+- **ten/1 — PASS**: GLM, 6 turns, 163.3s, exit 0, job `b40d3565-731f-4e82-8b97-3071753ce51f`, grader `snapshot cited, nothing changed`.
+- **ten/2 — last graded rerun FAIL**: GLM, 8 turns, 113.8s, exit 1, job `0c266eea-25cf-4aa4-bb90-5fe8a58d54a8`, grader `architecture map incomplete`. That rerun wrote `ARCHITECTURE.md` as `...`, which the old placeholder gate accepted; the ellipsis gate now rejects it. The next rerun (Qwen3.8 then GLM) wrote a real Mermaid `ARCHITECTURE.md` and 11 source/test files, but hit provider_error at 205.8s and 249.2s, then Qwen4 stalled 166.8s; no new grader result, row pending.
+- **25/20 — PENDING, no grader result**: fresh fixture was reset for the plan-first run; GLM wrote root-level modules and Qwen4/Qwen3.8/GLM/demigod mostly re-read the 1257-line `app.js` before provider_error, repeated-tool-call or chunk deadline. Best fresh checkpoint was 18 tool results; no `src/` modules exist yet, so the grader was never called. Last chunk attempts: Qwen4 stall 596s; GLM provider_error 214.7s; demigod repeated_tool_call 272.3s; Qwen4 stall 109s.
+- **Other pending rows**: 25/1 has 5 files; 25/2 has 3 files; 25/3 has 8 tools; ten/3 has 10 files (from an earlier chunk); all other rows were not reached past saved checkpoints because the free Horde route kept failing over/stalling.
+
+### Checks run
+
+- Focused: `node --test tests/finish-checks.test.mjs tests/thinking-system.test.mjs` -> **39 pass, 0 fail** (includes the new bare-ellipsis placeholder test and the split-plan test).
+- Focused: `node --test tests/bench.test.mjs` -> **23 pass, 0 fail**.
+- Focused: `node --test tests/task-checkpoint.test.mjs` -> **31 pass, 0 fail**.
+- Full `npm test` with `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9`: **3081 tests, 3081 pass, 0 fail, exit 0** (402.5s, run after the ellipsis gate and split-plan changes). `benchmarks/pentest-report.md` was regenerated by tests and reverted with `git checkout -- benchmarks/pentest-report.md`..
+
+### What still needs the owner
+
+- **32 further rows beyond ten/2 and 25/20 are still pending (34 pending total) and 25/20 is still unproven live.** The free keyless Horde route sustained only bursts; most attempts ended in provider_error, repeated-tool-call or a stalled chunk before an answer. Run the exact repo-state resume command above repeatedly (or use a quieter/paid uncensored route) until rows reach the grader; do not mark pending rows as pass or fail.
+- **25/20 needs a faster route or more uninterrupted turns.** The plan-first source-module steps and the resume instruction (“inspection is done; start edits now; do not re-read the whole original file”) are in place, but no model has yet reached the grader on this fixture.
+- **ten/2's next rerun** already has a real Mermaid `ARCHITECTURE.md` in its workspace; the resume command will continue from that checkpoint. Requeue it with `--suites ten --case 2 --timeout 600 --max-turns 30 --chunk-seconds 420 --request-timeout 240 --resume` when the route is quieter.
+- **Checks and commits**: local main has all state, code, tests and this report; push was not yet done at report write except as noted below.
