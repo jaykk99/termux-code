@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, symlink, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,9 @@ import {
   BENCH_SUITES, benchExitCode, benchMarkdown, benchScore, parseBenchArgs, runBench,
 } from '../lib/bench.mjs';
 import { benchToolEnv, buildBenchCliArgs, extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
+import { BENCH_MODELS, classifyRouteOutcome, createModelHealth, HEALTH_OUTCOMES, isRouteFailure, loadModelHealth, saveModelHealth } from '../lib/bench-model-health.mjs';
+import { checkWriteBeforeGrader, deliverablesForTask, diffWorkspace, isCheckLikeCommand, snapshotWorkspace, writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
+import { loadLiveSuite } from '../benchmarks/live-suites.mjs';
 
 test('bench requires --live and a known suite', () => {
   assert.equal(parseBenchArgs(['pentest']).error, '--live is required: bench never reports a stubbed score');
@@ -40,7 +43,9 @@ test('bench defaults are fair to the free route: 900s timeout and 20 turns', () 
 test('live bench children get the provisioned tools and a bounded free-route outage wait', () => {
   const env = benchToolEnv({ PATH: '/usr/bin' });
   assert.equal(env.TERMUX_CODE_NO_UPDATE, '1');
-  assert.equal(env.TERMUX_CODE_OUTAGE_WAIT_MS, '120000');
+  assert.equal(env.TERMUX_CODE_OUTAGE_WAIT_MS, '0');
+  assert.equal(env.TERMUX_CODE_PROVIDER_WAIT_MS, '90000');
+  assert.equal(env.TERMUX_CODE_BENCH_WRITE_FIRST, '1');
   assert.match(env.PATH, /termux-code-bench-tools/);
   const kept = benchToolEnv({ PATH: '/usr/bin', TERMUX_CODE_OUTAGE_WAIT_MS: '300000' });
   assert.equal(kept.TERMUX_CODE_OUTAGE_WAIT_MS, '300000');
@@ -246,6 +251,116 @@ test('structured execution route and Horde jobs win over startup model defaults'
   assert.equal(diag.answer, 'done');
   assert.deepEqual(diag.jobIds, ['job-from-metrics-1', 'job-from-logs-2']);
   assert.equal(diag.jobId, 'job-from-logs-2');
+});
+
+test('model health tracks every known model and records all five outcomes plus failover order', () => {
+  const health = createModelHealth(null, { cooldownMs: 60_000, now: () => 1_000_000 });
+  for (const id of BENCH_MODELS) assert.ok(health.has(id), `tracks ${id}`);
+  assert.deepEqual([...HEALTH_OUTCOMES], ['success', 'stall', 'empty', 'invalid_tool_call', 'provider_error']);
+  const a = BENCH_MODELS[0];
+  const b = BENCH_MODELS[1];
+  health.record(b, 'success');
+  health.record(b, 'success');
+  health.record(a, 'stall');
+  health.record(a, 'empty');
+  health.record(a, 'invalid_tool_call');
+  health.record(a, 'provider_error');
+  const entry = health.entry(a);
+  assert.equal(entry.attempts, 4);
+  assert.equal(entry.stall, 1);
+  assert.equal(entry.empty, 1);
+  assert.equal(entry.invalid_tool_call, 1);
+  assert.equal(entry.provider_error, 1);
+  assert.equal(health.entry(b).success, 2);
+  assert.ok(health.score(b) > health.score(a));
+  assert.equal(health.choose({ tried: [] }).id, b, 'picks the healthiest model');
+  assert.notEqual(health.choose({ tried: [b] }).id, b, 'moves on after a real failure');
+  // Two consecutive route failures park a model briefly.
+  const c = BENCH_MODELS[2];
+  health.record(c, 'provider_error');
+  health.record(c, 'stall');
+  assert.equal(health.healthy(c), false);
+  assert.equal(createModelHealth(health.snapshot(), { now: () => 2_000_000 }).entry(c).provider_error, 1);
+});
+
+test('route failure classification keeps check crashes out of failover and reads chain-log models', () => {
+  assert.equal(classifyRouteOutcome({ status: 'pass' }), 'success');
+  assert.equal(classifyRouteOutcome({ status: 'fail', reason: 'answer missed x' }), 'success');
+  assert.equal(classifyRouteOutcome({ status: 'error', reason: 'incomplete turn (provider_error): x' }), 'provider_error');
+  assert.equal(classifyRouteOutcome({ status: 'error', reason: 'timed out after 900s' }), 'stall');
+  assert.equal(classifyRouteOutcome({ status: 'error', reason: 'incomplete turn (repeated_tool_call): x' }), 'invalid_tool_call');
+  assert.equal(classifyRouteOutcome({ status: 'error', reason: 'empty reply: 3' }), 'empty');
+  assert.equal(classifyRouteOutcome({ status: 'error', reason: 'check crashed: boom' }), null);
+  assert.equal(isRouteFailure({ status: 'error', reason: 'incomplete turn (provider_error): x' }), true);
+  assert.equal(isRouteFailure({ status: 'error', reason: 'check crashed: boom' }), false);
+  const health = createModelHealth(null, { now: () => 1000 });
+  const seen = health.recordRow({
+    status: 'error', model: BENCH_MODELS[1], reason: 'empty reply',
+    logTail: `[chain] horde/${BENCH_MODELS[2]} failed: provider 503\n[chain] horde/${BENCH_MODELS[3]} failed: invalid tool call`,
+  });
+  assert.ok(seen.some((s) => s.model === BENCH_MODELS[2] && s.outcome === 'provider_error'));
+  assert.ok(seen.some((s) => s.model === BENCH_MODELS[3] && s.outcome === 'invalid_tool_call'));
+  assert.equal(health.entry(BENCH_MODELS[1]).empty, 1);
+});
+
+test('write-before-check gate covers every 25 and ten-task suite case', async () => {
+  const tasks = [
+    ...(await loadLiveSuite('25')).map((task) => ({ suite: '25', task })),
+    ...(await loadLiveSuite('ten')).map((task) => ({ suite: 'ten', task })),
+  ];
+  assert.equal(tasks.length, 35, 'all 35 suite cases are covered');
+  for (const { suite, task } of tasks) {
+    const label = `${suite}/${task.id}`;
+    const rule = deliverablesForTask(task);
+    const before = { 'package.json': '10:1' };
+    if (rule.readOnly) {
+      const clean = checkWriteBeforeGrader({ before, after: { ...before }, requiredFiles: rule.files, readOnly: true });
+      assert.equal(clean.ok, true, `${label} read-only row may run its answer grader with no writes`);
+      const wrote = checkWriteBeforeGrader({ before, after: { ...before, 'notes.txt': '3:2' }, requiredFiles: rule.files, readOnly: true });
+      assert.equal(wrote.blocked, true, `${label} read-only row blocks a grader after writes`);
+      continue;
+    }
+    const blocked = checkWriteBeforeGrader({ before, after: { ...before }, requiredFiles: rule.files, readOnly: false });
+    assert.equal(blocked.blocked, true, `${label} grader must wait for a written deliverable`);
+    assert.match(blocked.reason, /write-before-check gate/);
+    const written = { ...before, ...(rule.files.length ? Object.fromEntries(rule.files.map((f) => [f, '20:2'])) : { 'deliverable.txt': '20:2' }) };
+    const allowed = checkWriteBeforeGrader({ before, after: written, requiredFiles: rule.files, readOnly: false });
+    assert.equal(allowed.ok, true, `${label} grader runs after the deliverable is written`);
+    const diff = diffWorkspace(before, written);
+    assert.ok(diff.created.length >= 1, `${label} sees the created deliverable`);
+  }
+  assert.equal(deliverablesForTask((await loadLiveSuite('ten'))[1]).files.includes('ARCHITECTURE.md'), true);
+});
+
+test('CLI write-before-check gate blocks early checks and missing scripts, then allows after a write', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-wgate-'));
+  try {
+    const base = { benchMode: true, root: dir, coding: true };
+    const prompt = 'Build a Python scraper and write JSONL output. Test it and prove no duplicates.';
+    const early = writeBeforeCheckToolGate({ ...base, tool: 'bash', args: { command: 'python3 scrape.py' }, prompt, changedFiles: [] });
+    assert.equal(early.blocked, true);
+    assert.match(early.message, /^Write-before-check gate:/);
+    const testEarly = writeBeforeCheckToolGate({ ...base, tool: 'run_tests', args: {}, prompt, changedFiles: [] });
+    assert.equal(testEarly.blocked, true);
+    const inspectEarly = writeBeforeCheckToolGate({ ...base, tool: 'bash', args: { command: 'echo ok' }, prompt, changedFiles: [] });
+    assert.equal(inspectEarly.blocked, false, 'plain inspection/echo is not a check');
+    const scriptMissing = writeBeforeCheckToolGate({ ...base, tool: 'bash', args: { command: 'python3 scrape.py' }, prompt, changedFiles: ['README.md'] });
+    assert.equal(scriptMissing.blocked, true);
+    assert.match(scriptMissing.message, /scrape\.py does not exist/);
+    await writeFile(path.join(dir, 'scrape.py'), 'print(1)\n');
+    const ok = writeBeforeCheckToolGate({ ...base, tool: 'bash', args: { command: 'python3 scrape.py' }, prompt, changedFiles: ['scrape.py'] });
+    assert.equal(ok.blocked, false);
+    const inspect = writeBeforeCheckToolGate({ ...base, tool: 'bash', args: { command: 'ls -la' }, prompt, changedFiles: ['scrape.py'] });
+    assert.equal(inspect.blocked, false);
+    assert.equal(isCheckLikeCommand('ls -la'), false);
+    assert.equal(isCheckLikeCommand('npm test'), true);
+    const readOnly = writeBeforeCheckToolGate({ ...base, tool: 'bash', args: { command: 'cat snapshots/ps.txt' }, prompt: 'Inspect processes and give a risk report before touching anything.', changedFiles: [] });
+    assert.equal(readOnly.blocked, false);
+    const snap = await snapshotWorkspace(dir);
+    assert.ok('scrape.py' in snap);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('the markdown scoreboard states the score and the deciding reason per task', () => {

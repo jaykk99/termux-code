@@ -39,6 +39,9 @@ async function loadTen() {
     ...t,
     start: t.prepare ? (dir) => t.prepare(dir) : null,
     stop: async (handle) => { if (typeof handle === 'function') await handle(); },
+    // Ghost (ten/1) is the answer-only read-only audit: it must write no files.
+    readOnly: t.id === 1,
+    deliverables: t.id === 2 ? ['ARCHITECTURE.md'] : [],
     // Never hide a missing toolchain as a quiet skip: name the missing tools,
     // the setup script and the fact that the case did not run.
     skipReason: t.requiresTools && missing.length

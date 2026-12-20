@@ -78,6 +78,7 @@ import {
   withApproveCommands, withoutApproveCommands, approveCommandsNotice,
 } from '../lib/permission-modes.mjs';
 import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
+import { writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList } from '../lib/rewind.mjs';
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
@@ -5763,6 +5764,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         await agent.rewind.snapshot(call, messages.slice(0, turnStart + 1), turnStart, turnLabel);
       }
       if (agent.stream?.toolUse) agent.stream.toolUse(call);
+      // Bench write-before-check gate: a live row must write its deliverable
+      // before running a check or tests. Other sessions are unchanged.
+      const benchWriteGate = process.env.TERMUX_CODE_BENCH_WRITE_FIRST === '1' && root && !progress.recon &&
+        (call.name === 'bash' || call.name === 'run_tests')
+        ? writeBeforeCheckToolGate({
+          tool: call.name, args: call.args, root,
+          prompt: String(originalRequest || ''), changedFiles: [...changed],
+        })
+        : { blocked: false, message: '' };
       try {
         if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name)) {
           // The allowlist is enforced here, before hooks, approvals or the
@@ -5794,6 +5804,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = commandBlockReason(agent.projectConfig, call);
           ok = false;
           policyRefusal = true;
+        } else if (benchWriteGate.blocked) {
+          result = benchWriteGate.message;
+          ok = false;
         } else if (((call.name === 'bash') ||
             (call.name === 'process' && String(call.args.action || '').toLowerCase() === 'start')) &&
           destructiveShellReason(call.args.command) &&
