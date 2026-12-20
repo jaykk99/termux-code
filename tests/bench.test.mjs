@@ -201,6 +201,13 @@ test('timeout diagnostics parse the Horde job id and served route from real CLI 
   assert.deepEqual(extractJobIds('Horde job_id=job-abc-123 timed out waiting in the queue'), ['job-abc-123']);
 });
 
+test('bench keeps the per-case wall limit separate from the per-request wait', () => {
+  const args = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task', maxTurns: 20, timeoutSec: 900, requestTimeoutSec: 240 });
+  assert.equal(args[args.indexOf('--timeout') + 1], '240');
+  const same = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task', timeoutSec: 300 });
+  assert.equal(same[same.indexOf('--timeout') + 1], '300');
+});
+
 test('bench passes the CLI whole-run --max-turns cap, not only per-window -n', () => {
   const args = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task', maxTurns: 16, timeoutSec: 300 });
   const flag = args.indexOf('--max-turns');
