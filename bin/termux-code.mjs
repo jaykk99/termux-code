@@ -6351,7 +6351,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const hardIssue = gate.issues.some((i) =>
           ['esm-require', 'syntax-error', 'syntax-timeout', 'json-invalid', 'duplicate-json-key',
             'duplicate-record-id', 'matrix-mismatch', 'script-failed', 'script-timeout', 'stdout-json-invalid'].includes(i.code));
-        if (allExist || hardIssue) {
+        if (allExist || hardIssue || stepWrote || changed.size > changedBefore) {
           finishCheckTries += 1;
           metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
           console.log(C.amber(`  [finish-check] ${gate.issues[0].message}; giving one repair instruction before finish.`));
