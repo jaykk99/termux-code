@@ -39,8 +39,11 @@ async function loadTen() {
     ...t,
     start: t.prepare ? (dir) => t.prepare(dir) : null,
     stop: async (handle) => { if (typeof handle === 'function') await handle(); },
-    // The three toolchain tasks cannot be judged on a phone without them.
-    skipReason: t.requiresTools && missing.length ? `missing bench tools: ${missing.join(', ')}` : null,
+    // Never hide a missing toolchain as a quiet skip: name the missing tools,
+    // the setup script and the fact that the case did not run.
+    skipReason: t.requiresTools && missing.length
+      ? `cannot run: missing bench toolchain (${missing.join(', ')}); run sh benchmarks/setup-task-tools.sh or set TERMUX_CODE_BENCH_TOOLS; case skipped, not passed`
+      : null,
   }));
 }
 

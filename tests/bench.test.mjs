@@ -28,6 +28,30 @@ test('bench requires --live and a known suite', () => {
   assert.deepEqual(BENCH_SUITES, ['ten', '25', 'pentest']);
 });
 
+test('bench defaults are fair to the free route: 600s timeout and 20 turns', () => {
+  const defaults = parseBenchArgs(['25', '--live']);
+  assert.equal(defaults.timeoutSec, 600);
+  assert.equal(defaults.maxTurns, 20);
+  const args = buildBenchCliArgs({ project: '/tmp/ws', prompt: 'task' });
+  assert.equal(args[args.indexOf('--timeout') + 1], '600');
+  assert.equal(args[args.indexOf('--max-turns') + 1], '20');
+});
+
+test('a live row records exit and the markdown scoreboard names model, job id and exit', async () => {
+  const results = await runBench({
+    tasks: [{ id: 'a' }],
+    execute: async () => ({
+      status: 'fail', reason: 'artifact missing', model: 'worker-a', provider: 'horde',
+      jobId: 'job-exit-1', turns: 3, exit: 0,
+    }),
+  });
+  assert.equal(results[0].exit, 0);
+  const md = benchMarkdown({ suite: '25', model: null, results });
+  assert.match(md, /model=worker-a/);
+  assert.match(md, /job_id=job-exit-1/);
+  assert.match(md, /exit=0/);
+});
+
 test('bench parses a phone-sized invocation', () => {
   const o = parseBenchArgs(['pentest', '--live', '--model', 'dolphin', '--max-turns', '8', '--timeout', '90', '--case', '1,3', '--json', '--report', 'out.md']);
   assert.equal(o.error, null);
