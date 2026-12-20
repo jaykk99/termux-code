@@ -2692,29 +2692,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const key = `${rel}:${st.size}:${st.mtimeMs}`;
     if (researchKitBadCache.has(key)) return researchKitBadCache.get(key);
     let problem = null;
+    const scrubRoot = (text) => String(text || '').split(`${root}${path.sep}`).join('').split(String(root)).join('.').replace(/\s+/g, ' ').trim();
     try {
       const syn = spawnSync(process.execPath, ['--check', abs], { encoding: 'utf8', timeout: 10_000 });
       if (syn.status !== 0) {
-        problem = `syntax check failed: ${String(syn.stderr || syn.stdout || '').replace(/\s+/g, ' ').trim().slice(-180)}`;
+        problem = `syntax check failed: ${scrubRoot(syn.stderr || syn.stdout || '').slice(-180)}`;
       } else {
         const exportsNeeded = RESEARCH_KIT_MODULE_EXPORTS[rel];
         if (exportsNeeded?.length) {
           const probe = `const m = await import('./${rel}'); const missing = ${JSON.stringify(exportsNeeded)}.filter((k) => typeof m[k] !== 'function'); if (missing.length) { console.error('missing exports: ' + missing.join(', ')); process.exit(2); }`;
           const res = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: root, encoding: 'utf8', timeout: 10_000 });
           if (res.status !== 0) {
-            problem = `module check failed: ${String(res.stderr || res.stdout || 'import failed').replace(/\s+/g, ' ').trim().slice(0, 180)}`;
+            problem = `module check failed: ${scrubRoot(res.stderr || res.stdout || 'import failed').slice(0, 180)}`;
           } else {
             const smoke = RESEARCH_KIT_SMOKE_JS[rel];
             if (smoke) {
               const smokeRes = spawnSync(process.execPath, ['--input-type=module', '-e', smoke], { cwd: root, encoding: 'utf8', timeout: 10_000 });
               if (smokeRes.status !== 0) {
-                problem = `behavior check failed: ${String(smokeRes.stderr || smokeRes.stdout || 'probe failed').replace(/\s+/g, ' ').trim().slice(0, 220)}`;
+                problem = `behavior check failed: ${scrubRoot(smokeRes.stderr || smokeRes.stdout || 'probe failed').slice(0, 220)}`;
               }
             }
           }
         }
       }
-    } catch (err) { problem = String(err?.message || err).slice(0, 180); }
+    } catch (err) { problem = scrubRoot(err?.message || err).slice(0, 180); }
     researchKitBadCache.set(key, problem);
     return problem;
   };
@@ -2758,7 +2759,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     const requiredExports = (RESEARCH_KIT_MODULE_EXPORTS[target.file] || []).join(', ');
     const exists = existsSync(path.join(root, target.file));
-    const focusText = `[RESEARCH_KIT_NEXT_SPEC] Next required file: ${target.file}. Required exports: ${requiredExports || 'exactly those in the spec'}. ${target.problem ? `Current per-file check failure: ${target.problem}. Fix it now.` : `Write ${target.file} now.`} ${exists ? 'The file already exists: use edit_file for a targeted fix, or rewrite it completely with write_file as a full compact module of at least 20 lines (never a short stub); append_file extends it.' : 'Use write_file for the new file, under ~1200 chars with no comments; use append_file for any rest.'} Keep exact export names from the spec.\n--- spec lines ${lines[0]}-${lines[1]} ---\n${spec}\n--- end spec ---`;
+    const focusText = `[RESEARCH_KIT_NEXT_SPEC] Next required file: ${target.file}. Write it at the workspace-relative path ${target.file} (never an absolute path or a path with tmp/ in it). Required exports: ${requiredExports || 'exactly those in the spec'}. ${target.problem ? `Current per-file check failure: ${target.problem}. Fix it now.` : `Write ${target.file} now.`} ${exists ? 'The file already exists: use edit_file for a targeted fix, or rewrite it completely with write_file as a full compact module of at least 20 lines (never a short stub); append_file extends it.' : 'Use write_file for the new file, under ~1200 chars with no comments; use append_file for any rest.'} Keep exact export names from the spec.\n--- spec lines ${lines[0]}-${lines[1]} ---\n${spec}\n--- end spec ---`;
     if (activeBigPrompt || stagedPromptContext?.reference) {
       if (stagedPromptContext) stagedPromptContext.focus = focusText;
       if (activeBigPrompt) activeBigPrompt.focus = focusText;
