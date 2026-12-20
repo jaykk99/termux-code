@@ -25,7 +25,7 @@ const LIVE_SUITES = path.join(ROOT, 'benchmarks', 'live-suites.mjs');
 function parseArgs(argv) {
   const opts = {
     out: '/tmp/live-suites.json', suites: ['25', 'ten'], concurrency: 3,
-    timeoutSec: 900, maxTurns: 20, resume: false, retryErrors: false, noProvision: false,
+    timeoutSec: 900, maxTurns: 20, resume: false, retryErrors: false, noProvision: false, cases: [],
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -42,8 +42,9 @@ function parseArgs(argv) {
     else if (a === '--resume') opts.resume = true;
     else if (a === '--retry-errors') opts.retryErrors = true;
     else if (a === '--no-provision') opts.noProvision = true;
+    else if (a === '--case') opts.cases.push(...String(next()).split(',').map((s) => s.trim()).filter(Boolean));
     else if (a === '-h' || a === '--help') {
-      console.log('usage: node benchmarks/run-live-suites.mjs [--out file] [--suites 25,ten] [--concurrency 3] [--timeout 900] [--max-turns 20] [--resume] [--retry-errors] [--no-provision]');
+      console.log('usage: node benchmarks/run-live-suites.mjs [--out file] [--suites 25,ten] [--case 20,1] [--concurrency 3] [--timeout 900] [--max-turns 20] [--resume] [--retry-errors] [--no-provision]');
       process.exit(0);
     } else throw new Error(`unknown option ${a}`);
   }
@@ -106,10 +107,19 @@ async function runOne({ suite, task, opts }) {
     child.on('close', (code) => finish(code));
   });
   const wallMs = Date.now() - started;
-  const lines = String(run.out || '').split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{'));
+  // `bench --json` prints one pretty-printed JSON object on stdout; progress goes to stderr.
   let parsed = null;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    try { parsed = JSON.parse(lines[i]); break; } catch { /* keep looking */ }
+  try { parsed = JSON.parse(String(run.out || '').trim()); } catch { /* fall through */ }
+  if (!parsed) {
+    const lines = String(run.out || '').split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{'));
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try { parsed = JSON.parse(lines[i]); break; } catch { /* keep looking */ }
+    }
+  }
+  if (!parsed) {
+    const outText = String(run.out || '');
+    const start = outText.lastIndexOf('\n{');
+    if (start >= 0) { try { parsed = JSON.parse(outText.slice(start + 1)); } catch { /* fall through */ } }
   }
   if (parsed) {
     const row = rowFromJson(parsed, suite, task, run.code, wallMs);
@@ -184,9 +194,13 @@ async function main() {
   }
   const mod = await import(pathToFileURL(LIVE_SUITES).href);
   const perSuite = [];
+  const wantedCases = opts.cases.length ? new Set(opts.cases) : null;
   for (const suite of opts.suites) {
     const tasks = await mod.loadLiveSuite(suite);
-    perSuite.push(tasks.filter((task) => !done.has(doneKey(suite, task.id))).map((task) => ({ suite, task })));
+    perSuite.push(tasks
+      .filter((task) => !wantedCases || wantedCases.has(String(task.id)))
+      .filter((task) => !done.has(doneKey(suite, task.id)))
+      .map((task) => ({ suite, task })));
   }
   // Interleave suites so one long 25-suite case cannot starve the ten-task run.
   const queue = [];
