@@ -6339,7 +6339,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // (ESM require, syntax, JSON, duplicate IDs, wrong matrix, failing
     // script), give the model its one exact repair instruction with a small
     // diff now instead of waiting for a final answer that may never come.
-    if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat && finishCheckTries < 1 &&
+    if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat &&
         (reply.toolCalls?.length > 0 || stepWrote || changed.size > changedBefore) &&
         (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
       const gate = await checkFinishDeliverables(root, originalRequest, {
@@ -6349,7 +6349,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const doneNow = await concludeVerifiedIfDone('once the deterministic finish checks passed');
         if (doneNow) return doneNow;
       }
-      if (!gate.ok) {
+      if (!gate.ok && finishCheckTries < 1) {
         const allExist = gate.deliverables.length > 0 && gate.deliverables.every((d) =>
           !gate.issues.some((i) => i.file === d && i.code === 'missing-deliverable'));
         const hardIssue = gate.issues.some((i) =>
