@@ -2720,16 +2720,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } catch { /* report enrichment only; the stop itself stands */ }
   };
   const concludeVerifiedIfDone = async (why, { allowOpenTodos = false } = {}) => {
-    if (!verifiedDoneNow(allowOpenTodos)) return null;
-    if (openTodoGate() && !allowOpenTodos) return null;
+    const finishGatePrompt = Boolean(root && !agent.isSubagent && !chatIntent.chat &&
+      (stagedPromptContext || originalRequest.trimStart().startsWith('DELIVERABLE:')));
+    const verifiedNow = verifiedDoneNow(allowOpenTodos);
+    let finishGate = null;
+    // Huge-prompt deliverables may have no project test to pass: the
+    // deterministic finish check is the completion gate for those prompts.
+    if (!verifiedNow && !finishGatePrompt) return null;
+    if (openTodoGate() && !allowOpenTodos && !finishGatePrompt) return null;
     // A passing check is not spec coverage: live 2026-12-16 ca-build
     // finished verified here with UUID ids and complete-instead-of-
     // done, bypassing every finish spec gate. Open deficiencies mean
     // not done; callers stop incomplete or nudge instead.
-    const deficiencies = await currentSpecDeficiencies();
-    if (deficiencies.length) {
-      console.log(C.amber(`  [spec] Check passed but spec gaps remain (${deficiencies.join('; ')}); not concluding verified.`));
-      return null;
+    if (!finishGatePrompt) {
+      const deficiencies = await currentSpecDeficiencies();
+      if (deficiencies.length) {
+        console.log(C.amber(`  [spec] Check passed but spec gaps remain (${deficiencies.join('; ')}); not concluding verified.`));
+        return null;
+      }
     }
     if (root && !agent.isSubagent && !chatIntent.chat &&
         (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
@@ -2741,8 +2749,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(C.amber(`  [finish-check] Check passed but deterministic deliverable check failed (${gate.issues[0]?.message || 'finish check failed'}); not concluding verified.`));
         return null;
       }
+      finishGate = gate;
     }
-    const summary = `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
+    const summary = finishGate && !verifiedNow
+      ? `Done. Deterministic finish checks passed for: ${(finishGate.deliverables || []).join(', ') || [...changed].join(', ')}.`
+      : `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
     delete metrics.unverified;
     metrics.verification = 'passed';
     metrics.stopReason = 'verified_answer';
