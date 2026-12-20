@@ -127,7 +127,8 @@ import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestN
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
-import { LoopBreaker, loopBreakerNote, loopPlainLine, stderrTailOf } from '../lib/loop-breaker.mjs';
+import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf } from '../lib/loop-breaker.mjs';
+import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateRequestLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
 import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
@@ -1612,6 +1613,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       })
     : { chat: false, exact: null, reason: 'task turn' };
   metrics.plainChat = chatIntent.chat;
+  // Durable plan notes (thinking system): written before the first model
+  // call for every task, kept at .termux-code/thinking-notes.md so a resume
+  // keeps the goal, exact files, checks, risks and request-line checklist.
+  let thinkingNotes = null;
+  let thinkingNotesRestored = false;
+  let selfCheckTries = 0;
+  let lastSelfCheck = null;
+  const notesApply = () => Boolean(root && !chatIntent.chat && !agent.isSubagent && !progress.recon);
+  if (notesApply()) {
+    try {
+      const notesPrompt = originalRequest;
+      const stagedForNotes = agent.promptContext || activeBigPrompt;
+      const savedFile = resumedTask && root ? await readThinkingNotes(root, resumedTask.prompt || notesPrompt) : null;
+      const resumedSummary = resumedTask?.thinkingNotes || null;
+      const restored = Boolean(savedFile || resumedSummary);
+      thinkingNotesRestored = restored;
+      thinkingNotes = buildThinkingNotes({
+        prompt: notesPrompt,
+        checkCommand: agent.verify?.command || null,
+        outputFile: progress.outputFile || null,
+        staged: stagedForNotes || null,
+        mode: progress.coding ? 'coding' : null,
+        existing: restored ? { assumed: ['plan restored from durable notes; earlier file/check evidence is not inherited until re-observed'] } : null,
+      });
+      if (resumedSummary?.steps?.length) {
+        thinkingNotes.steps = thinkingNotes.steps.map((s, i) => {
+          const old = resumedSummary.steps.find((r) => r.text === s.text) || resumedSummary.steps[i];
+          return old ? { ...s, done: s.done || old.done === true, checkPassed: s.checkPassed || old.checkPassed === true } : s;
+        });
+      }
+      metrics.thinkingNotesPath = NOTES_PATH;
+      metrics.thinkingNotesRestored = restored;
+      if (!savedFile) await writeThinkingNotes(root, thinkingNotes).catch(() => null);
+    } catch { thinkingNotes = null; }
+  }
   if (chatIntent.exact !== null) {
     metrics.stopReason = 'model_answer';
     metrics.verification = 'not_run';
@@ -1746,6 +1782,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     loopBudgetMs: Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) > 0
       ? Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) : undefined,
   });
+  const repeatedEditGuard = new RepeatedEditGuard();
   let loopPrevStateKey = null;
   let stallNotedRoutes = new Set();
   if (anchor.goal && (progress.coding || anchor.deliverables.length)) {
@@ -2276,7 +2313,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
-  const layered = [money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
+  const thinkingNote = thinkingNotes && !chatIntent.chat && !progress.recon
+    ? thinkingNotesPrompt(thinkingNotes, { restored: thinkingNotesRestored })
+    : null;
+  const layered = [thinkingNote, money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
   else if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
@@ -2372,6 +2412,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         checks: metrics.summaryChecks?.length ? metrics.summaryChecks : (resumedTask?.checks ?? []),
         verification: metrics.verification,
         observedCheck,
+        thinkingNotes: thinkingNotesSummary(thinkingNotes),
         parkedRoutes: metrics.parkedRoutes ?? resumedTask?.parkedRoutes ?? [],
         unverified: metrics.unverified ?? resumedTask?.unverified ?? null,
         toolResults: metrics.toolResults,
@@ -2408,6 +2449,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         no_implementation_evidence: 'no implementation was observed',
         no_change_evidence: 'no successful edit was observed',
         finish_check_failed: 'the deterministic finish check failed (a named deliverable is missing or invalid)',
+        request_lines_unmet: 'one or more lines of the original request are unmet or unproven',
       };
       noteUnverified(observedCheckCommand || agent.verify?.command || 'project check',
         (reasons[reason] || `turn stopped before finishing (${reason})`) +
@@ -2544,6 +2586,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       todoItems = plan.map((content) => ({ content, status: 'pending' }));
       agent._turnTodos = todoItems;
       metrics.summaryPlan = planRecord(planSteps);
+      if (thinkingNotes) {
+        try {
+          const refreshed = buildThinkingNotes({
+            prompt: originalRequest,
+            checkCommand: agent.verify?.command || null,
+            outputFile: progress.outputFile || null,
+            staged: stagedPromptContext,
+            planSteps: planSteps.map((s) => ({ ...s, check: undefined })),
+            existing: thinkingNotes,
+          });
+          thinkingNotes.steps = refreshed.steps.map((s) => ({ ...s, done: false, checkPassed: false }));
+          if (!thinkingNotesRestored && root) await writeThinkingNotes(root, thinkingNotes).catch(() => null);
+        } catch { /* notes refresh is best effort */ }
+      }
     }
   }
   let finishCheckTries = 0;
@@ -2725,6 +2781,79 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     return [...new Set(out)];
   };
+  // Evidence for the line-by-line request self-check. Only observed things
+  // count: changed files on disk, passed/failed checks, fetched pages. The
+  // model's final prose is never proof.
+  const buildRequestEvidence = async (answer = '') => {
+    const contentsByFile = {};
+    if (root) {
+      for (const f of changed) {
+        try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
+      }
+    }
+    const checks = (metrics.summaryChecks || [])
+      .filter((c) => c && typeof c.command === 'string' && c.command.trim() &&
+        !/^grounding check\b/i.test(c.command))
+      .map((c) => ({ command: c.command, status: c.status || 'not_run', output: c.output || '' }));
+    if (observedCheck === 'passed' && observedCheckCommand) checks.push({ command: observedCheckCommand, status: 'passed' });
+    else if (observedCheck === 'failed' && observedCheckCommand) checks.push({ command: observedCheckCommand, status: 'failed' });
+    if (metrics.verification === 'passed' && agent.verify?.command) checks.push({ command: agent.verify.command, status: 'passed' });
+    else if (metrics.verification === 'failed' && agent.verify?.command) checks.push({ command: agent.verify.command, status: 'failed' });
+    const pages = [...new Set([
+      ...(flow.fetchedUrls || []),
+      ...((flow.fetchedSources || []).map((s) => s?.url).filter(Boolean)),
+    ].map(String).filter(Boolean))];
+    return {
+      changed: [...changed],
+      contentsByFile,
+      checks,
+      pages,
+      exists: (f) => { try { return Boolean(root && existsSync(path.join(root, f))); } catch { return false; } },
+      outputFile: progress.outputFile || null,
+      outputWritten: progress.outputWritten === true,
+      answer,
+      inspected: progress.inspected === true || pages.length > 0 ||
+        (flow.evidence?.inspected?.length ?? 0) > 0 || metrics.toolResults > 0,
+      assumptions: thinkingNotes?.assumed || [],
+    };
+  };
+  const runSelfCheck = async (answer = '') => {
+    if (!thinkingNotes || !root || chatIntent.chat || progress.recon || researchOnlyNow()) {
+      return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
+    }
+    // Only judge work observed this turn. A resumed turn with no new tool
+    // work is owned by the recovery path (resume_unverified), not this gate.
+    if (!(changed.size || (metrics.summaryChecks || []).length || metrics.toolResults > 0 ||
+        progress.outputWritten || (flow.fetchedUrls || []).length || (flow.fetchedSources || []).length)) {
+      return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
+    }
+    // A failed check already has its own bounded ending (verification_failed
+    // / repeated_failures). Do not mask it with a self-check ending when no
+    // check has passed.
+    const summaryChecksNow = (metrics.summaryChecks || [])
+      .filter((c) => c && !/^grounding check\b/i.test(String(c.command || '')));
+    const anyPassedNow = summaryChecksNow.some((c) => c.status === 'passed') || observedCheck === 'passed' || metrics.verification === 'passed';
+    const failedNow = observedCheck === 'failed' || metrics.verification === 'failed' ||
+      summaryChecksNow.some((c) => c.status === 'failed');
+    if (failedNow && !anyPassedNow) {
+      return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
+    }
+    const evidence = await buildRequestEvidence(answer);
+    const result = evaluateRequestLines(originalRequest, evidence);
+    lastSelfCheck = result;
+    metrics.requestSelfCheck = {
+      ok: result.ok,
+      summary: result.summary,
+      unmet: result.unmet.map((u) => ({ line: u.line, text: u.text, reason: u.reason })),
+      tested: result.tested,
+      assumed: result.assumed,
+    };
+    metrics.tested = result.tested;
+    metrics.assumed = result.assumed;
+    thinkingNotes = applySelfCheckToNotes(thinkingNotes, result);
+    await writeThinkingNotes(root, thinkingNotes).catch(() => null);
+    return result;
+  };
   // Remaining finish gaps for honest stops that never reach the
   // finish gates (provider death after a loop trip / research gate
   // failure): the report's Not done yet must name them, not a
@@ -2780,6 +2909,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         return null;
       }
       finishGate = gate;
+    }
+    // Refuse a verified conclusion while any original request line is unmet
+    // or unproven. The numbered list is printed, never a success summary.
+    if (thinkingNotes && root) {
+      const sc = await runSelfCheck('');
+      if (!sc.skipped && !sc.ok) {
+        console.log(C.amber(`  [self-check] ${sc.unmet.length} request line(s) unmet or unproven; refusing a verified conclusion.`));
+        console.log(sc.unmetText);
+        return null;
+      }
     }
     const summary = finishGate && !verifiedNow
       ? `Done. Deterministic finish checks passed for: ${(finishGate.deliverables || []).join(', ') || [...changed].join(', ')}.`
@@ -4495,6 +4634,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           continue;
         }
       }
+      // Request-line self-check gate (thinking system): compare the result
+      // with each line of the original request, one line at a time, and
+      // refuse to finish while any line is unmet or unproven. Two repair
+      // rounds, then an honest incomplete stop with a NUMBERED list of the
+      // unmet lines instead of a summary.
+      if (thinkingNotes && root && !progress.blocked && !chatIntent.chat &&
+          !progress.recon && !researchOnlyNow()) {
+        const sc = await runSelfCheck(reply.text || '');
+        if (!sc.skipped && !sc.ok) {
+          if (selfCheckTries < 2 && agent.qualityGates) {
+            selfCheckTries += 1;
+            if (selfCheckTries >= 2) agent.escalateRoute?.();
+            console.log(C.amber(`  [self-check] ${sc.unmet.length} request line(s) unmet or unproven; refusing to finish (round ${selfCheckTries}/2).`));
+            messages.push({ role: 'user', content: `[Request self-check] You may not finish yet. Compare the result with each line of the original request, one line at a time. Unmet or unproven lines:\n${sc.unmetText}\nFix every numbered line with real file, command or page evidence, then finish. If a line truly cannot be met, give this numbered list of unmet lines, not a summary. Do not claim done without a command, test or page that proves each line.` });
+            stillWorking = true;
+            continue;
+          }
+          const note = `Turn incomplete: ${sc.unmet.length} request line(s) remain unmet or unproven.\n${sc.unmetText}`;
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.red('  [self-check] ' + note));
+          metrics.stopReason = 'request_lines_unmet';
+          metrics.remainingDeliverables = sc.unmet.map((u) => `line ${u.line}: ${String(u.text).replace(/\s+/g, ' ').slice(0, 180)}`);
+          metrics.requestSelfCheck = { ...(metrics.requestSelfCheck || {}), ok: false, unmet: sc.unmet.map((u) => ({ line: u.line, text: u.text, reason: u.reason })), tested: sc.tested, assumed: sc.assumed };
+          noteUnverified(observedCheckCommand || agent.verify?.command || 'request self-check',
+            `${sc.unmet.length} request line(s) unmet or unproven: ${sc.unmet.map((u) => `L${u.line} ${u.reason}`).join('; ').slice(0, 200)}`,
+            'fix every numbered unmet line, then say continue to resume');
+          printAnswer(sc.unmetText);
+          await reportTaskCheckpoint('request_lines_unmet');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
+        if (!sc.skipped && sc.ok) {
+          console.log(C.dim(`  [self-check] ${sc.summary.proven}/${sc.summary.total} request line(s) proven; tested ${sc.tested.length}, assumed ${sc.assumed.length}.`));
+        }
+      }
       // Citation + research gates judged earlier, before the local
       // verify stage: see the research-gate block above the pending-
       // check reruns. Nothing to re-judge here.
@@ -5238,6 +5412,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             heldResults.set(call, repeatHoldNote(call, heldRepeat));
             repeatHeldThisStep = true;
             if (agent.verbose || agent.debugTools) console.log(C.amber(`  [workflow] Held repeat ${call.name} after ${heldRepeat.count} identical failures; not run again.`));
+            continue;
+          }
+          // Repeated edits: hold an identical edit before its third run or a
+          // file edited past the cap with no passing check; tell it to re-plan.
+          const heldEdit = repeatedEditGuard.shouldHold(call);
+          if (heldEdit) {
+            heldResults.set(call, repeatedEditHoldNote(call, heldEdit));
+            metrics.repeatEdits = (metrics.repeatEdits || 0) + 1;
+            if (agent.verbose || agent.debugTools) console.log(C.amber(`  [workflow] Held repeated edit on ${heldEdit.path || 'a file'} after ${heldEdit.count} repeats; re-plan required.`));
           }
           continue;
         }
@@ -6311,6 +6494,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             if (!unrecoveredMiss) console.log(C.amber(`  [workflow] Same ${call.name} call failed ${rec.count} times with nothing changed; escalating the route and telling the model to change approach.`));
           }
         }
+        // Repeated edits: a passing check clears edit counts; an identical or
+        // thrashing edit asks for a re-plan instead of burning steps.
+        const editRec = repeatedEditGuard.record(call, {
+          ok,
+          checkPassed: ok && (projectCheck?.status === 'passed' || observedCheck === 'passed'),
+        });
+        if (editRec.replan) {
+          result = String(result ?? '') + editRec.note;
+          metrics.repeatEdits = (metrics.repeatEdits || 0) + 1;
+          agent.escalateRoute?.();
+          console.log(C.amber(`  [workflow] Repeated edit on ${editRec.path || call.args?.path || 'a file'}; asking for a re-plan before continuing.`));
+        }
       }
       appendToolResult(messages, model, call, result);
       pendingToolState = null;
@@ -6923,8 +7118,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       observedCheck || '',
     ].join('|');
     const checkNowPassed = observedCheck === 'passed' || metrics.verification === 'passed';
+    // A landed write is progress for the call/error breaker; repeated-edit
+    // thrash is owned by RepeatedEditGuard (re-plan/hold), so rewriting a
+    // file is not misreported as a no-progress loop here.
     const loopProgressed = changed.size > changedBefore
-      || (stepWrote && loopStateKey !== loopPrevStateKey)
+      || stepWrote
       || (checkNowPassed && !checkPassedBeforeStep);
     loopPrevStateKey = loopStateKey;
     const loopFirstCall = reply?.toolCalls?.[0];
@@ -6941,13 +7139,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         loopShape = `${loopShape}@${onlyArgs.start_line ?? onlyArgs.startLine ?? ''}-${onlyArgs.end_line ?? onlyArgs.endLine ?? ''}`;
       }
     }
+    const loopEditCall = reply?.toolCalls?.find((c) =>
+      ['edit_file', 'multi_edit', 'apply_patch', 'write_file', 'append_file'].includes(c?.name));
+    const loopEditKey = loopEditCall
+      ? `edit:${loopEditCall.name}:${String(loopEditCall.args?.path || loopEditCall.args?.file || '')}`
+      : null;
+    // Repeated failing checks are owned by the bounded verify/repeat-failure
+    // guards; the call/error breaker fingerprints other repeated tool errors.
+    const loopErrorKey = lastToolFailure && !['bash', 'run_tests'].includes(lastToolFailure.name) && !checkNowPassed
+      ? `${lastToolFailure.name}|${stderrTailOf(lastToolFailure.result || '', { lines: 3 })}`
+      : null;
     const loopStep = agent.qualityGates ? loopBreaker.note({
       fingerprint: loopExemptOnly ? null : (sig || stepSignature(reply?.toolCalls, reply?.text)),
       shape: loopShape,
       stateKey: loopStateKey,
+      errorKey: loopErrorKey,
+      editKey: loopEditKey,
       progressed: loopProgressed,
       milestone: checkNowPassed && !checkPassedBeforeStep,
-      label: loopLabel,
+      label: loopErrorKey ? lastToolFailure?.name || loopLabel : loopLabel,
     }) : { loop: false };
     if (loopStep.loop) {
       metrics.loopSwitches = (metrics.loopSwitches || 0) + 1;
@@ -6961,7 +7171,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (loopStep.action === 'stop') {
         const verified = await concludeVerifiedIfDone('instead of stopping on a loop');
         if (verified) return verified;
-        const note = `Turn incomplete: it kept looping (${loopStep.evidence}) through ${loopStep.trips} strategy switches, so it stopped instead of burning the rest of the budget. Checkpoint saved; say continue to resume a different way.`;
+        const sc = await runSelfCheck('').catch(() => null);
+        if (sc && !sc.skipped && !sc.ok) console.log(sc.unmetText);
+        const note = `Turn incomplete: it kept looping (${loopStep.evidence}) through ${loopStep.trips} strategy switches, so it stopped instead of burning the rest of the budget. Re-plan or ask one clear question, then say continue to resume a different way.`;
         console.log(C.red('  [looping] ' + note));
         metrics.stopReason = 'loop_detected';
         noteUnverified(agent.verify?.command || 'project check',
