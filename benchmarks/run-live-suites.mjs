@@ -26,7 +26,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  benchToolEnv, ensureBenchTools, extractJobIds, parseServedRoute, runDiagnostics, traceFrom,
+  benchToolEnv, checkpointProgress, ensureBenchTools, extractJobIds, parseServedRoute, runDiagnostics, traceFrom,
 } from '../lib/bench-live.mjs';
 import {
   BENCH_MODELS, classifyRouteOutcome, createModelHealth, formatHealthTable,
@@ -402,6 +402,7 @@ async function main() {
           const model = pending.model;
           const timeoutMs = Math.max(1000, Math.min((opts.timeoutSec + 90) * 1000, remaining() - 4000));
           const attemptStart = Date.now();
+          const progressBefore = await checkpointProgress(pending.workspace);
           activeModels.set(model, (activeModels.get(model) || 0) + 1);
           let out;
           try {
@@ -413,10 +414,41 @@ async function main() {
             activeModels.set(model, Math.max(0, (activeModels.get(model) || 1) - 1));
           }
           if (out.interrupted || stopping) {
+            const wallSec = Number((out.wallMs / 1000).toFixed(1));
+            const deadlineCut = !stopping && out.reason === 'chunk deadline';
+            const progressAfter = deadlineCut ? await checkpointProgress(pending.workspace) : null;
+            const progressed = progressAfter && (progressBefore.sig
+              ? progressAfter.sig !== progressBefore.sig && progressAfter.activity > progressBefore.activity
+              : progressAfter.activity > 0);
+            if (deadlineCut && out.wallMs >= 30_000 && progressAfter && !progressed) {
+              // A full chunk with no new tool result, file, plan or check is a
+              // real stall: record it and move this row to the next healthy
+              // model from the same workspace/checkpoint.
+              health.record(model, 'stall', { latencyMs: out.wallMs, note: 'chunk deadline with no new checkpoint progress' });
+              const attempt = {
+                model, pinnedModel: model, outcome: 'stall', status: 'error',
+                reason: `chunk deadline ${wallSec}s with no new checkpoint progress`,
+                jobId: null, turns: null, wallSec, exit: null, at: new Date().toISOString(),
+              };
+              pending.modelAttempts = [...(pending.modelAttempts || []), attempt];
+              pending.lastOutcome = 'stall';
+              pending.lastReason = attempt.reason;
+              pending.model = null;
+              pending.interrupted = true;
+              pending.updatedAt = new Date().toISOString();
+              await persist();
+              console.error(`[${item.suite}/${item.task.id}] stall ${wallSec}s model=${model} :: no new checkpoint progress; moving to next healthy model`);
+              if (remaining() < opts.minAttemptSeconds * 1000) {
+                pending.deferred = 'chunk deadline after stall';
+                await persist();
+                break;
+              }
+              continue;
+            }
             pending.interrupted = true;
             pending.updatedAt = new Date().toISOString();
             await persist();
-            console.error(`[${item.suite}/${item.task.id}] pending ${Math.round(out.wallMs / 1000)}s model=${model} :: ${out.reason || 'stopping'}; workspace/checkpoint kept`);
+            console.error(`[${item.suite}/${item.task.id}] pending ${wallSec}s model=${model} :: ${out.reason || 'stopping'}; workspace/checkpoint kept`);
             break;
           }
           const row = out.row;

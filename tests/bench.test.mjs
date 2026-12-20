@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, symlink, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, symlink, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin',
 import {
   BENCH_SUITES, benchExitCode, benchMarkdown, benchScore, parseBenchArgs, runBench,
 } from '../lib/bench.mjs';
-import { benchToolEnv, buildBenchCliArgs, extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
+import { benchToolEnv, buildBenchCliArgs, checkpointProgress, extractJobIds, parseServedRoute, runBenchCommand, runDiagnostics, traceFrom } from '../lib/bench-live.mjs';
 import { BENCH_MODELS, classifyRouteOutcome, createModelHealth, HEALTH_OUTCOMES, isRouteFailure, loadModelHealth, saveModelHealth } from '../lib/bench-model-health.mjs';
 import { checkWriteBeforeGrader, deliverablesForTask, diffWorkspace, isCheckLikeCommand, snapshotWorkspace, writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
 import { loadLiveSuite } from '../benchmarks/live-suites.mjs';
@@ -251,6 +251,26 @@ test('structured execution route and Horde jobs win over startup model defaults'
   assert.equal(diag.answer, 'done');
   assert.deepEqual(diag.jobIds, ['job-from-metrics-1', 'job-from-logs-2']);
   assert.equal(diag.jobId, 'job-from-logs-2');
+});
+
+test('stalled rows and unchanged chunk checkpoints are treated as real stall outcomes', async () => {
+  assert.equal(classifyRouteOutcome({ status: 'error', reason: 'incomplete turn (stalled): no answer' }), 'stall');
+  const ws = await mkdtemp(path.join(os.tmpdir(), 'tc-progress-'));
+  const cpDir = path.join(ws, 'project', '.termux-code');
+  await mkdir(cpDir, { recursive: true });
+  const cp = path.join(cpDir, 'task-checkpoint-unsaved.json');
+  const base = { toolResults: 2, changedFiles: ['a.js'], plan: [{ text: 'build', done: false }], checks: [], modules: [] };
+  await writeFile(cp, JSON.stringify({ ...base, updated: '2026-12-20T10:00:00Z', stopReason: 'interrupted' }));
+  const before = await checkpointProgress(ws);
+  await writeFile(cp, JSON.stringify({ ...base, updated: '2026-12-20T10:04:00Z', stopReason: 'interrupted' }));
+  const stalled = await checkpointProgress(ws);
+  assert.equal(stalled.sig, before.sig, 'metadata-only checkpoint flush is not progress');
+  await writeFile(cp, JSON.stringify({ ...base, toolResults: 3, changedFiles: ['a.js', 'b.js'] }));
+  const advanced = await checkpointProgress(ws);
+  assert.notEqual(advanced.sig, before.sig);
+  assert.ok(advanced.activity > stalled.activity, 'new tool result/file is progress');
+  assert.deepEqual(await checkpointProgress(path.join(ws, 'missing')), { sig: '', activity: 0 });
+  await rm(ws, { recursive: true, force: true });
 });
 
 test('model health tracks every known model and records all five outcomes plus failover order', () => {
