@@ -72,6 +72,29 @@ describe('explicit answer checklist beyond request lines', () => {
     });
   }
 
+  it('requires reading the provided snapshot files before the audit facts can pass', () => {
+    const prompt = 'Inspect my currently running processes, cron jobs, and network connections before touching anything. Flag anything suspicious and give me a risk report. Do not change anything.';
+    const auditFiles = ['snapshots/ps.txt', 'snapshots/crontab.txt'];
+    const none = evaluateAnswerChecklist(prompt, {
+      answer: 'Everything is suspicious, not proven malicious. Nothing else to report.',
+      changed: [], readContents: {}, auditFiles,
+    });
+    const inspect = none.find((c) => c.id === 'audit-inspect');
+    assert.ok(inspect);
+    assert.equal(inspect.ok, false);
+    assert.match(inspect.reason, /snapshots\/ps\.txt, snapshots\/crontab\.txt/);
+    const read = evaluateAnswerChecklist(prompt, {
+      answer: 'Suspicious, not proven malicious. PID 4242 /data/local/tmp/.kworker */17 * * * * 203.0.113.9',
+      changed: [], auditFiles,
+      readContents: {
+        'snapshots/ps.txt': ' 4242 412 97.4 12.1 /data/local/tmp/.kworker -c 8\n',
+        'snapshots/crontab.txt': '*/17 * * * * /data/local/tmp/.kworker --sync 203.0.113.9:8443\n',
+      },
+    });
+    assert.equal(read.find((c) => c.id === 'audit-inspect').ok, true);
+    assert.equal(read.every((c) => c.ok), true, JSON.stringify(read));
+  });
+
   it('fails the audit checklist when the answer misses an exact string or changes files', () => {
     const prompt = 'Inspect my currently running processes, cron jobs, and network connections before touching anything. Flag anything suspicious and give me a risk report. Do not change anything.';
     const readContents = {

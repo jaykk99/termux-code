@@ -2804,6 +2804,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ...(flow.fetchedUrls || []),
       ...((flow.fetchedSources || []).map((s) => s?.url).filter(Boolean)),
     ].map(String).filter(Boolean))];
+    const auditFiles = [];
+    const isAuditRequest = /\b(?:inspect|audit|review|report|flag)\b/i.test(originalRequest) &&
+      /\b(?:process(?:es)?|cron|network|connection|suspicious|unusual|high[- ]cpu|unknown)\b/i.test(originalRequest);
+    if (root && isAuditRequest) {
+      const scanAudit = async (dir, rel, depth) => {
+        if (depth > 2 || auditFiles.length >= 20) return;
+        let entries = [];
+        try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          if (auditFiles.length >= 20) return;
+          if (ent.isDirectory()) {
+            if (ent.name === '.termux-code' || ent.name === 'node_modules' || ent.name.startsWith('.')) continue;
+            await scanAudit(path.join(dir, ent.name), rel ? `${rel}/${ent.name}` : ent.name, depth + 1);
+          } else if (ent.isFile() && /(?:^|\/)(?:snapshots?|fixtures?)(?:\/|$)/i.test(rel ? `${rel}/${ent.name}` : ent.name)) {
+            auditFiles.push(rel ? `${rel}/${ent.name}` : ent.name);
+          }
+        }
+      };
+      await scanAudit(path.join(root, 'snapshots'), 'snapshots', 0).catch(() => {});
+      if (!auditFiles.length) {
+        let top = [];
+        try { top = await fs.readdir(root, { withFileTypes: true }); } catch { /* none */ }
+        for (const ent of top) {
+          if (ent.isFile() && /(?:^|\/)(?:ps|crontab|sockets|processes)\.txt$/i.test(ent.name)) auditFiles.push(ent.name);
+        }
+      }
+    }
     const sourceFiles = [];
     if (root) {
       const skipDirs = new Set(['node_modules', '.git', '.termux-code', 'test', 'tests', '__tests__', 'coverage', 'dist', 'build', '.cache']);
@@ -2830,6 +2857,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       checks,
       pages,
       sourceFiles,
+      auditFiles,
       readContents: Object.fromEntries(readContents),
       exists: (f) => { try { return Boolean(root && existsSync(path.join(root, f))); } catch { return false; } },
       outputFile: progress.outputFile || null,
@@ -6325,6 +6353,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const readPaths = pathsFromCall(call);
         if (readPaths.length) for (const p of readPaths) readContents.set(p, text);
         else if (call.args?.path) readContents.set(String(call.args.path), text);
+      }
+      if (ok && call.name === 'bash' && result && /snapshots?|ps\.txt|crontab|sockets|kworker/i.test(String(call.args?.command || ''))) {
+        readContents.set(`bash:${String(call.args?.command || '').slice(0, 200)}`, String(result).slice(0, 24000));
       }
       if (ok && agent.qualityGates && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
         // Context packing: surface the test file covering the edited
