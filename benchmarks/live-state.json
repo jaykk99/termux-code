@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T14:34:31.219Z",
+    "startedAt": "2026-12-20T14:45:18.485Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T14:44:27.248Z"
+    "finishedAt": "2026-12-20T14:55:14.510Z"
   },
   "results": [
     {
@@ -1003,14 +1003,50 @@
           "wallSec": 596,
           "exit": null,
           "at": "2026-12-20T14:44:27.240Z"
+        },
+        {
+          "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "pinnedModel": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "outcome": "provider_error",
+          "status": "error",
+          "reason": "incomplete turn (provider_error): no answer",
+          "jobId": "0763ab2c-0a78-4d85-8164-34508d6bf850",
+          "turns": 16,
+          "wallSec": 214.7,
+          "exit": 2,
+          "at": "2026-12-20T14:48:53.219Z"
+        },
+        {
+          "model": "koboldcpp/demigod-goliath-120b",
+          "pinnedModel": "koboldcpp/demigod-goliath-120b",
+          "outcome": "invalid_tool_call",
+          "status": "error",
+          "reason": "incomplete turn (repeated_tool_call): no answer",
+          "jobId": "6ac8958d-a037-494c-8bda-0a4e09c3b4dd",
+          "turns": 19,
+          "wallSec": 272.3,
+          "exit": 2,
+          "at": "2026-12-20T14:53:25.536Z"
+        },
+        {
+          "model": "Qwen/Qwen4-35B-A3B",
+          "pinnedModel": "Qwen/Qwen4-35B-A3B",
+          "outcome": "stall",
+          "status": "error",
+          "reason": "chunk deadline 109s with no new checkpoint progress",
+          "jobId": null,
+          "turns": null,
+          "wallSec": 109,
+          "exit": null,
+          "at": "2026-12-20T14:55:14.502Z"
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T14:44:27.240Z",
+      "updatedAt": "2026-12-20T14:55:14.502Z",
       "interrupted": true,
       "deferred": "chunk deadline after stall",
       "lastOutcome": "stall",
-      "lastReason": "chunk deadline 596s with no new checkpoint progress",
+      "lastReason": "chunk deadline 109s with no new checkpoint progress",
       "lastNote": "fresh plan-first split attempt after concrete src module steps"
     },
     {
