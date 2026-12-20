@@ -1,24 +1,18 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T13:07:43.062Z",
+    "startedAt": "2026-12-20T13:16:30.276Z",
     "timeoutSec": 900,
-    "maxTurns": 20,
-    "concurrency": 2,
+    "maxTurns": 60,
+    "concurrency": 1,
     "suites": [
-      "25",
-      "ten"
+      "25"
     ],
     "model": null,
     "chunkSeconds": 240,
     "requestTimeoutSec": 240,
-    "healthFile": "/tmp/live-resilient.json.health.json",
+    "healthFile": "benchmarks/live-state.health.json",
     "rowsDir": "benchmarks/live-rows",
-    "provision": {
-      "ok": true,
-      "provisioned": false,
-      "missing": [],
-      "log": ""
-    },
+    "provision": null,
     "knownModels": [
       "Qwen/Qwen3.8-Flash-Next",
       "Qwen/Qwen4-35B-A3B",
@@ -27,9 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T13:11:39.081Z",
-    "stateFile": "benchmarks/live-state.json",
-    "savedAt": "2026-12-20T13:15:12.795Z"
+    "finishedAt": "2026-12-20T13:20:26.305Z"
   },
   "results": [
     {
@@ -939,10 +931,22 @@
           "wallSec": 236,
           "exit": null,
           "at": "2026-12-20T13:07:29.090Z"
+        },
+        {
+          "model": "Qwen/Qwen4-35B-A3B",
+          "pinnedModel": "Qwen/Qwen4-35B-A3B",
+          "outcome": "stall",
+          "status": "error",
+          "reason": "chunk deadline 236s with no new checkpoint progress",
+          "jobId": null,
+          "turns": null,
+          "wallSec": 236,
+          "exit": null,
+          "at": "2026-12-20T13:20:26.295Z"
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T13:07:29.090Z",
+      "updatedAt": "2026-12-20T13:20:26.295Z",
       "interrupted": true,
       "deferred": "chunk deadline after stall",
       "lastOutcome": "stall",
