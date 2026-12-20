@@ -397,13 +397,16 @@ async function main() {
             pending.model = chosen.id;
             pending.deferred = null;
           }
+          const model = pending.model;
+          // Reserve the model before yielding: two workers that both await a
+          // state write would otherwise pick the same worker model and burst
+          // the free Horde queue into a 429.
+          activeModels.set(model, (activeModels.get(model) || 0) + 1);
           pending.updatedAt = new Date().toISOString();
           await queueWrite(opts.out, meta, rows, pendingMap.values());
-          const model = pending.model;
           const timeoutMs = Math.max(1000, Math.min((opts.timeoutSec + 90) * 1000, remaining() - 4000));
           const attemptStart = Date.now();
           const progressBefore = await checkpointProgress(pending.workspace);
-          activeModels.set(model, (activeModels.get(model) || 0) + 1);
           let out;
           try {
             out = await runOneAttempt({
