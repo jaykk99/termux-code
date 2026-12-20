@@ -400,6 +400,9 @@ async function runOne(id, meta, opts) {
     finishedAt: new Date().toISOString(),
   };
   await fs.writeFile(path.join(caseDir, 'result.json'), JSON.stringify(result, null, 2) + '\n');
+  try {
+    await fs.writeFile(path.join(opts.out, `${id}.log`), `# stdout\n${stdout}\n# stderr\n${stderr}\n`);
+  } catch { /* logs are a diagnostic aid; the result JSON is authoritative */ }
   return result;
 }
 

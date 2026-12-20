@@ -25,6 +25,7 @@ import {
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
 import { hordePrompt, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { runTool } from '../lib/tools.mjs';
+import { specStepEligible } from '../lib/app-gen/spec-step.mjs';
 import { turn } from '../bin/termux-code.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -74,6 +75,7 @@ test('huge-prompt contract names exact deliverables, required checks and only ne
     const c2 = buildBigPromptContract(review, outlinePrompt(review), review.split('\n'));
     assert.match(c2, /Missing either file blocks finish/);
     assert.match(c2, /keptWithinBudget, hordePrompt, HORDE_PROMPT_CHARS/);
+    assert.match(c2, /Cite lib\/agent\.mjs:\d+ for keptWithinBudget, :\d+ for hordePrompt, :\d+ for HORDE_PROMPT_CHARS/);
     const pentest = await fs.readFile(path.join(PROMPTS, '04-pentest-brief.txt'), 'utf8');
     const c4 = buildBigPromptContract(pentest, outlinePrompt(pentest), pentest.split('\n'));
     assert.match(c4, /GET \/api\/invoices\?id=1002/);
@@ -83,6 +85,11 @@ test('huge-prompt contract names exact deliverables, required checks and only ne
     assert.match(c5, /payouts\.json/);
     assert.match(c5, /C001\.\.C090/);
     assert.match(c5, /never require/);
+    for (const name of Object.keys(expected)) {
+      const body = await fs.readFile(path.join(PROMPTS, name), 'utf8');
+      assert.equal(specStepEligible(body), null, `${name} is not held behind app-spec authoring`);
+    }
+    assert.ok(specStepEligible('build me a recipe box CLI with tests'), 'plain build still uses the spec step');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -188,6 +195,9 @@ test('finish check catches duplicate JSON keys/record IDs, missing payout ids, d
     const appRes = await checkFinishDeliverables(root, app, { changed: ['acceptance-matrix.tsv'] });
     assert.ok(appRes.issues.some((i) => i.code === 'matrix-mismatch' && /AT-02/.test(i.message) && /POST \/api\/auth\/logout\t204/.test(i.diff)));
     assert.ok(appRes.issues.some((i) => i.code === 'duplicate-record-id' && i.file === 'acceptance-matrix.tsv'));
+    const appRepair = finishRepairInstruction(appRes);
+    assert.match(appRepair, /Exact full acceptance-matrix\.tsv content/);
+    assert.ok(appRepair.includes('AT-01\tPOST /api/auth/login\t200'));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -253,6 +263,28 @@ test('PromptPathGuard holds invented prompt paths with exact deliverables and st
   assert.equal(second.miss, true);
   assert.equal(second.stop, true);
   assert.match(second.note, /STOP: invented prompt paths repeated/);
+
+  const contractCtx = {
+    path: '.termux-code/prompts/abc.txt',
+    outlinePath: '.termux-code/prompts/abc.outline.md',
+    deliverables: ['acceptance-matrix.tsv'],
+    relevant: [
+      { id: 'S38', startLine: 486, endLine: 511, why: 'acceptance rows' },
+      { id: 'S39', startLine: 512, endLine: 530, why: 'acceptance rows' },
+    ],
+  };
+  const sectionGuard = new PromptPathGuard();
+  assert.equal(sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx), null);
+  assert.equal(sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 512, end_line: 530 } }, contractCtx), null);
+  const full = sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path } }, contractCtx);
+  assert.equal(full.miss, true);
+  assert.equal(full.stop, false);
+  assert.match(full.note, /^READ_ONLY_CONTRACT/);
+  assert.match(full.note, /S38 lines 486-511.*S39 lines 512-530/);
+  assert.match(full.note, /acceptance-matrix\.tsv/);
+  const off = sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 1, end_line: 40 } }, contractCtx);
+  assert.equal(off.stop, true);
+  assert.match(off.note, /STOP: prompt read loop repeated/);
 });
 
 test('scripted turn gives one repair instruction then stops honestly instead of faking a pass', async () => {

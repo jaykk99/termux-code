@@ -5127,9 +5127,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             heldResults.set(call, promptPathHit.note);
             if (promptPathHit.stop) {
               repeatHeldThisStep = true;
-              console.log(C.amber('  [prompt-guard] Invented prompt paths repeated; holding the call and stopping this loop.'));
+              metrics.promptPathGuardStopped = true;
+              console.log(C.amber('  [prompt-guard] Prompt path/section loop repeated; holding the call and stopping this loop.'));
             }
-            if (agent.verbose || agent.debugTools) console.log(C.amber(`  [prompt-guard] Held invented prompt path (${promptPathHit.count}/${promptPathGuard.max}).`));
+            if (agent.verbose || agent.debugTools) console.log(C.amber(`  [prompt-guard] Held prompt path/section access (${promptPathHit.count}/${promptPathGuard.max}).`));
             continue;
           }
           // Identical failing call, nothing written since: hold it
@@ -6316,7 +6317,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // script), give the model its one exact repair instruction with a small
     // diff now instead of waiting for a final answer that may never come.
     if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat && finishCheckTries < 1 &&
-        (stepWrote || changed.size > changedBefore) &&
+        (reply.toolCalls?.length > 0 || stepWrote || changed.size > changedBefore) &&
         (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
       const gate = await checkFinishDeliverables(root, originalRequest, {
         changed: [...changed], promptContext: stagedPromptContext || null,
