@@ -115,12 +115,17 @@ test('the real turn loop answers every prompt in every mode', async () => {
             { name: 'tags', singular: 'tag', fields: ['label:string', 'color:string', 'weight:integer', 'visible:boolean', 'group:string'] },
           ],
         } }])] : [];
+        const named = /\b([\w.-]+\.(?:mjs|cjs|js|ts|py|json|md|txt))\b/.exec(text)?.[1];
+        const writePath = named || 'notes.txt';
         const responses = chat ? [reply(`ANSWER: ${label}`)] : [
           ...specCall,
           reply('', [{ id: 'r1', name: 'read_file', args: { path: 'README.md' } }]),
-          reply('', [{ id: 'r2', name: 'write_file', args: { path: 'notes.txt', content: 'ok' } }]),
-          // Satisfies the URL-coverage check for the prompts that carry a URL.
-          reply('', [{ id: 'r3', name: 'fetch_url', args: { url: 'https://example.com' } }]),
+          reply('', [{ id: 'r2', name: 'write_file', args: { path: writePath, content: 'ok' } }]),
+          // The line-by-line self-check needs real evidence for the request:
+          // run the requested tests, or fetch the URL the prompt names.
+          /\brun the tests\b/i.test(text)
+            ? reply('', [{ id: 'r3', name: 'run_tests', args: {} }])
+            : reply('', [{ id: 'r3', name: 'fetch_url', args: { url: 'https://example.com' } }]),
           reply(`ANSWER: ${label}`),
         ];
         let step = 0;
@@ -136,7 +141,11 @@ test('the real turn loop answers every prompt in every mode', async () => {
             reasoning: policy,
             toolRunner: async (name, args, ctx) =>
               name === 'app_spec' ? runTool(name, args, { ...ctx, root, approve: async () => true })
-                : name === 'read_file' ? '# repo\nsrc/\npackage.json' : 'Wrote 1 lines to notes.txt.',
+                : name === 'read_file' ? '# repo\nsrc/\npackage.json'
+                  : name === 'write_file' ? runTool(name, args, { ...ctx, root, approve: async () => true })
+                    : name === 'run_tests' ? 'exit 0\nAll tests passed'
+                      : name === 'fetch_url' ? 'HTTP 200 https://example.com\nExample Domain content.'
+                        : 'Wrote 1 lines to notes.txt.',
           },
         );
         assert.equal(result, `ANSWER: ${label}`, `${label}/${mode}: no answer (step ${step})`);

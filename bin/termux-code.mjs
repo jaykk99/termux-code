@@ -1620,7 +1620,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let thinkingNotesRestored = false;
   let selfCheckTries = 0;
   let lastSelfCheck = null;
-  const notesApply = () => Boolean(root && !chatIntent.chat && !agent.isSubagent && !progress.recon);
+  // Never write the notes file into a shared temp/system root itself.
+  const resolvedRoot = root ? path.resolve(root) : '';
+  const sharedRoot = resolvedRoot && (resolvedRoot === path.parse(resolvedRoot).root || resolvedRoot === path.resolve(os.tmpdir()));
+  const notesApply = () => Boolean(root && !sharedRoot && !chatIntent.chat && !agent.isSubagent && !progress.recon);
   if (notesApply()) {
     try {
       const notesPrompt = originalRequest;
@@ -1643,8 +1646,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           return old ? { ...s, done: s.done || old.done === true, checkPassed: s.checkPassed || old.checkPassed === true } : s;
         });
       }
-      metrics.thinkingNotesPath = NOTES_PATH;
-      metrics.thinkingNotesRestored = restored;
       if (!savedFile) await writeThinkingNotes(root, thinkingNotes).catch(() => null);
     } catch { thinkingNotes = null; }
   }
@@ -2127,8 +2128,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const multiStepRequest = requestNeedsTodos(resumedContinuation ? originalRequest : requestText);
   const referencePlan = agent.qualityGates && !chatIntent.chat && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding && !resumedContinuation
     ? designReferencePlan(requestText) : null;
+  const thinkingNote = thinkingNotes && !chatIntent.chat && !progress.recon
+    ? thinkingNotesPrompt(thinkingNotes, { restored: thinkingNotesRestored })
+    : null;
   if (messages[0]?.role === 'system') {
-    messages[0] = { ...messages[0], content: withDesignReferencePlan(messages[0].content, referencePlan) };
+    messages[0] = { ...messages[0], content: withDesignReferencePlan(messages[0].content, referencePlan) + (thinkingNote ? `\n\n${thinkingNote}` : '') };
   }
   // Fresh data, not stale model memory: a current-facts question must search
   // first, and an external API/service integration must research the docs
@@ -2313,10 +2317,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
-  const thinkingNote = thinkingNotes && !chatIntent.chat && !progress.recon
-    ? thinkingNotesPrompt(thinkingNotes, { restored: thinkingNotesRestored })
-    : null;
-  const layered = [thinkingNote, money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
+  const layered = [money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
   else if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
   else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
@@ -2821,10 +2822,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (!thinkingNotes || !root || chatIntent.chat || progress.recon || researchOnlyNow()) {
       return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
     }
-    // Only judge work observed this turn. A resumed turn with no new tool
-    // work is owned by the recovery path (resume_unverified), not this gate.
-    if (!(changed.size || (metrics.summaryChecks || []).length || metrics.toolResults > 0 ||
-        progress.outputWritten || (flow.fetchedUrls || []).length || (flow.fetchedSources || []).length)) {
+    // Only judge observed implementation, check or page work. A resumed turn
+    // with no work, a read-only inspection (no_change_evidence) and a pure
+    // todo/chat task already have their own gates.
+    if (!(changed.size || (metrics.summaryChecks || []).length || progress.outputWritten ||
+        (flow.fetchedUrls || []).length || (flow.fetchedSources || []).length)) {
       return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
     }
     // A failed check already has its own bounded ending (verification_failed
@@ -2836,6 +2838,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const failedNow = observedCheck === 'failed' || metrics.verification === 'failed' ||
       summaryChecksNow.some((c) => c.status === 'failed');
     if (failedNow && !anyPassedNow) {
+      return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
+    }
+    // A staled check with auto-verify enabled is resolved by the verify stage
+    // below (it reruns the exact check). Do not pre-empt that rerun with a
+    // self-check defeat; the verify stage still owns failed or blocked checks.
+    if (!anyPassedNow && agent.verify?.enabled && agent.verify?.command &&
+        !progress.blocked && !failedNow) {
       return { ok: true, skipped: true, lines: [], unmet: [], tested: [], assumed: [], summary: { total: 0, proven: 0, unmet: 0 } };
     }
     const evidence = await buildRequestEvidence(answer);

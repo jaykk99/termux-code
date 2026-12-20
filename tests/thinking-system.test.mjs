@@ -20,7 +20,7 @@ import { turn } from '../bin/termux-code.mjs';
 const PROMPT = [
   '1. Write src/app.mjs with a greeting.',
   '2. Do not edit tests.',
-  '3. Add rate limiting to the server.',
+  '3. Add `rateLimit` rate limiting to the server.',
   '4. Run `node --test`.',
 ].join('\n');
 
@@ -145,7 +145,7 @@ describe('line-by-line request self-check', () => {
     assert.match(check.unmetText, /^Unmet or unproven request lines:\n1\. \[line 2\]/);
     assert.match(check.unmetText, /2\. \[line 3\]/);
     assert.match(check.unmetText, /3\. \[line 4\]/);
-    assert.match(check.unmetText, /none of the required terms appear/);
+    assert.match(check.unmetText, /named token\(s\) not found in the result: rateLimit/);
     assert.match(check.unmetText, /check failed/);
     assert.equal(formatUnmetLines([]), '');
   });
@@ -272,7 +272,7 @@ describe('turn: durable notes and finish refusal', () => {
         { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' },
         [{ role: 'system', content: 'sys' }, {
           role: 'user',
-          content: 'Write src/app.mjs with a greeting.\nAdd rate limiting to the server.',
+          content: 'Write src/app.mjs with a greeting.\nAdd `rateLimit` rate limiting to the server.',
         }],
         null, root,
         async () => {
@@ -299,7 +299,7 @@ describe('turn: durable notes and finish refusal', () => {
       assert.ok(metrics.requestSelfCheck.unmet.some((u) => /rate limiting/.test(u.text)));
       const notes = await readFile(path.join(root, NOTES_PATH), 'utf8');
       assert.match(notes, /## Goal/);
-      assert.match(notes, /Add rate limiting to the server\./);
+      assert.match(notes, /Add `rateLimit` rate limiting to the server\./);
       assert.match(notes, /## Checks that prove it/);
       assert.ok(lines.some((l) => l.includes('[self-check]')), lines.slice(-30).join('\n'));
       assert.ok(lines.some((l) => l.includes('Unmet or unproven request lines:')), lines.slice(-30).join('\n'));
