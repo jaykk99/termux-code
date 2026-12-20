@@ -3,7 +3,7 @@
 Date: 2026-12-20 (UTC).
 Code: `main` at `fb4bac4`, plus this report commit.
 Prompt 06 (research + coding) is reported separately in
-[`benchmarks/research-coding-report.md`](research-coding-report.md): 0 of 5 live
+[`benchmarks/research-coding-report.md`](research-coding-report.md): 0 of 6 live
 attempts passed on the keyless default route so far; the research/coding gates,
 verifier, and reports are in place.
 Route: the CLI's live default route (free Horde pool, `venice-guest` only as last resort).
@@ -49,10 +49,10 @@ per-attempt table, raw results, fixes, and blockers are in
 [`benchmarks/research-coding-report.md`](research-coding-report.md) with raw
 records in `benchmarks/big-prompts/results/`.
 
-Live result for prompt 06: **0 of 5 recorded attempts passed across 3 distinct
-real models**; all five staged the exact 102,550 characters. Failures were free
+Live result for prompt 06: **0 of 6 recorded attempts passed across 4 distinct
+real models**; all six staged the exact 102,550 characters. Failures were free
 Horde `provider_wait_limit` (3), the 30-minute build budget at slow turn rate
-(1), and a model that wrote only a wrong single-section `research.md` before
+(2), and a model that wrote only a wrong single-section `research.md` before
 the fix to the research-only verified fast path (1). Fixes: exact staging
 without secret-scanner redaction, full finish gate before any research-only
 verified conclusion, RFC wrong-date rejection, and compact source questions in

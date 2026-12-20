@@ -6,9 +6,10 @@ Workspace for every live run: a new empty temporary directory under `/tmp/tc-big
 
 ## Result
 
-**0 of 5 recorded live attempts passed.** Three distinct real models were tried:
-`koboldcpp/demigod-goliath-120b`, `aphrodite/TheDrummer/Skyfall-31B-v4.2`, and
-`Qwen/Qwen4-35B-A3B`. Every attempt received and staged the exact 102,550
+**0 of 6 recorded live attempts passed.** Four distinct real models were tried:
+`koboldcpp/demigod-goliath-120b`, `aphrodite/TheDrummer/Skyfall-31B-v4.2`,
+`Qwen/Qwen4-35B-A3B`, and `GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3`. Every
+attempt received and staged the exact 102,550
 characters and kept the full prompt on disk, but none produced the research
 report and the multi-file `standards-kit` that pass the independent verifier.
 
@@ -80,10 +81,11 @@ A runner `pass` requires CLI exit 0 **and** `deliverable.verified === true`.
 | 3 | `koboldcpp/demigod-goliath-120b` / horde | 2 | 361.8 s (6m02s) | 1 | 102,550 received; `stagedExact: true`; no compaction | **error** — `interrupted/provider_wait_limit: Provider wait limit reached`; no deliverables written |
 | 4 | `Qwen/Qwen4-35B-A3B` / horde | 20 | 1800.9 s (30m01s) | 1 | 102,550 received; `stagedExact: true`; compaction 2, prompt intact | **error** — build wall-clock budget 30m reached; wrote only `research.md` (3,262 bytes, wrong dates/facts/questions) and `package.json`; eight coding files missing |
 | 5 | `aphrodite/TheDrummer/Skyfall-31B-v4.2` / horde | 9 | 1478.8 s (24m39s) | 1 | 102,550 received; `stagedExact: true`; compaction 2, prompt intact | **error** — `interrupted/provider_wait_limit: Provider wait limit reached`; only a 3-byte `...` `research.md`; nine files missing |
+| 6 | `GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` / horde | 18 | 1800.7 s (30m01s) | 1 | 102,550 received; `stagedExact: true`; compaction 2, prompt intact | **error** — build wall-clock budget 30m reached; only `research.md` 362 bytes (wrong dates/facts/questions); nine files missing |
 
-Raw runner records for the five attempts are in
+Raw runner records for the six attempts are in
 `benchmarks/big-prompts/results/06-attempt-01.json` through
-`06-attempt-05.json`.
+`06-attempt-06.json`.
 
 ### Attempt details
 
@@ -109,6 +111,13 @@ Raw runner records for the five attempts are in
 - **Attempt 5 (`Skyfall-31B-v4.2`)**: the model wrote a 3-byte placeholder
   `research.md` early, repeated steps, and ended at the provider wait limit
   after 24m39s. Staging and compaction preserved the full prompt.
+- **Attempt 6 (`GLM-Steam-320B...`)**: run after the excerpt/finish-gate fixes.
+  The model wrote a 362-byte `research.md` with a wrong RFC 7636 date
+  (October 2015), wrong verifier bounds, and invented method/fact answers,
+  then made no further file changes through 18 turns until the 30m build
+  budget ended the run. Staging was exact and both compactions kept the prompt
+  pinned. This confirms the fixed gates do not turn a one-file hallucination
+  into a pass; it is an honest error (budget), not a pass.
 
 ## Fixes made from the failures
 
@@ -140,9 +149,9 @@ No fake or stub model was used for live attempts.
 
 ## What still blocks a live pass
 
-1. **Free Horde congestion and the 300 s provider wait limit.** Three of five
+1. **Free Horde congestion and the 300 s provider wait limit.** Three of six
    attempts ended with `provider_wait_limit` while queued or waiting for a
-   worker; a fourth ended at the 30-minute build budget because each turn took
+   worker; two more ended at the 30-minute build budget because each turn took
    minutes. A stable route or provider key with lower latency is needed for a
    large model to finish all ten files in one run.
 2. **Weak keyless models.** The free pool models that answered either
@@ -150,7 +159,7 @@ No fake or stub model was used for live attempts.
    stopped after one file. Stronger real models, or provider keys for them, are
    required to test whether the prompt itself is comfortably solvable live.
 3. **No live pass yet.** The verifier and finish gate are ready and tested;
-   the honest current score for prompt 06 is 0/5 live attempts passing. Re-run
+   the honest current score for prompt 06 is 0/6 live attempts passing. Re-run
    on a stronger default route with:
 
 ```sh
