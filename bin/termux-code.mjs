@@ -5712,13 +5712,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             if (nextFile && writeTarget === nextFile) {
               const lines = researchKitSpecLines[nextFile];
+              const truncated = existsSync(path.join(root, nextFile)) && targetInfo.problem &&
+                /Unexpected end of input|missing \) after argument list|Unterminated/.test(targetInfo.problem);
+              if (truncated) {
+                if (call.name === 'append_file') {
+                  // Continue the truncated file instead of rewriting it.
+                } else {
+                  heldResults.set(call,
+                    `RESEARCH_KIT_APPEND: ${nextFile} is truncated at the end by the output limit (${targetInfo.problem}). Do not rewrite it from scratch. Call append_file on ${nextFile} with the remaining code to finish the last function, or use edit_file to close it; keep appends under ~1200 chars.`);
+                  console.log(C.amber(`  [kit] Held ${nextFile} rewrite; append the remaining code instead.`));
+                  continue;
+                }
+              }
               const needsRead = Boolean(lines && (researchKitReads.get(nextFile) || 0) < 1);
               let problemKey = '';
               if (targetInfo.problem) {
                 try { problemKey = `${targetInfo.problem}|${statSync(path.join(root, nextFile)).mtimeMs}`; } catch { problemKey = targetInfo.problem; }
               }
-              const needsProblemNotice = Boolean(targetInfo.problem && researchKitProblemShown.get(nextFile) !== problemKey);
-              if (needsRead || needsProblemNotice) {
+              const needsProblemNotice = Boolean(targetInfo.problem && !truncated && researchKitProblemShown.get(nextFile) !== problemKey);
+              if (!truncated && (needsRead || needsProblemNotice)) {
                 if (targetInfo.problem) researchKitProblemShown.set(nextFile, problemKey);
                 heldResults.set(call, targetInfo.problem
                   ? `RESEARCH_KIT_VERIFY: ${nextFile} failed its per-file check (${targetInfo.problem}). ${needsRead ? `Read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then ` : ''}rewrite ${nextFile} now, keeping the exact required exports and worked examples. Write compact code with no comments or JSDoc, under ~1200 chars per write; use append_file for any rest so the output limit does not truncate it.`
