@@ -1732,6 +1732,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* fast lane is best-effort; model path remains */ }
   }
+  // RFC-ledger research preflight (prompt 06): fetch the six ledger URLs
+  // once, cache the real pages under .termux-code/research-cache, extract
+  // the Published date and three answers from the fetched text, and save
+  // research.md plus .termux-code/research-facts.md before the first model
+  // step. A resumed turn reuses the cache without refetching. Fetch or
+  // extraction failure falls through to the model path with no invented facts.
+  if (!agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat && !progress.recon) {
+    try {
+      const { runResearchPreflight } = await import('../lib/research-kit.mjs');
+      const writeAllowed = !laneBlocked('write_file', { path: 'research.md' });
+      if (writeAllowed) {
+        const out = await runResearchPreflight({ prompt: originalRequest, root });
+        if (out.ok) {
+          changed.add('research.md');
+          recordStageEvidence(flow, { kind: 'changed', value: 'research.md' });
+          if (out.written) observeTaskTool(progress, 'write_file', { path: out.written }, `Wrote ${out.written}.`);
+          if (agent.verbose) {
+            console.error(`  [research] preflight ok: fetched=${out.fetched.length} cached=${out.cached.length} ${out.written ? `wrote ${out.written}` : 'research.md already valid'} facts=${out.factsFile} (${out.elapsedMs}ms)`);
+          }
+        } else if (agent.verbose && out.error) {
+          console.error(`  [research] preflight skipped: ${out.error}`);
+        }
+      }
+    } catch (err) {
+      if (agent.verbose) console.error(`  [research] preflight failed: ${String(err?.message || err).slice(0, 200)}`);
+    }
+  }
   // Local deterministic lane (efficiency 2026-12-19): plain git
   // status/diff/log, list files, node version, pwd, run tests.
   // "git status?" used to burn 120s+ of model steps; now zero.

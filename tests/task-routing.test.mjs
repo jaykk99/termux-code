@@ -60,6 +60,16 @@ describe('classifyTaskRoute()', () => {
     }
   });
 
+  it('a huge multi-file deliverable contract is heavy even when the body mentions syntax', () => {
+    const prompt = `${'# Spec\n' + 'The syntax and typo rules are quoted below.\n'.repeat(300)}\nDELIVERABLE: Write research.md and package.json, write src/base64url.mjs and src/pkce.mjs.\nSUCCESS CHECK: all files exist and tests pass.`;
+    const { routeClass, reason } = classifyTaskRoute(prompt);
+    assert.equal(routeClass, 'heavy', reason);
+    assert.match(reason, /huge\/multi-file/);
+    assert.equal(classifyTaskRoute('DELIVERABLE: Write result.md and report.json.').routeClass, 'heavy');
+    assert.equal(classifyTaskRoute('Fix the syntax error on line 12').routeClass, 'fast');
+    assert.equal(classifyTaskRoute('Fix the typo in the README').routeClass, 'fast');
+  });
+
   it('a short-output task wins over heavy keywords in the same prompt', () => {
     assert.equal(classifyTaskRoute('Write a commit message for the refactor').routeClass, 'fast');
     assert.equal(classifyTaskRoute('Summarize the multi-file refactor').routeClass, 'fast');
