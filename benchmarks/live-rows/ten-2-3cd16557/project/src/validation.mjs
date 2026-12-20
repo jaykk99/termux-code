@@ -26,7 +26,7 @@ export const FIELD_SCHEMAS = {
     calories: {"name":"calories","type":"integer","required":true},
     unit: {"name":"unit","type":"string","required":true},
     category: {"name":"category","type":"string","required":true},
-    wholeFood: {"name":"wholeFood","type":"boolean","required":true},
+    wholeFoodBoolean: {"name":"wholeFoodBoolean","type":"string","required":true},
   },
   "meal-plans": {
     name: {"name":"name","type":"string","required":true},

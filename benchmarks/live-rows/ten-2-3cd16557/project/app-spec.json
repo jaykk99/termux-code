@@ -65,7 +65,8 @@
       "searchFields": [
         "name",
         "unit",
-        "category"
+        "category",
+        "wholeFoodBoolean"
       ],
       "sortFields": [
         "name",
@@ -94,8 +95,8 @@
           "required": true
         },
         {
-          "name": "wholeFood",
-          "type": "boolean",
+          "name": "wholeFoodBoolean",
+          "type": "string",
           "required": true
         }
       ]

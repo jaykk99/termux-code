@@ -18,7 +18,7 @@ saved atomically with a checksum envelope and backup recovery.
 ## Collections
 
 - **recipes**: title, cuisine, servings, prepMinutes, instructions, status
-- **ingredients**: name, calories, unit, category, wholeFood
+- **ingredients**: name, calories, unit, category, wholeFoodBoolean
 - **meal-plans**: name, day, recipeId, servings, notes
 
 ## Commands

@@ -553,6 +553,10 @@ test('a placeholder deliverable is rejected and real content clears the gate', a
     const issue = stub.issues.find((i) => i.code === 'placeholder-deliverable' && i.file === 'ARCHITECTURE.md');
     assert.ok(issue, JSON.stringify(stub.issues));
     assert.match(issue.message, /still a placeholder/);
+    await fs.writeFile(path.join(root, 'ARCHITECTURE.md'), '...');
+    const dots = await checkFinishDeliverables(root, prompt, { changed: ['ARCHITECTURE.md'] });
+    assert.equal(dots.ok, false);
+    assert.ok(dots.issues.some((i) => i.code === 'placeholder-deliverable' && i.file === 'ARCHITECTURE.md'), JSON.stringify(dots.issues));
     await fs.writeFile(path.join(root, 'ARCHITECTURE.md'), '# Architecture\n\n```mermaid\nflowchart LR\n  Client --> Server\n```\n\nEndpoints: `GET /health`.\n');
     const real = await checkFinishDeliverables(root, prompt, { changed: ['ARCHITECTURE.md'] });
     assert.equal(real.ok, true, JSON.stringify(real.issues));

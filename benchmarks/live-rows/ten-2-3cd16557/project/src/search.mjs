@@ -138,7 +138,7 @@ function buildSearchConfig() {
 }
 const SEARCH_SPEC = {
   "recipes": "*title:s,*cuisine:s,servings:i,prepMinutes:i,*instructions:s,status:e",
-  "ingredients": "*name:s,calories:i,*unit:s,*category:s,wholeFood:b",
+  "ingredients": "*name:s,calories:i,*unit:s,*category:s,*wholeFoodBoolean:s",
   "meal-plans": "*name:s,day:d,*recipeId:s,servings:i,*notes:s",
 };
 export const SEARCH_CONFIG = buildSearchConfig();

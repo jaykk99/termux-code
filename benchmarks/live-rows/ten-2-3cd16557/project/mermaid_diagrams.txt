@@ -1,1 +1,0 @@
-Generating Mermaid diagrams for data flow, database schemas, and API endpoints based on app-spec.json
