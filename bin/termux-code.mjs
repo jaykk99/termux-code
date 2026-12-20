@@ -6345,6 +6345,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const gate = await checkFinishDeliverables(root, originalRequest, {
         changed: [...changed], promptContext: stagedPromptContext || null,
       });
+      if (gate.ok) {
+        const doneNow = await concludeVerifiedIfDone('once the deterministic finish checks passed');
+        if (doneNow) return doneNow;
+      }
       if (!gate.ok) {
         const allExist = gate.deliverables.length > 0 && gate.deliverables.every((d) =>
           !gate.issues.some((i) => i.file === d && i.code === 'missing-deliverable'));
