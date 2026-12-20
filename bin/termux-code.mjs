@@ -5329,6 +5329,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       outputVerifiedBeforeStep;
     let stepWrote = false;
     let stepAllNoWork = reply.toolCalls.length > 0;
+    promptPathGuard.beginStep();
     for (const call of reply.toolCalls) {
       // The wall-clock budget outranks the remaining calls in this step:
       // a call that starts after the deadline never runs.

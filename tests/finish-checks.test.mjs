@@ -58,17 +58,20 @@ test('huge-prompt contract names exact deliverables, required checks and only ne
       const contract = buildBigPromptContract(text, sections, lines);
       assert.match(contract, /^\[CONTRACT - start here/);
       for (const f of want) assert.ok(contract.includes(f), `${name} contract names ${f}`);
-      assert.match(contract, /Order of work:.*Read ONLY these sections first/);
+      assert.match(contract, /Order of work:.*NEEDED EXCERPTS/);
       assert.match(contract, /Finish check blocks "done"/);
       assert.ok(contract.length < 1300, `${name} contract is short (${contract.length})`);
       const ctx = await stageBigPrompt(text, root);
       assert.equal(ctx.contract, contract);
       assert.deepEqual(ctx.deliverables, want);
+      assert.ok(ctx.excerpts.length > 0, `${name} carries quoted needed excerpts so it can write without reading sections`);
+      assert.ok(ctx.reference.includes('[NEEDED EXCERPTS'));
+      assert.ok(ctx.reference.includes(ctx.excerpts));
       assert.ok(ctx.reference.includes(contract));
       assert.ok(ctx.reference.length <= 5300, `${name} pinned reference stays compact (${ctx.reference.length})`);
       const prompt = hordePrompt([{ role: 'user', content: text }], 'P'.repeat(2_200), TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
       assert.ok(prompt.includes('[CONTRACT'), `${name} Horde prompt carries the contract`);
-      assert.ok(prompt.includes('Outline (one section'), `${name} Horde prompt carries the outline`);
+      assert.ok(prompt.includes('Outline ('), `${name} Horde prompt carries the outline`);
       assert.ok(prompt.length < 12_000, `${name} Horde prompt fits (${prompt.length})`);
     }
     const review = await fs.readFile(path.join(PROMPTS, '02-code-review.txt'), 'utf8');
@@ -269,6 +272,17 @@ test('PromptPathGuard holds invented prompt paths with exact deliverables and st
   assert.equal(third.miss, true);
   assert.equal(third.stop, true);
   assert.match(third.note, /STOP: invented prompt paths repeated/);
+  const batchGuard = new PromptPathGuard();
+  batchGuard.beginStep();
+  for (const wrong of ['one.txt', 'two.txt', 'three.txt']) {
+    const fixed = batchGuard.check({ name: 'read_file', args: { path: `.termux-code/prompts/${wrong}` } }, ctx);
+    assert.equal(fixed.repairArgs?.path, ctx.path, 'invented reads proposed together are repaired together');
+  }
+  batchGuard.beginStep();
+  const batchLater = batchGuard.check({ name: 'read_file', args: { path: '.termux-code/prompts/again.txt' } }, ctx);
+  assert.equal(batchLater.repairArgs, undefined, 'a later step with invented paths is held');
+  assert.equal(batchLater.stop, false);
+  assert.equal(batchGuard.check({ name: 'read_file', args: { path: '.termux-code/prompts/again2.txt' } }, ctx).stop, true);
 
   const contractCtx = {
     path: '.termux-code/prompts/abc.txt',
