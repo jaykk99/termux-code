@@ -276,6 +276,7 @@ test('PromptPathGuard holds invented prompt paths with exact deliverables and st
   const sectionGuard = new PromptPathGuard();
   assert.equal(sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx), null);
   assert.equal(sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 512, end_line: 530 } }, contractCtx), null);
+  assert.equal(sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 530 } }, contractCtx), null, 'reading the two adjacent needed sections together is allowed');
   const full = sectionGuard.check({ name: 'read_file', args: { path: contractCtx.path } }, contractCtx);
   assert.equal(full.miss, true);
   assert.equal(full.stop, false);
