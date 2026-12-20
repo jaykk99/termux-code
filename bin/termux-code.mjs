@@ -5753,7 +5753,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               const truncated = existsSync(path.join(root, nextFile)) && targetInfo.problem &&
                 /Unexpected end of input|missing \) after argument list|Unterminated/.test(targetInfo.problem);
               if (truncated) {
-                if (call.name === 'append_file') {
+                if (call.name === 'append_file' || call.name === 'edit_file') {
                   // Continue the truncated file instead of rewriting it.
                 } else {
                   heldResults.set(call,
