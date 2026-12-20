@@ -116,6 +116,7 @@ import { needsPlanFirst, retryDifferentApproach, alreadyReadNote, largeWriteNote
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines } from '../lib/large-write.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
+import { hasDeliverableContract } from '../lib/big-prompt-contract.mjs';
 import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
@@ -2107,7 +2108,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // request so a resumed "continue" keeps the same shape; the note
   // itself only fires on the opening turn (the checkpoint carries the
   // landed modules after that).
-  const bigBuild = detectBigBuild(originalRequest);
+  // A prompt with an explicit DELIVERABLE:/SUCCESS CHECK: contract names its
+  // own small output set; do not turn it into a 30-module big-build plan or
+  // hold its writes behind module order gates.
+  const bigBuild = hasDeliverableContract(originalRequest)
+    ? { needed: false, reason: '', targetLines: null }
+    : detectBigBuild(originalRequest);
   if (bigBuild.needed) metrics.bigBuild = bigBuild;
   // Ordered module plan (case 11): code + its tests module by
   // module, README last. The order gate and per-module checkpoint
@@ -5124,14 +5130,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // prompt filenames instead of the staged file.
           const promptPathHit = promptPathGuard.check(call, stagedPromptContext);
           if (promptPathHit) {
-            heldResults.set(call, promptPathHit.note);
-            if (promptPathHit.stop) {
-              repeatHeldThisStep = true;
-              metrics.promptPathGuardStopped = true;
-              console.log(C.amber('  [prompt-guard] Prompt path/section loop repeated; holding the call and stopping this loop.'));
+            if (promptPathHit.repairArgs) {
+              call.args = { ...(call.args || {}), ...promptPathHit.repairArgs };
+              console.log(C.amber(`  [prompt-guard] Repaired invented prompt path to ${promptPathHit.repairArgs.path}.`));
+            } else {
+              heldResults.set(call, promptPathHit.note);
+              if (promptPathHit.stop) {
+                repeatHeldThisStep = true;
+                metrics.promptPathGuardStopped = true;
+                console.log(C.amber('  [prompt-guard] Prompt path/section loop repeated; holding the call and stopping this loop.'));
+              }
+              if (agent.verbose || agent.debugTools) console.log(C.amber(`  [prompt-guard] Held prompt path/section access (${promptPathHit.count}/${promptPathGuard.max}).`));
+              continue;
             }
-            if (agent.verbose || agent.debugTools) console.log(C.amber(`  [prompt-guard] Held prompt path/section access (${promptPathHit.count}/${promptPathGuard.max}).`));
-            continue;
           }
           // Identical failing call, nothing written since: hold it
           // before it runs. Running it again buys the same error
@@ -9399,7 +9410,7 @@ async function main(workspaceOverride = null) {
     const oneShotCtl = new AbortController();
     activeTurnAbort = oneShotCtl;
     const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
-      seconds: args.buildBudget, env: process.env, bigBuild: detectBigBuild(prompt).needed,
+      seconds: args.buildBudget, env: process.env, bigBuild: hasDeliverableContract(prompt) ? false : detectBigBuild(prompt).needed,
       hugeInput: Number(inputMeta.receivedChars || 0) >= BIG_PROMPT_THRESHOLD || Boolean(activeBigPrompt),
       chars: Number(inputMeta.promptChars || 0),
     });

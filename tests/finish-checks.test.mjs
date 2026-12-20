@@ -255,14 +255,20 @@ test('PromptPathGuard holds invented prompt paths with exact deliverables and st
   const first = guard.check({ name: 'read_file', args: { path: '.termux-code/prompts/wrong-name.txt' } }, ctx);
   assert.equal(first.miss, true);
   assert.equal(first.stop, false);
+  assert.equal(first.repairArgs.path, ctx.path, 'first invented path is repaired to the exact staged path');
   assert.match(first.note, /^INVENTED_PROMPT_PATH/);
-  assert.ok(first.note.includes(ctx.path));
-  assert.ok(first.note.includes(ctx.outlinePath));
-  assert.match(first.note, /review\.md, fix\.patch/);
   const second = guard.check({ name: 'read_file', args: { path: '.termux-code/prompts/other.txt' } }, ctx);
   assert.equal(second.miss, true);
-  assert.equal(second.stop, true);
-  assert.match(second.note, /STOP: invented prompt paths repeated/);
+  assert.equal(second.stop, false);
+  assert.equal(second.repairArgs, undefined);
+  assert.match(second.note, /^INVENTED_PROMPT_PATH/);
+  assert.ok(second.note.includes(ctx.path));
+  assert.ok(second.note.includes(ctx.outlinePath));
+  assert.match(second.note, /review\.md, fix\.patch/);
+  const third = guard.check({ name: 'read_file', args: { path: '.termux-code/prompts/other2.txt' } }, ctx);
+  assert.equal(third.miss, true);
+  assert.equal(third.stop, true);
+  assert.match(third.note, /STOP: invented prompt paths repeated/);
 
   const contractCtx = {
     path: '.termux-code/prompts/abc.txt',
@@ -290,12 +296,12 @@ test('PromptPathGuard holds invented prompt paths with exact deliverables and st
   const repeatGuard = new PromptPathGuard();
   assert.equal(repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx), null);
   assert.equal(repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx), null);
-  const third = repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx);
-  assert.equal(third.miss, true);
-  assert.match(third.note, /^READ_ONLY_CONTRACT: S38 was already read 2 times/);
-  assert.equal(third.stop, false);
-  const fourth = repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx);
-  assert.equal(fourth.stop, true);
+  const read3 = repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx);
+  assert.equal(read3.miss, true);
+  assert.match(read3.note, /^READ_ONLY_CONTRACT: S38 was already read 2 times/);
+  assert.equal(read3.stop, false);
+  const read4 = repeatGuard.check({ name: 'read_file', args: { path: contractCtx.path, start_line: 486, end_line: 511 } }, contractCtx);
+  assert.equal(read4.stop, true);
 });
 
 test('scripted turn gives one repair instruction then stops honestly instead of faking a pass', async () => {
