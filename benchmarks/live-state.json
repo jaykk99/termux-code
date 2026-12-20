@@ -1,6 +1,6 @@
 {
   "meta": {
-    "startedAt": "2026-12-20T13:55:56.797Z",
+    "startedAt": "2026-12-20T14:03:01.217Z",
     "timeoutSec": 900,
     "maxTurns": 60,
     "concurrency": 1,
@@ -21,7 +21,7 @@
       "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "koboldcpp/demigod-goliath-120b"
     ],
-    "finishedAt": "2026-12-20T14:01:52.827Z"
+    "finishedAt": "2026-12-20T14:08:57.243Z"
   },
   "results": [
     {
@@ -858,7 +858,7 @@
       "name": "Refactor a god-file",
       "status": "pending",
       "workspace": "/workspace/chats/0e2192963a62eb3eca0e0179/benchmarks/live-rows/25-20-fd76fe2e",
-      "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+      "model": "Qwen/Qwen4-35B-A3B",
       "modelAttempts": [
         {
           "model": "Qwen/Qwen3.8-Flash-Next",
@@ -979,14 +979,26 @@
           "wallSec": 263.3,
           "exit": 2,
           "at": "2026-12-20T13:40:10.695Z"
+        },
+        {
+          "model": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "pinnedModel": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+          "outcome": "invalid_tool_call",
+          "status": "error",
+          "reason": "incomplete turn (repeated_tool_call): no answer",
+          "jobId": "a65c31da-bf8c-4528-8fce-612cf8a8676a",
+          "turns": 14,
+          "wallSec": 318.5,
+          "exit": 2,
+          "at": "2026-12-20T14:08:19.783Z"
         }
       ],
       "startedAt": "2026-12-20T12:22:18.476Z",
-      "updatedAt": "2026-12-20T14:01:52.821Z",
+      "updatedAt": "2026-12-20T14:08:57.237Z",
       "interrupted": true,
       "deferred": null,
-      "lastOutcome": "provider_error",
-      "lastReason": "incomplete turn (provider_error): no answer",
+      "lastOutcome": "invalid_tool_call",
+      "lastReason": "incomplete turn (repeated_tool_call): no answer",
       "lastNote": "fresh fixture reset after GLM rewrote app.js without src modules; module-first rule added"
     },
     {
