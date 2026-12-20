@@ -2682,6 +2682,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // 2026-12-20: pkce.mjs overwritten with a 301-byte syntax error) becomes
   // the next target, so it is repaired before later files are written.
   const researchKitBadCache = new Map();
+  const researchKitProblemShown = new Map();
   const researchKitFileProblem = (rel) => {
     if (!/\.[cm]?js$/.test(rel)) return null;
     const abs = path.join(root, rel);
@@ -5711,11 +5712,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             if (nextFile && writeTarget === nextFile) {
               const lines = researchKitSpecLines[nextFile];
-              if (lines && (researchKitReads.get(nextFile) || 0) < 1) {
+              const needsRead = Boolean(lines && (researchKitReads.get(nextFile) || 0) < 1);
+              let problemKey = '';
+              if (targetInfo.problem) {
+                try { problemKey = `${targetInfo.problem}|${statSync(path.join(root, nextFile)).mtimeMs}`; } catch { problemKey = targetInfo.problem; }
+              }
+              const needsProblemNotice = Boolean(targetInfo.problem && researchKitProblemShown.get(nextFile) !== problemKey);
+              if (needsRead || needsProblemNotice) {
+                if (targetInfo.problem) researchKitProblemShown.set(nextFile, problemKey);
                 heldResults.set(call, targetInfo.problem
-                  ? `RESEARCH_KIT_VERIFY: ${nextFile} failed its per-file check (${targetInfo.problem}). Read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then rewrite ${nextFile} correctly before moving on.`
-                  : `RESEARCH_KIT_ORDER: before writing ${nextFile}, read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately.`);
-                console.log(C.amber(`  [kit] Held ${nextFile} write until its spec lines ${lines[0]}-${lines[1]} are read.`));
+                  ? `RESEARCH_KIT_VERIFY: ${nextFile} failed its per-file check (${targetInfo.problem}). ${needsRead ? `Read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then ` : ''}rewrite ${nextFile} now, keeping the exact required exports and worked examples. Write compact code with no comments or JSDoc, under ~1200 chars per write; use append_file for any rest so the output limit does not truncate it.`
+                  : `RESEARCH_KIT_ORDER: before writing ${nextFile}, read ONLY its spec with read_file {"path":"${stagedPromptContext.path}","start_line":${lines[0]},"end_line":${lines[1]}}, then write ${nextFile} immediately. Keep it compact with no comments; if over ~1200 chars use write_file then append_file so it is not truncated.`);
+                console.log(C.amber(`  [kit] Held ${nextFile} write; ${targetInfo.problem ? 'showing its per-file check failure' : `spec lines ${lines[0]}-${lines[1]} not read`}.`));
                 continue;
               }
             }
