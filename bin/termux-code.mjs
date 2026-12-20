@@ -107,7 +107,7 @@ import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAu
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
-import { loadHooks, runPreHooks, runPostHooks, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
+import { loadHooks, runPreHooks, runPostHooksResult, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
 import { ProxyRuntime, setProxyRuntime, proxyFetch, spawnLocalProxy, stopLocalProxy, localProxyStatus, ensureLocalProxy, maskProxyUrl, parseProxyUrl, proxyEnvError, PROXY_SETUP_LINE } from '../lib/proxy.mjs';
 import { isUntrackable, setUntrackable, untrackableFromEnv, untrackableStatusLines, scrubAppIdentifiers, TOR_SETUP } from '../lib/untrackable.mjs';
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
@@ -5984,8 +5984,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
-          if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
+          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
+          result = hookPost.result + hookNotes;
         }
         // PostToolUse runs after remote calls too, with the same notes the
         // local branch appends — a hook watching an MCP or Composio result
@@ -5993,8 +5993,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // post-hook fires for it.)
         if (!hookPre.blocked && (isGatewayTool(call.name) || parseQualified(call.name))) {
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooks(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
-          if (hookNotes || hookPost) result = String(result ?? '') + hookNotes + hookPost;
+          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
+          result = hookPost.result + hookNotes;
         }
         // Vault values echoed by a command are redacted before the
         // model, screen, narration or report. The one exception: a
