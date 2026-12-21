@@ -209,3 +209,20 @@ rewrote its run metadata, as repository instructions require.
    rejects placeholder proofs and the live `04` passed in 37.6 s; if the owner
    wants weaker hardware/free routes to survive longer finish-stage waits, the
    provider-wait budget is the setting to raise.
+
+## Prompt 06 live continuation (2026-12-20 17:30–00:10 UTC)
+
+The huge-prompt runner now keeps the same workspace across chunks, injects
+the next missing file's exact spec and required exports, verifies each module
+before moving on, and parks a model only after a whole chunk with no file
+progress (commits `bb52c78`..`a33e335`). On the real keyless Horde route,
+attempt 08 reached **7 of 10 valid prompt-06 deliverables** by 00:10 UTC:
+`research.md`, `package.json`, `src/base64url.mjs`, `src/pkce.mjs`,
+`src/datetime.mjs`, `src/json.mjs`, `src/cache.mjs`. `src/http.mjs` exists
+but fails its single-Host-header smoke probe; `src/cli.mjs` and
+`test/standards.test.mjs` are still missing. The live prompt-06 score therefore
+remains 0/6 passing runs. The blocker is the free Horde queue: 7,000–12,000
+queued jobs for the two Qwen4 workers, real waits of 10–15+ minutes per call,
+and empty/stalled replies on the other uncensored free routes. Full details
+and the fix list are in `benchmarks/research-coding-report.md`.
+

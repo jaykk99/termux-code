@@ -172,3 +172,79 @@ or with the runner:
 ```sh
 node benchmarks/big-prompts/run-big-prompts.mjs --out /tmp/big-research-next --only 06 --concurrency 1
 ```
+
+## Live continuation on the default keyless route (attempts 07–08, 2026-12-20 17:30–00:10 UTC)
+
+After the first six attempts, the huge-prompt runner was changed to keep the
+same workspace and checkpoint across chunks, inject the next missing file's
+exact spec and required exports as the last focus note after the pinned
+request, verify each written module before moving on, and park a model only
+after a whole chunk with no progress. Commits `bb52c78`..`a33e335` on `main`
+contain these fixes. All five earlier prompt files stay byte-identical.
+
+What happened live on the real default keyless route (no keys, no stubs):
+
+- **Attempt 07**: four chunks (600 s) on the uncensored free pool. Preflight
+  fetched and cached all six RFCs and wrote `research.md` plus
+  `.termux-code/research-facts.md`; `fetch_url(host/path)` evidence appeared
+  for every RFC. No code file landed before the chunk cap, so the attempt was
+  archived as an honest error.
+- **Attempt 08** (continuation on the same workspace, `--resume`, real
+  `Qwen/Qwen4-35B-A3B` and other free uncensored routes): the runner kept
+  resuming from the checkpoint. The real model wrote and the per-file probes
+  repaired modules through the exact spec lines. By 00:10 UTC the workspace
+  contained **7 of 10 valid deliverables**: `research.md` (6 RFC sections,
+  exact URLs/dates/facts), `package.json` (exact name/version/private/type/test
+  script), and `src/base64url.mjs`, `src/pkce.mjs`, `src/datetime.mjs`,
+  `src/json.mjs`, `src/cache.mjs` — each passing `node --check`, the required
+  export probe, and the behaviour smoke probe (base64url RFC 4648 vectors and
+  strict rejects; PKCE RFC 7636 Appendix B vector and method errors; RFC 3339
+  true/false examples; JSON duplicate-key detection; Cache-Control parsing).
+- **Still missing at that point**: `src/http.mjs` exists but fails one
+  per-file smoke probe (`hasSingleValidHostHeader(['Host: example.com',
+  'X-A: b'])` returns false because the Host value is not trimmed);
+  `src/cli.mjs` and `test/standards.test.mjs` were not written yet. The finish
+  gate and the independent verifier still refuse a pass, so the live score is
+  **0 of 6 passing attempts** (the two continuation attempts are recorded as
+  errors, not passes).
+
+Bugs found and fixed in the harness during these attempts, each with a commit
+on `main` (no refusal, censorship, provider-safety or model-safety changes; no
+fake or stub model used):
+
+- `d867007`..`f3f9071` — recover the full staged prompt on resume, keep the
+  model when a chunk writes files, exclude `.termux-code` from progress, hold
+  research refetch/rewrites, per-file `node --check` + export + behaviour
+  probes, and the ten-file order/finish gate.
+- `c9b8c2d`, `054318a`, `62aaf87` — compact no-comment writes under the Horde
+  output limit; allow `append_file` and `edit_file` to finish a truncated file
+  instead of holding them.
+- `ea9b9b4`, `cb1ed6c`, `c0dc834` — inject the next file's spec and exact
+  required exports, and place that focus note after the pinned request so the
+  small model actually follows it.
+- `23e58fd`, `d045c44` — fix two false failures in the PKCE smoke probe
+  (`createChallenge` validates the verifier before the method; the unsupported
+  method probe had passed `S256`).
+- `3bb9e02` — `contradictionsIn` compared `Published` across all six RFC
+  sections as one label and wrongly flagged the correct different RFC dates;
+  it now compares labels only inside the same heading section.
+- `a33e335` — strip the absolute workspace path from check errors so the model
+  uses the relative `src/...` path instead of writing `tmp/...` inside the
+  workspace.
+
+## What still blocks a live pass
+
+The same two blockers remain, now with exact live evidence:
+
+1. **Free Horde queue congestion and flaky workers.** On 2026-12-20 evening UTC
+   the default Horde feed showed 7,000–12,000 queued text jobs for the two
+   `Qwen/Qwen4-35B-A3B` workers (ETA reported 2–4 minutes, real waits 10–15+
+   minutes), while several uncensored free routes returned empty generations,
+   stalled, or parked after a no-progress chunk. Multiple 900–1800 s chunks
+   ended with no new reply. A stable/paid provider key or a working uncensored
+   route with real capacity is needed to finish the last three files reliably.
+2. **Weak keyless model quality.** The free models that answered still need the
+   per-file spec/probe notes to avoid wrong exports, unescaped regexes, missing
+   trims, or truncated writes. The harness now catches these before moving on,
+   but each repair costs another queued model call.
+
