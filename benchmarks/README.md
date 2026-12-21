@@ -1,6 +1,8 @@
 # Prompt benchmark tracker
 
-View the [December 6 baseline](./BASELINE.md) and the [ten prompts](./prompt-catalog.json). These are disposable local benchmark scenarios, not tests run on someone’s device or private files.
+Start with the [benchmark summary](./summary.md) for the last measured live
+and controlled score per suite, with dates, models/routes and blockers. View
+the [December 6 baseline](./BASELINE.md) and the [ten prompts](./prompt-catalog.json). These are disposable local benchmark scenarios, not tests run on someone’s device or private files.
 
 ## Crazy tasks (ten long, terminal-heavy prompts)
 
