@@ -14,6 +14,9 @@ import {
   fetchErrorInboxModels,
   fetchHordeLiveModels,
   hordeParams,
+  hordeQueueSkipReason,
+  HORDE_MAX_QUEUED,
+  HORDE_MAX_QUEUE_ETA_SECONDS,
   listModels,
   setErrorInboxPrefs,
   capabilities,
@@ -64,15 +67,25 @@ describe('directModels()', () => {
     assert.ok(!alignedKeyed.includes('anthropic'));
   });
 
-  it('lists Venice guest by default (keyless, default URL set)', () => {
+  it('lists the three live-verified Venice guest models by default (keyless, default URL set)', () => {
     const models = directModels(EMPTY_ENV);
     const guest = models.filter((m) => m.provider === 'venice-guest');
-    assert.equal(guest.length, 1);
-    assert.equal(guest[0].id, 'deepseek-v4-1-flash-uncensored');
-    assert.equal(guest[0].auth, 'venice-guest');
-    assert.equal(guest[0].free, true);
-    assert.equal(guest[0].tools, true);
-    assert.equal(guest[0].url, 'https://venice-guest.jayomer1234.workers.dev');
+    assert.equal(guest.length, 3);
+    assert.deepEqual(guest.map((m) => m.id), [
+      'deepseek-v4-1-flash-uncensored',
+      'olafangensan-glm-4.7-flash-heretic',
+      'venice-uncensored-1-2',
+    ]);
+    assert.equal(guest[0].label, 'DeepSeek V4.1 Flash Uncensored (Venice guest)');
+    assert.equal(guest[1].label, 'GLM 4.7 Flash Heretic (Venice guest)');
+    assert.equal(guest[2].label, 'Venice Uncensored 1.2 (Venice guest)');
+    for (const m of guest) {
+      assert.equal(m.auth, 'venice-guest');
+      assert.equal(m.free, true);
+      assert.equal(m.tools, true);
+      assert.equal(m.url, 'https://venice-guest.jayomer1234.workers.dev');
+      assert.match(m.quota, /~8 prompts\/day shared/);
+    }
   });
 
   it('marks every model with its source', () => {
@@ -83,7 +96,22 @@ describe('directModels()', () => {
   });
 });
 
-describe('capabilities()', () => {
+  describe('hordeQueueSkipReason()', () => {
+    it('skips Horde workers over 100 queued or 60s eta, and keeps zero/short queues', () => {
+      assert.equal(HORDE_MAX_QUEUED, 100);
+      assert.equal(HORDE_MAX_QUEUE_ETA_SECONDS, 60);
+      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 101, workers: 2 }), /queue too long: 101 queued/);
+      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 61, queued: 0, workers: 2 }), /queue too long: eta 61s/);
+      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 40, queued: 40, workers: 1 }), /queue too long: 40 queued across 1/);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 0, workers: 2 }), null);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 30, queued: 50, workers: 1 }), null);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 60, queued: 100, workers: 25 }), null);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: null, queued: 0 }), null, 'unknown eta is not skipped');
+      assert.equal(hordeQueueSkipReason({ provider: 'kilo', eta: 300, queued: 900 }), null, 'non-Horde untouched');
+    });
+  });
+
+  describe('capabilities()', () => {
   it('gives bearer/none providers tool support', () => {
     assert.equal(capabilities({ auth: 'bearer' }).tools, true);
     assert.equal(capabilities({ auth: 'none' }).tools, true);

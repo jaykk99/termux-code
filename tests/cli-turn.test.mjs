@@ -10,6 +10,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession, isNoWorkToolResult, hasImplementationChange } from '../bin/termux-code.mjs';
 import { createNarration } from '../lib/narration.mjs';
+import { createWorkStatus } from '../lib/work-status.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -2130,7 +2131,7 @@ describe('screen narration shows work, not provider plumbing', () => {
     onProviderEvent({ type: 'gateway-fallback', message: 'connection unavailable', summary: 'timeout: 3' });
     onProviderEvent({ type: 'catalogue-refresh' });
   };
-  const runScripted = async (verbose) => {
+  const runScripted = async (verbose, churnFn = churn, extraTurnOpts = {}) => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-narration-work-'));
     const shown = [];
     try {
@@ -2152,8 +2153,8 @@ describe('screen narration shows work, not provider plumbing', () => {
         { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' },
         [{ role: 'user', content: 'Write note.txt with hello, then check it exists.' }],
         null, root,
-        async ({ onProviderEvent }) => { churn(onProviderEvent); return replies.shift(); },
-        {}, { maxSteps: 6, autoContinue: false, verify: { enabled: false }, narrationController, verbose },
+        async ({ onProviderEvent }) => { churnFn(onProviderEvent); return replies.shift(); },
+        {}, { maxSteps: 6, autoContinue: false, verify: { enabled: false }, narrationController, verbose, ...extraTurnOpts },
       ));
       return { out, screen: shown.join('') + '\n' + lines.join('\n') };
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -2180,6 +2181,26 @@ describe('screen narration shows work, not provider plumbing', () => {
     assert.match(screen, /Skipping quota-blocked routes/);
     assert.match(screen, /Queued on Horde for horde\/model-a; queue budget/);
     assert.match(screen, /Using llm7\/fallback/);
+  });
+
+  it('default: work status says plainly when a model is skipped because its queue is too long', async () => {
+    const workStatus = createWorkStatus({ goal: 'Write note.txt with hello, then check it exists.' });
+    const seenStatus = [];
+    const waiting = workStatus.waiting.bind(workStatus);
+    workStatus.waiting = (reason, opts) => {
+      const out = waiting(reason, opts);
+      if (/queue is too long/i.test(reason)) seenStatus.push(workStatus.lines().join('\n'));
+      return out;
+    };
+    const { out } = await runScripted(false, (onProviderEvent) => {
+      onProviderEvent({
+        type: 'route-skipped', provider: 'horde', modelId: 'busy-heretic-31B',
+        reason: 'horde-queue-too-long', reasonText: 'queue too long: 900 queued jobs (limit 100)',
+      });
+    }, { workStatus });
+    assert.equal(out, 'Note written.');
+    assert.ok(seenStatus.length > 0, 'work status was updated for the long-queue skip');
+    assert.match(seenStatus[0], /skipping horde\/busy-heretic-31B because its queue is too long/);
   });
 });
 

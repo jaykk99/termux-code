@@ -9,13 +9,19 @@ while a route might recover.
 1. AI Horde (main leg): anonymous, uncensored allowlist only (`lib/uncensored.mjs`).
    Live catalogue from `https://aihorde.net/api/v2/status/models?type=text`,
    refreshed with TTL; a flaky fetch never shrinks the chain. Queue-aware:
-   idle rungs first, early-abandon queues nobody picks up, resume polling a
-   submitted job instead of resubmitting. A generating job gets its deadline
-   extended once; poll socket hang-ups retry the same job.
+   workers whose live queue is too long (`queued` > 100 or `eta` > 60s) are
+   skipped before submit with a plain work-status line, never sent a job to
+   sit in a long queue; zero/short-queue rungs stay first. If every Horde
+   route is parked or too long, the walk goes straight to direct/browser
+   routes. Idle rungs first, early-abandon queues nobody picks up, resume
+   polling a submitted job instead of resubmitting. A generating job gets its
+   deadline extended once; poll socket hang-ups retry the same job.
 2. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
-3. venice-guest (last resort only): Cloudflare Worker, DeepSeek V4.1 Flash
-   Uncensored, ~8 requests/day shared cap, ~1 min/reply. Never first, never
-   burned by tests or doctor probes.
+3. venice-guest (last resort only): Cloudflare Worker, three guest-usable
+   uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
+   Heretic, Venice Uncensored 1.2), one shared ~8 requests/day cap, ~1 min per
+   reply. Never first, never burned by tests or doctor probes; a spent budget
+   returns capped and the walk fails over.
 
 Task routing (`lib/task-routing.mjs`) orders within the pool: heavy tasks
 strongest first, fast tasks smallest first, manual `--model` pin wins.

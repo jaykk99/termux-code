@@ -1957,6 +1957,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } else if (event.type === 'chain-retry' || event.type === 'gateway-reconnect') {
       workStatus.failed('every route failed that pass, trying again');
+    } else if (event.type === 'route-skipped' && event.reason === 'horde-queue-too-long') {
+      // Plain work wording when a model is left out because its queue is
+      // too long (queued > 100 or eta > 60s): skipped before submit.
+      workStatus.waiting(`skipping ${routeLabel(event)} because its queue is too long`);
     } else if (event.type === 'catalogue-refresh') {
       workStatus.waiting('refreshing the free model list');
     }
@@ -2035,14 +2039,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       recordReportRoute(metrics.reportRoutes, route, 'parked',
         reason === 'quota' ? 'quota/rate limit — parked for this walk'
           : reason === 'horde-network' ? 'Horde API route unreachable this turn — parked'
-            : 'Horde queue congested — parked for this walk');
+            : reason === 'horde-queue-too-long'
+              ? `queue too long — skipped before submit${event.reasonText ? ` (${event.reasonText})` : ''}`
+              : 'Horde queue congested — parked for this walk');
       if (!providerSkipsNoted.has(reason)) {
         providerSkipsNoted.add(reason);
         narration.note(reason === 'quota'
           ? 'Skipping quota-blocked routes in this walk'
           : reason === 'horde-network'
             ? 'Skipping the rest of the Horde routes; the shared API route is unreachable this turn'
-            : 'Skipping busy Horde routes in this walk; the shared queue is congested');
+            : reason === 'horde-queue-too-long'
+              ? `Skipping ${route} because its queue is too long`
+              : 'Skipping busy Horde routes in this walk; the shared queue is congested');
       }
       narration.setDetail(`skipped ${route}`);
       return;

@@ -584,7 +584,8 @@ Free first (a free tier or a free key):
 | `glm-5-3-flash-uncensored` | LLM7 · same base URL | `LLM7_API_KEY` (free key) | 1M ctx, tools + reasoning |
 | `gemma-4-uncensored` | LLM7 · same base URL | `LLM7_API_KEY` (free key) | 128k ctx |
 | `0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF` | Hugging Face pool | `HF_TOKEN` | Qwen3.8 27B Heretic, text route |
-| Any online uncensored worker | AI Horde | none | free queue, 512-token output cap |
+| Any online uncensored worker | AI Horde | none | free queue, 512-token output cap; workers over 100 queued or 60s eta are skipped |
+| `deepseek-v4-1-flash-uncensored` (default), `olafangensan-glm-4.7-flash-heretic`, `venice-uncensored-1-2` | Venice Guest (Worker) | none | ~8 prompts/day shared cap, ~1 min/reply, last resort |
 
 Cheap paid builds (clearly marked `paid` in `/models`):
 
@@ -830,6 +831,10 @@ pulled from source rather than guessed. Three sources merge in
    used to be a single nameless "any" row, and picking a worker here
    restricts the job to that worker (falling back to the rest of the
    uncensored set if it has gone offline — never to an any-worker job).
+   Workers with a live queue over 100 queued jobs or 60s eta are skipped
+   before submit (the work status says plainly that the queue is too long),
+   so calls never sit in a long volunteer queue; if every Horde rung is too
+   busy the chain fails over to direct/browser routes right away.
 
 All three sources pass through one filter before anything is listed or
 run: **uncensored models only**. Aligned models (GPT, Claude, Gemini and

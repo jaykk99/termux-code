@@ -34,8 +34,18 @@ describe('queue preflight', () => {
     const { eligible, skipped } = preflightRoutes([busy, warmDeep, idle2, idle]);
     assert.deepEqual(eligible.map((m) => m.id), ['idle-heretic-35B', 'idle2-heretic-31B']);
     assert.equal(skipped.length, 2);
-    assert.match(skipped[0].reason, /busy queue: feed eta 240s/);
-    assert.match(skipped[1].reason, /busy queue: 40 queued/);
+    assert.match(skipped[0].reason, /queue too long: 900 queued jobs \(limit 100\)/);
+    assert.match(skipped[1].reason, /queue too long: 40 queued across 2 worker\(s\)/);
+  });
+
+  it('skips queued > 100 even with short eta, and eta > 60 even with few queued', () => {
+    const queuedOnly = horde('queued-only-heretic-35B', { eta: 0, queued: 150, workers: 4 });
+    const slowEta = horde('slow-eta-heretic-35B', { eta: 61, queued: 2, workers: 4 });
+    const good = horde('good-heretic-35B', { eta: 10, queued: 12, workers: 4 });
+    const { eligible, skipped } = preflightRoutes([queuedOnly, slowEta, good]);
+    assert.deepEqual(eligible.map((m) => m.id), ['good-heretic-35B']);
+    assert.match(skipped[0].reason, /queue too long: 150 queued jobs/);
+    assert.match(skipped[1].reason, /queue too long: eta 61s/);
   });
 
   it('skips parked/cooling/backoff/no-worker routes; unknown eta is not busy', () => {
@@ -54,13 +64,14 @@ describe('queue preflight', () => {
     assert.match(preflightSkipReason(guest), /never raced/);
   });
 
-  it('all busy: least-busy stays eligible, preflight never empties the pool', () => {
+  it('all busy: eligible is empty, preflight never promotes a deep-queue rung', () => {
     const { eligible, skipped } = preflightRoutes([
       horde('a-heretic-31B', { eta: 300 }),
       horde('b-heretic-31B', { eta: 150 }),
     ]);
-    assert.deepEqual(eligible.map((m) => m.id), ['b-heretic-31B']);
-    assert.equal(skipped.length, 1);
+    assert.deepEqual(eligible, []);
+    assert.equal(skipped.length, 2);
+    assert.ok(skipped.every((s) => /queue too long/.test(s.reason)));
   });
 });
 
@@ -406,15 +417,46 @@ describe('completeWithFailover queueRace opt-in', () => {
     assert.equal(counts[guest.id], 1);
   });
 
-  it('without the opt-in the walk is the old sequential chain', async () => {
-    const a = horde('a-heretic-35B', { eta: 240 });
-    const b = horde('b-heretic-31B', { eta: 0 });
+  it('without the opt-in a long-queue worker is still skipped, next short-queue route answers', async () => {
+    const a = horde('a-heretic-35B', { eta: 240, queued: 900 });
+    const b = horde('b-heretic-31B', { eta: 0, queued: 0 });
     const submitted = [];
     const out = await completeWithFailover([a, b], msgs, async (model) => {
       submitted.push(model.id);
       return reply(`${model.id} answers`);
     }, new FailureTracker(), {});
-    assert.deepEqual(submitted, [a.id]);
+    assert.deepEqual(submitted, [b.id]);
     assert.equal(out.raced, undefined);
+  });
+
+  it('every Horde route too long: fails over straight to venice-guest with a plain skip event', async () => {
+    const a = horde('a-heretic-35B', { eta: 0, queued: 150 });
+    const b = horde('b-heretic-31B', { eta: 61, queued: 3 });
+    const events = [];
+    const submitted = [];
+    const out = await completeWithFailover([a, b, guest], msgs, async (model) => {
+      submitted.push(model.id);
+      return reply('guest answers');
+    }, new FailureTracker(), {
+      queueRace: { hedgeDelayMs: 0, limiter: freshLimiter(), budget: freshBudget() },
+      onEvent: (e) => events.push(e),
+    });
+    assert.equal(out.reply.text, 'guest answers');
+    assert.deepEqual(submitted, [guest.id]);
+    const skips = events.filter((e) => e.type === 'route-skipped' && e.reason === 'horde-queue-too-long');
+    assert.equal(skips.length, 2, 'each busy route reported once, no duplicate from the walk');
+    assert.ok(skips.every((e) => /queue too long/.test(e.reasonText)));
+  });
+
+  it('any-worker entry is skipped too when every listed Horde worker is too busy', async () => {
+    const busy = horde('a-heretic-35B', { eta: 0, queued: 400 });
+    const anyHorde = { ...horde('any', { eta: null, queued: null }), label: 'Any uncensored worker' };
+    const submitted = [];
+    const out = await completeWithFailover([busy, anyHorde, guest], msgs, async (model) => {
+      submitted.push(model.id);
+      return reply('guest answers');
+    }, new FailureTracker(), {});
+    assert.deepEqual(submitted, [guest.id]);
+    assert.equal(out.reply.text, 'guest answers');
   });
 });

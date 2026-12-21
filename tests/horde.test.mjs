@@ -28,23 +28,37 @@ beforeEach(() => clearHordeProbeCache());
 after(() => { globalThis.fetch = realFetch; });
 
 describe('pickHordeUncensoredModels()', () => {
-  it('picks all online uncensored workers, idle first then biggest warm rung', () => {
+  it('picks all online uncensored workers with a short queue, idle first then warm rung', () => {
     const rows = [
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 32 },
       { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 },
       { name: 'google/gemma-4-31b', count: 4, eta: 5 },
       { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 12 },
+      // eta 91s is over the 60s queue limit: skipped before submit.
       { name: 'koboldcpp/mini-magnum-12b-v1.1', count: 1, eta: 91 },
       { name: 'koboldcpp/offline-heretic', count: 0, eta: 0 },
     ];
-    // Idle bucket biggest-first; warm bucket biggest-first too
-    // (12B mini-magnum ahead of the 4B E4B despite the longer eta).
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
       'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
-      'koboldcpp/mini-magnum-12b-v1.1',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
     ]);
+  });
+
+  it('skips workers over the live queue limits: >100 queued or >60s eta (or deep backlog)', () => {
+    const rows = [
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0, queued: 150 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 75, queued: 5 },
+      { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 40, queued: 40 },
+      { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 2, eta: 0, queued: 20 },
+    ];
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+    ]);
+    assert.deepEqual(pickHordeUncensoredModels([
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 300, queued: 900 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 101 },
+    ]), []);
   });
 
   it('trims the padding the live status feed puts on worker names', () => {
@@ -57,11 +71,11 @@ describe('pickHordeUncensoredModels()', () => {
     );
   });
 
-  it('picks the Dec 17 marker-less rungs: Skyfall and the 8B depth, allowlisted exact ids', () => {
+  it('picks the Dec 17 marker-less rungs with short queues (Skyfall and idle 8B), skipping long queues', () => {
     // Verified live 2026-12-17 by refusal probe (direct instructions,
     // no refusal). Without the allowlist entries the guest pick would
-    // drop them — none of the names carries a marker. Fastest queue
-    // first, as always; an unprobed sibling quant stays out.
+    // drop them — none of the names carries a marker. Queue limits skip
+    // workers whose eta is over 60s; an unprobed sibling quant stays out.
     const rows = [
       { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 48 },
       { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M', count: 2, eta: 0 },
@@ -71,14 +85,9 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', count: 1, eta: 0 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
-    // Warm bucket (31-300s) is flagship-first: Skyfall and the 120B
-    // ahead of the warm 8Bs, idle Lunaris first overall.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
-      'koboldcpp/demigod-goliath-120b',
-      'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
-      'koboldcpp/L3-Super-Nova-RP-8B',
     ]);
   });
 
@@ -251,6 +260,10 @@ describe('callHorde() via complete()', () => {
     ['malformed JSON', () => ({ ok: true, json: async () => { throw new Error('invalid JSON'); } }), /worker status unavailable/],
     ['unexpected payload', () => jsonRes({ error: 'bad response' }), /worker status unavailable/],
     ['empty worker list', () => jsonRes([]), /no uncensored workers online/],
+    ['all workers queued too long', () => jsonRes([
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 300, queued: 2000 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 101 },
+    ]), /no uncensored workers online with a short queue/],
   ]) {
     it(`reports ${reason} without submitting a job`, async () => {
       const requests = [];

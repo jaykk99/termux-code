@@ -1508,7 +1508,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     // on that model's own workers, so skipping the idle siblings as a
     // family threw away the working routes. A sibling with no queue
     // state is still skipped (the test above); a known-idle one runs.
-    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 65 };
+    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 50 };
     const idle = { ...hordeM('Qwen/Qwen4-35B-A3B'), eta: 0 };
     const unknown = hordeM('koboldcpp/Rocinante');
     const seen = [];
@@ -1528,7 +1528,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     // socket hang-up, and the network family skip hid the idle Qwen4
     // rung for two re-walks. A flap after a successful submit is not
     // a dead route.
-    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 65 };
+    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 50 };
     const flap = { ...hordeM('koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1'), eta: 12 };
     const idle = { ...hordeM('Qwen/Qwen4-35B-A3B'), eta: 0 };
     const seen = [];
@@ -2330,14 +2330,46 @@ describe('route health reorders the live walk', () => {
     }
   };
 
-  it('cold start is exactly the current order, eta included', async () => {
+  it('cold start is exactly the current order, within the queue limits', async () => {
     const health = new RouteHealth();
-    const models = [horde35('alpha-35b', { eta: 300, queued: 200 }), horde35('beta-35b', { eta: 0 })];
+    const models = [horde35('alpha-35b', { eta: 50, queued: 20 }), horde35('beta-35b', { eta: 0 })];
     assert.deepEqual(reorderPlanByHealth(models, health).map((m) => m.id), ['alpha-35b', 'beta-35b']);
     const tried = [];
     await completeWithFailover(models, [], async (m) => { tried.push(m.id); return ok; }, null,
       { retryBaseMs: 0, routeHealth: health });
     assert.deepEqual(tried, ['alpha-35b'], 'first walk unchanged with no evidence');
+  });
+
+  it('a long-queue Horde route is skipped before submit, even without queueRace', async () => {
+    const busy = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 250 };
+    const idle = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 0, queued: 5 };
+    const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
+    const tried = [];
+    const out = await completeWithFailover([busy, idle, guest], [], async (m) => {
+      tried.push(m.id);
+      if (m.id === busy.id) throw new Error('long-queue route must not be submitted');
+      return ok;
+    }, null, { retryBaseMs: 0 });
+    assert.deepEqual(tried, [idle.id]);
+    assert.equal(out.model.id, idle.id);
+  });
+
+  it('all Horde routes too long: goes straight to venice-guest, never submits a Horde job', async () => {
+    const a = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 250 };
+    const b = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 75, queued: 2 };
+    const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
+    const tried = [];
+    const events = [];
+    const out = await completeWithFailover([a, b, guest], [], async (m) => {
+      tried.push(m.id);
+      if (m.provider === 'horde') throw new Error('long-queue route must not be submitted');
+      return ok;
+    }, null, { retryBaseMs: 0, onEvent: (e) => events.push(e) });
+    assert.deepEqual(tried, [guest.id]);
+    assert.equal(out.model.provider, 'venice-guest');
+    const skips = events.filter((e) => e.type === 'route-skipped' && e.reason === 'horde-queue-too-long');
+    assert.equal(skips.length, 2);
+    assert.ok(skips.every((e) => /queue too long/.test(e.reasonText)));
   });
 
   it('a failed first attempt sinks the rung on the next walk; the winner leads', async () => {
