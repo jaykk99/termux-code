@@ -152,8 +152,8 @@ describe('doctor phone setup detection', () => {
     assert.match(text, /termux-setup-storage/);
     assert.match(text, /adb not installed/);
     assert.match(text, /pkg install -y android-tools/);
-    assert.match(text, /auto-runs on startup and \/doctor/);
-    assert.match(text, /chromium auto-installs/);
+    assert.match(text, /run \/doctor for optional phone setup/);
+    assert.match(text, /pkg install -y chromium/);
     assert.doesNotMatch(text, /Shizuku|rish/i);
     assert.doesNotMatch(text, /Pair device with pairing code/);
     assert.ok(rows.every((r) => r.level !== 'fail'), 'phone rows never fail doctor');
@@ -251,7 +251,7 @@ describe('phone_control ui_tree + tap_text', () => {
       execFn: async () => { throw Error('must not run'); },
     });
     assert.match(out, /not set up/);
-    assert.match(out, /auto-runs on startup and \/doctor/);
+    assert.match(out, /run \/doctor for optional phone setup/);
     assert.match(out, /uid=2000/);
     assert.doesNotMatch(out, /Pair device with pairing code|import|Export files/);
   });
@@ -552,7 +552,7 @@ describe('transport aliveness + fallback (2026-12-16 audit item 2)', () => {
     assert.match(status.transports.rish.error, /disabled: adb wireless debugging is the default transport/);
     assert.match(status.transports.adb.error, /unauthorized/);
     assert.match(status.transports.adb.error, /192\.168\.1\.5:5555/);
-    assert.match(status.setup, /auto-runs on startup and \/doctor/);
+    assert.match(status.setup, /run \/doctor for optional phone setup/);
     assert.doesNotMatch(status.setup, /Shizuku|rish/i);
     assert.doesNotMatch(status.setup, /Pair device with pairing code|Export files/);
 
@@ -589,6 +589,6 @@ describe('transport aliveness + fallback (2026-12-16 audit item 2)', () => {
     });
     assert.match(out, /- adb: adb not found/);
     assert.doesNotMatch(out, /Shizuku|rish/i);
-    assert.match(out, /auto-runs on startup and \/doctor/);
+    assert.match(out, /run \/doctor for optional phone setup/);
   });
 });

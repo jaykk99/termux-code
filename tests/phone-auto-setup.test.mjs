@@ -1,5 +1,5 @@
 /**
- * Phone auto-setup (2026-12-21): startup and /doctor install android-tools,
+ * Phone auto-setup (2026-12-21): /doctor installs android-tools,
  * read the phone's wireless debugging port, pair when the owner gives the
  * pairing code, reconnect after a reboot, and never use Shizuku or download
  * an app. Tests use a fake phone shell runner and temp HOME only.
@@ -328,7 +328,7 @@ describe('phone auto-setup — detection and doctor wording', () => {
   it('fix lines are one plain line and never mention Shizuku or an app install', () => {
     for (const line of [ADB_FIX, SHIZUKU_FIX]) {
       assert.ok(!line.includes('\n'));
-      assert.match(line, /auto-runs on startup and \/doctor/);
+      assert.match(line, /run \/doctor for optional phone setup/);
       assert.doesNotMatch(line, /Shizuku|rish|install.*app/i);
       assert.doesNotMatch(line, /^1\./m);
     }
@@ -341,8 +341,8 @@ describe('phone auto-setup — detection and doctor wording', () => {
       home: '/data/data/com.termux/files/home',
     });
     const text = rows.map((r) => `${r.label} ${r.hint || ''}`).join('\n');
-    assert.match(text, /auto-runs on startup and \/doctor/);
-    assert.match(text, /chromium auto-installs/);
+    assert.match(text, /run \/doctor for optional phone setup/);
+    assert.match(text, /pkg install -y chromium/);
     assert.match(text, /adb not installed/);
     assert.match(text, /pkg install -y android-tools/);
     assert.doesNotMatch(text, /Shizuku|rish/i);
