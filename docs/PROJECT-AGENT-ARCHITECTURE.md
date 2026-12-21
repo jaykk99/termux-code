@@ -23,7 +23,8 @@ Older project details disappear from active context after session switches or co
 Use an explicit job store with `task_id`, `workspace`, `objective`, `acceptance_criteria`,
 `steps`, `artifacts`, `test_results`, `blocked_reason`, `status`, and `updated_at`.
 Write atomically after each tool result. On restart, reconcile current files/Git HEAD with saved state
-before retrying a step. Use max-attempt limits and approvals for consequential actions.
+before retrying a step. Use max-attempt limits, explicit deny rules, hooks and
+auto-approve-only mode for consequential actions (there is no press-Y popup).
 
 ## Validation checklist
 - Starting from repository A loads only repository A memory.

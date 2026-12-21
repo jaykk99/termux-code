@@ -61,8 +61,8 @@ offline, or multiple devices from `adb devices`.
 | --- | --- |
 | `status` | Installed commands + setup fix; permissions not claimed |
 | `battery`, `camera_info`, `sensor_list`, `sensor_read`, `volume_get`, `audio_info`, `tts_engines`, `infrared_frequencies`, `usb_list`, `saf_dirs`, `job_pending`, `keystore_list`, `mic_info` | Read-only device state |
-| `clipboard_read/write`, `contacts`, `contact_search`, `notifications`, `sms_read`, `call_log`, `saf_ls/stat/read` | Approval-gated reads (max 20 list items) |
-| `location`, `wifi_info`, `wifi_scan`, `cellinfo` | Behind location opt-in gate + approval |
+| `clipboard_read/write`, `contacts`, `contact_search`, `notifications`, `sms_read`, `call_log`, `saf_ls/stat/read` | Auto-approve-only reads (no confirmation prompt; explicit deny rules still stop a tool; max 20 list items) |
+| `location`, `wifi_info`, `wifi_scan`, `cellinfo` | Behind location opt-in gate and auto-approve-only mode (no confirmation prompt) |
 | `notify`, `notification_remove`, `notification_channel_create/delete`, `toast`, `speak`, `vibrate`, `torch`, `brightness`, `volume_set`, `wifi_enable`, `wallpaper`, `wake_lock/unlock` | Device output/settings |
 | `camera_photo`, `mic_record/stop`, `speech_to_text`, `dialog`, `fingerprint`, `storage_get`, `saf_managedir`, `nfc_read/write`, `usb_request` | Owner-present capture/prompts |
 | `download`, `media_player`, `media_scan`, `share_text/file`, `open_file`, `job_schedule`, `keystore_generate`, `infrared_transmit`, `call` | System services |

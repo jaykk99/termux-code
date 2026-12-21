@@ -104,8 +104,21 @@ unrecoverable); small test buy first on a new provider/destination.
   source only, no support-DM/airdrop links, a too-good rate means a
   fake site, small test amount first on a new destination.
 - Money math in reports is exact (BigInt decimal): amounts, fees,
-  slippage/rate, total vs received. Simulated numbers are never
-  presented as real; live quotes carry source + time. Mock/fixture
-  and paper checks are labelled SIMULATION and never mixed with real
-  chain/balance evidence; no evidence prints "Real: not verified",
-  never an unverified "Real: $0".
+  slippage/rate, total vs received. `lib/exact-decimal.mjs` provides the
+  exact-decimal helper for report arithmetic and benchmark cases (BigInt
+  at 1e18 scale, half-up rounding, float inputs rejected), with tests in
+  `tests/exact-decimal.test.mjs`.
+  Simulated numbers are never presented as real; live quotes carry
+  source + time. Mock/fixture and paper checks are labelled SIMULATION
+  and never mixed with real chain/balance evidence; no evidence prints
+  "Real: not verified", never an unverified "Real: $0".
+- Money-report finish check: `lib/money-report-check.mjs` runs on money
+  report tasks (wallet balance, swap quote, transfer gas plan, fiat
+  conversion, and similar). A report must list every input value and
+  its source in an "Inputs checked" section, label derived figures
+  `computed`, and never state a balance, price or gas figure that is
+  not in the prompt data or read from a real tool/live source this
+  turn. Invented figures and unverified balance claims fail the check;
+  the agent gets up to two repair nudges, then stops with
+  `money_report_unverified`. Tests are in
+  `tests/money-report-check.test.mjs`.
