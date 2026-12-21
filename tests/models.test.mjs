@@ -42,6 +42,17 @@ describe('directModels()', () => {
     assert.ok(!providers.has('pollinations'));
   });
 
+  it('adds the live-verified keyless Free AI uncensored route with no env key', () => {
+    const free = directModels(EMPTY_ENV).filter((m) => m.provider === 'freeai');
+    assert.equal(free.length, 1);
+    assert.equal(free[0].id, 'free-ai');
+    assert.equal(free[0].auth, 'none');
+    assert.equal(free[0].envKey, null);
+    assert.equal(free[0].url, 'https://api.apillmfree.com/v1/chat/completions');
+    assert.equal(free[0].tools, true);
+    assert.equal(isUncensoredModel(free[0]), true);
+  });
+
   it('hands out uncensored-lineage models only, whatever keys are set', () => {
     const allKeys = Object.fromEntries(
       Object.values(PROVIDERS).map((c) => c.envKey).filter(Boolean).map((k) => [k, 'x'])

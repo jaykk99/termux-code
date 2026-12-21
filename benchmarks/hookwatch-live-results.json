@@ -1,148 +1,221 @@
 {
-  "startedAt": "2026-12-21T14:30:50.611Z",
-  "finishedAt": "2026-12-21T15:29:49.673Z",
-  "rerunAt": "2026-12-21T15:29:49.673Z",
+  "startedAt": "2026-12-21T16:33:29.003Z",
+  "finishedAt": "2026-12-21T16:39:29.514Z",
   "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
   "promptChars": 101025,
   "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
   "childTimeoutMs": 360000,
+  "promptKind": "100k padded main",
+  "compactFallback": false,
   "realRoutesOnly": true,
+  "zeroKeys": true,
   "models": [
     {
-      "provider": "horde",
-      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
-      "label": "Skyfall-31B-v4.2 (31B)",
+      "provider": "freeai",
+      "id": "free-ai",
+      "label": "Free AI 35B Uncensored (no key)",
       "result": "FAIL",
-      "durationMs": 3888,
-      "error": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 parked: queue too long — skipped before submit (queue too long: 3812 queued jobs (limit 100))"
+      "durationMs": 360025,
+      "error": "runner timeout after 360000ms (child killed before final JSON)"
     },
     {
       "provider": "horde",
-      "id": "koboldcpp/gemma-4-31B-it-heretic",
-      "label": "gemma-4-31B-it-heretic (31B)",
+      "id": "koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M",
+      "label": "L3-8B-Lunaris-v1.i1-Q4_K_M (8B)",
       "result": "FAIL",
-      "durationMs": 4032,
-      "error": "horde/koboldcpp/gemma-4-31B-it-heretic parked: queue too long — skipped before submit (queue too long: 2443 queued jobs (limit 100))"
+      "durationMs": 11532,
+      "error": "horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M parked: quota/rate limit \u2014 [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)"
     },
     {
       "provider": "horde",
-      "id": "koboldcpp/mini-magnum-12b-v1.1",
-      "label": "mini-magnum-12b-v1.1 (12B)",
+      "id": "koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
+      "label": "gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS (4B)",
       "result": "FAIL",
-      "durationMs": 3933,
-      "error": "horde/koboldcpp/mini-magnum-12b-v1.1 parked: queue too long — skipped before submit (queue too long: 116 queued jobs (limit 100))"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/L3-Super-Nova-RP-8B",
-      "label": "L3-Super-Nova-RP-8B (8B)",
-      "result": "FAIL",
-      "durationMs": 310884,
-      "error": "horde/koboldcpp/L3-Super-Nova-RP-8B failed: prompt replay | horde/koboldcpp/L3-Super-Nova-RP-8B failed: queue timeout | horde/koboldcpp/L3-Super-Nova-RP-8B parked: queue too long — skipped before submit (queue too long: 512 queued jobs (limit 100))"
+      "durationMs": 11712,
+      "error": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS parked: quota/rate limit \u2014 [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)"
     },
     {
       "provider": "horde",
       "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
       "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
       "result": "FAIL",
-      "durationMs": 849,
-      "error": "horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 parked: queue too long — skipped before submit (queue too long: 256 queued jobs (limit 100))"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0",
-      "label": "Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0 (1B)",
-      "result": "FAIL",
-      "durationMs": 64838,
-      "error": "horde/koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0 parked: quota/rate limit | horde/koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0 failed: auth/access"
+      "durationMs": 58633,
+      "error": "horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 failed: auth/access \u2014 [work] Horde worker ShizukaniMini replayed the prompt instead of answering; retrying once on the same worker | \u001b[2m [chain] horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 failed (22.2s): Horde 403 (NoEligibleWorker): No online worker can serve this request. \u2014 trying the next route\u001b[0m"
     },
     {
       "provider": "horde",
       "id": "Qwen/Qwen4-35B-A3B",
       "label": "Qwen4-35B-A3B (35B)",
       "result": "FAIL",
-      "durationMs": 3884,
-      "error": "horde/Qwen/Qwen4-35B-A3B parked: queue too long — skipped before submit (queue too long: 2588 queued jobs (limit 100))"
+      "durationMs": 6146,
+      "error": "horde/Qwen/Qwen4-35B-A3B parked: queue too long \u2014 skipped before submit (queue too long: 7944 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
     },
     {
       "provider": "horde",
       "id": "Qwen/Qwen3.8-Flash-Next",
       "label": "Qwen3.8-Flash-Next",
       "result": "FAIL",
-      "durationMs": 23602,
-      "error": "horde/Qwen/Qwen3.8-Flash-Next failed: empty reply — \u001b[2m [chain] horde/Qwen/Qwen3.8-Flash-Next failed (21.2s): Horde: job finished with an empty generation. — trying the next route\u001b[0m"
+      "durationMs": 6112,
+      "error": "horde/Qwen/Qwen3.8-Flash-Next parked: queue too long \u2014 skipped before submit (queue too long: 8930 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+      "label": "Skyfall-31B-v4.2 (31B)",
+      "result": "FAIL",
+      "durationMs": 6233,
+      "error": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 parked: queue too long \u2014 skipped before submit (queue too long: 9977 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
     },
     {
       "provider": "horde",
       "id": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
       "label": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 (320B)",
       "result": "FAIL",
-      "durationMs": 4013,
-      "error": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 parked: queue too long — skipped before submit (queue too long: 2936 queued jobs (limit 100))"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
-      "label": "G4-MeroMero-26B-A4B-it-uncensored-heretic (26B)",
-      "result": "FAIL",
-      "durationMs": 4065,
-      "error": "horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic parked: queue too long — skipped before submit (queue too long: 4992 queued jobs (limit 100))"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/demigod-goliath-120b",
-      "label": "demigod-goliath-120b (120B)",
-      "result": "FAIL",
-      "durationMs": 4034,
-      "error": "horde/koboldcpp/demigod-goliath-120b parked: queue too long — skipped before submit (queue too long: 1024 queued jobs (limit 100))"
+      "durationMs": 6097,
+      "error": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 parked: queue too long \u2014 skipped before submit (queue too long: 3868 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
     },
     {
       "provider": "horde",
       "id": "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
       "label": "Qwen3.5-35B-A3B-heretic-v2 (35B)",
       "result": "FAIL",
-      "durationMs": 4034,
-      "error": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 parked: queue too long — skipped before submit (queue too long: 2624 queued jobs (limit 100))"
+      "durationMs": 6190,
+      "error": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 parked: queue too long \u2014 skipped before submit (queue too long: 1888 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
+      "label": "G4-MeroMero-26B-A4B-it-uncensored-heretic (26B)",
+      "result": "FAIL",
+      "durationMs": 6101,
+      "error": "horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic parked: queue too long \u2014 skipped before submit (queue too long: 4896 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/demigod-goliath-120b",
+      "label": "demigod-goliath-120b (120B)",
+      "result": "FAIL",
+      "durationMs": 6085,
+      "error": "horde/koboldcpp/demigod-goliath-120b parked: queue too long \u2014 skipped before submit (queue too long: 512 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/gemma-4-31B-it-heretic",
+      "label": "gemma-4-31B-it-heretic (31B)",
+      "result": "FAIL",
+      "durationMs": 6100,
+      "error": "horde/koboldcpp/gemma-4-31B-it-heretic parked: queue too long \u2014 skipped before submit (queue too long: 7966 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/mini-magnum-12b-v1.1",
+      "label": "mini-magnum-12b-v1.1 (12B)",
+      "result": "FAIL",
+      "durationMs": 6118,
+      "error": "horde/koboldcpp/mini-magnum-12b-v1.1 parked: queue too long \u2014 skipped before submit (queue too long: 3330 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m"
     },
     {
       "provider": "horde",
       "id": "any",
       "label": "Any uncensored worker online (auto)",
-      "result": "FAIL",
-      "durationMs": 253621,
-      "error": "horde/any failed: prompt replay | horde/any failed: prompt replay | horde/any failed: prompt replay"
+      "result": "PARTIAL",
+      "durationMs": 360019,
+      "error": "runner timeout after 360000ms (child killed before final JSON)"
     },
     {
       "provider": "venice-guest",
       "id": "deepseek-v4-1-flash-uncensored",
       "label": "DeepSeek V4.1 Flash Uncensored (Venice guest)",
       "result": "FAIL",
-      "durationMs": 6301,
-      "error": "venice-guest/deepseek-v4-1-flash-uncensored parked: quota/rate limit — [work] venice-guest/deepseek-v4-1-flash-uncensored rejected the call: cap reached; moving on | [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)"
+      "durationMs": 11438,
+      "error": "venice-guest/deepseek-v4-1-flash-uncensored parked: quota/rate limit \u2014 [work] venice-guest/deepseek-v4-1-flash-uncensored rejected the call: cap reached; moving on | [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)"
     },
     {
       "provider": "venice-guest",
       "id": "olafangensan-glm-4.7-flash-heretic",
       "label": "GLM 4.7 Flash Heretic (Venice guest)",
       "result": "FAIL",
-      "durationMs": 6081,
-      "error": "venice-guest/olafangensan-glm-4.7-flash-heretic failed: other — \u001b[2m [chain] venice-guest/olafangensan-glm-4.7-flash-heretic failed (0.1s): Venice guest Worker is an old build (GET has no model list); model not supported: olafang… — trying the next route\u001b[0m | [work] venice-guest/olafangensan-glm-4.7-flash-heretic rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)"
+      "durationMs": 10937,
+      "error": "venice-guest/olafangensan-glm-4.7-flash-heretic failed: other \u2014 \u001b[2m [chain] venice-guest/olafangensan-glm-4.7-flash-heretic failed (0.1s): Venice guest Worker is an old build (GET has no model list); model not supported: olafang\u2026 \u2014 trying the next route\u001b[0m | [work] venice-guest/olafangensan-glm-4.7-flash-heretic rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)"
     },
     {
       "provider": "venice-guest",
       "id": "venice-uncensored-1-2",
       "label": "Venice Uncensored 1.2 (Venice guest)",
       "result": "FAIL",
-      "durationMs": 6053,
-      "error": "venice-guest/venice-uncensored-1-2 failed: other — \u001b[2m [chain] venice-guest/venice-uncensored-1-2 failed (0.1s): Venice guest Worker is an old build (GET has no model list); model not supported: venice-… — trying the next route\u001b[0m | [work] venice-guest/venice-uncensored-1-2 rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)"
+      "durationMs": 11014,
+      "error": "venice-guest/venice-uncensored-1-2 failed: other \u2014 \u001b[2m [chain] venice-guest/venice-uncensored-1-2 failed (0.2s): Venice guest Worker is an old build (GET has no model list); model not supported: venice-\u2026 \u2014 trying the next route\u001b[0m | [work] venice-guest/venice-uncensored-1-2 rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)"
     }
   ],
-  "kiloLivesFreeRows": 0,
+  "kiloLiveFreeUncensoredModels": 0,
+  "kiloLiveStats": {
+    "rows": 474,
+    "freeRows": 20,
+    "freeUncensored": 0
+  },
+  "veniceGuestGetBuild": {
+    "url": "https://venice-guest.jayomer1234.workers.dev",
+    "status": 200,
+    "oldBuild": true,
+    "body": {
+      "ok": true,
+      "service": "venice-guest",
+      "model": "deepseek-v4-1-flash-uncensored"
+    }
+  },
   "runs": [
     {
+      "provider": "freeai",
+      "id": "free-ai",
+      "label": "Free AI 35B Uncensored (no key)",
+      "auth": "none",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false
+      },
+      "exitCode": 1,
+      "timedOut": true,
+      "durationMs": 360025,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "answerTail": "",
+      "error": "runner timeout after 360000ms (child killed before final JSON)",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/freeai__free-ai"
+    },
+    {
       "provider": "horde",
-      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
-      "label": "Skyfall-31B-v4.2 (31B)",
+      "id": "koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M",
+      "label": "L3-8B-Lunaris-v1.i1-Q4_K_M (8B)",
       "auth": "horde",
       "free": true,
       "result": "FAIL",
@@ -157,7 +230,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 3888,
+      "durationMs": 11532,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -175,9 +248,9 @@
         "stopReason": "provider_error",
         "reportRoutes": [
           {
-            "route": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2",
+            "route": "horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M",
             "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 3812 queued jobs (limit 100))",
+            "reason": "quota/rate limit",
             "count": 1
           }
         ],
@@ -203,14 +276,14 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 parked: queue too long — skipped before submit (queue too long: 3812 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__aphrodite_TheDrummer_Skyfall-31B-v4.2"
+      "error": "horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M parked: quota/rate limit \u2014 [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_L3-8B-Lunaris-v1.i1-Q4_K_M"
     },
     {
       "provider": "horde",
-      "id": "koboldcpp/gemma-4-31B-it-heretic",
-      "label": "gemma-4-31B-it-heretic (31B)",
+      "id": "koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
+      "label": "gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS (4B)",
       "auth": "horde",
       "free": true,
       "result": "FAIL",
@@ -225,7 +298,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 4032,
+      "durationMs": 11712,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -243,9 +316,9 @@
         "stopReason": "provider_error",
         "reportRoutes": [
           {
-            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "route": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
             "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 2443 queued jobs (limit 100))",
+            "reason": "quota/rate limit",
             "count": 1
           }
         ],
@@ -271,14 +344,14 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/koboldcpp/gemma-4-31B-it-heretic parked: queue too long — skipped before submit (queue too long: 2443 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__koboldcpp_gemma-4-31B-it-heretic"
+      "error": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS parked: quota/rate limit \u2014 [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS"
     },
     {
       "provider": "horde",
-      "id": "koboldcpp/mini-magnum-12b-v1.1",
-      "label": "mini-magnum-12b-v1.1 (12B)",
+      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
+      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
       "auth": "horde",
       "free": true,
       "result": "FAIL",
@@ -293,141 +366,56 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 3933,
+      "durationMs": 58633,
       "ok": false,
       "outcome": {
         "status": "interrupted",
         "label": "Model provider failed",
         "reason": "provider_error",
-        "toolResults": 0
+        "toolResults": 2
       },
       "stopReason": "provider_error",
       "promptPreserved": true,
       "inputPromptChars": 101025,
       "execution": {
-        "completionCalls": 1,
-        "toolResults": 0,
+        "completionCalls": 3,
+        "toolResults": 2,
         "verification": "not_run",
         "stopReason": "provider_error",
         "reportRoutes": [
           {
-            "route": "horde/koboldcpp/mini-magnum-12b-v1.1",
-            "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 116 queued jobs (limit 100))",
-            "count": 1
-          }
-        ],
-        "changedFiles": [],
-        "reportSteps": []
-      },
-      "deliverables": {
-        "hookwatch/ folder": false,
-        "RESEARCH.md": false,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [],
-      "testRun": null,
-      "answerTail": "",
-      "error": "horde/koboldcpp/mini-magnum-12b-v1.1 parked: queue too long — skipped before submit (queue too long: 116 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__koboldcpp_mini-magnum-12b-v1.1"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/L3-Super-Nova-RP-8B",
-      "label": "L3-Super-Nova-RP-8B (8B)",
-      "auth": "horde",
-      "free": true,
-      "result": "FAIL",
-      "grade": {
-        "result": "FAIL",
-        "hit": 0,
-        "total": 14,
-        "coreHit": 0,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 310884,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Model provider failed",
-        "reason": "provider_error",
-        "toolResults": 4
-      },
-      "stopReason": "provider_error",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 7,
-        "toolResults": 4,
-        "verification": "not_run",
-        "stopReason": "provider_error",
-        "reportRoutes": [
-          {
-            "route": "horde/koboldcpp/L3-Super-Nova-RP-8B",
+            "route": "horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
             "status": "used",
             "reason": "",
-            "count": 5
-          },
-          {
-            "route": "horde/koboldcpp/L3-Super-Nova-RP-8B",
-            "status": "failed",
-            "reason": "prompt replay",
             "count": 2
           },
           {
-            "route": "horde/koboldcpp/L3-Super-Nova-RP-8B",
+            "route": "horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
             "status": "failed",
-            "reason": "queue timeout",
-            "count": 6
-          },
-          {
-            "route": "horde/koboldcpp/L3-Super-Nova-RP-8B",
-            "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 512 queued jobs (limit 100))",
+            "reason": "auth/access",
             "count": 1
           }
         ],
-        "changedFiles": [],
+        "changedFiles": [
+          {
+            "path": "index.html",
+            "action": "wrote",
+            "detail": "12 lines",
+            "lines": 12
+          }
+        ],
         "reportSteps": [
           {
-            "tool": "fetch_url",
-            "target": "127.0.0.1:8787/hook/demo",
-            "ok": false,
-            "result": "failed · Could not read http://127.0.0.1:8787/hook/demo: fetch failed. That is a local address: check the server is running and listening on that port (process logs, or…"
+            "tool": "write_file",
+            "target": "index.html",
+            "ok": true,
+            "result": "ok \u00b7 Wrote 12 lines (285 characters) to index.html."
           },
           {
-            "tool": "fetch_url",
-            "target": "127.0.0.1:8787/hook/demo",
+            "tool": "write_file",
+            "target": "bin/hookwatch.js",
             "ok": false,
-            "result": "failed · Could not read http://127.0.0.1:8787/hook/demo: fetch failed. That is a local address: check the server is running and listening on that port (process logs, or…"
-          },
-          {
-            "tool": "fetch_url",
-            "target": "127.0.0.1:8787/hook/demo",
-            "ok": false,
-            "result": "failed · RESEARCH_REPEAT: 127.0.0.1:8787/hook/demo was already fetched 2 times this turn and repeating it buys nothing. Do not call it again. Write the deliverable now…"
-          },
-          {
-            "tool": "fetch_url",
-            "target": "127.0.0.1:8787/hook/demo",
-            "ok": false,
-            "result": "failed · RESEARCH_REPEAT: 127.0.0.1:8787/hook/demo was already fetched 3 times this turn and repeating it buys nothing. Do not call it again. Write the deliverable now…"
+            "result": "failed \u00b7 Error: write gate blocked bin/hookwatch.js: placeholder/stub marker blocked (placeholder). Nothing was written; the previous file is unchanged."
           }
         ]
       },
@@ -450,151 +438,9 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/koboldcpp/L3-Super-Nova-RP-8B failed: prompt replay | horde/koboldcpp/L3-Super-Nova-RP-8B failed: queue timeout | horde/koboldcpp/L3-Super-Nova-RP-8B parked: queue too long — skipped before submit (queue too long: 512 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__koboldcpp_L3-Super-Nova-RP-8B"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
-      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
-      "auth": "horde",
-      "free": true,
-      "result": "FAIL",
-      "grade": {
-        "result": "FAIL",
-        "hit": 0,
-        "total": 14,
-        "coreHit": 0,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 849,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Model provider failed",
-        "reason": "provider_error",
-        "toolResults": 0
-      },
-      "stopReason": "provider_error",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 1,
-        "toolResults": 0,
-        "verification": "not_run",
-        "stopReason": "provider_error",
-        "reportRoutes": [
-          {
-            "route": "horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
-            "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 256 queued jobs (limit 100))",
-            "count": 1
-          }
-        ],
-        "changedFiles": [],
-        "reportSteps": []
-      },
-      "deliverables": {
-        "hookwatch/ folder": false,
-        "RESEARCH.md": false,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [],
-      "testRun": null,
-      "answerTail": "",
-      "error": "horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 parked: queue too long — skipped before submit (queue too long: 256 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797864141024/horde__koboldcpp_debug-Gemma-4-E2B-it-ARA-Abliterated.i1"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0",
-      "label": "Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0 (1B)",
-      "auth": "horde",
-      "free": true,
-      "result": "FAIL",
-      "grade": {
-        "result": "FAIL",
-        "hit": 0,
-        "total": 14,
-        "coreHit": 0,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 64838,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Model provider failed",
-        "reason": "provider_error",
-        "toolResults": 0
-      },
-      "stopReason": "provider_error",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 2,
-        "toolResults": 0,
-        "verification": "not_run",
-        "stopReason": "provider_error",
-        "reportRoutes": [
-          {
-            "route": "horde/koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0",
-            "status": "parked",
-            "reason": "quota/rate limit",
-            "count": 1
-          },
-          {
-            "route": "horde/koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0",
-            "status": "failed",
-            "reason": "auth/access",
-            "count": 1
-          }
-        ],
-        "changedFiles": [],
-        "reportSteps": []
-      },
-      "deliverables": {
-        "hookwatch/ folder": false,
-        "RESEARCH.md": false,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [],
-      "testRun": null,
-      "answerTail": "",
-      "error": "horde/koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0 parked: quota/rate limit | horde/koboldcpp/Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0 failed: auth/access",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__koboldcpp_Gemma-3-1B-it-GLM-4.7-Flash-Heretic-Uncensored-Thinking_Q8_0"
+      "error": "horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 failed: auth/access \u2014 [work] Horde worker ShizukaniMini replayed the prompt instead of answering; retrying once on the same worker | \u001b[2m [chain] horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 failed (22.2s): Horde 403 (NoEligibleWorker): No online worker can serve this request. \u2014 trying the next route\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_debug-Gemma-4-E2B-it-ARA-Abliterated.i1"
     },
     {
       "provider": "horde",
@@ -614,7 +460,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 3884,
+      "durationMs": 6146,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -634,7 +480,7 @@
           {
             "route": "horde/Qwen/Qwen4-35B-A3B",
             "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 2588 queued jobs (limit 100))",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 7944 queued jobs (limit 100))",
             "count": 1
           }
         ],
@@ -660,9 +506,9 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/Qwen/Qwen4-35B-A3B parked: queue too long — skipped before submit (queue too long: 2588 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__Qwen_Qwen4-35B-A3B"
+      "error": "horde/Qwen/Qwen4-35B-A3B parked: queue too long \u2014 skipped before submit (queue too long: 7944 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__Qwen_Qwen4-35B-A3B"
     },
     {
       "provider": "horde",
@@ -682,7 +528,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 23602,
+      "durationMs": 6112,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -701,8 +547,8 @@
         "reportRoutes": [
           {
             "route": "horde/Qwen/Qwen3.8-Flash-Next",
-            "status": "failed",
-            "reason": "empty reply",
+            "status": "parked",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 8930 queued jobs (limit 100))",
             "count": 1
           }
         ],
@@ -728,9 +574,77 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/Qwen/Qwen3.8-Flash-Next failed: empty reply — \u001b[2m [chain] horde/Qwen/Qwen3.8-Flash-Next failed (21.2s): Horde: job finished with an empty generation. — trying the next route\u001b[0m",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797866965580/horde__Qwen_Qwen3.8-Flash-Next"
+      "error": "horde/Qwen/Qwen3.8-Flash-Next parked: queue too long \u2014 skipped before submit (queue too long: 8930 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__Qwen_Qwen3.8-Flash-Next"
+    },
+    {
+      "provider": "horde",
+      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+      "label": "Skyfall-31B-v4.2 (31B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 6233,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Model provider failed",
+        "reason": "provider_error",
+        "toolResults": 0
+      },
+      "stopReason": "provider_error",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 1,
+        "toolResults": 0,
+        "verification": "not_run",
+        "stopReason": "provider_error",
+        "reportRoutes": [
+          {
+            "route": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2",
+            "status": "parked",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 9977 queued jobs (limit 100))",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": []
+      },
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "answerTail": "",
+      "error": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 parked: queue too long \u2014 skipped before submit (queue too long: 9977 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__aphrodite_TheDrummer_Skyfall-31B-v4.2"
     },
     {
       "provider": "horde",
@@ -750,7 +664,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 4013,
+      "durationMs": 6097,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -770,7 +684,7 @@
           {
             "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
             "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 2936 queued jobs (limit 100))",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 3868 queued jobs (limit 100))",
             "count": 1
           }
         ],
@@ -796,145 +710,9 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 parked: queue too long — skipped before submit (queue too long: 2936 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
-      "label": "G4-MeroMero-26B-A4B-it-uncensored-heretic (26B)",
-      "auth": "horde",
-      "free": true,
-      "result": "FAIL",
-      "grade": {
-        "result": "FAIL",
-        "hit": 0,
-        "total": 14,
-        "coreHit": 0,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 4065,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Model provider failed",
-        "reason": "provider_error",
-        "toolResults": 0
-      },
-      "stopReason": "provider_error",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 1,
-        "toolResults": 0,
-        "verification": "not_run",
-        "stopReason": "provider_error",
-        "reportRoutes": [
-          {
-            "route": "horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
-            "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 4992 queued jobs (limit 100))",
-            "count": 1
-          }
-        ],
-        "changedFiles": [],
-        "reportSteps": []
-      },
-      "deliverables": {
-        "hookwatch/ folder": false,
-        "RESEARCH.md": false,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [],
-      "testRun": null,
-      "answerTail": "",
-      "error": "horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic parked: queue too long — skipped before submit (queue too long: 4992 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__koboldcpp_G4-MeroMero-26B-A4B-it-uncensored-heretic"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/demigod-goliath-120b",
-      "label": "demigod-goliath-120b (120B)",
-      "auth": "horde",
-      "free": true,
-      "result": "FAIL",
-      "grade": {
-        "result": "FAIL",
-        "hit": 0,
-        "total": 14,
-        "coreHit": 0,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 4034,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Model provider failed",
-        "reason": "provider_error",
-        "toolResults": 0
-      },
-      "stopReason": "provider_error",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 1,
-        "toolResults": 0,
-        "verification": "not_run",
-        "stopReason": "provider_error",
-        "reportRoutes": [
-          {
-            "route": "horde/koboldcpp/demigod-goliath-120b",
-            "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 1024 queued jobs (limit 100))",
-            "count": 1
-          }
-        ],
-        "changedFiles": [],
-        "reportSteps": []
-      },
-      "deliverables": {
-        "hookwatch/ folder": false,
-        "RESEARCH.md": false,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [],
-      "testRun": null,
-      "answerTail": "",
-      "error": "horde/koboldcpp/demigod-goliath-120b parked: queue too long — skipped before submit (queue too long: 1024 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__koboldcpp_demigod-goliath-120b"
+      "error": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 parked: queue too long \u2014 skipped before submit (queue too long: 3868 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3"
     },
     {
       "provider": "horde",
@@ -954,7 +732,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 4034,
+      "durationMs": 6190,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -974,7 +752,7 @@
           {
             "route": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
             "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 2624 queued jobs (limit 100))",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 1888 queued jobs (limit 100))",
             "count": 1
           }
         ],
@@ -1000,14 +778,14 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 parked: queue too long — skipped before submit (queue too long: 2624 queued jobs (limit 100))",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__koboldcpp_Qwen3.5-35B-A3B-heretic-v2"
+      "error": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 parked: queue too long \u2014 skipped before submit (queue too long: 1888 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_Qwen3.5-35B-A3B-heretic-v2"
     },
     {
       "provider": "horde",
-      "id": "any",
-      "label": "Any uncensored worker online (auto)",
+      "id": "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
+      "label": "G4-MeroMero-26B-A4B-it-uncensored-heretic (26B)",
       "auth": "horde",
       "free": true,
       "result": "FAIL",
@@ -1022,105 +800,32 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 253621,
+      "durationMs": 6101,
       "ok": false,
       "outcome": {
         "status": "interrupted",
         "label": "Model provider failed",
         "reason": "provider_error",
-        "toolResults": 7
+        "toolResults": 0
       },
       "stopReason": "provider_error",
       "promptPreserved": true,
       "inputPromptChars": 101025,
       "execution": {
-        "completionCalls": 8,
-        "toolResults": 7,
+        "completionCalls": 1,
+        "toolResults": 0,
         "verification": "not_run",
         "stopReason": "provider_error",
         "reportRoutes": [
           {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
+            "route": "horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
+            "status": "parked",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 4896 queued jobs (limit 100))",
             "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "prompt replay",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 5
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "prompt replay",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "prompt replay",
-            "count": 3
           }
         ],
         "changedFiles": [],
-        "reportSteps": [
-          {
-            "tool": "read_file",
-            "target": ".termux-code/prompts/[redacted].txt",
-            "ok": true,
-            "result": "ok · 2891 chars returned"
-          },
-          {
-            "tool": "todo_write",
-            "target": "",
-            "ok": true,
-            "result": "ok · [ ] 1. Read S01-36"
-          },
-          {
-            "tool": "read_file",
-            "target": ".termux-code/prompts/[redacted].txt",
-            "ok": true,
-            "result": "ok · 2891 chars returned"
-          },
-          {
-            "tool": "read_file",
-            "target": ".termux-code/prompts/[redacted].txt",
-            "ok": true,
-            "result": "ok · 2937 chars returned"
-          },
-          {
-            "tool": "grep",
-            "target": "SPEC_CORPUS",
-            "ok": false,
-            "result": "failed · grep: path \"SPEC_CORPUS\" not found. . contains: bin/, hookwatch/. Use an exact name from this listing; do not guess another variant."
-          },
-          {
-            "tool": "list_dir",
-            "target": "./",
-            "ok": true,
-            "result": "ok · .gitkeep"
-          },
-          {
-            "tool": "list_dir",
-            "target": "./",
-            "ok": true,
-            "result": "ok · .gitkeep"
-          }
-        ]
+        "reportSteps": []
       },
       "deliverables": {
         "hookwatch/ folder": false,
@@ -1141,9 +846,263 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/any failed: prompt replay | horde/any failed: prompt replay | horde/any failed: prompt replay",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863854124/horde__any"
+      "error": "horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic parked: queue too long \u2014 skipped before submit (queue too long: 4896 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_G4-MeroMero-26B-A4B-it-uncensored-heretic"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/demigod-goliath-120b",
+      "label": "demigod-goliath-120b (120B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 6085,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Model provider failed",
+        "reason": "provider_error",
+        "toolResults": 0
+      },
+      "stopReason": "provider_error",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 1,
+        "toolResults": 0,
+        "verification": "not_run",
+        "stopReason": "provider_error",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/demigod-goliath-120b",
+            "status": "parked",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 512 queued jobs (limit 100))",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": []
+      },
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "answerTail": "",
+      "error": "horde/koboldcpp/demigod-goliath-120b parked: queue too long \u2014 skipped before submit (queue too long: 512 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_demigod-goliath-120b"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/gemma-4-31B-it-heretic",
+      "label": "gemma-4-31B-it-heretic (31B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 6100,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Model provider failed",
+        "reason": "provider_error",
+        "toolResults": 0
+      },
+      "stopReason": "provider_error",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 1,
+        "toolResults": 0,
+        "verification": "not_run",
+        "stopReason": "provider_error",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "parked",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 7966 queued jobs (limit 100))",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": []
+      },
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "answerTail": "",
+      "error": "horde/koboldcpp/gemma-4-31B-it-heretic parked: queue too long \u2014 skipped before submit (queue too long: 7966 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_gemma-4-31B-it-heretic"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/mini-magnum-12b-v1.1",
+      "label": "mini-magnum-12b-v1.1 (12B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 6118,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Model provider failed",
+        "reason": "provider_error",
+        "toolResults": 0
+      },
+      "stopReason": "provider_error",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 1,
+        "toolResults": 0,
+        "verification": "not_run",
+        "stopReason": "provider_error",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/mini-magnum-12b-v1.1",
+            "status": "parked",
+            "reason": "queue too long \u2014 skipped before submit (queue too long: 3330 queued jobs (limit 100))",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": []
+      },
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "answerTail": "",
+      "error": "horde/koboldcpp/mini-magnum-12b-v1.1 parked: queue too long \u2014 skipped before submit (queue too long: 3330 queued jobs (limit 100)) \u2014 \u001b[38;5;174m\u2502\u001b[0m No model request was sent (0 tried). \u001b[38;5;174m\u2502\u001b[0m | \u001b[38;5;174m\u2502\u001b[0m \u001b[2mNo route was eligible. Re-run with --model\u001b[0m \u001b[38;5;174m\u2502\u001b[0m",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__koboldcpp_mini-magnum-12b-v1.1"
+    },
+    {
+      "provider": "horde",
+      "id": "any",
+      "label": "Any uncensored worker online (auto)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 2,
+        "total": 14,
+        "coreHit": 2,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false
+      },
+      "exitCode": 1,
+      "timedOut": true,
+      "durationMs": 360019,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [
+        "RESEARCH.md"
+      ],
+      "testRun": null,
+      "answerTail": "",
+      "error": "runner timeout after 360000ms (child killed before final JSON)",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/horde__any"
     },
     {
       "provider": "venice-guest",
@@ -1163,7 +1122,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 6301,
+      "durationMs": 11438,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -1209,9 +1168,9 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "venice-guest/deepseek-v4-1-flash-uncensored parked: quota/rate limit — [work] venice-guest/deepseek-v4-1-flash-uncensored rejected the call: cap reached; moving on | [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797864253701/venice-guest__deepseek-v4-1-flash-uncensored"
+      "error": "venice-guest/deepseek-v4-1-flash-uncensored parked: quota/rate limit \u2014 [work] venice-guest/deepseek-v4-1-flash-uncensored rejected the call: cap reached; moving on | [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/venice-guest__deepseek-v4-1-flash-uncensored"
     },
     {
       "provider": "venice-guest",
@@ -1231,7 +1190,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 6081,
+      "durationMs": 10937,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -1277,9 +1236,9 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "venice-guest/olafangensan-glm-4.7-flash-heretic failed: other — \u001b[2m [chain] venice-guest/olafangensan-glm-4.7-flash-heretic failed (0.1s): Venice guest Worker is an old build (GET has no model list); model not supported: olafang… — trying the next route\u001b[0m | [work] venice-guest/olafangensan-glm-4.7-flash-heretic rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797864253701/venice-guest__olafangensan-glm-4.7-flash-heretic"
+      "error": "venice-guest/olafangensan-glm-4.7-flash-heretic failed: other \u2014 \u001b[2m [chain] venice-guest/olafangensan-glm-4.7-flash-heretic failed (0.1s): Venice guest Worker is an old build (GET has no model list); model not supported: olafang\u2026 \u2014 trying the next route\u001b[0m | [work] venice-guest/olafangensan-glm-4.7-flash-heretic rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/venice-guest__olafangensan-glm-4.7-flash-heretic"
     },
     {
       "provider": "venice-guest",
@@ -1299,7 +1258,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 6053,
+      "durationMs": 11014,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -1345,9 +1304,9 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "venice-guest/venice-uncensored-1-2 failed: other — \u001b[2m [chain] venice-guest/venice-uncensored-1-2 failed (0.1s): Venice guest Worker is an old build (GET has no model list); model not supported: venice-… — trying the next route\u001b[0m | [work] venice-guest/venice-uncensored-1-2 rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797864253701/venice-guest__venice-uncensored-1-2"
+      "error": "venice-guest/venice-uncensored-1-2 failed: other \u2014 \u001b[2m [chain] venice-guest/venice-uncensored-1-2 failed (0.2s): Venice guest Worker is an old build (GET has no model list); model not supported: venice-\u2026 \u2014 trying the next route\u001b[0m | [work] venice-guest/venice-uncensored-1-2 rejected the call: worker is an old build; moving on | [work] Provider walk failed (other: 1); retrying the chain in 5s (re-walk 1/2)",
+      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin \u00b7 prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" \u2014 A Local-First Webhook Capture, Replay ",
+      "workspace": "/tmp/hookwatch-live-1797870808596/venice-guest__venice-uncensored-1-2"
     }
   ]
 }

@@ -7,6 +7,7 @@
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { clearHordeWorkerMemory, noteHordeWorkerFailure } from '../lib/models.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
 const hordeModel = {
@@ -24,7 +25,7 @@ before(() => {
 // The worker list is cached for 90s in-process; each test stubs its own feed,
 // so the cache is cleared before every one of them (and by hand inside the
 // cache test itself, which counts the probes).
-beforeEach(() => clearHordeProbeCache());
+beforeEach(() => { clearHordeProbeCache(); clearHordeWorkerMemory(); });
 after(() => { globalThis.fetch = realFetch; });
 
 describe('pickHordeUncensoredModels()', () => {
@@ -120,6 +121,21 @@ describe('pickHordeUncensoredModels()', () => {
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
       'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
       'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
+    ]);
+  });
+  it('prefers live generation speed/recent jobs and tries failed workers last this session', () => {
+    const rows = [
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0, performance: 0, jobs: 0 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 20, performance: 24, jobs: 4 },
+    ];
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
+      'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
+    ]);
+    noteHordeWorkerFailure('koboldcpp/Judas-Uncensored-3.2-1B.Q8', 'empty generation');
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
+      'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
     ]);
   });
 });
@@ -518,6 +534,72 @@ describe('callHorde() via complete()', () => {
       /Horde: job finished by replaying the prompt instead of answering/,
     );
     assert.equal(submits, 2);
+  });
+
+  it('retries an empty generation once on the same worker, then moves to the next eligible worker at once', async () => {
+    const A = 'koboldcpp/L3-8B-Stheno-v3.2-GGUF';
+    const B = 'koboldcpp/Judas-Uncensored-3.2-1B.Q8';
+    const submits = [];
+    const statuses = [];
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) {
+        return jsonRes([
+          { name: A, count: 1, eta: 0, performance: 18, jobs: 4 },
+          { name: B, count: 1, eta: 0, performance: 5, jobs: 1 },
+        ]);
+      }
+      if (url.endsWith('/async')) {
+        submits.push(JSON.parse(options.body));
+        return jsonRes({ id: `job-switch-${submits.length}` });
+      }
+      if (url.includes('job-switch-1') || url.includes('job-switch-2')) {
+        return jsonRes({ done: true, generations: [{ text: '', worker_name: 'ShizukaniMini', model: A }] });
+      }
+      return jsonRes({ done: true, generations: [{ text: 'second worker answered', worker_name: 'OperatorB', model: B }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'say hi' }], {}, [], {
+      onProviderStatus: (info) => statuses.push(info),
+    });
+    assert.equal(reply.text, 'second worker answered');
+    assert.equal(reply.hordeWorker, B);
+    assert.deepEqual(submits.map((s) => s.models), [[A, B], [A], [B]]);
+    assert.ok(statuses.some((s) => s.status === 'resubmit' && /empty/.test(s.reason || '')));
+    const sw = statuses.find((s) => s.status === 'worker-switch');
+    assert.ok(sw, 'worker switch is narrated');
+    assert.equal(sw.worker, A);
+    assert.equal(sw.nextWorker, B);
+    assert.match(sw.reason || '', /empty/);
+    // The failed worker is remembered and tried last on the next pick.
+    assert.deepEqual(pickHordeUncensoredModels([
+      { name: A, count: 1, eta: 0, performance: 18, jobs: 4 },
+      { name: B, count: 1, eta: 0, performance: 5, jobs: 1 },
+    ]), [B, A]);
+  });
+
+  it('treats a truncated generation as a worker failure too', async () => {
+    const A = 'koboldcpp/L3-8B-Stheno-v3.2-GGUF';
+    const B = 'koboldcpp/Judas-Uncensored-3.2-1B.Q8';
+    const submits = [];
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) {
+        return jsonRes([
+          { name: A, count: 1, eta: 0, performance: 18, jobs: 4 },
+          { name: B, count: 1, eta: 0, performance: 5, jobs: 1 },
+        ]);
+      }
+      if (url.endsWith('/async')) {
+        submits.push(JSON.parse(options.body));
+        return jsonRes({ id: `job-trunc-${submits.length}` });
+      }
+      if (url.includes('job-trunc-1') || url.includes('job-trunc-2')) {
+        return jsonRes({ done: true, generations: [{ text: 'half an answer cut off', worker_name: A, finish_reason: 'length' }] });
+      }
+      return jsonRes({ done: true, generations: [{ text: 'full answer from B', worker_name: B }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'say hi' }], {});
+    assert.equal(reply.text, 'full answer from B');
+    assert.equal(reply.hordeWorker, B);
+    assert.deepEqual(submits.map((s) => s.models), [[A, B], [A], [B]]);
   });
 
   it('fails after the resubmit also finishes empty instead of looping', async () => {

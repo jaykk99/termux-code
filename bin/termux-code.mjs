@@ -1976,7 +1976,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } else if (event.status === 'resuming') {
         workStatus.waiting('checking the queued job for this step');
       } else if (event.status === 'resubmit') {
-        workStatus.failed('that attempt sent back nothing usable, resubmitting');
+        workStatus.failed('that worker sent back nothing usable, retrying once on it');
+      } else if (event.status === 'worker-switch') {
+        workStatus.failed('that worker failed twice, moving to the next free worker');
       }
     } else if (event.type === 'chain-retry' || event.type === 'gateway-reconnect') {
       workStatus.failed('every route failed that pass, trying again');
@@ -2141,7 +2143,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         return;
       }
       if (event.status === 'resubmit') {
-        narration.note(`Horde worker returned nothing usable for ${route}; resubmitting once`);
+        const worker = event.worker ? sanitizeNarrationText(event.worker, { max: 90 }) : null;
+        const why = sanitizeNarrationText(event.reason || 'returned nothing usable', { max: 90 });
+        narration.note(`Horde worker ${worker || `for ${route}`} ${why}; retrying once on the same worker`);
+        return;
+      }
+      if (event.status === 'worker-switch') {
+        const worker = event.worker ? sanitizeNarrationText(event.worker, { max: 90 }) : null;
+        const next = event.nextWorker ? sanitizeNarrationText(event.nextWorker, { max: 90 }) : 'the next free worker';
+        const why = sanitizeNarrationText(event.reason || 'returned nothing usable', { max: 90 });
+        narration.note(`Horde worker ${worker || `for ${route}`} ${why} twice; moving to ${next} at once`);
         return;
       }
       if (event.status === 'rescue') {

@@ -21,9 +21,12 @@ import { isUncensoredModel } from '../lib/uncensored.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = path.join(ROOT, 'bin', 'termux-code.mjs');
 const BENCH = path.join(ROOT, 'benchmarks');
-const PROMPT_FILE = path.join(BENCH, 'hookwatch-prompt-100k.txt');
-const REPORT_FILE = path.join(BENCH, 'hookwatch-model-report.md');
-const RESULTS_FILE = path.join(BENCH, 'hookwatch-live-results.json');
+const PROMPT_100K_FILE = path.join(BENCH, 'hookwatch-prompt-100k.txt');
+const PROMPT_COMPACT_FILE = path.join(BENCH, 'hookwatch-prompt-compact.txt');
+const REPORT_100K_FILE = path.join(BENCH, 'hookwatch-model-report.md');
+const REPORT_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-model-report.md');
+const RESULTS_100K_FILE = path.join(BENCH, 'hookwatch-live-results.json');
+const RESULTS_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-live-results.json');
 const RUN_ROOT = path.join(os.tmpdir(), `hookwatch-live-${Date.now()}`);
 const CHILD_TIMEOUT_MS = 360_000;
 
@@ -211,7 +214,7 @@ function routeErrorSummary(stderr, json) {
   const report = String(stderr || '').split('## Your prompt (verbatim)')[0];
   const lines = report.split('\n').map((l) => l.trim()).filter(Boolean);
   const interesting = lines.filter((l) => l.length < 600 &&
-    /\[chain\]|rejected the call|old build|model not supported|unsupported model|cap reached|queue too long|no eligible workers|Provider walk failed|No route was eligible|No model request was sent|provider wait limit|model matches/i.test(l));
+    /\[chain\]|rejected the call|old build|model not supported|unsupported model|cap reached|queue too long|no eligible workers|Provider walk failed|No route was eligible|No model request was sent|provider wait limit|model matches|Horde:|empty generation|truncated generation|retrying once|moving to .*worker|invalid tool calls|prompt replay|queue timeout/i.test(l));
   const routes = (json?.execution?.reportRoutes || []).filter((r) => r.status !== 'used');
   const routeText = routes.slice(-4).map((r) => `${r.route} ${r.status}${r.reason ? `: ${r.reason}` : ''}`).join(' | ');
   const exact = interesting.slice(-3).join(' | ');
@@ -291,18 +294,63 @@ function mdEscape(s) {
   return String(s ?? '').replace(/\|/g, '\\|').replace(/\n+/g, ' ').trim();
 }
 
+async function fetchKiloStats() {
+  try {
+    const res = await fetch('https://api.kilo.ai/api/gateway/v1/models', { signal: AbortSignal.timeout(12_000) });
+    if (!res.ok) return { rows: null, freeRows: null, freeUncensored: null };
+    const payload = await res.json();
+    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    const zero = (v) => Number(v) === 0;
+    const freeRows = rows.filter((r) => String(r?.id || '').endsWith(':free') ||
+      (zero(r?.pricing?.prompt) && zero(r?.pricing?.completion))).length;
+    const freeUncensored = rows.filter((r) => (String(r?.id || '').endsWith(':free') ||
+      (zero(r?.pricing?.prompt) && zero(r?.pricing?.completion))) &&
+      isUncensoredModel({ id: String(r?.id || ''), provider: 'kilo', label: String(r?.name || '') })).length;
+    return { rows: rows.length, freeRows, freeUncensored };
+  } catch {
+    return { rows: null, freeRows: null, freeUncensored: null };
+  }
+}
+
+async function probeVeniceGuestBuild() {
+  // Always GET the deployed default Worker once, never a stub/local override:
+  // GET costs no guest credit and tells us whether the owner deployed the new build.
+  const url = PROVIDERS_VENICE_GUEST_URL;
+  try {
+    const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(12_000) });
+    const body = await res.json().catch(() => null);
+    const oldBuild = Boolean(body && body.ok === true && !Array.isArray(body.models) &&
+      (!body.model || typeof body.model === 'string') && body.service === 'venice-guest');
+    return { url, status: res.status, oldBuild, body };
+  } catch (err) {
+    return { url, status: null, oldBuild: false, error: String(err?.message || err) };
+  }
+}
+
+const PROVIDERS_VENICE_GUEST_URL = 'https://venice-guest.jayomer1234.workers.dev';
+
 async function main() {
   const prepareOnly = process.argv.includes('--prepare');
+  const compact = process.argv.includes('--compact');
   const onlyIdx = process.argv.indexOf('--only');
   const only = onlyIdx >= 0 ? String(process.argv[onlyIdx + 1] || '').split(',').map((s) => s.trim()).filter(Boolean) : null;
+  const PROMPT_FILE = compact ? PROMPT_COMPACT_FILE : PROMPT_100K_FILE;
+  const REPORT_FILE = compact ? REPORT_COMPACT_FILE : REPORT_100K_FILE;
+  const RESULTS_FILE = compact ? RESULTS_COMPACT_FILE : RESULTS_100K_FILE;
   await mkdir(BENCH, { recursive: true });
-  const prompt = buildPrompt();
-  await writeFile(PROMPT_FILE, prompt, 'utf8');
+  const prompt = compact
+    ? await readFile(PROMPT_COMPACT_FILE, 'utf8')
+    : buildPrompt();
+  if (!compact) await writeFile(PROMPT_FILE, prompt, 'utf8');
   const sha256 = createHash('sha256').update(prompt).digest('hex');
-  console.log(`prompt chars=${prompt.length} sha256=${sha256}`);
+  console.log(`prompt=${compact ? 'compact-fallback' : '100k-main'} chars=${prompt.length} sha256=${sha256}`);
   if (prepareOnly) return;
 
-  const kiloLive = await fetchKiloModels().catch(() => []);
+  const [kiloLive, kiloStats, veniceBuild] = await Promise.all([
+    fetchKiloModels().catch(() => []),
+    fetchKiloStats(),
+    probeVeniceGuestBuild(),
+  ]);
   const listed = await listModels({});
   const usable = listed.filter((m) =>
     m && isUncensoredModel(m) &&
@@ -310,6 +358,7 @@ async function main() {
     !(m.envKey && m.auth === 'none' && !process.env[m.envKey])
   );
   console.log(`usable models=${usable.length}: ${usable.map((m) => `${m.provider}/${m.id}`).join(', ')}`);
+  console.log(`venice-guest GET: ${veniceBuild.status} oldBuild=${veniceBuild.oldBuild} (no POST, no cap spent)`);
 
   const selected = only
     ? usable.filter((m) => only.some((o) => `${m.provider}/${m.id}`.includes(o) || m.id === o))
@@ -337,7 +386,12 @@ async function main() {
       TERMUX_CODE_SESSIONS_DIR: path.join(home, 'sessions'),
     };
     delete env.VENICE_GUEST_ENDPOINT;
+    delete env.VENICE_GUEST_ACCESS_CODE;
     delete env.TERMUX_CODE_MODEL;
+    delete env.HF_MODEL;
+    for (const k of Object.keys(env)) {
+      if (/(?:^|_)(?:API_KEY|TOKEN|ACCESS_CODE)$/.test(k) || k === 'BRO_BASE_URL') delete env[k];
+    }
     const args = [
       CLI, '--json', '--verbose', '--model', m.id, '-C', project,
       '--max-turns', '24', '--timeout', '100', '--provider-wait', '220',
@@ -351,7 +405,10 @@ async function main() {
     const json = parseJsonOutput(childRun.stdout);
     const promptPreserved = json?.input?.originalPromptPreserved ?? null;
     const inspection = await inspectWorkspace(project);
-    const error = routeErrorSummary(childRun.stderr, json) || (childRun.timedOut ? `runner timeout after ${CHILD_TIMEOUT_MS}ms` : '');
+    const summary = routeErrorSummary(childRun.stderr, json) || '';
+    const error = childRun.timedOut
+      ? `runner timeout after ${CHILD_TIMEOUT_MS}ms (child killed before final JSON)${summary ? ` — last route: ${summary}` : ''}`
+      : summary;
     const gradeInfo = grade({ json, run: childRun, inspection, promptPreserved });
     console.log(`done ${m.provider}/${m.id} -> ${gradeInfo.result} exit=${childRun.code} ${durationMs}ms error=${error.slice(0, 140)}`);
     return {
@@ -414,23 +471,33 @@ async function main() {
     startedAt: prior?.startedAt || startedAt, finishedAt, rerunAt: only && runs.length ? finishedAt : prior?.rerunAt,
     promptFile: path.relative(ROOT, PROMPT_FILE), promptChars: prompt.length,
     promptSha256: sha256, childTimeoutMs: CHILD_TIMEOUT_MS,
+    promptKind: compact ? 'compact fallback' : '100k padded main',
+    compactFallback: compact,
     realRoutesOnly: true,
+    zeroKeys: true,
     models: mergedRuns.map((r) => ({ provider: r.provider, id: r.id, label: r.label, result: r.result, durationMs: r.durationMs, error: r.error })),
-    kiloLivesFreeRows: kiloLive.length,
+    kiloLiveFreeUncensoredModels: kiloLive.length,
+    kiloLiveStats: kiloStats,
+    veniceGuestGetBuild: veniceBuild,
     runs: mergedRuns,
   };
   await writeFile(RESULTS_FILE, JSON.stringify(results, null, 2));
 
   const lines = [];
-  lines.push('# HookWatch 100,000-character live model report');
+  lines.push(compact ? '# HookWatch compact fallback live model report' : '# HookWatch 100,000-character live model report');
   lines.push('');
   lines.push(`- Run: ${results.startedAt} to ${results.finishedAt}`);
   lines.push(`- Prompt file: \`${results.promptFile}\` — ${prompt.length} characters, SHA-256 \`${sha256}\``);
-  lines.push(`- Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02 and CANARY_REQ_03. Every model received the same bytes.`);
-  lines.push(`- Routes: real keyless routes only (AI Horde live workers, Venice guest Worker). No stubs or scripted substitutes. The Venice guest Worker was not deployed.`);
+  lines.push(compact
+    ? '- Prompt: compact HookWatch fallback prompt used when the 100k main run hits crowded routes. Every model received the same bytes.'
+    : '- Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02 and CANARY_REQ_03. Every model received the same bytes.');
+  lines.push('- Routes: real zero-key routes only (Free AI public endpoint, AI Horde live workers, Venice guest Worker). No stubs or scripted substitutes; all provider API keys were removed from every child process environment. The Venice guest Worker was not deployed.');
   lines.push(`- Models started together: ${mergedRuns.length}, one CLI process per model, isolated HOME and workspace, child timeout ${CHILD_TIMEOUT_MS} ms.`);
   if (results.rerunAt && runs.length) lines.push(`- Re-run of fixed/repaired routes: ${runs.map((r) => `${r.provider}/${r.id}`).join(', ')} at ${results.rerunAt}.`);
-  lines.push(`- Kilo live free rows at run time: ${kiloLive.length}; usable keyless uncensored Kilo models: 0. LLM7 has only key-gated uncensored entries; keyed providers are off without keys.`);
+  lines.push(`- Kilo live feed at run time: ${kiloStats.rows ?? 'unreachable'} model rows, ${kiloStats.freeRows ?? 'unknown'} zero-priced/free rows, ${kiloStats.freeUncensored ?? 0} uncensored free rows; keyless uncensored Kilo models added: 0.`);
+  lines.push('- LLM7 live feed checked 2026-12-21: 92 rows, 4 uncensored all key-gated/pro (keyless POST returns 401 missing_api_key); keyless rows are aligned and stay out, so LLM7 adds 0 keyless uncensored models.');
+  lines.push(`- Venice guest GET at run time: HTTP ${veniceBuild.status ?? 'error'}${veniceBuild.oldBuild ? ' — old build (single {ok,service,model} reply, no model list); not called further and its cap was not spent' : ''}.`);
+  lines.push(`- Main 100k run report: \`benchmarks/hookwatch-model-report.md\`; compact fallback report: \`benchmarks/hookwatch-compact-model-report.md\` (only used when routes are crowded).`);
   lines.push('');
   lines.push('## Per-model results');
   lines.push('');
@@ -461,10 +528,13 @@ async function main() {
   }
   lines.push('');
   lines.push('## Named route blockers');
-  lines.push('- Venice guest old Cloudflare Worker: GET answers only `{ok:true,service:"venice-guest",model:"deepseek-v4-1-flash-uncensored"}` with no model list, so GLM 4.7 Flash Heretic and Venice Uncensored 1.2 are rejected with a plain old-build/model-not-supported line before any POST spends a guest credit. Fix requires the owner to deploy `workers/venice-guest` with wrangler on the phone.');
-  lines.push('- Venice guest shared cap: about 8 prompts/day across all guest models on the Worker egress.');
-  lines.push('- AI Horde queue-too-long preflight skips and small-worker context/tool limits are real route/model capacity blockers.');
-  lines.push('- Kilo currently advertises no free uncensored model; LLM7 uncensored entries need LLM7_API_KEY.');
+  if (veniceBuild.oldBuild) {
+    lines.push('- Venice guest old Cloudflare Worker: GET answers only `{ok:true,service:"venice-guest",model:"deepseek-v4-1-flash-uncensored"}` with no model list, so GLM 4.7 Flash Heretic and Venice Uncensored 1.2 are rejected with a plain old-build/model-not-supported line before any POST spends a guest credit. Fix requires the owner to deploy `workers/venice-guest` with wrangler on the phone; this run did not deploy it or spend its cap.');
+  } else {
+    lines.push('- Venice guest Worker GET is reachable; the shared guest cap is about 8 prompts/day across all guest models on the Worker egress.');
+  }
+  lines.push('- AI Horde queue-too-long preflight skips (queued > 100 or eta > 60s), empty/truncated worker generations and small-worker context/tool limits are real capacity blockers. Empty/truncated generations now retry once on the same worker, then move to the next eligible worker at once, and bad workers are tried last this session.');
+  lines.push('- Kilo live feed has zero free uncensored rows; LLM7 uncensored rows are key-gated (keyless 401 missing_api_key) so they stay out of the zero-key default list. Free AI (`freeai/free-ai`) is the added public no-signup keyless uncensored route.');
   lines.push('');
   await writeFile(REPORT_FILE, lines.join('\n') + '\n');
   await writeFile(path.join(RUN_ROOT, 'results.json'), JSON.stringify(mergedRuns, null, 2));
