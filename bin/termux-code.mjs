@@ -552,6 +552,13 @@ export function freeInferenceModels(models, freeOnly = false) {
   return (Array.isArray(models) ? models : []).filter(m => !freeOnly || (m?.free === true && m.provider !== 'bro'));
 }
 
+// Display only configured, explicitly free routes. Availability here is
+// catalogue metadata, not a successful live generation or a billing promise.
+export function visibleFreePickerModels(models) {
+  return freeInferenceModels(models, true).filter(m =>
+    m.available !== false && m.disabled !== true && !m.missingKey);
+}
+
 async function loadCatalogue(cfg, freeOnly, allModels = false) {
   // Uncensored-only, enforced on the phone too (lib/uncensored.mjs): the
   // gateway's /api/models applies the same filter server-side, but the
@@ -863,7 +870,7 @@ async function handleSecretAsk(input) {
   return true;
 }
 
-/** Tool-side resolvers: the model pulls by name or all, no asking. */
+/** Tool-side vault resolvers. */
 async function secretsEnvResolver(names, command) {
   const v = vault();
   if (!(await ensureVaultOpen())) return { error: (v.openError || 'The vault could not open.') + ' Nothing ran.' };
@@ -891,16 +898,6 @@ async function secretsSetResolver(name, value) {
   if (v.get(name) !== value) return { error: 'The vault did not confirm the save.' };
   return { name };
 }
-
-/** Model pull: { name: value } for one name, or all of them. */
-async function secretsGetResolver(name = null) {
-  const v = vault();
-  if (!(await ensureVaultOpen())) return { error: v.openError || 'The vault could not open.' };
-  const pulled = v.pull(name);
-  if (!pulled) return { error: `No secret named "${name}" in the vault. Saved: ${v.list().join(', ') || 'none'}.` };
-  return pulled;
-}
-
 
 /** Auto-approve is the only mode; explicit deny rules live in permissions. */
 let approvalMode = 'allow';
@@ -6484,7 +6481,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             timeouts: agent.timeouts,
             secretsEnv: secretsEnvResolver,
             secretsList: secretsListResolver,
-            secretsGet: secretsGetResolver,
             secretsSet: secretsSetResolver,
             signal: agent.abortSignal,
             onSlow: ({ elapsedMs, backgroundAfterMs }) => {
@@ -6514,13 +6510,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
           result = hookPost.result + hookNotes;
         }
-        // Vault values echoed by a command are redacted before the
-        // model, screen, narration or report. The one exception: a
-        // secrets get/get_all pull, where the model asked for the
-        // value for the task — that result reaches the model, while
-        // shownResult (screen/report/session) stays redacted below.
-        const modelPull = call.name === 'secrets' && ['get', 'get_all'].includes(call.args?.action);
-        if (activeVault?.unlocked && !modelPull) result = activeVault.redact(result);
+        // Redact known vault values from every tool result before model context.
+        if (activeVault?.unlocked) result = activeVault.redact(result);
       } catch (err) {
         // One plain line, never a stack: what failed, which path or command,
         // the likely cause, and the next step. --debug adds the stack.
@@ -8311,7 +8302,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
 
 export const HELP = [
   ['/model [search]', 'pick a model; filter by name, ID, or provider'],
-  ['/models [--free]', 'list the catalogue with free/paid, tools, context and the key to set'],
+  ['/models', 'list configured free models and declared capabilities'],
   ['/resume', 'reopen the newest saved session'],
   ['/fork [title]', 'fork this session into a new one and continue there'],
   ['/cost [--total]', 'accurate session cost, or today/week/month totals from the ledger'],
@@ -10896,25 +10887,19 @@ async function main(workspaceOverride = null) {
         await refreshCatalogueIfStale().finally(() => narration.stop());
       }
       const query = input.slice('/model'.length).trim();
-      const matches = filterModelPicker(models, query);
+      const visible = visibleFreePickerModels(models);
+      const matches = filterModelPicker(visible, query);
       if (!matches.length) {
-        // A catalogue entry the user can unlock is more useful than a bare
-        // "no match": name the exact env var that key-gates it.
-        const gated = catalogueModels(process.env, { includeStock: allModels }).filter((m) => m.missingKey && filterModelPicker([m], query).length);
-        if (gated.length) {
-          console.log('\n' + box(gated.map((m) => `${m.label} needs ${C.amber(m.missingKey)} — set it with /key ${m.missingKey} <value> or export ${m.missingKey}=…`), { title: 'key needed' }) + '\n');
-          continue;
-        }
-        const near = modelPinSuggestions(models, query);
+        const near = modelPinSuggestions(visible, query);
         console.log(C.dim(near.length
-          ? `  No configured model matched ${JSON.stringify(query)}; keeping ${model.label}. Near matches: ${near.map((m) => `${m.provider}/${m.id}`).join('; ')}. Use /model to see all choices.\n`
-          : '  No configured model matched. Use /model to see all choices.\n'));
+          ? `  No configured free model matched ${JSON.stringify(query)}; keeping ${model.label}. Near matches: ${near.map((m) => `${m.provider}/${m.id}`).join('; ')}. Use /model to see all choices.\n`
+          : '  No configured free model matched. Use /model to see all choices.\n'));
         continue;
       }
       // An exact pin spelling (venice-guest / "Venice guest" / an id)
       // names one route even when the picker filter also matches
       // labels containing those words; a partial query still picks.
-      const exactPin = query ? pickModel(models, query) : null;
+      const exactPin = query ? pickModel(visible, query) : null;
       const exactPinNamed = exactPin && matches.includes(exactPin) &&
         [exactPin.id, exactPin.label, exactPin.provider, exactPin.providerLabel]
           .some((f) => f && normalizeModelPin(f) === normalizeModelPin(query));
@@ -10946,26 +10931,17 @@ async function main(workspaceOverride = null) {
         narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
         await refreshCatalogueIfStale().finally(() => narration.stop());
       }
-      const freeOnlyList = /\s--free\b/.test(input);
-      const withStock = allModels || /\s--all\b/.test(input);
-      let rows = catalogueModels(process.env, { includeStock: withStock });
-      // Live-discovered models (Kilo, Horde, error-inbox) cannot be in the
-      // static registry; add the ones this session actually loaded.
-      const known = new Set(rows.map((m) => `${m.provider}/${m.id}`));
-      for (const m of models) if (!known.has(`${m.provider}/${m.id}`)) rows.push({ ...m, available: true });
-      if (freeOnlyList) rows = rows.filter((m) => m.free === true);
-      rows.sort((a, b) => Number(b.available) - Number(a.available) || Number(b.free) - Number(a.free));
+      // Use the session catalogue, not the static catalogue that includes
+      // unavailable entries. Readiness reflects configuration, not live inference.
+      const rows = visibleFreePickerModels(models);
       const lines = rows.map((m) => {
         const caps = [m.tools === false ? 'no tools' : 'tools'];
         if (m.reasoning?.length) caps.push('reasoning');
         if (m.images) caps.push('images');
         if (m.ctx) caps.push(`${Math.round(m.ctx / 1000)}k ctx`);
-        const state = m.available
-          ? C.green('ready')
-          : C.amber(m.missingKey ? `set ${m.missingKey}` : 'no base URL');
-        return `${m.free ? C.green('free') : C.grey('paid')}  ${m.label} ${C.dim(`· ${m.provider} · ${caps.join(' · ')} · ${state}`)}`;
+        return `${C.green('free')}  ${m.label} ${C.dim(`· ${m.provider} · ${caps.join(' · ')} · configured`)}`;
       });
-      console.log('\n' + box(lines.length ? lines : ['No models in this filter.'], { title: freeOnlyList ? 'free models' : withStock ? 'models (including stock)' : 'models' }) + '\n');
+      console.log('\n' + box(lines.length ? lines : ['No configured free models.'], { title: 'configured free models' }) + '\n');
       continue;
     }
 
