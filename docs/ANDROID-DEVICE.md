@@ -2,12 +2,13 @@
 
 Three phone tools: `device` (full Termux:API surface + intent actions),
 `phone` (own number, send SMS, email draft), and `phone_control` (see and
-tap inside other apps via Shizuku + rish, self-ADB fallback; tree-first:
-`ui_tree` labels with tap centers, then `tap_text` by label, `screenshot`
-only when the tree is thin). This is actual on-phone execution, not
-simulated access. Run `/doctor` for setup state (Termux:API app + package,
-storage, Shizuku/rish, adb, chromium) with the exact fix for each missing
-piece; `/device` lists installed commands without claiming permissions.
+tap inside other apps via adb over the phone's own wireless debugging, no
+extra app; tree-first: `ui_tree` labels with tap centers, then `tap_text`
+by label, `screenshot` only when the tree is thin). This is actual on-phone
+execution, not simulated access. Run `/doctor` for setup state (Termux:API
+app + package, storage, adb wireless debugging, chromium) with the exact
+fix for each missing piece; `/device` lists installed commands without
+claiming permissions.
 
 ## One-time setup
 
@@ -28,32 +29,30 @@ piece; `/device` lists installed commands without claiming permissions.
    For multi-step workflows, ask the agent to use
    the `device` tool. Horde workers may ignore the text protocol.
 
-## One-time setup: Shizuku + rish (phone_control)
+## Automatic setup: adb wireless debugging (phone_control)
 
-No root, no computer (Android 11+ wireless debugging):
+No root, no computer, no Shizuku and no app download (Android 11+):
 
-1. Install Shizuku (Play Store or F-Droid), open it, allow notifications.
-2. Settings > About phone > tap Build number 7 times (Samsung: Software
-   information > Build number).
-3. Connect to Wi-Fi. Developer options > Wireless debugging on.
-4. Shizuku > "Start via Wireless debugging" > Pairing.
-5. Developer options > Wireless debugging > Pair device with pairing code;
-   type the 6-digit code into Shizuku's notification.
-6. Shizuku > Start. Then "Use Shizuku in terminal apps" > Export files >
-   save into `Download/shizuku`.
-7. In Termux: `cp ~/storage/downloads/shizuku/rish ~/storage/downloads/shizuku/rish_shizuku.dex ~/ && sed -i 's/PKG/com.termux/' ~/rish && chmod 700 ~/rish && chmod 400 ~/rish_shizuku.dex`
-8. Test: `~/rish -c id` (tap "Allow all the time"); output starts
-   `uid=2000(shell)`. After reboot: Shizuku > Start again.
+1. On Termux startup and in `/doctor`, setup auto-runs: `pkg install -y
+   android-tools` gives adb, then it reads the phone's wireless debugging
+   port from `adb mdns services` (and the saved link).
+2. The one thing Android forces: turn on Developer options > Wireless
+   debugging, then give the pairing code when setup asks. One short line,
+   then setup carries on automatically.
+3. Setup runs `adb pair <ip>:<pairing-port> <code>`, then `adb connect
+   <ip>:<connect-port>` to the phone's own port. The link is saved in
+   `~/.termux-code/adb-wireless.json`.
+4. After a reboot or Wi-Fi change, startup and `/doctor` reconnect by
+   themselves from mDNS or the saved link. No pairing is asked again
+   unless Android generated a new pairing identity.
 
-Fallback: `pkg install android-tools` + self-ADB pairing
-(`adb pair <ip>:<pairing-port>`, `adb connect <ip>:<connect-port>`);
-ports change on reboot/Wi-Fi change. Same commands either way, only the
-prefix swaps (`rish -c` vs `adb shell`). Presence is not health: each
-candidate transport is probed with `id` and must answer as shell
-`uid=2000` before use, rish preferred, so a dead Shizuku (every reboot)
-falls through to a working adb instead of blocking it. `phone_control`
-`status` reports both transports, and the adb side names unauthorized,
-offline, or multiple devices from `adb devices`.
+All work runs through `adb shell`: `uiautomator dump` and `screencap` read
+the screen, `input tap/text/swipe` act, `am start` opens apps, and
+`input keyevent` goes back/home. Presence is not health: the transport is
+probed with `id` and must answer as shell `uid=2000` before use.
+`phone_control` `status` names unauthorized, offline, or multiple devices
+from `adb devices`. The old Shizuku/rish transport stays only as an unused
+fallback, off by default (`TERMUX_CODE_PHONE_SHIZUKU=1`).
 
 ## Exposed actions
 
@@ -77,7 +76,7 @@ Approvals: auto-approve is the only mode, so sensitive actions do
 Where a payload is shown in narration it is exact: tap/swipe
 coordinates, key name and code, dial number, alarm/calendar title and time,
 the setting and its consequence (wifi_off kills wireless debugging, so
-Shizuku/adb control drops), and for `notify` both button labels and their
+adb phone_control drops), and for `notify` both button labels and their
 shell commands verbatim, since those run on tap, later, outside the session.
 Device commands use fixed executable names and argument arrays rather than a generated shell
 string. Camera photos must be named with a simple `.jpg` file inside the
@@ -89,8 +88,9 @@ current workspace, and existing files are not overwritten.
 - Banking/password FLAG_SECURE screens screenshot black; biometrics and
   the lock screen need the owner. No credential harvesting, no bypassing
   banking/payment protections, no CAPTCHA defeating.
-- It does not install Termux:API/Shizuku or silently grant permissions;
-  /doctor and the installer print the exact steps instead.
+- It does not download or install any extra phone app or silently grant
+  permissions; auto-setup installs only Termux packages and asks for the
+  Wireless debugging pairing code that Android requires.
 - On devices with Android's background restrictions, a command can be present
   but fail or hang; the integration times it out and reports the failure.
 - Changing the LLM does not change Android permissions. A model without

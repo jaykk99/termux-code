@@ -101,6 +101,7 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.match(err.message, /old build/i);
     assert.match(err.message, /model not supported/i);
     assert.equal(err.oldWorkerBuild, true);
+    assert.match(err.message, /cd workers\/venice-guest && npm install && npx wrangler deploy/);
     assert.equal(calls.length, 1, 'only the free GET probe ran');
   });
 

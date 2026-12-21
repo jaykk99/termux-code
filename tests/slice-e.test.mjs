@@ -26,16 +26,19 @@ describe('slice E uncensored flagships', () => {
     assert.equal(isUncensoredModel({ provider: 'horde', id: 'GLM-Steam-320B-other' }), false);
     assert.equal(isUncensoredModel({ provider: 'horde', id: 'Qwen/Qwen3.8-Flash' }), false);
     assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/gemma-4-12B-it' }), false);
+    assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-Coder-Next' }), true);
   });
 
   it('pins flagships first and weak 2-4B rungs not at all', () => {
     assert.deepEqual(HORDE_PREFERRED_ORDER.slice(0, 5), [
+      'koboldcpp/Qwen3-Coder-Next',
       'Qwen/Qwen4-35B-A3B',
       'koboldcpp/Qwen4-35B-A3B-OBLITERATED',
       'Qwen/Qwen3.8-Flash-Next',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
-      'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
     ]);
+    assert.equal(hordeParams('koboldcpp/Qwen3-Coder-Next'), 80);
+    assert.equal(modelTier({ id: 'koboldcpp/Qwen3-Coder-Next', provider: 'horde' }), 3);
     assert.ok(!HORDE_PREFERRED_ORDER.some((id) => /E[24]B/.test(id)), 'weak Gemmas unpinned');
     assert.equal(hordeParams('GLM-Steam-320B-A18B-v2'), 320);
     assert.equal(modelTier({ id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', provider: 'horde' }), 3);

@@ -1,22 +1,19 @@
 /**
- * Phone auto-setup (2026-12-21): startup and /doctor fix missing
- * phone_control pieces instead of printing a manual. Tests use a fake phone
- * environment (injected shell runner, fake fetch/APK, temp HOME) — no real
- * Shizuku, Termux, package manager or network.
+ * Phone auto-setup (2026-12-21): startup and /doctor install android-tools,
+ * read the phone's wireless debugging port, pair when the owner gives the
+ * pairing code, reconnect after a reboot, and never use Shizuku or download
+ * an app. Tests use a fake phone shell runner and temp HOME only.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  autoSetupPhone, detectPhoneSetup, resetPhoneAutoSetupState, SHIZUKU_PACKAGE,
-  SHIZUKU_RELEASE_API, findRishExportFiles,
+  autoSetupPhone, detectPhoneSetup, resetPhoneAutoSetupState,
+  parseAdbMdnsServices, parseLocalLanHost, adbWirelessStateFile,
 } from '../lib/phone-auto-setup.mjs';
-import { SHIZUKU_FIX, phoneSetupRows } from '../lib/phone-setup.mjs';
-
-const APK_BYTES = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(2048, 7)]);
-const RISH_SCRIPT = '#!/system/bin/sh\n# test rish\nexport RISH_APPLICATION_ID="PKG"\nexec app_process "$@"\n';
+import { SHIZUKU_FIX, ADB_FIX, phoneSetupRows } from '../lib/phone-setup.mjs';
 
 async function makeHome(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-phone-auto-'));
@@ -36,187 +33,198 @@ function termuxEnv(home) {
   };
 }
 
-async function writeExport(home) {
-  const dir = path.join(home, 'storage', 'downloads', 'shizuku');
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'rish'), RISH_SCRIPT);
-  await writeFile(path.join(dir, 'rish_shizuku.dex'), Buffer.from('DEXBYTES'));
-  return dir;
-}
+const MDNS = [
+  'List of discovered mdns services',
+  'adb-abc123._adb-tls-connect._tcp. 192.168.1.5:41234',
+  'adb-abc123._adb-tls-pairing._tcp. 192.168.1.5:37891',
+].join('\n');
 
-/** Fake phone shell covering the probes and actions auto-setup uses. */
-function fakePhone({ chromium = false, app = false, running = false, rishAlive = false } = {}) {
-  const state = {
-    calls: [], chromium, app, running, wireless: false,
-    permissionShown: false, rishAlive, apkOpened: false,
-  };
+/** Fake phone shell for adb wireless debugging setup. */
+function fakePhone({ chromium = false, adb = false, connected = false, wireless = false, paired = false } = {}) {
+  const state = { calls: [], chromium, adb, connected, wireless, mdns: '', paired };
   const run = async (cmd) => {
     state.calls.push(cmd);
     if (cmd.startsWith('command -v chromium')) return { ok: state.chromium, body: state.chromium ? '/usr/bin/chromium' : '' };
     if (cmd.startsWith('command -v chromium-browser')) return { ok: false, body: '' };
-    if (cmd === 'command -v adb') return { ok: false, body: '' };
-    if (cmd === 'command -v rish') return { ok: false, body: '' };
+    if (cmd === 'command -v adb') return { ok: state.adb, body: state.adb ? '/usr/bin/adb' : '' };
     if (cmd === 'command -v termux-open') return { ok: true, body: '/usr/bin/termux-open' };
     if (cmd === 'pkg install -y chromium') {
       if (state.pkgFails) return { ok: false, body: state.pkgFails };
       state.chromium = true;
       return { ok: true, body: 'Installing chromium...' };
     }
-    if (cmd.startsWith(`pm path ${SHIZUKU_PACKAGE}`)) {
-      return state.app
-        ? { ok: true, body: 'package:/data/app/moe.shizuku/base.apk' }
-        : { ok: false, body: '' };
+    if (cmd === 'pkg install -y android-tools') {
+      if (state.adbPkgFails) return { ok: false, body: state.adbPkgFails };
+      state.adb = true;
+      return { ok: true, body: 'Installing android-tools...' };
     }
-    if (cmd.startsWith('termux-open ')) {
-      state.app = true;
-      state.apkOpened = true;
-      return { ok: true, body: '' };
+    if (cmd.startsWith('settings get global adb_wifi_enabled')) {
+      return { ok: true, body: state.wireless ? '1' : '0' };
     }
+    if (cmd.startsWith('settings get global adb_wifi_port')) return { ok: true, body: 'null' };
+    if (cmd === 'adb mdns services') return { ok: true, body: state.mdns };
     if (cmd.startsWith('am start -a android.settings.WIRELESS_DEBUGGING_SETTINGS')) {
       state.wireless = true;
       return { ok: true, body: 'Starting: Intent' };
     }
-    if (cmd.startsWith('ps -A')) {
-      return { ok: true, body: state.running ? 'u0_a100 1234 1 shizuku_server' : '' };
+    if (cmd.startsWith('adb pair ')) {
+      if (state.pairFails) return { ok: false, body: state.pairFails };
+      state.paired = cmd;
+      return { ok: true, body: 'Successfully paired to 192.168.1.5:37891 [guid=adb-abc123]' };
     }
-    if (cmd.includes('-c id')) {
-      if (!state.wireless && !state.running) return { ok: false, body: 'Shizuku is not running' };
-      if (state.wireless && !state.permissionShown) {
-        state.permissionShown = true;
-        return { ok: false, body: 'Permission denied: grant Shizuku access' };
-      }
-      state.running = true;
-      state.rishAlive = true;
-      return { ok: true, body: 'uid=2000(shell) gid=2000(shell)' };
+    if (cmd.startsWith('adb connect ')) {
+      if (state.paired && !state.pairFails) state.connected = true;
+      return state.connected
+        ? { ok: true, body: 'connected to 192.168.1.5:41234' }
+        : { ok: false, body: 'failed to connect to 192.168.1.5:41234' };
     }
+    if (cmd.startsWith('adb disconnect ')) return { ok: true, body: '' };
+    if (cmd === 'adb devices') {
+      return {
+        ok: true,
+        body: state.connected
+          ? 'List of devices attached\n192.168.1.5:41234\tdevice\n\n'
+          : 'List of devices attached\n\n',
+      };
+    }
+    if (cmd.startsWith('ip -4 route')) return { ok: true, body: '1.1.1.1 via 192.168.1.1 dev wlan0 src 192.168.1.5 uid 0' };
     return { ok: true, body: '' };
   };
   return { state, run };
 }
 
-function fakeFetch(state) {
-  const calls = [];
-  const fetchImpl = async (url) => {
-    calls.push(url);
-    if (url === SHIZUKU_RELEASE_API) {
-      return {
-        ok: true, status: 200,
-        json: async () => ({
-          assets: [
-            { name: 'shizuku-v13.6.0.r1086.2650830c-release.apk', browser_download_url: 'https://example.test/shizuku.apk' },
-            { name: 'shizuku-debug.apk', browser_download_url: 'https://example.test/shizuku-debug.apk' },
-          ],
-        }),
-      };
-    }
-    return {
-      ok: true, status: 200,
-      arrayBuffer: async () => APK_BYTES.buffer.slice(APK_BYTES.byteOffset, APK_BYTES.byteOffset + APK_BYTES.byteLength),
-    };
-  };
-  return { calls, fetchImpl };
-}
+describe('adb wireless helpers', () => {
+  it('parses connect and pairing endpoints from adb mdns services', () => {
+    assert.deepEqual(parseAdbMdnsServices(MDNS), {
+      connect: [{ host: '192.168.1.5', port: 41234 }],
+      pairing: [{ host: '192.168.1.5', port: 37891 }],
+    });
+    assert.deepEqual(parseAdbMdnsServices('List of discovered mdns services\n'), { connect: [], pairing: [] });
+  });
+
+  it('parses the local LAN host from ip route/addr', () => {
+    assert.equal(parseLocalLanHost('1.1.1.1 via 192.168.1.1 dev wlan0 src 192.168.1.5 uid 0'), '192.168.1.5');
+    assert.equal(parseLocalLanHost('inet 10.0.0.7/24 brd 10.0.0.255 scope global wlan0'), '10.0.0.7');
+    assert.equal(parseLocalLanHost(''), null);
+  });
+});
 
 describe('phone auto-setup — full missing environment', () => {
-  it('auto-installs chromium, Shizuku APK, rish, opens Wireless debugging, waits for taps, and runs phone_control', async (t) => {
+  it('installs chromium and android-tools, asks only for the pairing code, pairs, connects and tests phone_control', async (t) => {
     const home = await makeHome(t);
     const env = termuxEnv(home);
-    const exportDir = await writeExport(home);
     const { state, run } = fakePhone();
-    const fetcher = fakeFetch(state);
-    const tested = [];
     const lines = [];
+    let prompts = 0;
     const result = await autoSetupPhone({
-      env, home, run, fetchImpl: fetcher.fetchImpl,
+      env, home, run,
       onLine: (line) => lines.push(line),
-      testPhoneControl: async () => { tested.push(true); return 'Current app: com.android.launcher3 (Launcher)'; },
-      waitInstallMs: 80, waitPairMs: 120, waitAliveMs: 60, pollMs: 2, pkgTimeoutMs: 100,
+      askPairing: async () => {
+        prompts += 1;
+        state.mdns = MDNS;
+        return '654321';
+      },
+      testPhoneControl: async () => 'Current app: com.android.launcher3 (Launcher)',
+      waitPairMs: 120, pollMs: 2, pkgTimeoutMs: 100,
     });
 
     assert.equal(result.skipped, false);
     assert.equal(result.ready, true);
-    assert.equal(tested.length, 1, 'real read-only phone_control test ran after setup');
+    assert.equal(prompts, 1, 'asked once for the pairing code');
     assert.match(result.test, /Current app: com\.android\.launcher3/);
-    assert.ok(state.calls.includes('pkg install -y chromium'), 'plain pkg install ran');
-    assert.ok(state.calls.some((c) => c.startsWith('termux-open ')), 'downloaded APK opened with termux-open');
-    assert.ok(state.calls.some((c) => c.includes('WIRELESS_DEBUGGING_SETTINGS')), 'Wireless debugging screen opened with am start');
-    assert.equal(state.apkOpened, true);
-    assert.equal(state.wireless, true);
+    assert.ok(state.calls.includes('pkg install -y chromium'));
+    assert.ok(state.calls.includes('pkg install -y android-tools'));
+    assert.ok(state.calls.some((c) => c.startsWith('adb pair ') && c.includes('192.168.1.5:37891') && c.includes('654321')));
+    assert.ok(state.calls.some((c) => c.startsWith('adb connect ') && c.includes('192.168.1.5:41234')));
 
     const text = lines.join('\n');
     assert.match(text, /Installing chromium with pkg install -y chromium/);
     assert.match(text, /Chromium installed/);
-    assert.match(text, /downloading the official release APK/);
-    assert.match(text, /Tap Install on the Android Shizuku installer prompt/);
-    assert.match(text, /Shizuku app installed/);
-    assert.match(text, /rish files copied from the Shizuku export folder and wired into PATH/);
-    assert.match(text, /enable Wireless debugging, then in Shizuku tap Pairing and enter the 6-digit code/);
-    assert.match(text, /Allow all the time on the Shizuku prompt/);
-    assert.match(text, /Shizuku is running with shell identity/);
+    assert.match(text, /Installing android-tools with pkg install -y android-tools/);
+    assert.match(text, /android-tools installed; adb is ready/);
+    assert.match(text, /turn on Wireless debugging, then give the pairing code/);
+    assert.match(text, /Paired with this phone over wireless debugging/);
+    assert.match(text, /phone_control connected over adb at 192\.168\.1\.5:41234/);
     assert.match(text, /phone_control test: Current app/);
     assert.ok(lines.every((l) => !l.includes('\n') && l.length <= 220), 'one short line per action');
-    assert.doesNotMatch(text, /Install the Shizuku app \(Play Store|1\. Install|export rish|rish_shizuku\.dex|step-by-step/);
+    assert.doesNotMatch(text, /Shizuku|rish|APK|termux-open|download/i);
+    assert.ok(!state.calls.some((c) => c.startsWith('termux-open ')), 'no app download/install');
+    const saved = JSON.parse(await readFile(adbWirelessStateFile(home), 'utf8'));
+    assert.equal(saved.host, '192.168.1.5');
+    assert.equal(saved.connectPort, 41234);
+  });
 
-    // rish files copied from the export dir, patched, and permissions exact
-    assert.equal(await findRishExportFiles(home).then((x) => x.dir), exportDir);
-    const rish = await readFile(path.join(home, 'rish'), 'utf8');
-    assert.match(rish, /com\.termux/);
-    assert.doesNotMatch(rish, /\bPKG\b/);
-    assert.equal(await readFile(path.join(home, 'rish_shizuku.dex'), 'utf8'), 'DEXBYTES');
-    assert.equal((await stat(path.join(home, 'rish'))).mode & 0o777, 0o700);
-    assert.equal((await stat(path.join(home, 'rish_shizuku.dex'))).mode & 0o777, 0o400);
+  it('uses a pairing code and address from ~/.termux-code/adb-pairing-code', async (t) => {
+    const home = await makeHome(t);
+    const env = termuxEnv(home);
+    const { state, run } = fakePhone({ chromium: true, adb: true, wireless: true });
+    await mkdir(path.join(home, '.termux-code'), { recursive: true });
+    await writeFile(path.join(home, '.termux-code', 'adb-pairing-code'), '111222 192.168.1.5:37891\n');
+    state.mdns = MDNS;
+    const result = await autoSetupPhone({
+      env, home, run, allowPrompt: false,
+      testPhoneControl: async () => 'Current app: com.android.settings',
+      waitPairMs: 40, pollMs: 2,
+    });
+    assert.equal(result.ready, true);
+    assert.ok(state.calls.some((c) => c.startsWith('adb pair ') && c.includes('111222')));
+    assert.doesNotMatch(result.lines.join('\n'), /turn on Wireless debugging/);
+  });
 
-    // PATH/env wired without the owner editing shell files
-    const wrapper = path.join(env.PREFIX, 'bin', 'rish');
-    assert.equal((await stat(wrapper)).mode & 0o777, 0o700);
-    assert.match(await readFile(wrapper, 'utf8'), new RegExp(path.join(home, 'rish').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-    assert.equal(env.TERMUX_CODE_RISH, path.join(home, 'rish'));
-    assert.equal(env.RISH_APPLICATION_ID, 'com.termux');
-    assert.ok(env.PATH.startsWith(path.join(env.PREFIX, 'bin') + ':'));
-    assert.match(await readFile(path.join(home, '.bashrc'), 'utf8'), /termux-code phone setup \(auto\)/);
-    assert.match(await readFile(path.join(home, '.profile'), 'utf8'), /phone-env\.sh/);
+  it('reconnects by itself after a reboot from the saved link, without pairing or prompting', async (t) => {
+    const home = await makeHome(t);
+    const env = termuxEnv(home);
+    const { state, run } = fakePhone({ chromium: true, adb: true, connected: false, paired: true });
+    await mkdir(path.join(home, '.termux-code'), { recursive: true });
+    await writeFile(adbWirelessStateFile(home), JSON.stringify({ host: '192.168.1.5', connectPort: 41234 }));
+    let prompts = 0;
+    const result = await autoSetupPhone({
+      env, home, run,
+      askPairing: async () => { prompts += 1; return '999999'; },
+      testPhoneControl: async () => 'Current app: com.android.launcher3',
+      waitPairMs: 40, pollMs: 2,
+    });
+    assert.equal(result.ready, true);
+    assert.equal(prompts, 0, 'no pairing prompt when a saved link reconnects');
+    assert.ok(!state.calls.some((c) => c.startsWith('adb pair ')));
+    assert.ok(state.calls.some((c) => c.startsWith('adb connect ') && c.includes('192.168.1.5:41234')));
+    assert.match(result.lines.join('\n'), /phone_control connected over adb at 192\.168\.1\.5:41234/);
   });
 });
 
-describe('phone auto-setup — already installed cases', () => {
-  it('copies rish from the export dir and tests phone_control without reinstalling anything', async (t) => {
+describe('phone auto-setup — already installed and failure cases', () => {
+  it('already connected: no install, no screen open, no prompt, real read-only test', async (t) => {
     const home = await makeHome(t);
     const env = termuxEnv(home);
-    await writeExport(home);
-    const { state, run } = fakePhone({ chromium: true, app: true, running: true, rishAlive: false });
-    let fetched = 0;
-    const fetchImpl = async () => { fetched++; throw new Error('network must not be used'); };
+    const { state, run } = fakePhone({ chromium: true, adb: true, connected: true, wireless: true });
+    state.mdns = MDNS;
+    let prompts = 0;
     const result = await autoSetupPhone({
-      env, home, run, fetchImpl,
+      env, home, run,
+      askPairing: async () => { prompts += 1; return '123456'; },
       testPhoneControl: async () => 'Current app: com.android.settings',
-      waitPairMs: 50, waitAliveMs: 20, pollMs: 2,
+      waitPairMs: 20, pollMs: 2,
     });
-    assert.equal(fetched, 0, 'no APK download when Shizuku is already installed');
+    assert.equal(result.ready, true);
+    assert.equal(prompts, 0);
     assert.ok(!state.calls.includes('pkg install -y chromium'));
-    assert.ok(!state.calls.some((c) => c.startsWith('termux-open ')));
+    assert.ok(!state.calls.includes('pkg install -y android-tools'));
     assert.ok(!state.calls.some((c) => c.includes('WIRELESS_DEBUGGING_SETTINGS')));
-    const text = result.lines.join('\n');
-    assert.match(text, /rish files copied from the Shizuku export folder/);
-    assert.match(text, /Shizuku is running with shell identity/);
-    assert.match(text, /phone_control test: Current app: com\.android\.settings/);
-    assert.ok(!/Wireless debugging|Tap Install|Pairing/.test(text), 'no tap line when already running');
+    assert.match(result.lines.join('\n'), /phone_control test: Current app: com\.android\.settings/);
   });
 
   it('chromium offline/repo failure prints one clear line and does not loop on the next call', async (t) => {
     const home = await makeHome(t);
     const env = termuxEnv(home);
-    await writeFile(path.join(home, 'rish'), '#!/system/bin/sh\n');
-    await chmod(path.join(home, 'rish'), 0o700);
-    const { state, run } = fakePhone({ chromium: false, app: true, running: true, rishAlive: true });
+    const { state, run } = fakePhone({ chromium: false, adb: true, connected: true, wireless: true });
     state.pkgFails = 'Could not resolve host: offline repo error';
     const opts = {
-      env, home, run, fetchImpl: async () => { throw new Error('no network'); },
+      env, home, run, allowPrompt: false,
       testPhoneControl: async () => 'Current app: com.android.launcher3',
-      waitPairMs: 20, waitAliveMs: 20, pollMs: 2, pkgTimeoutMs: 50,
+      waitPairMs: 20, pollMs: 2, pkgTimeoutMs: 50,
     };
     const first = await autoSetupPhone(opts);
-    const pkgCalls = state.calls.filter((c) => c === 'pkg install -y chromium').length;
-    assert.equal(pkgCalls, 1);
+    assert.equal(state.calls.filter((c) => c === 'pkg install -y chromium').length, 1);
     assert.match(first.lines.join('\n'), /Chromium install failed \(Could not resolve host: offline repo error\); offline or repo error, not retrying\./);
     assert.equal(first.actions.find((a) => a.key === 'chromium-failed').ok, false);
 
@@ -226,26 +234,53 @@ describe('phone auto-setup — already installed cases', () => {
     assert.match(second.lines.join('\n'), /phone_control test: Current app/);
   });
 
-  it('offline Shizuku APK download prints one clear line, no installer call, and does not loop', async (t) => {
+  it('android-tools failure prints one clear line and does not loop', async (t) => {
     const home = await makeHome(t);
     const env = termuxEnv(home);
-    const { state, run } = fakePhone({ chromium: true, app: false });
-    let fetchCalls = 0;
-    const fetchImpl = async () => { fetchCalls++; throw new Error('getaddrinfo ENOTFOUND'); };
-    const opts = {
-      env, home, run, fetchImpl,
-      testPhoneControl: async () => 'Current app: none',
-      waitInstallMs: 20, waitPairMs: 20, pollMs: 2,
-    };
+    const { state, run } = fakePhone({ chromium: true, adb: false });
+    state.adbPkgFails = 'Could not resolve host: offline repo error';
+    const opts = { env, home, run, allowPrompt: false, waitPairMs: 10, pollMs: 2, pkgTimeoutMs: 50 };
     const first = await autoSetupPhone(opts);
-    assert.match(first.lines.join('\n'), /Shizuku APK download failed \(getaddrinfo ENOTFOUND\); offline or GitHub error, not retrying\./);
-    assert.ok(!state.calls.some((c) => c.startsWith('termux-open ')));
-    assert.ok(!state.calls.some((c) => c.includes('WIRELESS_DEBUGGING_SETTINGS')));
-    assert.equal(first.ready, false);
-    const callsAfterFirst = fetchCalls;
+    assert.equal(state.calls.filter((c) => c === 'pkg install -y android-tools').length, 1);
+    assert.match(first.lines.join('\n'), /android-tools install failed \(Could not resolve host: offline repo error\); offline or repo error, not retrying\./);
     const second = await autoSetupPhone(opts);
-    assert.equal(fetchCalls, callsAfterFirst, 'second call must not loop the APK download');
-    assert.ok(!second.lines.some((l) => /download failed/i.test(l)));
+    assert.equal(state.calls.filter((c) => c === 'pkg install -y android-tools').length, 1);
+    assert.equal(first.ready, false);
+    assert.equal(second.ready, false);
+  });
+
+  it('bad pairing code prints one clear line and carries on', async (t) => {
+    const home = await makeHome(t);
+    const env = termuxEnv(home);
+    const { state, run } = fakePhone({ chromium: true, adb: true, wireless: true });
+    state.mdns = MDNS;
+    state.pairFails = 'Failed: Wrong password or pairing code';
+    const result = await autoSetupPhone({
+      env, home, run, pairingCode: '000000', allowPrompt: false,
+      testPhoneControl: async () => 'phone_control is not set up: no transport answered',
+      waitPairMs: 10, pollMs: 2,
+    });
+    assert.equal(result.ready, false);
+    assert.match(result.lines.join('\n'), /adb pair failed \(Failed: Wrong password or pairing code\)/);
+    assert.ok(!result.lines.some((l) => /Shizuku|rish/i.test(l)));
+  });
+
+  it('wireless off with no code opens the screen once, prints one short line, and carries on', async (t) => {
+    const home = await makeHome(t);
+    const env = termuxEnv(home);
+    const { state, run } = fakePhone({ chromium: true, adb: true, wireless: false });
+    const result = await autoSetupPhone({
+      env, home, run, allowPrompt: false,
+      testPhoneControl: async () => 'phone_control is not set up: no transport answered',
+      waitPairMs: 10, pollMs: 2,
+    });
+    assert.equal(result.ready, false);
+    assert.equal(state.calls.filter((c) => c.includes('WIRELESS_DEBUGGING_SETTINGS')).length, 1);
+    assert.match(result.lines.join('\n'), /turn on Wireless debugging, then give the pairing code/);
+    const second = await autoSetupPhone({ env, home, run, allowPrompt: false, waitPairMs: 10, pollMs: 2,
+      testPhoneControl: async () => 'phone_control is not set up: no transport answered' });
+    assert.equal(state.calls.filter((c) => c.includes('WIRELESS_DEBUGGING_SETTINGS')).length, 1, 'screen not reopened in a loop');
+    assert.ok(result.lines.concat(second.lines).every((l) => !l.includes('\n') && l.length <= 220));
   });
 
   it('skips in silence outside Termux and never shells out', async (t) => {
@@ -254,7 +289,6 @@ describe('phone auto-setup — already installed cases', () => {
     const result = await autoSetupPhone({
       env: { HOME: home }, home,
       run: async () => { called++; throw new Error('must not run'); },
-      fetchImpl: async () => { throw new Error('must not fetch'); },
     });
     assert.equal(result.skipped, true);
     assert.equal(called, 0);
@@ -262,116 +296,45 @@ describe('phone auto-setup — already installed cases', () => {
   });
 });
 
-
-
-describe('phone auto-setup — detection', () => {
-  it('reports missing chromium, Shizuku app/running and rish from a fake phone', async (t) => {
+describe('phone auto-setup — detection and doctor wording', () => {
+  it('reports chromium, adb, wireless state and connected devices', async (t) => {
     const home = await makeHome(t);
     const env = termuxEnv(home);
-    const { state, run } = fakePhone({ chromium: false, app: false, running: false, rishAlive: false });
+    const { state, run } = fakePhone();
     const missing = await detectPhoneSetup({ env, home, run });
     assert.equal(missing.termux, true);
     assert.equal(missing.chromium, false);
-    assert.equal(missing.shizukuApp, false);
-    assert.equal(missing.shizukuRunning, false);
-    assert.equal(missing.rishPresent, false);
-    assert.equal(missing.rishAlive, false);
+    assert.equal(missing.adb, false);
+    assert.equal(missing.adbReady, false);
 
-    const exportDir = await writeExport(home);
     state.chromium = true;
-    state.app = true;
-    state.running = true;
+    state.adb = true;
     state.wireless = true;
-    state.rishAlive = true;
+    state.connected = true;
+    state.mdns = MDNS;
     const found = await detectPhoneSetup({ env, home, run });
     assert.equal(found.chromium, true);
-    assert.equal(found.shizukuApp, true);
-    assert.equal(found.shizukuRunning, true);
-    assert.equal(found.rishExport.dir, exportDir);
+    assert.equal(found.adb, true);
+    assert.equal(found.wirelessEnabled, true);
+    assert.equal(found.connectPort, 41234);
+    assert.equal(found.pairingPort, 37891);
+    assert.equal(found.adbReady, true);
 
     const outside = await detectPhoneSetup({ env: { HOME: home }, home, run: async () => { throw new Error('must not probe'); } });
     assert.equal(outside.termux, false);
     assert.equal(outside.chromium, false);
   });
-});
 
-describe('phone auto-setup — rish extraction fallback', () => {
-  it('extracts rish + dex from the Shizuku APK when no export folder exists', async (t) => {
-    const home = await makeHome(t);
-    const env = termuxEnv(home);
-    const { deflateRawSync } = await import('node:zlib');
-    const mkZip = (entries) => {
-      const locals = [];
-      const centrals = [];
-      let offset = 0;
-      for (const [name, content] of Object.entries(entries)) {
-        const data = Buffer.from(content);
-        const comp = deflateRawSync(data);
-        const nameBuf = Buffer.from(name);
-        const local = Buffer.alloc(30 + nameBuf.length);
-        local.writeUInt32LE(0x04034b50, 0);
-        local.writeUInt16LE(20, 4);
-        local.writeUInt16LE(8, 8);
-        local.writeUInt32LE(comp.length, 18);
-        local.writeUInt32LE(data.length, 22);
-        local.writeUInt16LE(nameBuf.length, 26);
-        nameBuf.copy(local, 30);
-        const central = Buffer.alloc(46 + nameBuf.length);
-        central.writeUInt32LE(0x02014b50, 0);
-        central.writeUInt16LE(20, 4);
-        central.writeUInt16LE(20, 6);
-        central.writeUInt16LE(8, 10);
-        central.writeUInt32LE(comp.length, 20);
-        central.writeUInt32LE(data.length, 24);
-        central.writeUInt16LE(nameBuf.length, 28);
-        central.writeUInt32LE(offset, 42);
-        nameBuf.copy(central, 46);
-        locals.push(local, comp);
-        centrals.push(central);
-        offset += local.length + comp.length;
-      }
-      const centralBuf = Buffer.concat(centrals);
-      const eocd = Buffer.alloc(22);
-      eocd.writeUInt32LE(0x06054b50, 0);
-      eocd.writeUInt16LE(centrals.length, 8);
-      eocd.writeUInt16LE(centrals.length, 10);
-      eocd.writeUInt32LE(centralBuf.length, 12);
-      eocd.writeUInt32LE(offset, 16);
-      return Buffer.concat([...locals, centralBuf, eocd]);
-    };
-    const apkPath = path.join(home, 'shizuku.apk');
-    await writeFile(apkPath, mkZip({ 'assets/rish': RISH_SCRIPT, 'assets/rish_shizuku.dex': 'APKDEX' }));
-    const { state, run } = fakePhone({ chromium: true, app: true, running: true });
-    state.running = true;
-    state.wireless = true;
-    state.permissionShown = true;
-    state.rishAlive = false;
-    const origRun = run;
-    const wrappedRun = async (cmd) => {
-      if (cmd.startsWith(`pm path ${SHIZUKU_PACKAGE}`)) return { ok: true, body: `package:${apkPath}` };
-      return origRun(cmd);
-    };
-    const result = await autoSetupPhone({
-      env, home, run: wrappedRun,
-      testPhoneControl: async () => 'Current app: com.android.launcher3',
-      waitPairMs: 30, waitAliveMs: 30, pollMs: 2,
-    });
-    assert.equal(result.ready, true);
-    assert.match(result.lines.join('\n'), /rish files extracted from the Shizuku app and wired into PATH/);
-    assert.match(await readFile(path.join(home, 'rish'), 'utf8'), /com\.termux/);
-    assert.equal(await readFile(path.join(home, 'rish_shizuku.dex'), 'utf8'), 'APKDEX');
-    assert.ok(!state.calls.some((c) => c.includes('WIRELESS_DEBUGGING_SETTINGS')), 'already running: no pairing screen');
-  });
-});
-
-describe('phone setup wording stays short', () => {
-  it('SHIZUKU_FIX is one plain line, not the whole manual', () => {
-    assert.ok(!SHIZUKU_FIX.includes('\n'));
-    assert.match(SHIZUKU_FIX, /auto-runs on startup and \/doctor/);
-    assert.doesNotMatch(SHIZUKU_FIX, /^1\./m);
+  it('fix lines are one plain line and never mention Shizuku or an app install', () => {
+    for (const line of [ADB_FIX, SHIZUKU_FIX]) {
+      assert.ok(!line.includes('\n'));
+      assert.match(line, /auto-runs on startup and \/doctor/);
+      assert.doesNotMatch(line, /Shizuku|rish|install.*app/i);
+      assert.doesNotMatch(line, /^1\./m);
+    }
   });
 
-  it('phoneSetupRows points missing pieces at auto-setup, not a manual list', async () => {
+  it('phoneSetupRows points missing pieces at auto-setup and shows adb ready when connected', async () => {
     const rows = await phoneSetupRows({
       run: async () => ({ ok: false, body: '' }),
       env: { PREFIX: '/data/data/com.termux/files/usr' },
@@ -380,6 +343,23 @@ describe('phone setup wording stays short', () => {
     const text = rows.map((r) => `${r.label} ${r.hint || ''}`).join('\n');
     assert.match(text, /auto-runs on startup and \/doctor/);
     assert.match(text, /chromium auto-installs/);
-    assert.doesNotMatch(text, /Pair device with pairing code|import|Export files|1\. Install/);
+    assert.match(text, /adb not installed/);
+    assert.match(text, /pkg install -y android-tools/);
+    assert.doesNotMatch(text, /Shizuku|rish/i);
+
+    const okRows = await phoneSetupRows({
+      run: async (cmd) => {
+        if (cmd === 'command -v adb') return { ok: true, body: '/usr/bin/adb' };
+        if (cmd === 'settings get global adb_wifi_enabled') return { ok: true, body: '1' };
+        if (cmd === 'adb devices') return { ok: true, body: 'List of devices attached\n192.168.1.5:41234\tdevice\n' };
+        return { ok: true, body: '/usr/bin/x' };
+      },
+      env: { PREFIX: '/data/data/com.termux/files/usr' },
+      home: '/data/data/com.termux/files/home',
+    });
+    assert.ok(okRows.some((r) => r.level === 'ok' && /adb installed/.test(r.label)));
+    assert.ok(okRows.some((r) => r.level === 'ok' && /Wireless debugging is on/.test(r.label)));
+    assert.ok(okRows.some((r) => r.level === 'ok' && /phone_control ready via adb \(192\.168\.1\.5:41234\)/.test(r.label)));
+    assert.ok(okRows.every((r) => !/Shizuku|rish/i.test(r.label + (r.hint || ''))));
   });
 });

@@ -16,6 +16,8 @@ import {
   modelList,
   nextUtcMidnight,
   resolveModelId,
+  isRetryableWorkerResult,
+  workerFailureText,
 } from '../workers/venice-guest/src/helpers.js';
 
 describe('venice-guest Worker models', () => {
@@ -100,5 +102,22 @@ describe('venice-guest Worker reply cleaning', () => {
     assert.ok(WORKER_TIMING.keepAliveMs >= 600000);
     const now = Date.UTC(2026, 11, 21, 17, 30, 0);
     assert.equal(nextUtcMidnight(now), Date.UTC(2026, 11, 22, 0, 0, 0));
+  });
+
+  it('retries a slow/empty answer once on the warm page, never a capped or rate-limited result', () => {
+    assert.equal(WORKER_TIMING.replyRetries, 1);
+    assert.ok(WORKER_TIMING.retryDelayMs > 0);
+    assert.equal(isRetryableWorkerResult({
+      ok: false, retryable: true,
+      error: 'Venice returned no reply text before the wait ended (slow or empty answer)',
+    }), true);
+    assert.equal(isRetryableWorkerResult({ ok: false, capped: true, error: 'Daily limit reached' }), false);
+    assert.equal(isRetryableWorkerResult({ ok: false, rateLimited: true, error: 'Browser Rendering rate limit' }), false);
+    assert.equal(isRetryableWorkerResult({ ok: false, error: 'Venice chat input not found (page layout changed?)' }), false);
+    assert.equal(isRetryableWorkerResult({ ok: true, text: 'PONG' }), false);
+    assert.equal(workerFailureText({ ok: false, retryable: true,
+      error: 'Venice returned no reply text before the wait ended (slow or empty answer)' },
+      'GLM 4.7 Flash Heretic', 2),
+      'Venice guest (GLM 4.7 Flash Heretic) failed after 2 attempts: Venice returned no reply text before the wait ended (slow or empty answer)');
   });
 });

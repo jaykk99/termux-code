@@ -84,6 +84,24 @@ describe('done / not done yet / next', () => {
     assert.match(next, /blocked: every provider route failed/);
   });
 
+  it('stall before the old 45s point is not a blocker: self-review keeps the run going', () => {
+    const metrics = {
+      stopReason: 'provider_error',
+      remainingDeliverables: ['Create c.txt'],
+      summaryFiles: [{ path: 'a.txt', action: 'created', lines: 1 }],
+      lastStall: { route: 'horde/aphrodite/TheDrummer/Skyfall-31B-v4.2', waitMs: 45_100 },
+    };
+    const decision = autoContinueDecision(metrics, {});
+    assert.equal(decision.action, 'continue');
+    const { notDone, next, blocker } = buildDoneNotDone(metrics);
+    assert.equal(blocker, null);
+    assert.ok(notDone.some((e) => /continue the stalled step/.test(e.item) && /Skyfall-31B/.test(e.item)));
+    assert.match(next, /^continue with: /);
+    assert.doesNotMatch(next, /blocked:/);
+    // A full outage without stall evidence stays a genuine blocker.
+    assert.equal(autoContinueDecision({ stopReason: 'provider_error', lastStall: null }, {}).action, 'stop');
+  });
+
   it('cap + progress: no progress escalates once, then stops honestly', () => {
     const metrics = { stopReason: 'todos_open', remainingDeliverables: ['Create c.txt'], toolResults: 3 };
     const first = autoContinueDecision(metrics, { continuations: 0 });

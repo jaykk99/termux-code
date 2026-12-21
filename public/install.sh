@@ -339,7 +339,7 @@ elif [ ! -f "$CONFIG" ]; then
 fi
 
 # --- phone capabilities ------------------------------------------------------
-# Auto-run the missing phone pieces now (chromium, Shizuku/rish); one short
+# Auto-run the missing phone pieces now (chromium, android-tools adb wireless); one short
 # line per action. A failure never fails the install and never loops.
 if [ -f "$DEST/lib/phone-auto-setup.mjs" ] && command -v node >/dev/null 2>&1; then
   PHONE_AUTO="$DEST/lib/phone-auto-setup.mjs" node --input-type=module -e '
@@ -359,12 +359,11 @@ if [ -d "$HOME_DIR/storage" ]; then
 else
   warn "Shared storage not linked; run termux-setup-storage and tap Allow."
 fi
-if command -v rish >/dev/null 2>&1 || [ -x "$HOME_DIR/rish" ]; then
-  say "rish found (phone_control can see/tap other apps once Shizuku is started)."
+if command -v adb >/dev/null 2>&1; then
+  say "adb found (phone_control uses wireless debugging; no extra app needed)."
 else
-  say "Shizuku/rish setup runs automatically when termux-code starts (or run /doctor)."
+  say "android-tools/adb setup runs automatically when termux-code starts (or run /doctor)."
 fi
-command -v adb >/dev/null 2>&1 || say "Optional adb fallback is not installed."
 command -v chromium >/dev/null 2>&1 || say "Chromium setup runs automatically when termux-code starts (or run /doctor)."
 
 say "Installed. cd into a project and run: termux-code"

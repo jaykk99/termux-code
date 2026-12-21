@@ -10,6 +10,8 @@ import {
   modelMeta,
   nextUtcMidnight,
   resolveModelId,
+  isRetryableWorkerResult,
+  workerFailureText,
 } from "./helpers.js";
 
 // Venice guest: Venice's public guest chat as a server-side endpoint.
@@ -68,6 +70,8 @@ const STABLE_POLLS = WORKER_TIMING.stablePolls;
 const KEEP_ALIVE_MS = WORKER_TIMING.keepAliveMs;
 const SESSION_IDLE_MS = WORKER_TIMING.sessionIdleMs;
 const RATE_LIMIT_COOLDOWN_MS = WORKER_TIMING.rateLimitCooldownMs;
+const REPLY_RETRIES = WORKER_TIMING.replyRetries;
+const RETRY_DELAY_MS = WORKER_TIMING.retryDelayMs;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -185,60 +189,95 @@ async function waitForReply(page, prompt, modelLabel) {
     if (Date.now() - started >= REPLY_WAIT_MS) break;
     await sleep(POLL_MS);
   }
-  if (!reply) return { ok: false, error: "Venice returned no reply text" };
+  if (!reply) {
+    return {
+      ok: false, retryable: true,
+      error: "Venice returned no reply text before the wait ended (slow or empty answer)",
+    };
+  }
   if (reply.startsWith("An unexpected error occurred")) {
-    return { ok: false, error: "Venice returned an unexpected error; retry or use another backend" };
+    return {
+      ok: false, retryable: true,
+      error: "Venice returned an unexpected error; retried on the same warm page before giving up",
+    };
   }
   return { ok: true, text: reply };
+}
+
+function catchWorkerError(e) {
+  if (!browserAlive(warm?.browser) || !pageAlive(warm?.page)) {
+    // Warm page died; the next attempt (or next caller) launches a fresh
+    // one, so this failure is worth one retry.
+    return disposeWarm().then(() => {
+      if (warm) warm.lastUsed = Date.now();
+      const result = workerError(e);
+      if (!result.rateLimited) result.retryable = true;
+      return result;
+    });
+  }
+  if (warm) warm.lastUsed = Date.now();
+  return Promise.resolve(workerError(e));
+}
+
+async function runAgentAttempt(prompt, env) {
+  const page = await getWarmPage(env);
+  await page.goto(AGENT_URL, { waitUntil: "domcontentloaded", timeout: 30000 });
+  const ready = await waitUntil(page, () => Boolean(document.querySelector("textarea")), null, BOOT_WAIT_MS, 250);
+  if (!ready) return { ok: false, error: "Venice chat input not found (page layout changed?)" };
+  await sleep(120);
+
+  const text = await page.evaluate(() => document.body.innerText || "");
+  if (CAP_RE.test(text)) return markCapped();
+  const ta = await page.$("textarea");
+  if (!ta) return { ok: false, error: "Venice chat input not found (page layout changed?)" };
+
+  // Set the prompt in one go (typing char-by-char costs ~15ms each).
+  await page.evaluate((value) => {
+    const el = document.querySelector("textarea");
+    if (!el) return;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }, prompt);
+  await ta.click();
+  await page.keyboard.press("Enter");
+
+  const result = await waitForReply(page, prompt, null);
+  warm.lastUsed = Date.now();
+  if (!result.ok) return result;
+  if (CAP_RE.test(result.text) && result.text.length <= 600) return markCapped();
+  return { ok: true, text: result.text, model: DEFAULT_MODEL_ID };
 }
 
 async function chatAgent(prompt, env) {
   return withWarmLock(async () => {
     if (cappedUntil > Date.now()) return cappedResult();
     if (rateLimitedUntil > Date.now()) return knownRateLimited();
-    try {
-      const page = await getWarmPage(env);
-      await page.goto(AGENT_URL, { waitUntil: "domcontentloaded", timeout: 30000 });
-      const ready = await waitUntil(page, () => Boolean(document.querySelector("textarea")), null, BOOT_WAIT_MS, 250);
-      if (!ready) return { ok: false, error: "Venice chat input not found (page layout changed?)" };
-      await sleep(120);
-
-      const text = await page.evaluate(() => document.body.innerText || "");
-      if (CAP_RE.test(text)) return markCapped();
-      const ta = await page.$("textarea");
-      if (!ta) return { ok: false, error: "Venice chat input not found (page layout changed?)" };
-
-      // Set the prompt in one go (typing char-by-char costs ~15ms each).
-      await page.evaluate((value) => {
-        const el = document.querySelector("textarea");
-        if (!el) return;
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
-        setter.call(el, value);
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-      }, prompt);
-      await ta.click();
-      await page.keyboard.press("Enter");
-
-      const result = await waitForReply(page, prompt, null);
-      warm.lastUsed = Date.now();
-      if (!result.ok) return result;
-      if (CAP_RE.test(result.text) && result.text.length <= 600) return markCapped();
-      return { ok: true, text: result.text, model: DEFAULT_MODEL_ID };
-    } catch (e) {
-      if (!browserAlive(warm?.browser) || !pageAlive(warm?.page)) await disposeWarm();
-      if (warm) warm.lastUsed = Date.now();
-      return workerError(e);
+    let last = null;
+    let attempts = 0;
+    for (let attempt = 0; attempt <= REPLY_RETRIES; attempt += 1) {
+      attempts = attempt + 1;
+      if (cappedUntil > Date.now()) return cappedResult();
+      if (rateLimitedUntil > Date.now()) return knownRateLimited();
+      let result;
+      try {
+        result = await runAgentAttempt(prompt, env);
+      } catch (e) {
+        result = await catchWorkerError(e);
+      }
+      if (result.ok) return result;
+      last = result;
+      if (!isRetryableWorkerResult(result) || attempt >= REPLY_RETRIES) break;
+      await sleep(RETRY_DELAY_MS);
     }
+    if (last?.capped || last?.rateLimited) return last;
+    return { ok: false, error: workerFailureText(last, modelMeta(DEFAULT_MODEL_ID).label, attempts) };
   });
 }
 
-async function chatClassic(prompt, model, env) {
-  return withWarmLock(async () => {
-    if (cappedUntil > Date.now()) return cappedResult();
-    if (rateLimitedUntil > Date.now()) return knownRateLimited();
-    try {
-      const page = await getWarmPage(env);
-      await page.goto(CLASSIC_URL, { waitUntil: "domcontentloaded", timeout: 30000 });
+async function runClassicAttempt(prompt, model, env) {
+  const page = await getWarmPage(env);
+  await page.goto(CLASSIC_URL, { waitUntil: "domcontentloaded", timeout: 30000 });
       const ready = await waitUntil(page, () => {
         if (!document.querySelector("textarea")) return false;
         return [...document.querySelectorAll("*")].some(
@@ -357,19 +396,39 @@ async function chatClassic(prompt, model, env) {
       if (ta) await ta.click();
       await page.keyboard.press("Enter");
 
-      const result = await waitForReply(page, prompt, model.label);
-      warm.lastUsed = Date.now();
-      if (!result.ok) return result;
-      if (CAP_RE.test(result.text) && result.text.length <= 600) return markCapped();
-      if (/Please Login or Create an account in order to access this text model/i.test(result.text)) {
-        return { ok: false, error: `Venice requires an account for ${model.label}; guest cannot use it` };
+  const result = await waitForReply(page, prompt, model.label);
+  warm.lastUsed = Date.now();
+  if (!result.ok) return result;
+  if (CAP_RE.test(result.text) && result.text.length <= 600) return markCapped();
+  if (/Please Login or Create an account in order to access this text model/i.test(result.text)) {
+    return { ok: false, error: `Venice requires an account for ${model.label}; guest cannot use it` };
+  }
+  return { ok: true, text: result.text, model: model.id };
+}
+
+async function chatClassic(prompt, model, env) {
+  return withWarmLock(async () => {
+    if (cappedUntil > Date.now()) return cappedResult();
+    if (rateLimitedUntil > Date.now()) return knownRateLimited();
+    let last = null;
+    let attempts = 0;
+    for (let attempt = 0; attempt <= REPLY_RETRIES; attempt += 1) {
+      attempts = attempt + 1;
+      if (cappedUntil > Date.now()) return cappedResult();
+      if (rateLimitedUntil > Date.now()) return knownRateLimited();
+      let result;
+      try {
+        result = await runClassicAttempt(prompt, model, env);
+      } catch (e) {
+        result = await catchWorkerError(e);
       }
-      return { ok: true, text: result.text, model: model.id };
-    } catch (e) {
-      if (!browserAlive(warm?.browser) || !pageAlive(warm?.page)) await disposeWarm();
-      if (warm) warm.lastUsed = Date.now();
-      return workerError(e);
+      if (result.ok) return result;
+      last = result;
+      if (!isRetryableWorkerResult(result) || attempt >= REPLY_RETRIES) break;
+      await sleep(RETRY_DELAY_MS);
     }
+    if (last?.capped || last?.rateLimited) return last;
+    return { ok: false, error: workerFailureText(last, model.label, attempts) };
   });
 }
 
@@ -399,6 +458,10 @@ export default {
     if (request.method !== "POST") {
       return json({ ok: false, error: "POST a JSON body { prompt, model? } (or GET for health/models)" }, 405);
     }
+    // No wasted work when the daily cap or browser-launch cooldown is
+    // already known: answer before parsing or touching the browser.
+    if (cappedUntil > Date.now()) return json(cappedResult());
+    if (rateLimitedUntil > Date.now()) return json(knownRateLimited());
     if (env.VENICE_GUEST_ACCESS_CODE) {
       const auth = request.headers.get("authorization") || "";
       if (auth !== `Bearer ${env.VENICE_GUEST_ACCESS_CODE}`) {

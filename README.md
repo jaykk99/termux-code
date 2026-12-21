@@ -40,14 +40,15 @@ The agent offers three phone tools:
   alarm, timer, calendar event editor.
 - `phone` — own number, send SMS, email draft.
 - `phone_control` — see and tap inside other apps (Messenger, Facebook,
-  Instagram, Marketplace, Settings) through Shizuku + rish shell identity,
-  self-ADB fallback. Tree-first: `ui_tree` lists visible labels with tap
-  centers, `tap_text` taps by label, `screenshot` is the fallback for
-  canvas/image screens. Also swipe, type, keys, open_app, wait_for_text.
+  Instagram, Marketplace, Settings) through adb over the phone's own
+  wireless debugging, with no extra app. Tree-first: `ui_tree` lists
+  visible labels with tap centers, `tap_text` taps by label, `screenshot`
+  is the fallback for canvas/image screens. Also swipe, type, keys,
+  open_app, wait_for_text.
 
 Run `/doctor` for phone setup state: Termux:API app + package, shared
-storage, Shizuku/rish, adb, chromium — every missing piece carries the
-exact install/tap fix. Run `/device` for command diagnostics. Direct
+storage, adb wireless debugging, chromium — every missing piece carries
+the exact install/tap fix. Run `/device` for command diagnostics. Direct
 commands such as `/device battery`, `/device torch on`,
 `/device brightness 128` and `/device photo snapshot.jpg` also work when
 the model cannot issue tool calls. Sensitive actions follow auto-approve-only
@@ -57,8 +58,10 @@ invoke.
 
 **Requires both** the compatible Termux:API Android app and
 `pkg install termux-api`, plus the corresponding Android permissions.
-`phone_control` additionally needs Shizuku paired once via wireless
-debugging and rish exported to Termux (`/doctor` prints the steps).
+`phone_control` uses adb over the phone's own wireless debugging:
+startup and `/doctor` auto-install `android-tools`, read the port, pair
+when you give the pairing code, and reconnect after a reboot. No extra
+app is needed.
 Hard walls stay: banking/password FLAG_SECURE screens capture black,
 biometrics and the lock screen need the owner, other apps' private data
 stays private, no credential harvesting or CAPTCHA defeating.

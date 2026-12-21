@@ -24,7 +24,8 @@ import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskRepor
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
-import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor } from '../lib/models.mjs';
+import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
+import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
@@ -8999,7 +9000,7 @@ async function main(workspaceOverride = null) {
   }
   if (!oneShot) {
     // Termux startup: auto-fix missing phone_control pieces (chromium,
-    // Shizuku/rish) and run one read-only phone_control check. Non-Termux
+    // adb wireless debugging) and run one read-only phone_control check. Non-Termux
     // hosts skip in silence.
     await autoSetupPhone({ env: process.env, onLine: logPhoneAuto }).catch(() => {});
   }
@@ -9048,6 +9049,9 @@ async function main(workspaceOverride = null) {
   narration.start(args.verbose ? 'Loading models' : 'Getting ready', args.verbose ? 'checking provider catalogues' : '');
   let models = await loadCatalogue(cfg, freeOnly, allModels).finally(() => narration.stop());
   let catalogueLoadedAt = Date.now();
+  if (!args.json && getVeniceGuestBuildStatus()?.oldBuild) {
+    console.log(C.dim('  ' + veniceWorkerDeployLine()));
+  }
   if (freeOnly && !(args.json && oneShot)) console.log(C.dim('  [cost] Free-only mode: paid/unknown routes and opaque gateways disabled. Provider limits still apply.'));
 
   // A saved /model choice wins, but only while it is still uncensored: a

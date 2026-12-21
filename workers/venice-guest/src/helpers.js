@@ -36,7 +36,29 @@ export const WORKER_TIMING = Object.freeze({
   keepAliveMs: 600000,
   sessionIdleMs: 600000,
   rateLimitCooldownMs: 60000,
+  // One real retry on the same warm page when the first send comes back
+  // slow/empty (or the page dropped mid-reply). A capped or rate-limited
+  // result is never retried: that would waste the daily guest budget.
+  replyRetries: 1,
+  retryDelayMs: 1200,
 });
+
+/** True when a failed Worker result is worth one retry on the warm page. */
+export function isRetryableWorkerResult(result) {
+  if (!result || result.ok) return false;
+  if (result.capped || result.rateLimited) return false;
+  const error = String(result.error || '');
+  if (/requires an account|not found \(page layout changed|did not select|unsupported model/i.test(error)) return false;
+  if (result.retryable === true) return true;
+  return /no reply|slow or empty|unexpected error|timed out|timeout|target closed|session closed|disconnected|protocol error|socket hang up|navigation/i.test(error);
+}
+
+/** One clear error line for the caller, naming the model and attempts. */
+export function workerFailureText(result, label, attempts = 1) {
+  const error = String(result?.error || 'unknown error').replace(/^Venice guest \([^)]*\) failed(?: after \d+ attempts?)?: /, '');
+  const suffix = attempts > 1 ? ` after ${attempts} attempts` : '';
+  return `Venice guest (${label}) failed${suffix}: ${error}`;
+}
 
 /** UTC midnight after `now` — the daily guest cap reset boundary. */
 export function nextUtcMidnight(now = Date.now()) {
