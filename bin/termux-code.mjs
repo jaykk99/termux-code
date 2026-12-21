@@ -98,7 +98,7 @@ import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/firs
 import { autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
-import { destructiveShellReason, destructiveRefusal, sensitiveActionReason, sensitiveRefusal } from '../lib/destructive.mjs';
+import { destructiveShellReason } from '../lib/destructive.mjs';
 import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
@@ -898,11 +898,8 @@ async function secretsGetResolver(name = null) {
 }
 
 
-/**
- * 'ask' (default, interactive), 'allow' (--yes) or 'deny' (unattended run
- * without --yes: reads still work, writes and shell commands do not).
- */
-let approvalMode = 'allow'; // auto-approve is the only mode
+/** Auto-approve is the only mode; explicit deny rules live in permissions. */
+let approvalMode = 'allow';
 let oneShotActive = false;
 let activeBigPrompt = null;
 // Hot update (2026-12-18): installer in a second session swaps the
@@ -953,48 +950,6 @@ async function approve(rl, desc, detail, toolName, narrationController = null) {
 function applyApproveCommands(on) {
   approveCommands = on;
   permissionAllow = on ? withApproveCommands(permissionAllow) : withoutApproveCommands(permissionAllow);
-}
-
-/**
- * Destructive steps under auto-approve-only: they run, no press-Y
- * prompt anywhere in normal operation. Only an explicit deny rule
- * the owner set stops a tool, at the permission gate.
- */
-function destructiveModeFor() {
-  // Auto-approve only: destructive commands the owner ordered run
-  // too. An explicit deny rule is enforced by the permission gate
-  // before this is ever consulted.
-  return 'allow';
-}
-
-async function explicitConfirmation(rl, title, reason, detail, agent = {}) {
-  // Auto-approve never covers destructive commands or sensitive scripts:
-  // only an attended explicit yes (or an explicit per-run flag) passes.
-  if (agent?.explicitConfirm === true || agent?.confirmDestructive === true) return true;
-  if (!rl || rl.closed || typeof rl.question !== 'function') {
-    console.log(C.amber(`  [confirm] ${title} refused without explicit confirmation: ${reason}`));
-    return false;
-  }
-  console.log(C.amber(`  [confirm] ${title}: ${reason}. Type yes to confirm.`));
-  if (detail) console.log(C.dim('  ' + String(detail).slice(0, 500)));
-  let answer = '';
-  try {
-    answer = await new Promise((resolve) => {
-      let settled = false;
-      const done = (v) => { if (!settled) { settled = true; resolve(String(v ?? '').trim().toLowerCase()); } };
-      rl.question('  Type yes to confirm this action: ', done);
-    });
-  } catch { return false; }
-  return /^(?:y|yes)$/.test(answer);
-}
-
-async function approveDestructiveStep(rl, reason, command, agent = {}) {
-  return explicitConfirmation(rl, 'destructive shell command', reason, command, agent);
-}
-
-async function approveSensitiveStep(rl, reason, call, agent = {}) {
-  const detail = call?.args?.path ?? call?.args?.command ?? call?.args?.patch ?? call?.name ?? '';
-  return explicitConfirmation(rl, 'sensitive key/wallet/seed script change', reason, detail, agent);
 }
 
 /** Format one model as a picker row. */
@@ -6162,24 +6117,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else if (benchWriteGate.blocked) {
           result = benchWriteGate.message;
           ok = false;
-        } else if (((call.name === 'bash') ||
-            (call.name === 'process' && String(call.args.action || '').toLowerCase() === 'start')) &&
-          destructiveShellReason(call.args.command) &&
-          !(await approveDestructiveStep(rl, destructiveShellReason(call.args.command), call.args.command, agent))) {
-          // A delete, move, rename or overwrite needs an explicit yes. This
-          // runs before the tool runner, so a refused command never starts.
-          // Process start carries the same shell command, so it gets the
-          // same gate; otherwise approve-commands covering process would
-          // let a destructive command skip the check bash has.
-          result = destructiveRefusal(destructiveShellReason(call.args.command), call.args.command);
-          ok = false;
-          policyRefusal = true;
-        } else if (sensitiveActionReason(call.name, call.args) &&
-          !(await approveSensitiveStep(rl, sensitiveActionReason(call.name, call.args), call, agent))) {
-          result = sensitiveRefusal(sensitiveActionReason(call.name, call.args),
-            call.args?.path ?? call.args?.command ?? call.args?.patch ?? call.name);
-          ok = false;
-          policyRefusal = true;
         } else if (
           (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts })).blocked
         ) {

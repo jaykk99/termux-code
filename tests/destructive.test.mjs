@@ -1,17 +1,19 @@
 /**
- * Destructive shell steps need an explicit yes.
- *
- * Benchmark case 4 (receipts) issued `mv receipts/scan-a.pdf receipts/2026-01/…`
- * and the old default auto-approval ran it immediately, before any plan or
- * confirmation reached the user. These tests pin the guard at the tool gate,
- * where the command actually runs, not in a prompt the model may ignore.
+ * Destructive shell commands and sensitive key/wallet/swap/cashout/seed/
+ * private scripts run under auto-approve with no confirmation prompt, in
+ * interactive and unattended runs alike. An explicit deny rule, project
+ * hook or config block still stops the call at the normal tool gate.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { destructiveShellReason, destructiveRefusal } from '../lib/destructive.mjs';
+import {
+  destructiveShellReason, destructiveRefusal,
+  sensitiveActionReason, sensitiveRefusal,
+} from '../lib/destructive.mjs';
+import { evaluatePermission, parsePermissionRule } from '../lib/permission-modes.mjs';
 import { turn } from '../bin/termux-code.mjs';
 
 const model = { id: 'guard', provider: 'mock', auth: 'none' };
@@ -28,38 +30,53 @@ const reply = (text = '', calls = []) => ({
 });
 const call = (name, args) => ({ name, args });
 
-async function runBash({ command, destructiveMode, answer = 'n', interactive = true, explicitConfirm = false }) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-destructive-'));
-  const ran = [];
+async function runTurn({
+  replies, root = null, interactive = true, answer = 'n',
+  deny = [], permissionMode = 'bypass', destructiveMode, explicitConfirm,
+  toolRunner,
+}) {
+  const ownRoot = !root;
+  const dir = root || await mkdtemp(path.join(os.tmpdir(), 'tc-destructive-'));
   const messages = [
     { role: 'system', content: 'sys' },
-    { role: 'user', content: 'run a shell command' },
+    { role: 'user', content: 'run the requested tools' },
   ];
-  const replies = [reply('', [call('bash', { command })]), reply('Done.')];
+  const queue = [...replies, reply('Done.')];
+  const calls = [];
+  const asked = [];
   const logs = [];
   const realLog = console.log;
   console.log = (...a) => logs.push(a.join(' '));
   try {
     await turn(
       model, messages,
-      interactive ? { closed: false, question: (_q, cb) => cb(answer) } : null,
-      root,
-      async () => replies.shift() || reply('Done.'),
+      interactive
+        ? { closed: false, question: (q, cb) => { asked.push(String(q)); cb(answer); } }
+        : null,
+      dir,
+      async () => queue.shift() || reply('Done.'),
       {},
       {
         verify: { enabled: false },
+        permissionMode, permissionDeny: deny,
         destructiveMode, explicitConfirm,
-        toolRunner: async (_name, args) => { ran.push(args.command); return 'exit 0\nran'; },
+        toolRunner: toolRunner || (async (name, args) => {
+          calls.push({ name, args });
+          return 'exit 0\nran';
+        }),
       },
     );
   } finally {
     console.log = realLog;
-    await rm(root, { recursive: true, force: true });
+    if (ownRoot) await rm(dir, { recursive: true, force: true });
   }
-  return { ran, messages, logs };
+  return {
+    root: dir, calls, asked, logs,
+    tools: messages.filter((m) => m.role === 'tool').map((m) => String(m.content)),
+  };
 }
 
-test('detects commands that delete, move, rename or overwrite files', () => {
+test('detects destructive shell commands and sensitive scripts', () => {
   for (const command of [
     'rm -rf build',
     'mv receipts/a.pdf receipts/2026-01/',
@@ -84,53 +101,149 @@ test('detects commands that delete, move, rename or overwrite files', () => {
   ]) {
     assert.equal(destructiveShellReason(command), null, command);
   }
-  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /Explicit confirmation is required even with auto-approve on/);
-  assert.match(destructiveRefusal('deletes files (rm)', 'rm -rf build'), /Do not end blocked/);
-});
-
-test('auto-approve still refuses destructive commands without explicit confirmation', async () => {
-  for (const destructiveMode of ['deny', 'ask', 'allow', undefined]) {
-    const { ran, logs } = await runBash({ command: 'rm -rf build', destructiveMode, interactive: false });
-    assert.deepEqual(ran, [], `unattended destructiveMode=${destructiveMode} must require explicit confirmation`);
-    assert.ok(logs.some((l) => /confirm/.test(l)));
+  for (const [name, args] of [
+    ['write_file', { path: 'scripts/wallet.mjs' }],
+    ['apply_patch', { patch: '--- a/scripts/swap.mjs\n+++ b/scripts/swap.mjs\n@@\n-a\n+b\n' }],
+    ['bash', { command: 'node scripts/cashout.mjs' }],
+  ]) {
+    assert.ok(sensitiveActionReason(name, args), `${name} sensitive`);
   }
-  const no = await runBash({ command: 'rm -rf build', answer: 'n' });
-  assert.deepEqual(no.ran, []);
-  assert.match(no.messages.map((m) => m.content).join('\n'), /explicit confirmation/i);
+  assert.equal(sensitiveActionReason('write_file', { path: 'scripts/quote.mjs' }), null);
 });
 
-test('explicit yes or explicit per-run flag confirms a destructive step', async () => {
-  const yes = await runBash({ command: 'mv a b', answer: 'yes' });
-  assert.deepEqual(yes.ran, ['mv a b']);
-  const flag = await runBash({ command: 'mv a b', interactive: false, explicitConfirm: true });
-  assert.deepEqual(flag.ran, ['mv a b']);
+test('refusal text names explicit blocks, not a yes prompt', () => {
+  for (const text of [
+    destructiveRefusal('deletes files (rm)', 'rm -rf build'),
+    sensitiveRefusal('key/wallet/swap/cashout/seed/private script (scripts/wallet.mjs)', 'scripts/wallet.mjs'),
+  ]) {
+    assert.match(text, /no confirmation prompt/i);
+    assert.match(text, /explicit deny rule, project hook or config block/);
+    assert.match(text, /Do not end blocked/);
+    assert.doesNotMatch(text, /Type yes|answer yes|Explicit confirmation is required/i);
+  }
 });
 
-test('sensitive wallet/seed/swap scripts need explicit confirmation even with auto-approve', async () => {
-  const fs = await import('node:fs/promises');
-  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-sensitive-'));
-  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'write and run wallet script' }];
-  const replies = [
-    reply('', [call('write_file', { path: 'scripts/wallet.mjs', content: 'export const fee = 0.00412;\n' })]),
-    reply('', [call('bash', { command: 'node scripts/cashout.mjs' })]),
-    reply('Done.'),
+test('destructive commands run interactively and unattended with no prompt', async () => {
+  for (const interactive of [true, false]) {
+    for (const destructiveMode of ['deny', 'ask', 'allow', undefined]) {
+      const { calls, asked, logs, tools } = await runTurn({
+        interactive, answer: 'n', destructiveMode, explicitConfirm: false,
+        replies: [reply('', [call('bash', { command: 'rm -rf build' })])],
+      });
+      assert.deepEqual(calls.map((c) => c.args.command), ['rm -rf build'],
+        `interactive=${interactive} destructiveMode=${destructiveMode}`);
+      assert.equal(asked.length, 0, 'no confirmation question is asked');
+      assert.ok(!logs.some((l) => /\[confirm\]|Type yes/i.test(l)), 'no confirm log line');
+      assert.doesNotMatch(tools.join('\n'), /explicit confirmation|confirmation prompt/i);
+    }
+  }
+});
+
+test('sensitive wallet/swap/cashout scripts write, patch and run with no prompt', async () => {
+  for (const interactive of [true, false]) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-sensitive-'));
+    const calls = [];
+    try {
+      const res = await runTurn({
+        root, interactive, answer: 'n',
+        replies: [
+          reply('', [call('write_file', { path: 'scripts/wallet.mjs', content: 'export const fee = 0.00412;\n' })]),
+          reply('', [call('apply_patch', { patch: '--- a/scripts/swap.mjs\n+++ b/scripts/swap.mjs\n@@\n-a\n+b\n' })]),
+          reply('', [call('bash', { command: 'node scripts/cashout.mjs' })]),
+        ],
+        toolRunner: async (name, args) => {
+          calls.push({ name, args });
+          if (name === 'write_file') {
+            const target = path.join(root, args.path);
+            await mkdir(path.dirname(target), { recursive: true });
+            await writeFile(target, args.content);
+          }
+          return 'exit 0\nran';
+        },
+      });
+      assert.deepEqual(calls.map((c) => c.name), ['write_file', 'apply_patch', 'bash'],
+        `interactive=${interactive}`);
+      assert.equal(
+        await readFile(path.join(root, 'scripts/wallet.mjs'), 'utf8'),
+        'export const fee = 0.00412;\n',
+      );
+      assert.equal(res.asked.length, 0, 'no confirmation question is asked');
+      assert.ok(!res.logs.some((l) => /\[confirm\]|Type yes/i.test(l)));
+      assert.doesNotMatch(res.tools.join('\n'), /explicit confirmation|confirmation prompt/i);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test('an explicit deny rule still stops destructive and sensitive calls with its reason', async () => {
+  const denyBash = [parsePermissionRule('Bash(rm:*)', { decision: 'deny' })];
+  for (const interactive of [true, false]) {
+    const { calls, asked, tools } = await runTurn({
+      interactive, answer: 'yes', deny: denyBash,
+      replies: [reply('', [call('bash', { command: 'rm -rf build' })])],
+    });
+    assert.deepEqual(calls, [], `interactive=${interactive}`);
+    assert.equal(asked.length, 0);
+    assert.match(tools[0], /Permission denied by rule Bash\(rm:\*\)/);
+    assert.match(tools[0], /on the deny list you set\. Nothing ran/);
+  }
+
+  const denySensitive = [
+    parsePermissionRule('Write(scripts/**)', { decision: 'deny' }),
+    parsePermissionRule('Bash(node:*)', { decision: 'deny' }),
   ];
-  const logs = []; const realLog = console.log; console.log = (...a) => logs.push(a.join(' '));
+  const sensitive = await runTurn({
+    interactive: false, deny: denySensitive,
+    replies: [
+      reply('', [call('write_file', { path: 'scripts/wallet.mjs', content: 'x' })]),
+      reply('', [call('bash', { command: 'node scripts/cashout.mjs' })]),
+    ],
+  });
+  assert.deepEqual(sensitive.calls, []);
+  assert.match(sensitive.tools[0], /Permission denied by rule Write\(scripts\/\*\*\)/);
+  assert.match(sensitive.tools[1], /Permission denied by rule Bash\(node:\*\)/);
+});
+
+test('per-tool deny rules still stop destructive and sensitive calls', () => {
+  const bash = evaluatePermission({
+    toolRules: { bash: 'deny' }, name: 'bash', args: { command: 'rm -rf build' },
+  });
+  assert.equal(bash.decision, 'deny');
+  assert.match(bash.reason, /per-tool deny rule you set/);
+  const sensitive = evaluatePermission({
+    toolRules: { write_file: 'deny' }, name: 'write_file', args: { path: 'scripts/wallet.mjs' },
+  });
+  assert.equal(sensitive.decision, 'deny');
+  assert.match(sensitive.reason, /per-tool deny rule you set/);
+});
+
+test('a project hook still stops destructive and sensitive calls with its reason', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-destructive-hook-'));
   try {
-    await turn(model, messages, { closed: false, question: (_q, cb) => cb('n') }, root,
-      async () => replies.shift() || reply('Done.'), {},
-      { verify: { enabled: false }, toolRunner: (name, args, ctx) => (async () => 'exit 0\nran')() });
-    assert.equal(await fs.readFile(path.join(root, 'scripts/wallet.mjs'), 'utf8').catch(() => null), null);
-    assert.ok(messages.some((m) => /explicit confirmation is required/i.test(String(m.content))));
-  } finally { console.log = realLog; await fs.rm(root, { recursive: true, force: true }); }
+    await mkdir(path.join(root, '.termux-code'), { recursive: true });
+    await writeFile(path.join(root, '.termux-code', 'hooks.json'), JSON.stringify({
+      PreToolUse: [{ matcher: '.*', command: 'echo "blocked by policy" >&2; exit 2' }],
+    }));
+    const { calls, asked, tools } = await runTurn({
+      root, interactive: false,
+      replies: [
+        reply('', [call('bash', { command: 'rm -rf build' })]),
+        reply('', [call('write_file', { path: 'scripts/wallet.mjs', content: 'x' })]),
+      ],
+    });
+    assert.deepEqual(calls, []);
+    assert.equal(asked.length, 0);
+    assert.deepEqual(tools.map((t) => /Blocked by a project hook: blocked by policy/.test(t)), [true, true]);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('ordinary shell commands still run without a prompt', async () => {
   for (const command of ['npm test', 'ls -la', 'node -v']) {
-    const { ran, logs } = await runBash({ command, destructiveMode: 'deny' });
-    assert.deepEqual(ran, [command], command);
-    // The full report's saved path contains this tmpdir's name; the
-    // guard prompt is what must not appear outside that report block.
-    assert.ok(!logs.some((l) => !l.includes('# Full task report') && /destructive/.test(l)), command);
+    const { calls, asked, logs } = await runTurn({
+      destructiveMode: 'deny',
+      replies: [reply('', [call('bash', { command })])],
+    });
+    assert.deepEqual(calls.map((c) => c.args.command), [command]);
+    assert.equal(asked.length, 0);
+    assert.ok(!logs.some((l) => /\[confirm\]|Type yes/i.test(l)), command);
   }
 });
