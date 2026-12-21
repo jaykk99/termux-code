@@ -324,12 +324,12 @@ test('route failure classification keeps check crashes out of failover and reads
   assert.equal(health.entry(BENCH_MODELS[1]).empty, 1);
 });
 
-test('write-before-check gate covers every 25 and ten-task suite case', async () => {
+test('write-before-check gate covers every 25, money and ten-task suite case', async () => {
   const tasks = [
     ...(await loadLiveSuite('25')).map((task) => ({ suite: '25', task })),
     ...(await loadLiveSuite('ten')).map((task) => ({ suite: 'ten', task })),
   ];
-  assert.equal(tasks.length, 35, 'all 35 suite cases are covered');
+  assert.equal(tasks.length, 39, 'all 39 suite cases (25 + 4 money + 10) are covered');
   for (const { suite, task } of tasks) {
     const label = `${suite}/${task.id}`;
     const rule = deliverablesForTask(task);

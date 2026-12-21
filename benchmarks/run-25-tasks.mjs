@@ -266,7 +266,7 @@ function failureDetail(row) {
 async function writeReport(results, filePath, meta) {
   const passed = results.filter((r) => r.check.pass).length;
   const lines = [];
-  lines.push('# termux-code — 25 complex prompts');
+  lines.push('# termux-code — 25 complex prompts + 4 money workflows');
   lines.push('');
   lines.push(`- Run: ${meta.date}`);
   lines.push(`- Mode: **controlled** — real CLI, scripted local gateway (no provider key, no network)`);
@@ -329,7 +329,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!selected.length) throw new Error('no cases selected');
   const results = [];
   for (const caseDef of selected) {
-    process.stderr.write(`\n[${caseDef.id}/25] ${caseDef.name}\n`);
+    process.stderr.write(`\n[${caseDef.id}/${all.length}] ${caseDef.name}\n`);
     const started = Date.now();
     let row;
     try {
