@@ -1226,10 +1226,14 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
         if (!opts.onEvent) console.log(C.amber(opts.viaGateway
           ? '  [provider] Horde blocked the gateway connection; direct routes still get tried.'
           : '  [provider] Horde blocked access; skipping other Horde models.'));
-      } else if (a.status === 429 || a.status === 402 || isQuotaError(a.error)) {
-        console.log(C.amber(`  [quota] ${sanitizeNarrationText(a.provider, { max: 40 })} is out of quota or rate-limited; skipping that provider for now.`));
       } else {
-        console.log(C.dim(`  [chain] ${sanitizeNarrationText(`${a.provider}/${a.modelId}`, { max: 90 })} failed (${Math.round(a.latencyMs / 100) / 10}s): ${sanitizeNarrationText(oneLine(a.error, 90), { max: 120 })} — trying the next route`));
+        // Upstreams sometimes echo request fields in error bodies. Reuse
+        // the safe report formatter even when live verbosity is enabled.
+        const [diagnostic] = safeProviderAttemptLines([a]);
+        const summary = diagnostic.replace(/^1\. /, '');
+        const quota = a.status === 429 || a.status === 402 || isQuotaError(a.error);
+        if (quota) console.log(C.amber(`  [quota] ${summary} — skipping that provider for now.`));
+        else console.log(C.dim(`  [chain] ${summary} — trying the next route`));
       }
     },
   });
