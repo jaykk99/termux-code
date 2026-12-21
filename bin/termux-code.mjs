@@ -9623,8 +9623,14 @@ async function main(workspaceOverride = null) {
       transcript[0] = { ...transcript[0], content: withMemory(transcript[0].content, await memoryNote(root)) };
       const cachedPanel = continued && policy.effort === 'deep' ? state.planningPanel : null;
       if (!quiet && !cachedPanel && policy.effort === 'deep') narration.setDetail('planning panel checking the approach');
+      // Big prompts and staged 100k tasks use the instant local checklist:
+      // extra reviewer models before the first action add dead wait without
+      // changing the plan. Small prompts keep the full adaptive panel.
+      const panelModels = (activeBigPrompt || objective.length >= 1200)
+        ? []
+        : freeInferenceModels(models, freeOnly);
       const panel = cachedPanel || await adaptivePanel({
-        prompt: objective, effort: policy.effort, models: freeInferenceModels(models, freeOnly), primary: model, tracker,
+        prompt: objective, effort: policy.effort, models: panelModels, primary: model, tracker,
         advise: (m, query, signal) => {
           if (!freeInferenceModels([m], freeOnly).length) throw new Error('Reviewer excluded by free-only cost policy.');
           return complete(m, query, process.env, [], { effort: 'fast', baseTools: false, signal });

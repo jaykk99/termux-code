@@ -38,6 +38,20 @@ test('read cache: hit, stamp invalidation, TTL, write clears', async () => {
     const third = await runTool('read_file', { path: 'a.txt' }, ctx);
     assert.match(third, /changed/);
     assert.doesNotMatch(third, /cached/);
+    await writeFile(path.join(root, 'b.txt'), 'second\n');
+    const batch1 = await runTool('read_files', { paths: ['a.txt', 'b.txt'] }, ctx);
+    const batch2 = await runTool('read_files', { paths: ['a.txt', 'b.txt'] }, ctx);
+    assert.equal(batch2, batch1 + '\n[cached: unchanged since last read this turn]');
+    let fetches = 0;
+    const webCtx = {
+      root, approve: async () => true,
+      fetchImpl: async () => { fetches += 1; return new Response('web body', { status: 200, headers: { 'content-type': 'text/plain' } }); },
+    };
+    const fetch1 = await runTool('fetch_url', { url: 'https://example.com/page' }, webCtx);
+    const fetch2 = await runTool('fetch_url', { url: 'https://example.com/page' }, webCtx);
+    assert.match(fetch1, /web body/);
+    assert.match(fetch2, /cached: unchanged/);
+    assert.equal(fetches, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
   const c = new ReadCache({ ttlMs: 10 });
   c.set('/r', 'grep', { pattern: 'x' }, 'hits', null, 1000);
@@ -141,5 +155,5 @@ test('stall: processing worker gets generation extension, static queue fires', a
   assert.ok(stallMsForRoute({ id: 'koboldcpp/demigod-goliath-120b', provider: 'horde', eta: 57 }) >= 180_000);
   assert.ok(stallMsForRoute({ id: 'GLM-Steam-320B-A18B', provider: 'horde', eta: 197, params: 320 }) >= 240_000);
   assert.equal(stallMsForRoute({ id: 'koboldcpp/busy-8b', provider: 'horde', eta: 265 }), 300_000, 'Horde stall cap matches the 300s route timeout instead of firing before the queue budget');
-  assert.equal(stallMsForRoute({ id: 'small-8b', provider: 'kilo' }), 105_000);
+  assert.equal(stallMsForRoute({ id: 'small-8b', provider: 'kilo' }), 90_000);
 });

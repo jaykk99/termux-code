@@ -39,6 +39,21 @@ function makeBigPrompt() {
   return text;
 }
 
+test('deliverables stay inside the folder the task names', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-folder-contract-'));
+  try {
+    const text = 'TASK: Build inside `./hookwatch/`.\nCreate index.html, bin/hookwatch.js, RESEARCH.md and README.md.\n' +
+      'CANARY_REQ_01: keep this marker.\n' + 'Filler detail for a staged prompt.\n'.repeat(450);
+    const ctx = await stageBigPrompt(text, dir);
+    assert.deepEqual(ctx.deliverables.sort(), [
+      'hookwatch/README.md', 'hookwatch/RESEARCH.md', 'hookwatch/bin/hookwatch.js', 'hookwatch/index.html',
+    ]);
+    assert.match(ctx.reference, /under \.\/hookwatch\//);
+    assert.match(ctx.reference, /hookwatch\/index\.html/);
+    assert.match(ctx.reference, /CANARY_REQ_01/);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 test('the committed big prompts are distinct, exactly 102,550 chars, and end with a success check', async () => {
   const dir = path.join(ROOT, 'benchmarks', 'big-prompts', 'prompts');
   const names = (await fs.readdir(dir)).filter((n) => n.endsWith('.txt')).sort();

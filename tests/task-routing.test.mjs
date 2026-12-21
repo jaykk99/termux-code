@@ -189,12 +189,12 @@ describe('orderRoutes()', () => {
   it('Skyfall uses the normal stall threshold, no forced 45s cancel', () => {
     const skyfall = M('aphrodite/TheDrummer/Skyfall-31B-v4.2', 'horde', 'horde');
     const cydonia = M('koboldcpp/Cydonia-24B-v4zg-Q4_K_M', 'horde', 'horde');
-    assert.equal(SKYFALL_STALL_MS, 105_000);
-    assert.equal(stallMsForRoute(skyfall, {}), 105_000);
-    assert.equal(stallMsForRoute(skyfall, { stallMs: 105_000 }), 105_000);
+    assert.equal(SKYFALL_STALL_MS, 90_000);
+    assert.equal(stallMsForRoute(skyfall, {}), 90_000);
+    assert.equal(stallMsForRoute(skyfall, { stallMs: 90_000 }), 90_000);
     assert.equal(stallMsForRoute(skyfall, { stallMs: 60_000 }), 60_000);
     assert.equal(stallMsForRoute(skyfall, { stallMs: 30_000 }), 30_000);
-    assert.equal(stallMsForRoute(cydonia, {}), 105_000);
+    assert.equal(stallMsForRoute(cydonia, {}), 90_000);
     assert.equal(stallMsForRoute(cydonia, { timeouts: { stallMs: 60_000 } }), 60_000);
     assert.equal(stallMsForRoute(guest, {}), 0, 'venice-guest exempt, cap protection unchanged');
   });

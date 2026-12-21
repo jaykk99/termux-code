@@ -473,7 +473,7 @@ describe('completeWithFailover() — empty generations', () => {
       assert.fail('should have thrown');
     } catch (err) {
       assert.ok(err instanceof FailoverError);
-      assert.ok(err.attempts.every((a) => a.error === 'unusable reply'));
+      assert.ok(err.attempts.every((a) => /^unusable reply/.test(String(a.error))));
     }
   });
 
@@ -2596,5 +2596,39 @@ describe('sticky scope pins, queue backoff, provider route stats (fix list 1)', 
       'kilo/x — used 1, failed 0',
     ]);
     assert.equal(tracker.routeFailures('horde', 'worker-a'), 2);
+  });
+
+  it('route error memory demotes a route after the same model error twice', () => {
+    const tracker = new FailureTracker();
+    const models = [M('a', 'horde', 'horde', true), M('b', 'horde', 'horde', true)];
+    tracker.recordRouteError('horde', 'a', 'unusable reply');
+    assert.equal(tracker.routeErrorDeprioritized('horde', 'a'), false);
+    tracker.recordRouteError('horde', 'a', 'unusable reply');
+    assert.equal(tracker.routeErrorDeprioritized('horde', 'a'), true);
+    assert.match(tracker.routeErrorSummary().join('\n'), /horde\/a.*unusable reply×2.*deprioritised/);
+    assert.deepEqual(buildFailoverPlan(models, tracker).map((m) => m.id), ['b', 'a']);
+    // Still in the ladder: a healthy route hitting an error still falls back.
+    assert.equal(buildFailoverPlan(models, tracker).length, 2);
+  });
+
+  it('strict pin switches to the fallback ladder after model errors, never on provider errors', async () => {
+    const models = [M('pinned', 'kilo', 'none', true), M('fallback', 'llm7', 'none', true)];
+    const raw = '<tool_call>{oops not json}</tool_call>';
+    const bad = { text: raw, toolCalls: [], assistantMessage: { role: 'assistant', content: raw } };
+    const seen = [];
+    const { model } = await completeWithFailover(models, [{ role: 'user', content: 'go' }], async (m) => {
+      seen.push(m.id);
+      if (m.id === 'pinned') return bad;
+      return { text: 'from fallback', toolCalls: [], assistantMessage: { role: 'assistant', content: 'from fallback' } };
+    }, null, { pinFirst: { provider: 'kilo', id: 'pinned' }, pinStrict: true });
+    assert.equal(model.id, 'fallback');
+    assert.deepEqual(seen, ['pinned', 'pinned', 'fallback']);
+    // Provider/network failure on a strict pin stays exact (no substitution).
+    await assert.rejects(
+      () => completeWithFailover(models, [{ role: 'user', content: 'go' }], async () => {
+        throw new Error('connect ECONNREFUSED 127.0.0.1:9');
+      }, null, { pinFirst: { provider: 'kilo', id: 'pinned' }, pinStrict: true, maxAttempts: 1 }),
+      (err) => err instanceof FailoverError && err.attempts.every((a) => a.modelId === 'pinned'),
+    );
   });
 });

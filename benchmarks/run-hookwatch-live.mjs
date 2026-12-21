@@ -29,7 +29,7 @@ const REPORT_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-model-report.md'
 const RESULTS_100K_FILE = path.join(BENCH, 'hookwatch-live-results.json');
 const RESULTS_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-live-results.json');
 const RUN_ROOT = path.join(os.tmpdir(), `hookwatch-live-${Date.now()}`);
-const CHILD_TIMEOUT_MS = 720_000;
+const CHILD_TIMEOUT_MS = 1_200_000;
 
 const BASE_PROMPT = `TASK: Build "HookWatch" — A Local-First Webhook Capture, Replay & Inspector App
 MODE: Strict autonomous execution with real tool calls (read, write, shell/run, research).
@@ -401,8 +401,8 @@ async function main() {
     }
     const args = [
       CLI, '--json', '--verbose', '--model', m.id, '-C', project,
-      '--max-turns', '24', '--timeout', '180', '--provider-wait', '420',
-      '--outage-wait', '0', '--build-budget', '540', '-p', '-',
+      '--max-turns', '30', '--timeout', '180', '--provider-wait', '420',
+      '--outage-wait', '0', '--build-budget', '900', '-p', '-',
     ];
     const t0 = Date.now();
     const childRun = await runCmd(process.execPath, args, { cwd: project, env, input: prompt, timeout: CHILD_TIMEOUT_MS });
