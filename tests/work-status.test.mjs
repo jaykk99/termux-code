@@ -6,7 +6,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkStatus, plainFailureText, workStatusLines } from '../lib/work-status.mjs';
+import { compactWorkStatusLines, createWorkStatus, plainFailureText, workStatusLines } from '../lib/work-status.mjs';
 import { createNarration } from '../lib/narration.mjs';
 import { LineEditor } from '../lib/line-editor.mjs';
 import { EventEmitter } from 'node:events';
@@ -216,4 +216,17 @@ it('phone width: 44-column rows still carry state, step and elapsed', () => {
   assert.match(rows[0], /^  \[waiting\] step 3\/12 · step 0s · total 0s$/);
   assert.match(rows.join(' ').replace(/\s+/g, ' '), /last progress 0s ago: task started/);
   assert.match(rows.join(' ').replace(/\s+/g, ' '), /queued follow-ups 1/);
+});
+
+it('compact live lines name actual tool actions, not planned work or provider plumbing', () => {
+  const ws = createWorkStatus({ stallMs: 100, now: () => 0 });
+  ws.beginStep({ step: 3, budget: 200, plan: [{ content: 'reading project files', status: 'in_progress' }] });
+  ws.waiting('skipping model because its queue is too long');
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['[waiting] Waiting for a model']);
+  ws.working('Reading src/app.mjs');
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['[working] Reading src/app.mjs']);
+  ws.failed('command failed (exit 1)');
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['[retrying] Retrying: command failed (exit 1)']);
+  assert.match(ws.lines()[0], /step 3\/200/, 'explicit status retains detailed snapshot');
+  assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['[stalled] No progress yet']);
 });

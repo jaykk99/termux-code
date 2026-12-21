@@ -483,4 +483,6 @@ test('PTY: /status mid-task prints the live snapshot and is not queued', {
     '/status answered locally, never sent to the model');
   assert.match(clean, /\[status\] \[(waiting|working|stalled|retrying)\] step \d+(\/\d+)? · step \d+s · total \d+s/);
   assert.match(clean, /\[status\] now: .* · last progress \d+s ago:/);
+  const beforeStatus = clean.split('[status] ')[0];
+  assert.doesNotMatch(beforeStatus, /last progress \d+s ago:|switches route if no progress|\[step \d+\/\d+\]/);
 });

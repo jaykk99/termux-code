@@ -1102,24 +1102,19 @@ silently become a rule that never matches.
 first-person, direct answers — no preamble, no disclaimers, no moralising —
 and replies are rendered as Markdown on the way to the screen: bold, inline
 code, fenced code kept exactly as written, bullets sized to the phone's
-columns, instead of one flattened wall of text. While it works, a live
-status block redraws in place every second: step x/y and plan step,
-what it is doing now, step and total elapsed, last real progress and
-how long ago, and the state in plain words — working, waiting (queued
-for a free model), stalled with the countdown to the route switch,
-retrying after a named failure, checking, step done — plus queued
-follow-ups. Type `/status` mid-task for the same snapshot; model names
-and queue plumbing stay behind `--verbose`. Phase changes get short plain lines:
-researching a query, writing a file, running a check, part 2 of 4 done,
-a gate pushing back and why. On a terminal the status redraws in place.
+columns, instead of one flattened wall of text. While it works, one compact
+status line shows the real tool action, or honestly says the model is waiting,
+stalled or retrying. Actual file reads, edits, commands, checks and their
+results still appear. Type `/status` mid-task for the detailed step, progress,
+elapsed time and queue snapshot; `--verbose` or `/verbose` restores detailed
+live diagnostics. On a terminal the status redraws in place.
 In pipes and logs it becomes throttled plain lines on stderr, so stdout
 stays the answer, and JSON or stream-json stdout stays parseable. A reply
 that comes back empty says so instead of leaving a blank line.
 
-**Narration by default, detail on request.** A turn that walks several
-dead providers narrates each move in plain words (timed out, trying the
-next model) instead of going quiet, and the full per-provider failure
-detail is behind `--verbose` or `/verbose`. To turn the live narration
+**Narration by default, detail on request.** Waiting or retrying stays visible;
+terminal errors and final completion status are not hidden. Full per-provider
+failure detail is behind `--verbose` or `/verbose`. To turn the live narration
 down, use `--quiet` for one run, `/quiet on` in the REPL (saved in
 `~/.termux-code/config.json` as `quiet`), `"narration": false` in the
 config, or `TERMUX_CODE_NARRATION=off` / `TERMUX_CODE_QUIET=1` in the
