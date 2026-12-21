@@ -20,6 +20,14 @@ import { turn } from '../bin/termux-code.mjs';
 const temp = () => mkdtemp(path.join(os.tmpdir(), 'tc-quiet-start-'));
 
 describe('quiet startup', () => {
+  it('keeps phone pairing out of the default entry point and inside explicit doctor paths', async () => {
+    const entry = await readFile(new URL('../bin/termux-code.mjs', import.meta.url), 'utf8');
+    const calls = [...entry.matchAll(/await autoSetupPhone\(/g)];
+    assert.equal(calls.length, 2);
+    assert.match(entry, /if \(args\.doctor\) \{\s*await autoSetupPhone\(/);
+    assert.match(entry, /if \(input === '\/doctor'\) \{\s*[^\n]+\n\s*await autoSetupPhone\(/);
+  });
+
   it('open checkpoint + saved queue -> queue stays empty, notice shown, stale queue archived', async () => {
     const root = await temp();
     try {

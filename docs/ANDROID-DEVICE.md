@@ -33,7 +33,7 @@ claiming permissions.
 
 No root, no computer, no Shizuku and no app download (Android 11+):
 
-1. On Termux startup and in `/doctor`, setup auto-runs: `pkg install -y
+1. Run `/doctor` to start optional phone setup: `pkg install -y
    android-tools` gives adb, then it reads the phone's wireless debugging
    port from `adb mdns services` (and the saved link).
 2. The one thing Android forces: turn on Developer options > Wireless
@@ -42,7 +42,7 @@ No root, no computer, no Shizuku and no app download (Android 11+):
 3. Setup runs `adb pair <ip>:<pairing-port> <code>`, then `adb connect
    <ip>:<connect-port>` to the phone's own port. The link is saved in
    `~/.termux-code/adb-wireless.json`.
-4. After a reboot or Wi-Fi change, startup and `/doctor` reconnect by
+4. After a reboot or Wi-Fi change, `/doctor` reconnects by
    themselves from mDNS or the saved link. No pairing is asked again
    unless Android generated a new pairing identity.
 
