@@ -359,11 +359,11 @@ describe('CLI: per-chat files end to end', () => {
       const timer = setTimeout(() => child.kill('SIGKILL'), 90_000);
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       (async () => {
-        await wait(4000); // PTY start + catalogue load
+        await wait(5500); // PTY start + catalogue load (slower under a loaded suite)
         for (const line of input.split('\n')) {
           if (!line) continue;
           child.stdin.write(line + '\n');
-          await wait(1600);
+          await wait(2500);
         }
       })();
       child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });

@@ -98,7 +98,8 @@ import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResul
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
 import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
-import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
+import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
+import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
@@ -168,6 +169,7 @@ const DEEP_CONTINUE =
   'Budget checkpoint: you still had tool work in flight. Say in one line what is done and what is next, then continue the task from where you are. Do not restate the whole plan.';
 /** Sent when a model ends a step with only an intention ("I'll write the
  *  script…") and no tool call, so the turn does not stop on a plan. */
+let lastTaskChecklistLines = [];
 const STALL_NUDGE =
   'You described what you will do but did not do it. Make the next tool call now (read, edit, write or run something). Do not announce it first. If the task is already finished, say so in one line.';
 /** Sent when a reply hit the token ceiling mid-output. */
@@ -527,7 +529,7 @@ export function statusBarText({
 }
 
 // Keep the provider and exact context count visible on narrow phone screens.
-export function statusPanelText({ model, permissionMode, usage, todos, git, chatFiles = null, workLines = [], queued = 0, columns = width() }) {
+export function statusPanelText({ model, permissionMode, usage, todos, git, chatFiles = null, workLines = [], taskLines = [], queued = 0, columns = width() }) {
   const count = `${usage.tokens}/${usage.window} tok`;
   const narrow = columns < 50;
   return box([
@@ -539,6 +541,7 @@ export function statusPanelText({ model, permissionMode, usage, todos, git, chat
       ? [C.dim('context'), count]
       : [`${C.dim('context')}    ${count} ${contextBar(usage.ratio, 10)}`]),
     ...(workLines.length ? workLines.map((line) => C.dim(line)) : [C.dim('no task running')]),
+    ...(taskLines.length ? taskLines.map((line) => C.dim(line)) : []),
     `${C.dim('queued')}     ${queued} follow-up${queued === 1 ? '' : 's'}`,
     `${C.dim('todos')}      ${todoStatus(todos) || 'none'}`,
     ...(chatFiles ? chatFileStatusLines(chatFiles).map((line) =>
@@ -1840,6 +1843,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const notePlanProgress = () => {
     workStatus.setPlan(currentPlanItems());
+    workStatus.setChecklist?.(liveTaskChecklistLines(currentPlanItems(), metrics.summaryChecks || []));
     const text = planProgressText(currentPlanItems());
     if (text && text !== lastPlanNote) {
       lastPlanNote = text;
@@ -1972,8 +1976,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       workStatus.failed(`that attempt ${sanitizeNarrationText(event.reason || 'failed', { max: 60 })}`,
         { attempt: event.attempt || 1 });
     } else if (event.type === 'provider-status') {
-      if (event.status === 'queued' || event.status === 'submitted' || event.status === 'resubmitted') {
-        workStatus.waiting('queued for a free model');
+      if (event.status === 'rate-limit-wait') {
+        const waitSec = Math.max(1, Math.round(Number(event.waitMs || 0) / 1000));
+        workStatus.waiting(`Venice guest is rate limited; waiting ${waitSec}s and retrying`);
+        narration.note(`Venice guest is rate limited; waiting ${waitSec}s and retrying`);
+      } else if (event.status === 'queued' || event.status === 'submitted' || event.status === 'resubmitted') {
+        const bits = [];
+        if (Number.isFinite(event.queuePosition)) bits.push(`position ${event.queuePosition}`);
+        if (Number.isFinite(event.waitSeconds)) bits.push(`about ${Math.max(0, Math.round(event.waitSeconds))}s`);
+        workStatus.waiting(`waiting for a free model slot${bits.length ? ` (${bits.join(', ')})` : ''}`);
       } else if (event.status === 'processing') {
         workStatus.working('a free model is writing the reply');
       } else if (event.status === 'checking-workers') {
@@ -2690,6 +2701,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // third run, route escalated on the second failure, honest stop
   // with checkpoint when the model repeats anyway.
   const repeatGuard = new RepeatGuard();
+  const actionFailures = new Map();
+  const actionFallbackDone = new Set();
   const promptPathGuard = new PromptPathGuard();
   // Research-kit just-in-time prompt reads: the detailed module specs are
   // ~19k chars, more than the keyless route keeps in context, so a model
@@ -4143,8 +4156,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
 
     if (reply.toolCalls.length) {
       if (streamedThisReply) process.stdout.write('\n');
-      console.log(C.dim('  [model] Proposed next action (not a verified result)'));
-      if (reply.text && !streamedThisReply) printAnswer(reply.text, { intermediate: true });
+      if (agent.verbose) {
+        console.log(C.dim('  [model] Proposed next action (not a verified result)'));
+        if (reply.text && !streamedThisReply) printAnswer(reply.text, { intermediate: true });
+      } else if (reply.text && !streamedThisReply) {
+        // One short progress line; full preamble/plan chatter is /verbose only.
+        console.log('\n' + C.dim(oneLine(reply.text, 120)));
+      }
     } else if (!reply.text && !reply.toolCalls.length) {
       // A blank turn used to end the message with nothing on screen at all.
       console.log('\n' + C.dim('(empty reply — the model returned nothing; ask again, or /model for a different brain)'));
@@ -4268,17 +4286,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // was only caught on the Horde route; any provider can do it. Limited to
     // turns that are plainly mid-task (a tool already ran, or an implementation
     // request) and never to a reply that ends in a question to the user.
+    const promisedAction = !reply.toolCalls.length && !chatIntent.chat && !progress.blocked && promisesAction(reply.text);
     if (
       !reply.toolCalls.length &&
       stallNudges < 2 &&
       !progress.blocked &&
-      (spent > 0 || progress.coding) &&
+      (spent > 0 || progress.coding || promisedAction) &&
       !/\?\s*$/.test(String(reply.text ?? '').trim()) &&
-      isStalledPreamble(reply.text)
+      (isStalledPreamble(reply.text) || promisedAction)
     ) {
       stallNudges += 1;
-      noteRecovery(`Reply was an intention, not an action; asking for the next tool call (${stallNudges}/2).`);
-      messages.push({ role: 'user', content: STALL_NUDGE });
+      noteRecovery(promisedAction
+        ? `Reply promised an action with no tool call; asking for the real call (${stallNudges}/2).`
+        : `Reply was an intention, not an action; asking for the next tool call (${stallNudges}/2).`);
+      messages.push({ role: 'user', content: promisedAction ? actionNudge(reply.text) : STALL_NUDGE });
       await saveTaskCheckpoint('stalled');
       if (agent.checkpoint) await agent.checkpoint();
       stillWorking = true;
@@ -4362,7 +4383,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (retryNudges >= 2) agent.escalateRoute?.();
         const failure = lastToolFailure;
         lastToolFailure = null;
-        console.log(C.amber(`  [quality] Last tool failed; asking for a different approach before finishing (attempt ${retryNudges}/${MAX_RETRY_NUDGES}).`));
+        if (agent.verbose) console.log(C.amber(`  [quality] Last tool failed; asking for a different approach before finishing (attempt ${retryNudges}/${MAX_RETRY_NUDGES}).`));
         messages.push({ role: 'user', content: retryDifferentApproach(failure, { changed: [...changed], read: [...seenReads.keys()].slice(0, 8), attempt: retryNudges }) });
         stillWorking = true;
         continue;
@@ -6126,7 +6147,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         needsPlanFirst({ enabled: true, coding: progress.coding, step: spent, planSteps, toolCalls: reply.toolCalls })) {
       planGateUsed = true;
       pendingPlanNote = `\n[Plan] ${PLAN_FIRST_NUDGE} The first tool call above already ran; record the plan now and keep working it.`;
-      console.log(C.dim('  [quality] No plan recorded yet; letting the tool call run and asking for a plan with its result.'));
+      if (agent.verbose) console.log(C.dim('  [quality] No plan recorded yet; letting the tool call run and asking for a plan with its result.'));
     }
 
     // Say the plan in plain words before the first tool call runs. Use the
@@ -7126,7 +7147,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             agent.escalateRoute?.();
             // A path miss already narrated/escalated above; a second
             // amber line for the same failure is the pile J saw.
-            if (!unrecoveredMiss) console.log(C.amber(`  [workflow] Same ${call.name} call failed ${rec.count} times with nothing changed; escalating the route and telling the model to change approach.`));
+            if (!unrecoveredMiss && agent.verbose) console.log(C.amber(`  [workflow] Same ${call.name} call failed ${rec.count} times with nothing changed; escalating the route and telling the model to change approach.`));
           }
         }
         // Repeated edits: a passing check clears edit counts; an identical or
@@ -7139,9 +7160,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = String(result ?? '') + editRec.note;
           metrics.repeatEdits = (metrics.repeatEdits || 0) + 1;
           agent.escalateRoute?.();
-          console.log(C.amber(`  [workflow] Repeated edit on ${editRec.path || call.args?.path || 'a file'}; asking for a re-plan before continuing.`));
+          if (agent.verbose) console.log(C.amber(`  [workflow] Repeated edit on ${editRec.path || call.args?.path || 'a file'}; asking for a re-plan before continuing.`));
+        }
+        // Promised-action fallback: after two failures of the same call, do
+        // not repeat it. Switch at once to plain HTTP fetch, another search
+        // path, or a local file scan, print one plain switch line, and feed
+        // the returned data back to the model.
+        const actionKey = `${call.name}|${call.args?.url || call.args?.query || call.args?.q || call.args?.command || call.args?.path || call.args?.pattern || JSON.stringify(call.args || {})}`;
+        if (ok) actionFailures.delete(actionKey);
+        else if (!policyRefusal && !actionFallbackDone.has(actionKey)) {
+          const fails = (actionFailures.get(actionKey) || 0) + 1;
+          actionFailures.set(actionKey, fails);
+          if (fails >= 2) {
+            actionFallbackDone.add(actionKey);
+            const fb = await runActionFallback(call, { root, fetchImpl: proxyFetch, timeoutMs: 15_000 });
+            console.log(C.dim(`  [fallback] ${fb.line}`));
+            (metrics.actionFallbacks ||= []).push({ tool: call.name, target: actionKey.slice(0, 160), route: fb.route, ok: fb.ok, line: fb.line });
+            if (fb.ok) {
+              ok = true;
+              lastToolFailure = null;
+              stepAllNoWork = false;
+              result = `${String(result ?? '')}\n[Fallback] ${fb.line}\n${fb.text}`;
+            } else {
+              result = `${String(result ?? '')}\n[Fallback] ${fb.line}`;
+            }
+          }
         }
       }
+      workStatus.setChecklist?.(liveTaskChecklistLines(currentPlanItems(), metrics.summaryChecks || []));
       appendToolResult(messages, model, call, result);
       pendingToolState = null;
       // The todo tool is the model's own plan. Render it every time it
@@ -7284,7 +7330,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (allExist || hardIssue || stepWrote || changed.size > changedBefore) {
           finishCheckTries += 1;
           metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
-          console.log(C.amber(`  [finish-check] ${gate.issues[0].message}; giving one repair instruction before finish.`));
+          if (agent.verbose) console.log(C.amber(`  [finish-check] ${gate.issues[0].message}; giving one repair instruction before finish.`));
           messages.push({ role: 'user', content: finishRepairInstruction(gate) });
           stillWorking = true;
           continue;
@@ -8090,7 +8136,17 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           metrics.reportPath = reportPath;
         } catch { /* the printed report still stands */ }
       }
-      console.log('\n' + text);
+      const verifyCmd = agent.verify?.command ?? null;
+      lastTaskChecklistLines = taskChecklistLines(metrics, { verifyCommand: verifyCmd });
+      const verdictNow = taskVerdict(metrics, { verifyCommand: verifyCmd });
+      const showFull = agent.verbose || !agent.qualityGates || agent.oneShot === undefined;
+      if (showFull) {
+        console.log('\n' + text);
+        console.log(C.bold(verdictNow));
+      } else {
+        console.log('\n' + lastTaskChecklistLines.map((line) => C.dim('  ' + line)).join('\n'));
+        if (reportPath) console.log(C.dim(`  Full report saved to ${reportPath} · /verbose or /report shows it`));
+      }
     } catch { /* a report is optional; never break the turn for it */ }
   };
   const clearActiveReport = registerActiveTurnReport({
@@ -9585,9 +9641,11 @@ async function main(workspaceOverride = null) {
       transcript[0] = { ...transcript[0], content: withPanelNote(transcript[0].content, panel) };
       state.planningObjective = policy.effort === 'deep' && planningCategory(objective) ? objective : null;
       state.planningPanel = state.planningObjective ? panel : null;
-      if (cachedPanel) console.log(C.dim('  [planning panel] reusing current engineering checklist'));
-      else if (panel.reviewers) console.log(C.dim(`  [planning panel] ${panel.reviewers} independent reviewer(s) · ${panel.checks.length} checks`));
-      else if (panel.source === 'local') console.log(C.dim(`  [planning panel] no reviewer available · ${panel.checks.length} local checklist items`));
+      if (state.verbose) {
+        if (cachedPanel) console.log(C.dim('  [planning panel] reusing current engineering checklist'));
+        else if (panel.reviewers) console.log(C.dim(`  [planning panel] ${panel.reviewers} independent reviewer(s) · ${panel.checks.length} checks`));
+        else if (panel.source === 'local') console.log(C.dim(`  [planning panel] no reviewer available · ${panel.checks.length} local checklist items`));
+      }
       // Security work gets a real health result before the model speaks, so a
       // "here's how to access it legally" menu can no longer stand in for it.
       if (!quiet) narration.setDetail('checking whether recon applies');
@@ -11409,6 +11467,7 @@ async function main(workspaceOverride = null) {
       console.log('\n' + statusPanelText({
         model, permissionMode: 'auto-approve on', usage, todos, git: gitBranchState(root), chatFiles,
         workLines: activeWorkStatus ? activeWorkStatus.lines() : [],
+        taskLines: lastTaskChecklistLines,
         queued: messageQueue.size,
       }) + '\n');
       continue;
