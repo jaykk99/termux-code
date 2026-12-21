@@ -317,12 +317,10 @@ untouched and new secrets save fresh — configuring the passphrase
 later merges the old ones in. Nothing is ever prompted for, and
 nothing is deleted.
 
-The model can pull secrets when a task needs them, by name or all,
-without asking: the secrets tool (`list`, `get`, `get_all`), or env
-injection via the bash tool's `secrets: ["openai-key"]` /
-`$SECRET_OPENAI_KEY` (output echoing a value is redacted). Pulled
-values live in task context only — redacted from the screen,
-narration, task report and persisted session, and never committed.
+The model-facing secrets tool returns names or presence, not values.
+Keep card details and wallet recovery phrases out of the agent. Enter
+payment information only in the provider's verified checkout; sign in
+your own wallet. Model-run commands are not a secure checkout.
 Ask for one back in plain words — "what is my openai key", "give me
 that key" — or explicitly: `/secret set <name>` (value prompted
 hidden, never typed on the command line), `/secret get <name>`,
@@ -574,8 +572,7 @@ Copy `.env.example` to `.env.local` for local development.
 ### Uncensored-first catalogue
 
 Every model shown by default is an uncensored build. Stock/non-uncensored
-entries are registered but hidden unless you pass `--all-models` (or
-`/models --all`); `/models` and `/model` otherwise show uncensored ids only.
+entries are registered but hidden unless you pass `--all-models`; `/models` and `/model` show only configured routes explicitly marked free in the loaded catalogue. A configured route is not a guarantee that a live request will succeed.
 The default seat is the **free** DeepSeek V4.1 Flash Uncensored endpoint.
 
 Free first (a free tier or a free key):
@@ -621,9 +618,9 @@ Or keep keys in the CLI config (mode 0600) instead of the shell:
 ```sh
 termux-code          # then, inside the REPL:
 /key ONEAI_API_KEY …
-/models --free       # only free entries
+/models              # configured free entries
 /model deepseek      # filter and switch mid-session
-/models --all        # include stock builds (same as --all-models)
+termux-code --all-models   # include stock entries in session catalogue
 ```
 
 ```json
@@ -1102,24 +1099,19 @@ silently become a rule that never matches.
 first-person, direct answers — no preamble, no disclaimers, no moralising —
 and replies are rendered as Markdown on the way to the screen: bold, inline
 code, fenced code kept exactly as written, bullets sized to the phone's
-columns, instead of one flattened wall of text. While it works, a live
-status block redraws in place every second: step x/y and plan step,
-what it is doing now, step and total elapsed, last real progress and
-how long ago, and the state in plain words — working, waiting (queued
-for a free model), stalled with the countdown to the route switch,
-retrying after a named failure, checking, step done — plus queued
-follow-ups. Type `/status` mid-task for the same snapshot; model names
-and queue plumbing stay behind `--verbose`. Phase changes get short plain lines:
-researching a query, writing a file, running a check, part 2 of 4 done,
-a gate pushing back and why. On a terminal the status redraws in place.
+columns, instead of one flattened wall of text. While it works, one compact
+status line shows the real tool action, or honestly says the model is waiting,
+stalled or retrying. Actual file reads, edits, commands, checks and their
+results still appear. Type `/status` mid-task for the detailed step, progress,
+elapsed time and queue snapshot; `--verbose` or `/verbose` restores detailed
+live diagnostics. On a terminal the status redraws in place.
 In pipes and logs it becomes throttled plain lines on stderr, so stdout
 stays the answer, and JSON or stream-json stdout stays parseable. A reply
 that comes back empty says so instead of leaving a blank line.
 
-**Narration by default, detail on request.** A turn that walks several
-dead providers narrates each move in plain words (timed out, trying the
-next model) instead of going quiet, and the full per-provider failure
-detail is behind `--verbose` or `/verbose`. To turn the live narration
+**Narration by default, detail on request.** Waiting or retrying stays visible;
+terminal errors and final completion status are not hidden. Full per-provider
+failure detail is behind `--verbose` or `/verbose`. To turn the live narration
 down, use `--quiet` for one run, `/quiet on` in the REPL (saved in
 `~/.termux-code/config.json` as `quiet`), `"narration": false` in the
 config, or `TERMUX_CODE_NARRATION=off` / `TERMUX_CODE_QUIET=1` in the
@@ -1136,9 +1128,8 @@ prompts does not bury the conversation you were actually in.
 | Command | |
 | --- | --- |
 | `/model` | Pick a model for local read/edit/bash work |
-| `/models` | Catalogue with free/paid, tools, reasoning, context and the key each entry needs (uncensored only) |
-| `/models --free` | Only the free entries |
-| `/models --all` | Include stock builds (same as `--all-models`) |
+| `/models` | Configured free routes and declared capabilities; paid, unknown-cost and unavailable entries hidden |
+| `/models --free` | Alias for `/models` |
 | `/fork [title]` | Fork this session into a new one and continue there |
 | `/resume` | Reopen the newest saved session |
 | `/cost [--total]` | Accurate session ledger, or today/week/month and per-model totals |
@@ -1679,7 +1670,7 @@ MIT.
 
 ### Optional free-only inference mode
 
-Run `termux-code --free-only` (or set `TERMUX_CODE_FREE_ONLY=1`) to restrict inference to locally listed models explicitly marked free, excluding the hosted gateway and the opaque Bro broker, even during failover. This relies on provider price metadata rather than a billing guarantee. Normal provider quotas still apply. The registry and default mode are unchanged.
+Run `termux-code --free-only` (or set `TERMUX_CODE_FREE_ONLY=1`) to restrict inference to locally listed models explicitly marked free, excluding the hosted gateway and the opaque Bro broker, even during failover. This relies on provider price metadata rather than a billing guarantee. Normal provider quotas still apply. The registry and default execution mode are unchanged. The interactive model displays hide paid and unconfigured routes; use `--free-only` to enforce that cost policy during execution as well.
 
 ## Network and device privacy
 
