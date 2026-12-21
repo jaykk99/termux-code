@@ -1758,17 +1758,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.verbose) console.error(`  [research] preflight failed: ${String(err?.message || err).slice(0, 200)}`);
     }
   }
-  // Local deterministic lane for simple inspection requests.
-  // Project tests can execute repository code. Leave them to the regular
-  // tool dispatcher, which applies project rules, permissions and hooks
-  // and reports progress while the command runs.
+  // Local deterministic lane (efficiency 2026-12-19): plain git
+  // status/diff/log, list files, node version, pwd, run tests.
+  // "git status?" used to burn 120s+ of model steps; now zero.
   if (!resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true) {
     try {
       const { parseLocalIntent } = await import('../lib/efficiency.mjs');
       const ask = String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
       const local = parseLocalIntent(ask);
-      const command = local?.command;
-      if (local && local.kind !== 'run-tests' && command && !laneBlocked('bash', { command })) {
+      let command = local?.command ?? null;
+      if (local?.kind === 'run-tests') {
+        try {
+          const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+          if (pkg.scripts?.test) command = 'npm test';
+        } catch { /* no package.json: model path */ }
+      }
+      const laneTool = local?.kind === 'run-tests' ? 'run_tests' : 'bash';
+      if (local && command && !laneBlocked(laneTool, { command })) {
         const started = Date.now();
         const out = spawnSync('sh', ['-c', command], { cwd: root, encoding: 'utf8', timeout: 180_000, maxBuffer: 4 * 1024 * 1024 });
         const body = `${out.stdout || ''}${out.stderr || ''}`.trim();
