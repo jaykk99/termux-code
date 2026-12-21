@@ -639,3 +639,36 @@ describe('syntaxFailureMessage', () => {
     assert.match(msg, /Fix the syntax error/);
   });
 });
+
+test('real shell output from printf is not a passing test; actual Node tests are', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const root = await mkdtemp(path.join(tmpdir(), 'tc-runner-evidence-'));
+  try {
+    const record = (cmd) => {
+      const env = { ...process.env };
+      delete env.NODE_TEST_CONTEXT;
+      const run = spawnSync('/bin/sh', ['-c', cmd], { cwd: root, env, encoding: 'utf8', timeout: 5_000 });
+      assert.equal(typeof run.status, 'number', run.error?.message);
+      return 'exit ' + run.status + '\n' + run.stdout + run.stderr;
+    };
+    const quoted = String.raw`printf 'Test Suites: 1 passed, 1 total\nTests: 4 passed, 4 total\n'`;
+    const counterfeit = record(quoted);
+    assert.match(counterfeit, /exit 0\nTest Suites: 1 passed/);
+    assert.equal(observedCheckStatus(quoted, counterfeit), null);
+    assert.equal(observedCheckStatus('node server.js', counterfeit), null);
+    assert.equal(observedCheckStatus('npm test && true', counterfeit), null);
+    assert.equal(observedCheckStatus('npm test', counterfeit.replace('exit 0', 'exit 1')), 'failed');
+
+    const fakeNode = record(String.raw`printf '# pass 2\n# fail 0\n# tests 2\n'`);
+    assert.equal(observedCheckStatus('printf "unrelated"', fakeNode), null);
+    assert.equal(observedCheckStatus('node --test', record('node --test')), null);
+    const fixture = path.join(root, 'check.test.mjs');
+    const checkSource = (actual) => `import { test } from "node:test";
+import assert from "node:assert/strict";
+test("calculates the checksum fixture", () => assert.equal(${actual}, 4));\n`;
+    await writeFile(fixture, checkSource('2 + 1'));
+    assert.equal(observedCheckStatus('node --test', record('node --test')), 'failed');
+    await writeFile(fixture, checkSource('2 + 2'));
+    assert.equal(observedCheckStatus('node --test', record('node --test')), 'passed');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
