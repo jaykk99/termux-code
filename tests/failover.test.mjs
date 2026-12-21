@@ -1826,9 +1826,10 @@ describe('transport failures versus explicit rejections', () => {
 describe('per-route wait budget (Claude-parity audit gap 2)', () => {
   const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
 
-  it('routeTimeoutMsFor prefers an explicit per-route budget', () => {
+  it('routeTimeoutMsFor prefers an explicit per-route budget, but gives a named Horde worker its own longer wait', () => {
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000 }), 45_000);
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000, timeouts: { firstTokenMs: 180_000 } }), 45_000);
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 100_000 }, 0, M('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', 'horde', 'horde', true)), 240_000);
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 0 }), 180_000, 'a zero budget falls back, it does not mean "no time"');
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: -1 }), 180_000);
   });
@@ -2434,6 +2435,19 @@ describe('route health reorders the live walk', () => {
     await completeWithFailover(models, [], async (m) => { tried2.push(m.id); return ok; }, null,
       { retryBaseMs: 0, routeHealth: health, pinFirst: models[0] });
     assert.deepEqual(tried2, ['alpha-35b']);
+  });
+
+  it('a pinned Horde worker falls back to horde/any when that worker fails', async () => {
+    const pinned = horde35('alpha-pinned-fallback');
+    const anyHorde = M('any', 'horde', 'horde', true);
+    const tried = [];
+    const out = await completeWithFailover([pinned, anyHorde], [], async (m) => {
+      tried.push(m.id);
+      if (m.id === pinned.id) throw new Error('unusable reply');
+      return ok;
+    }, null, { retryBaseMs: 0, pinFirst: pinned, pinStrict: true });
+    assert.deepEqual(tried, [pinned.id, 'any']);
+    assert.equal(out.model.id, 'any');
   });
 
   it('venice-guest is never promoted by health, however good its record', async () => {

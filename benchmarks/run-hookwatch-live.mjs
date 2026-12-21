@@ -28,7 +28,7 @@ const REPORT_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-model-report.md'
 const RESULTS_100K_FILE = path.join(BENCH, 'hookwatch-live-results.json');
 const RESULTS_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-live-results.json');
 const RUN_ROOT = path.join(os.tmpdir(), `hookwatch-live-${Date.now()}`);
-const CHILD_TIMEOUT_MS = 360_000;
+const CHILD_TIMEOUT_MS = 720_000;
 
 const BASE_PROMPT = `TASK: Build "HookWatch" — A Local-First Webhook Capture, Replay & Inspector App
 MODE: Strict autonomous execution with real tool calls (read, write, shell/run, research).
@@ -394,8 +394,8 @@ async function main() {
     }
     const args = [
       CLI, '--json', '--verbose', '--model', m.id, '-C', project,
-      '--max-turns', '24', '--timeout', '100', '--provider-wait', '220',
-      '--outage-wait', '0', '--build-budget', '330', '-p', '-',
+      '--max-turns', '24', '--timeout', '180', '--provider-wait', '420',
+      '--outage-wait', '0', '--build-budget', '540', '-p', '-',
     ];
     const t0 = Date.now();
     const childRun = await runCmd(process.execPath, args, { cwd: project, env, input: prompt, timeout: CHILD_TIMEOUT_MS });
@@ -536,7 +536,7 @@ async function main() {
   } else {
     lines.push('- Venice guest Worker GET is reachable; the shared guest cap is about 8 prompts/day across all guest models on the Worker egress.');
   }
-  lines.push('- AI Horde long moving queues are waited on within the route time budget (only extreme queues over 25,000 queued or 1,800s eta are pre-skipped), and the 2-per-second anonymous submit limit is waited out and retried on the same identity instead of parking the provider. Empty/truncated generations retry once on the same worker, queue timeouts try the next eligible worker, then move to the next eligible worker; bad workers are tried last this session.');
+  lines.push('- AI Horde long moving queues are waited on with per-model route timeouts (only extreme queues over 25,000 queued or 1,800s eta are pre-skipped), and the 2-per-second anonymous submit limit is waited out and retried on the same identity instead of parking the provider. Each model has its own context cap, timeout, retry count and tool-call repair budget. Empty/truncated/invalid replies retry per-model then move to the next eligible worker; queue timeouts try the next worker; workers that keep failing are marked bad for the session and skipped; horde/any is the general same-provider fallback.');
   lines.push('- Kilo live feed has zero free uncensored rows; LLM7 uncensored rows are key-gated (keyless 401 missing_api_key) so they stay out of the zero-key default list. Free AI (`freeai/free-ai`) is the added public no-signup keyless uncensored route.');
   lines.push('');
   await writeFile(REPORT_FILE, lines.join('\n') + '\n');

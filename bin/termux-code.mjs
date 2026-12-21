@@ -24,7 +24,7 @@ import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskRepor
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
-import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
+import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor } from '../lib/models.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
@@ -97,7 +97,7 @@ import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResul
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
 import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
-import { autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
+import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS } from '../lib/not-done.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
@@ -1383,6 +1383,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // does not resolve another command's failed result.
   const incompleteLocalChecks = new Map();
   let protocolRetries = 0;
+  const repairBudget = Math.max(1, Math.min(5,
+    Number(agent.toolRepairRetries ?? modelSettingsFor(model).toolRepair) || 2));
   let protocolRetryPending = false;
   let protocolRetryCorrection = null;
   // Scope for the sticky model pin: task default, or file:<path> once a
@@ -1874,6 +1876,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // skips, retries and Horde queue facts through onProviderEvent.
   let providerWaitStartedAt = 0;
   let providerSkipsNoted = new Set();
+  const providerBadNoted = new Set();
   let providerProcessingNoted = new Set();
   let providerSubmittedNoted = new Set();
   let providerEarlyAbandonNoted = new Set();
@@ -1980,6 +1983,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         workStatus.failed('that worker sent back nothing usable, retrying once on it');
       } else if (event.status === 'worker-switch') {
         workStatus.failed('that worker failed twice, moving to the next free worker');
+      } else if (event.status === 'worker-bad') {
+        const worker = event.worker || routeLabel(event);
+        if (!providerBadNoted.has(worker)) {
+          providerBadNoted.add(worker);
+          console.log(C.dim(`  [models] ${worker} kept returning empty or invalid replies; marked bad for this session and skipped.`));
+        }
+        workStatus.failed('that model is marked bad for this session, skipping it');
       }
     } else if (event.type === 'chain-retry' || event.type === 'gateway-reconnect') {
       workStatus.failed('every route failed that pass, trying again');
@@ -2154,6 +2164,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const next = event.nextWorker ? sanitizeNarrationText(event.nextWorker, { max: 90 }) : 'the next free worker';
         const why = sanitizeNarrationText(event.reason || 'returned nothing usable', { max: 90 });
         narration.note(`Horde worker ${worker || `for ${route}`} ${why} twice; moving to ${next} at once`);
+        return;
+      }
+      if (event.status === 'worker-bad') {
+        const worker = event.worker ? sanitizeNarrationText(event.worker, { max: 90 }) : route;
+        narration.note(`${worker} kept returning empty or invalid replies; marked bad for this session and skipped`);
         return;
       }
       if (event.status === 'rescue') {
@@ -2580,7 +2595,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // re-run for a stateless one (its 'unsaved' checkpoint).
     else if (agent.oneShot && agent.sessionId) console.log(C.dim(`  [recovery] Task checkpoint saved. Resume it with: termux-code --resume ${agent.sessionId} -p "continue"`));
     else if (agent.oneShot) console.log(C.dim('  [recovery] Task checkpoint saved. Re-run the same prompt in this workspace to pick up from it.'));
-    else console.log(C.dim('  [recovery] Task checkpoint saved. In the same session, type continue or /resume to pick up from it.'));
+    else console.log(C.dim('  [recovery] Task checkpoint saved. The same run continues automatically; /resume picks it up in a new session.'));
   };
   // No closing box here: turn() prints one end-of-task summary on every
   // ending (verified, unverified, blocked, provider-dead) from the facts
@@ -4142,12 +4157,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // A truncated call is not a format error; the continue-in-smaller-
     // pieces nudge below owns it.
     if (!reply.toolCalls.length && reply.textProtocolErrors?.length && !reply.truncated) {
-      if (protocolRetries >= 2) {
+      if (protocolRetries >= repairBudget) {
         const verified = await concludeVerifiedIfDone('instead of stopping on invalid tool calls');
         if (verified) return verified;
         console.log(C.red('  [tools] Stopped: every model tried returned invalid tool requests, even after correction retries. No tool ran for that reply.'));
         if (metrics.toolResults > 0) {
-          console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Checkpoint saved; type continue or /resume to pick it up.`));
+          console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Checkpoint saved; the task continues automatically or /resume picks it up.`));
         }
         metrics.stopReason = 'tool_protocol_error';
         noteUnverified(observedCheckCommand || agent.verify?.command || 'tool calls',
@@ -4163,8 +4178,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       protocolRetries += 1;
       protocolRetryPending = true;
       protocolRetryCorrection = protocolCorrection(reply) +
-        (protocolRetries >= 2 ? '\nThis is the last correction retry: reply with ONLY the <tool_call> block, nothing else.' : '');
-      console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Handing back the exact call shape (${protocolRetries}/2).`));
+        (protocolRetries >= repairBudget ? '\nThis is the last correction retry: reply with ONLY the <tool_call> block, nothing else.' : '');
+      console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Handing back the exact call shape (${protocolRetries}/${repairBudget}).`));
       stillWorking = true;
       continue;
     }
@@ -7461,6 +7476,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           `${bigBuildProgressLine(state)}; next: finish ${current.path}` +
           `${current.test ? ` and ${current.test}` : ''}, then ${bigPlan.order.join(' -> ')}`,
         ];
+        // The big-build line is current only while a module is open; clear a
+        // stale one once every module has landed so self-review does not
+        // keep reporting finished files as missing.
         if (bigModuleSteps.count >= moduleStepBudget(current)) {
           bigModuleSteps.count = 0;
           bigModuleSteps.ceilings += 1;
@@ -7480,6 +7498,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               ? 'Salvage it as-is: syntax-check it, write/run its test if missing, then move to the next module in the build order. README stays last.'
               : 'Salvage the partial module: syntax-check it now, fix any syntax error, append the missing implementation in chunks, write and run its test, then move on. README stays last.') });
         }
+      } else if ((metrics.remainingDeliverables || []).some((d) => /^\[big-build\]/.test(String(d)))) {
+        // All modules landed: drop the stale big-build gap so self-review
+        // and auto-continue target the real remaining check, not finished files.
+        delete metrics.remainingDeliverables;
       }
     }
 
@@ -7933,7 +7955,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const noWorkNote = progress.coding && !changed.size && metrics.toolResults === 0
     ? ' The model made no changes and ran no tools.'
     : '';
-  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. Checkpoint saved; type continue or /resume to pick it up.${noWorkNote}`));
+  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. Checkpoint saved; the task continues automatically or /resume picks it up.${noWorkNote}`));
   await reportTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
@@ -8106,6 +8128,15 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let lastSignature = null;
       let escalated = false;
       for (;;) {
+        // Self-review before ending or continuing: re-read the task,
+        // list what is done, list what is still missing or unverified,
+        // and keep going in this run when concrete work remains.
+        const review = buildSelfReview(agent.metrics || {}, {
+          originalPrompt,
+          verifyCommand: agent.verify?.command || null,
+        });
+        console.log(C.dim(review.line));
+        if (agent.metrics) agent.metrics.selfReview = review.line;
         const decision = autoContinueDecision(agent.metrics || {}, {
           continuations, cap, lastSignature, escalated,
         });

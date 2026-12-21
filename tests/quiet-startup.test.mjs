@@ -37,7 +37,7 @@ describe('quiet startup', () => {
       assert.equal(queue.size, 0, 'nothing queued on a normal start');
       assert.deepEqual(queue.list(), []);
       assert.match(result.notice, /^Unfinished task available/);
-      assert.match(result.notice, /type continue or \/resume/);
+      assert.match(result.notice, /\/resume picks it up/);
       assert.doesNotMatch(result.notice, /resuming it automatically/i);
       assert.equal(result.archivedQueue, true);
       assert.equal(await loadQueue(root), null, 'stale queue sidecar is gone');

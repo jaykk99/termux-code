@@ -343,7 +343,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(replies.length, 0);
       assert.ok(lines.some(line => line.includes('local-marker.txt')));
       assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
-      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; type continue or /resume to pick it up.')));
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; the task continues automatically or /resume picks it up.')));
       assert.ok(!lines.some(line => /say continue/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });

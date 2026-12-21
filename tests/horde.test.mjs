@@ -179,7 +179,7 @@ describe('callHorde() via complete()', () => {
     assert.match(seenSubmit.prompt, /- (bash|browser)\(/);
   });
 
-  it('asks again WITH tool definitions when a worker only describes a plan', async () => {
+  it('asks again WITH tool definitions when a worker only describes a plan (even with job logging on)', async () => {
     // A stalled Horde completion must retain tool definitions on retry.
     // Dropping them made the agent chat-only at exactly the wrong moment.
     const prompts = [];
@@ -192,7 +192,10 @@ describe('callHorde() via complete()', () => {
       const text = url.includes('job2') ? '<tool_call>{"name":"list_dir","args":{"path":"."}}</tool_call>' : "I'll write the script and save it to your home directory.";
       return jsonRes({ done: true, generations: [{ text }] });
     };
-    const reply = await complete(hordeModel, [{ role: 'user', content: 'write a zip cracker' }], {});
+    const jobs = [];
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'write a zip cracker' }], {}, [], {
+      onJobId: (id) => jobs.push(id),
+    });
     assert.equal(prompts.length, 2);
     assert.match(prompts[0], /## Tools/);
     assert.match(prompts[1], /## Tools/);
@@ -604,11 +607,12 @@ describe('callHorde() via complete()', () => {
     assert.equal(sw.worker, A);
     assert.equal(sw.nextWorker, B);
     assert.match(sw.reason || '', /empty/);
-    // The failed worker is remembered and tried last on the next pick.
+    // A worker that failed twice this session is marked bad and skipped on
+    // the next pick; the healthy worker stays.
     assert.deepEqual(pickHordeUncensoredModels([
       { name: A, count: 1, eta: 0, performance: 18, jobs: 4 },
       { name: B, count: 1, eta: 0, performance: 5, jobs: 1 },
-    ]), [B, A]);
+    ]), [B]);
   });
 
   it('treats a truncated generation as a worker failure too', async () => {
