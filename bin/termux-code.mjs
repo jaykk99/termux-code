@@ -124,6 +124,7 @@ import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MA
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
+import { checkMoneyReport, isMoneyReportTask, moneyReportNudge } from '../lib/money-report-check.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
@@ -2775,6 +2776,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
   }
   let finishCheckTries = 0;
+  let moneyReportNudges = 0;
   let repeatHeldThisStep = false;
   // Varied path guesses (lib/repeat-guard.mjs PathMissTracker): the
   // repeat guard only sees the same target; this counts every
@@ -4933,6 +4935,52 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (!sc.skipped && sc.ok) {
           console.log(C.dim(`  [self-check] ${sc.summary.proven}/${sc.summary.total} request line(s) proven; tested ${sc.tested.length}, assumed ${sc.assumed.length}.`));
         }
+      }
+      // Money report finish check: every money report must list the input
+      // values and sources it checked, and may not claim a balance, price or
+      // gas figure that is not in the prompt data or a real source read this
+      // turn. Derived figures must be labelled computed. Bounded repair, then
+      // an honest incomplete stop; a fabricated balance never finishes done.
+      if (!progress.blocked && !progress.recon && !chatIntent.chat && isMoneyReportTask(originalRequest)) {
+        const reportTexts = [];
+        if (reply.text?.trim()) reportTexts.push(reply.text);
+        if (root) {
+          for (const file of changed) {
+            if (!/\.(?:md|txt|json)$/i.test(file)) continue;
+            try { reportTexts.push({ path: file, text: await fs.readFile(path.join(root, file), 'utf8') }); } catch { /* deleted or unreadable */ }
+          }
+        }
+        const sourceParts = [];
+        for (const message of messages) {
+          if (message?.role === 'tool' && message.content !== undefined) sourceParts.push(String(message.content ?? ''));
+        }
+        for (const fetched of flow.fetchedSources || []) {
+          sourceParts.push(`${fetched.url ?? ''}\n${fetched.text ?? ''}${fetched.sourceDate ? `\nSource date: ${fetched.sourceDate}` : ''}`);
+        }
+        const reportCheck = checkMoneyReport({ prompt: originalRequest, reports: reportTexts, sources: sourceParts.join('\n') });
+        if (!reportCheck.ok) {
+          metrics.moneyReportCheck = { ok: false, issues: reportCheck.issues.map((i) => i.message).slice(0, 8) };
+          if (moneyReportNudges < 2 && agent.qualityGates && claimFinishNudge()) {
+            moneyReportNudges += 1;
+            console.log(C.amber(`  [money-report] ${reportCheck.issues.length} issue(s): ${reportCheck.issues[0].message}; asking for checked inputs and real figures.`));
+            messages.push({ role: 'user', content: moneyReportNudge(reportCheck) });
+            stillWorking = true;
+            continue;
+          }
+          const note = `Turn incomplete: money report check failed: ${reportCheck.issues[0].message}`;
+          if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+          console.log(C.red('  [money-report] ' + note));
+          metrics.stopReason = 'money_report_unverified';
+          metrics.verification = 'failed';
+          metrics.remainingDeliverables = reportCheck.issues.map((i) => i.message).slice(0, 8);
+          noteUnverified('money report check', reportCheck.issues.map((i) => i.message).join('; ').slice(0, 600),
+            'list every input value and source you checked, use exact decimal math, label derived figures computed, remove invented or unverified figures, then say continue to resume');
+          await reportTaskCheckpoint('money_report_unverified');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
+        metrics.moneyReportCheck = { ok: true, inputs: reportCheck.inputs.length };
+        console.log(C.dim(`  [money-report] Passed: ${reportCheck.inputs.length} input figure(s) checked and traced.`));
       }
       // Citation + research gates judged earlier, before the local
       // verify stage: see the research-gate block above the pending-
