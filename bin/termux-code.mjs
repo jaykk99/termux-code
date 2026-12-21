@@ -8517,6 +8517,16 @@ async function main(workspaceOverride = null) {
     process.exitCode = await runBenchCommand(process.argv.slice(3));
     return;
   }
+  if (process.argv[2] === '--verify-local') {
+    if (process.argv.length !== 3) {
+      console.error('Usage: termux-code --verify-local (from the project directory)');
+      process.exitCode = 2;
+    } else {
+      const { runLocalVerificationCli } = await import('../lib/local-verification.mjs');
+      process.exitCode = await runLocalVerificationCli(process.cwd());
+    }
+    return;
+  }
   // A stray rejection or uncaught throw must not dump a stack or end the
   // session. Report it in the same plain language as every other failure and
   // keep the REPL alive; --debug adds the stack for a report.
