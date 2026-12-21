@@ -75,7 +75,7 @@ describe('explainError — one plain line for every mapped code', () => {
     const err = new Error('boom while doing a thing');
     const line = explainError(err);
     assert.match(line, /Failed: boom while doing a thing/);
-    assert.match(line, /Next: .*say continue.*checkpoint/); assert.doesNotMatch(line, /--debug/);
+    assert.match(line, /Next: .*checkpoint/); assert.doesNotMatch(line, /say continue|--debug/i);
     assert.ok(!line.includes(err.stack.split('\n')[1]));
   });
 

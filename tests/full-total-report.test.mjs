@@ -32,13 +32,14 @@ test('error ending before any tool still gets full total report', () => {
   for (const section of SECTIONS) assert.ok(text.includes(section), section);
   assert.match(text, /Files: 1 changed, 120 lines/);
   assert.match(text, /- horde\/model-a: timeout/);
-  assert.match(text, /Next step: say "continue"/);
+  assert.match(text, /Next step: wait for a provider to answer, then resume/);
+  assert.doesNotMatch(text, /say "continue"/i);
 });
 
 test('abort ending and success ending both carry every section', () => {
   const aborted = taskReportText({
     reportPrompt: 'fix it', stopReason: 'cancelled',
-    reportError: 'stopped before finishing (interrupt or stall cancel); checkpoint kept, say continue to resume',
+    reportError: 'stopped before finishing (interrupt or stall cancel); checkpoint kept; resume from it when ready',
     summaryFiles: [], summaryChecks: [], summaryPlan: [], reportSteps: [], reportRoutes: [],
   });
   for (const section of SECTIONS) assert.ok(aborted.includes(section), `abort ${section}`);

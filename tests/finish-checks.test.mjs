@@ -525,7 +525,7 @@ test('scripted turn gives one repair instruction then stops honestly instead of 
         async () => { calls += 1; return replies.shift() ?? plain('Done.'); },
         {},
         {
-          metrics, qualityGates: true, verify: { enabled: true },
+          metrics, qualityGates: true, autoContinue: false, verify: { enabled: true },
           toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
         },
       );

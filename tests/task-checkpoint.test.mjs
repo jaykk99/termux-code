@@ -583,7 +583,7 @@ test('exact resume state round-trips: files, checks, parked routes, unverified',
     checks: [{ command: 'python3 st.py', status: 'passed' }, { command: 'npm test', status: 'stale' }, { command: 'x', status: 'bogus' }],
     verification: 'stale', observedCheck: 'passed',
     parkedRoutes: ['horde', 'venice-guest'],
-    unverified: { check: 'npm test', reason: 'check pending after later edits', nextStep: 'say continue to rerun npm test' },
+    unverified: { check: 'npm test', reason: 'check pending after later edits', nextStep: 'rerun npm test' },
     modules: [{ path: 'st.py', lines: 42 }],
     toolResults: 7,
   });

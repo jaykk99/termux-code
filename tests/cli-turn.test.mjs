@@ -343,7 +343,8 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(replies.length, 0);
       assert.ok(lines.some(line => line.includes('local-marker.txt')));
       assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
-      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; say continue to resume.')));
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; type continue or /resume to pick it up.')));
+      assert.ok(!lines.some(line => /say continue/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -715,7 +716,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           assert.deepEqual(metrics.providerAttemptDetails, ['1. horde: IP access block (HTTP 403)']);
           assert.doesNotMatch(text, /no provider answered|Task interrupted by provider failure/);
           assert.match(text, /Horde blocked access/);
-          assert.match(text, /Task saved.*continue.*when a provider/);
+          assert.match(text, /Task saved.*Resume from the checkpoint when a provider/);
         }
       }
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -769,7 +770,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(report, /Checks: none run/);
       // Exact, never vague: check, why, next step.
       assert.match(report, /Check pending — check: npm test \(never ran\)\. Why: every provider route failed/);
-      assert.match(report, /Next: say "continue" when a provider is available/);
+      assert.match(report, /Next: wait for a provider to answer, then resume/);
+      assert.doesNotMatch(report, /say "continue"/i);
       assert.doesNotMatch(report, /Task is not verified/);
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
       assert.equal((await readTaskCheckpoint(root, 'paused-coding')).stopReason, 'provider_error');
@@ -2293,7 +2295,7 @@ describe('reliability: never dies silently (2026-12-17)', () => {
       assert.equal(metrics.stopReason, 'provider_error');
       assert.equal(metrics.unverified.check, 'python3 -m py_compile st.py');
       assert.match(metrics.unverified.reason, /every provider route failed/);
-      assert.match(metrics.unverified.nextStep, /continue/);
+      assert.match(metrics.unverified.nextStep, /resume/);
       const saved = await readTaskCheckpoint(root);
       assert.equal(saved?.stopReason, 'provider_error');
       assert.deepEqual(saved?.unverified, metrics.unverified);
