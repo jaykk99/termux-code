@@ -8,7 +8,7 @@ itself.
 
 ## Prompt benchmark scorecard
 
-From a repository checkout, run `node scripts/prompt-scorecard.mjs` to see the ten local workflow prompts and their results. See the [benchmark guide](benchmarks/README.md) for recording future runs, JSON output, and comparing changes without counting controlled fixtures as live success.
+From a repository checkout, run `node scripts/prompt-scorecard.mjs` to see the ten local workflow prompts and their results. See the [benchmark summary](benchmarks/summary.md) for the last measured live and controlled score per suite, and the [benchmark guide](benchmarks/README.md) for recording future runs, JSON output, and comparing changes without counting controlled fixtures as live success.
 
 The ten long "crazy task" prompts have their own controlled suite and a before/after report: [benchmarks/crazy-tasks-report.md](benchmarks/crazy-tasks-report.md), run with `node benchmarks/run-crazy-tasks.mjs`.
 
@@ -50,8 +50,10 @@ storage, Shizuku/rish, adb, chromium — every missing piece carries the
 exact install/tap fix. Run `/device` for command diagnostics. Direct
 commands such as `/device battery`, `/device torch on`,
 `/device brightness 128` and `/device photo snapshot.jpg` also work when
-the model cannot issue tool calls. Sensitive actions require on-phone
-approval (auto-approve default and deny rules still apply as configured).
+the model cannot issue tool calls. Sensitive actions follow auto-approve-only
+mode (no confirmation prompt); an explicit deny rule you set still stops them.
+Owner-present tools such as `dialog` and `fingerprint` are explicit actions you
+invoke.
 
 **Requires both** the compatible Termux:API Android app and
 `pkg install termux-api`, plus the corresponding Android permissions.
@@ -168,6 +170,25 @@ key/wallet/swap/cashout/seed/private script steps also run with no
 confirmation prompt, interactively or unattended. The one exception is an
 explicit deny rule, project hook or config block (`/deny <tool>`,
 `--deny-tools`, settings `permissions.deny`).
+
+## Money workflows and exact-decimal reports
+
+Money calculations use exact decimal arithmetic, never JavaScript floats.
+[`lib/exact-decimal.mjs`](lib/exact-decimal.mjs) provides BigInt helpers at
+1e18 scale with half-up rounding; the money playbook and `money` tool quote,
+fee and preview math also use BigInt decimals.
+
+A prompt that asks for a money report (wallet balance, swap quote, transfer
+gas plan, fiat conversion, and similar) gets a finish check
+([`lib/money-report-check.mjs`](lib/money-report-check.mjs)). The report must
+list every input value and the source checked, label derived figures
+`computed`, and must not claim a balance, price or gas figure that is not in
+the prompt data or read from a real tool/live source this turn. Invented
+figures and unverified balance claims fail the check; the agent gets bounded
+repair nudges, then stops with `money_report_unverified` instead of finishing
+on a bad number. The wallet mainnet preview still requires the owner's
+explicit confirmation naming amount, chain and destination
+(`mainnetConfirm: "MAINNET"`). See [docs/MONEY-WALLET.md](docs/MONEY-WALLET.md).
 
 ## Proxy: route through a server you supply
 
@@ -462,7 +483,7 @@ You review a diff for correctness. Cite the file and line of every finding.
 
 `tools` is an enforced allowlist (Claude names such as `Read`, `Grep`, `Bash`
 are mapped). A tool outside it is refused with an error naming the agent and
-its allowlist, before hooks, approvals or the dispatcher run. `task` is always
+its allowlist, before hooks, permission checks or the dispatcher run. `task` is always
 denied, so subagents cannot nest. `model` is matched against the session's
 model list (exact id, exact label, then substring) and falls back to the
 session model. Each run starts a fresh context with only its system prompt and
@@ -655,8 +676,8 @@ file contents are passed through unchanged.
 - `read_file`/`read_files` are remembered; `edit_file`, `multi_edit`,
   `apply_patch` and existing-file `write_file` ask you to read first and
   refuse a stale write. Exact-string edits are all-or-nothing.
-- Each edit returns a bounded diff, and the diff is shown when the permission
-  mode asks before it is applied.
+- Each edit returns a bounded diff; changes apply under auto-approve-only mode
+  with no confirmation prompt.
 - Before every mutating tool call the CLI snapshots just the affected files
   under `~/.termux-code/checkpoints/<session>/`; `/rewind` restores a turn,
   and `/undo` restores the older single-step checkpoint.
@@ -739,7 +760,8 @@ Termux command page. The chat itself lives in Termux on the phone.
   header values are never printed by `/mcp`, `/doctor` or logs. Tools appear
   as `mcp__<server>__<tool>` with their real JSON schema rendered as
   `Purpose: / Use when: / parameters`, and they pass through the same argument
-  validation, `PreToolUse` hooks, approval and error mapping as built-ins.
+  validation, `PreToolUse` hooks, permission checks and error mapping as
+  built-ins.
   `resources/list` and `prompts/list` load at connect time; the model reads a
   resource through the `read_resource` tool (`server` + `uri`), so no custom
   prompt syntax is needed. stdio accepts both newline and Content-Length
@@ -903,6 +925,19 @@ spinner, tool and permission lines go to stderr, so a pipe receives exactly
 one answer. Exit `0` means an answer came back, `1` means the turn failed,
 `130` means Ctrl-C stopped it, and `2` is bad usage.
 
+### Huge prompt staging
+
+A prompt of 12,000 characters or more is kept intact on disk at
+`.termux-code/prompts/<sha256>.txt`; the CLI writes it, reads it back and
+compares it exactly before the first model call. Small-context routes get a
+pinned reference with the exact path, SHA-256, section outline, contract and
+needed excerpts, and the exact deliverable/success-check tail instead of a
+silent tail slice. Large-context routes still receive the original text in
+the first request. `@file` mentions accept up to 200,000 characters (raised
+from the old 24,000-character cut). Compaction keeps the pinned prompt
+reference and the full prompt on disk, and huge-prompt builds get a
+1,800-second budget. See [benchmarks/big-prompt-report.md](benchmarks/big-prompt-report.md).
+
 | Flag | |
 | --- | --- |
 | `-p`, `--print <text>` | One-shot: run this prompt, print the answer, exit. A bare first argument is treated the same way |
@@ -1016,10 +1051,10 @@ non-TTY stdout it drops colour, so `termux-code ... | less` is safe. Its
 
 `/commit` derives a conventional subject and body from the selected diff
 (`test(...)`, `docs(...)`, `chore(...)` or `feat(...)`/`fix(...)`), shows it,
-and asks before committing. It stages only files this session touched. Files
-that were already dirty when the session started stay out unless you pass
-`--include-dirty`. `/commit --yes` skips the confirmation prompt for a
-scripted terminal; a non-TTY terminal refuses without `--yes`.
+and commits straight away — typing the command is the approval, with no
+confirmation prompt. `--yes` is accepted as a no-op for old scripts. It stages
+only files this session touched. Files that were already dirty when the
+session started stay out unless you pass `--include-dirty`.
 
 `/pr` needs `gh` installed and authenticated, a remote named `origin`, and
 the current branch pushed. When one of those is missing it says which and
@@ -1135,7 +1170,7 @@ prompts does not bury the conversation you were actually in.
 | `/rewind [turn]` | Restore files and conversation to a recent turn |
 | `/checkpoints [prune [n]]` | List this session's rewind checkpoints, or prune them |
 | `/diff [--stat]` | Pending session and working-tree changes as a unified diff |
-| `/commit [--include-dirty] [--yes]` | Preview and commit only this session's files |
+| `/commit [--include-dirty]` | Preview and commit only this session's files (no confirmation prompt) |
 | `/pr [base]` | Open a GitHub PR for the session commits with `gh` |
 | `/worktree [clean]` | Show the session worktree, or remove it |
 | `/permissions [mode]` | Show the permission mode and rules, or switch the mode |
@@ -1402,16 +1437,18 @@ language, mode, mtime and sha256 without reading it into the conversation.
 
 **Change files safely.** `move_file` renames across folders (creating
 parents, refusing to overwrite), `delete_file` removes a file or, with
-`recursive: true`, a directory, and `make_dir` creates a path. All three ask
-first. `diff_files` shows a unified diff between two files, or against
+`recursive: true`, a directory, and `make_dir` creates a path. All three run
+under auto-approve-only mode with no confirmation prompt; explicit deny rules
+still stop a tool. `diff_files` shows a unified diff between two files, or against
 `HEAD` when the second is omitted, so the model can check its own edit.
 `git` covers the read-only half of git (status, log, diff, show, branch,
 ls-files, blame, describe, shortlog, tag list); commit/push/reset/checkout
 stay in `bash`, where they belong.
 
 **Reach the outside.** `http_request` calls an API with headers, a raw body
-or a JSON body and pretty-prints the reply (non-GET needs approval, 20s
-timeout); `download_file` saves a URL into the workspace with a size cap and
+or a JSON body and pretty-prints the reply (non-GET follows the same explicit
+deny rules under auto-approve-only mode, 20s timeout); `download_file` saves a
+URL into the workspace with a size cap and
 sha256; `json_query` pulls one value out of a `.json` file by path
 (`scripts.test`, `items[0].name`) without loading it all.
 
@@ -1426,7 +1463,8 @@ start of every later session in that project.
 from the per-session content-addressed store; `/checkpoints` lists or prunes
 it. The older `checkpoint` tool still snapshots up to 300 files (8 MB) under
 `.termux-code/checkpoints`; `list` shows them and `restore` puts them back
-(approval-gated), and `/undo` does that restore from the REPL. `/map` prints
+under auto-approve-only mode (no confirmation prompt), and `/undo` does that
+restore from the REPL. `/map` prints
 the repo map without spending a model turn.
 
 **See the machine.** `ports` reads listening TCP sockets from `/proc` (with
@@ -1565,18 +1603,21 @@ flags failed, `2` nothing runnable.
 
 ## Tools the local agent has
 
-`list_dir`, `read_file`, `grep` run without asking. `write_file`, `edit_file`,
-`multi_edit`, `apply_patch` and `bash` show you the change and wait for `y`.
+`list_dir`, `read_file` and `grep` are read-only. `write_file`, `edit_file`,
+`multi_edit`, `apply_patch` and `bash` show you the change and run under
+auto-approve-only mode (no confirmation prompt; an explicit deny rule you set
+still stops the tool).
 
-- `multi_edit` — several exact-string edits to one file, all-or-nothing, one approval.
+- `multi_edit` — several exact-string edits to one file, all-or-nothing, one call.
 - `apply_patch` — a unified diff across files (create, modify, delete). Hunks
   are located by their context lines, so wrong line numbers still apply.
 - After every write the file is re-read: the tool result shows the lines now
   on disk, plus a syntax check for `.js/.mjs/.cjs`, `.json`, `.py` and `.sh`.
 
 `browser` drives the phone's own Chromium (`pkg install chromium`): `open`,
-`read`, `screenshot` and `scroll` run without asking, `click` and `type`
-wait for `y` like a write. It talks to Chromium over the DevTools protocol
+`read`, `screenshot` and `scroll` are read-only, while `click` and `type`
+follow auto-approve-only mode and explicit deny rules like a write. It talks to
+Chromium over the DevTools protocol
 and keeps one live session per CLI run; when CDP is unavailable it falls
 back to one-shot headless reads/screenshots, and when Chromium is not
 installed at all, `open`/`read` fall back to a gateway fetch (`/api/browser/read`)
@@ -1605,9 +1646,10 @@ with the same permission rules as a native call.
 For multi-step work the agent opens with a short plan. When it finishes
 changing files, the CLI runs the project's own check (`npm test`, else an
 npm typecheck/check/lint/build script, `make test`, pytest, `cargo test`,
-`go test`) — asking once per session first. A failure goes back to the model
-with the tail of the log; it gets three attempts before the CLI stops and
-hands it to you. `/verify off` turns it off, `/verify <cmd>` sets the command.
+`go test`) automatically under auto-approve-only mode. A failure goes back to
+the model with the tail of the log; it gets three attempts before the CLI
+stops and hands it to you. `/verify off` turns it off, `/verify <cmd>` sets
+the command.
 
 ## Known limits
 
@@ -1636,8 +1678,9 @@ Run `termux-code --free-only` (or set `TERMUX_CODE_FREE_ONLY=1`) to restrict inf
 The Android device tool blocks GPS/network location, Wi-Fi connection metadata,
 and Wi-Fi scanning by default, including direct `/device` requests. The owner can
 explicitly opt in for a launch with `TERMUX_CODE_ALLOW_LOCATION=1 termux-code`;
-sensitive calls still require approval. This is a device-tool restriction, not
-a sandbox for arbitrary shell commands.
+sensitive calls still follow auto-approve-only mode (no confirmation prompt),
+and explicit deny rules still stop tools. This is a device-tool restriction,
+not a sandbox for arbitrary shell commands.
 
 For IP privacy, use a trusted Android VPN that covers Termux and any browser
 used by the agent. Keep up to three trusted connection profiles as alternatives;
