@@ -151,8 +151,10 @@ describe('doctor phone setup detection', () => {
     assert.match(text, /Termux:API.*SAME place/);
     assert.match(text, /termux-setup-storage/);
     assert.match(text, /Shizuku/);
-    assert.match(text, /Pair device with pairing code/);
-    assert.match(text, /rish_shizuku\.dex/);
+    assert.match(text, /auto-runs on startup and \/doctor/);
+    assert.match(text, /chromium auto-installs/);
+    assert.doesNotMatch(text, /Pair device with pairing code/);
+    assert.doesNotMatch(text, /rish_shizuku\.dex/);
     assert.ok(rows.every((r) => r.level !== 'fail'), 'phone rows never fail doctor');
   });
   it('all present: ok rows, rish alive as shell', async () => {
@@ -244,8 +246,9 @@ describe('phone_control ui_tree + tap_text', () => {
       execFn: async () => { throw Error('must not run'); },
     });
     assert.match(out, /not set up/);
-    assert.match(out, /Pair device with pairing code/);
-    assert.match(out, /uid=2000\(shell\)/);
+    assert.match(out, /auto-runs on startup and \/doctor/);
+    assert.match(out, /uid=2000/);
+    assert.doesNotMatch(out, /Pair device with pairing code|import|Export files/);
   });
   it('status probes id and reports shell identity', async () => {
     const out = JSON.parse(await runPhoneControl({ action: 'status' }, {}, {
@@ -535,7 +538,8 @@ describe('transport aliveness + fallback (2026-12-16 audit item 2)', () => {
     assert.match(status.transports.rish.error, /Shizuku is not running/);
     assert.match(status.transports.adb.error, /unauthorized/);
     assert.match(status.transports.adb.error, /192\.168\.1\.5:5555/);
-    assert.match(status.setup, /Pair device with pairing code/);
+    assert.match(status.setup, /auto-runs on startup and \/doctor/);
+    assert.doesNotMatch(status.setup, /Pair device with pairing code|Export files/);
 
     const out = await runPhoneControl({ action: 'tap_xy', x: 1, y: 2 }, { approve }, mk());
     assert.match(out, /no transport answered as shell uid=2000/);

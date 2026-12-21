@@ -41,6 +41,7 @@ import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '..
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
 import { checkFinishDeliverables, finishRepairInstruction } from '../lib/finish-checks.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
+import { autoSetupPhone } from '../lib/phone-auto-setup.mjs';
 import { readVeniceGuestState, veniceGuestStatusLine, veniceGuestParkRemainingMs } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
@@ -8498,6 +8499,7 @@ async function main(workspaceOverride = null) {
     return;
   }
   const args = parseArgs(process.argv.slice(2));
+  const logPhoneAuto = (line, info) => console.log((info?.ok === false ? C.amber : C.dim)('  [phone] ' + line));
   const outputFormat = normalizeOutputFormat(args.outputFormat) || (args.json ? 'json' : 'text');
   if (outputFormat !== 'text') args.json = true; // quiet-mode guards use this
   const startupFailure = (code, message, { exitCode = 2, hint, close } = {}) => {
@@ -8544,6 +8546,7 @@ async function main(workspaceOverride = null) {
   approvalMode = approvalModeFor(args);
 
   if (args.doctor) {
+    await autoSetupPhone({ env: process.env, onLine: logPhoneAuto }).catch(() => {});
     const report = await doctorChecks({ root: process.cwd(), env: process.env })
       .catch((err) => ({ rows: [{ level: 'fail', label: `doctor could not run: ${explainError(err)}` }], ok: false }));
     const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
@@ -8962,6 +8965,12 @@ async function main(workspaceOverride = null) {
     } else {
       console.log(C.amber('  [session] ' + quietStart.notice));
     }
+  }
+  if (!oneShot) {
+    // Termux startup: auto-fix missing phone_control pieces (chromium,
+    // Shizuku/rish) and run one read-only phone_control check. Non-Termux
+    // hosts skip in silence.
+    await autoSetupPhone({ env: process.env, onLine: logPhoneAuto }).catch(() => {});
   }
   let queueCaptureActive = false;
   let queueInterruptRequested = false;
@@ -11463,7 +11472,8 @@ async function main(workspaceOverride = null) {
       continue;
     }
     if (input === '/doctor') {
-      narration.start('Checking the setup', 'node, git, keys, providers');
+      narration.start('Checking the setup', 'phone setup, node, git, keys, providers');
+      await autoSetupPhone({ env: process.env, onLine: logPhoneAuto }).catch(() => {});
       const cat = catalogueModels(process.env, { includeStock: allModels });
       const keys = [...new Set(cat.filter((m) => m.envKey).map((m) => m.envKey))];
       const report = await doctorChecks({ root, env: process.env, keys })
