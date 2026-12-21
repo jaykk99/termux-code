@@ -60,7 +60,7 @@ describe('shared long-queue skip and status', () => {
   it('explains a long Horde queue in one plain line', () => {
     const longQueue = M('model-a', 'horde', 'horde', { free: true, queued: HORDE_MAX_QUEUED + 1 });
     assert.match(hordeQueueSkipReason(longQueue), /queue too long/i);
-    const eta = M('model-b', 'horde', 'horde', { free: true, queued: 5, eta: 999 });
+    const eta = M('model-b', 'horde', 'horde', { free: true, queued: 5, eta: 2000 });
     assert.match(hordeQueueSkipReason(eta), /queue too long|eta/i);
     assert.equal(hordeQueueSkipReason(M('model-c', 'horde', 'horde', { free: true, queued: 2, eta: 10 })), null);
   });

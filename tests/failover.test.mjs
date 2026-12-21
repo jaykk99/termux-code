@@ -2340,8 +2340,8 @@ describe('route health reorders the live walk', () => {
     assert.deepEqual(tried, ['alpha-35b'], 'first walk unchanged with no evidence');
   });
 
-  it('a long-queue Horde route is skipped before submit, even without queueRace', async () => {
-    const busy = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 250 };
+  it('an extreme-queue Horde route is skipped before submit, even without queueRace', async () => {
+    const busy = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 26000 };
     const idle = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 0, queued: 5 };
     const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
     const tried = [];
@@ -2355,8 +2355,8 @@ describe('route health reorders the live walk', () => {
   });
 
   it('all Horde routes too long: goes straight to venice-guest, never submits a Horde job', async () => {
-    const a = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 250 };
-    const b = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 75, queued: 2 };
+    const a = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 26000 };
+    const b = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 1900, queued: 2 };
     const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
     const tried = [];
     const events = [];

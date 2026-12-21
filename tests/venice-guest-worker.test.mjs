@@ -10,9 +10,11 @@ import {
   DEFAULT_MODEL_ID,
   MODELS,
   CAP_RE,
+  WORKER_TIMING,
   cleanReply,
   cappedResult,
   modelList,
+  nextUtcMidnight,
   resolveModelId,
 } from '../workers/venice-guest/src/helpers.js';
 
@@ -88,5 +90,15 @@ describe('venice-guest Worker reply cleaning', () => {
       capped: true,
       error: 'Daily limit reached: the Venice guest budget on this egress IP is spent. Come back tomorrow or use another backend.',
     });
+  });
+
+  it('uses one warm session with tighter waits and a UTC-midnight cap park', () => {
+    assert.equal(WORKER_TIMING.bootWaitMs, 10000);
+    assert.equal(WORKER_TIMING.replyWaitMs, 75000);
+    assert.equal(WORKER_TIMING.pollMs, 700);
+    assert.equal(WORKER_TIMING.stablePolls, 2);
+    assert.ok(WORKER_TIMING.keepAliveMs >= 600000);
+    const now = Date.UTC(2026, 11, 21, 17, 30, 0);
+    assert.equal(nextUtcMidnight(now), Date.UTC(2026, 11, 22, 0, 0, 0));
   });
 });

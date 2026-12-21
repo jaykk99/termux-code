@@ -108,15 +108,16 @@ describe('directModels()', () => {
 });
 
   describe('hordeQueueSkipReason()', () => {
-    it('skips Horde workers over 100 queued or 60s eta, and keeps zero/short queues', () => {
-      assert.equal(HORDE_MAX_QUEUED, 100);
-      assert.equal(HORDE_MAX_QUEUE_ETA_SECONDS, 60);
-      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 101, workers: 2 }), /queue too long: 101 queued/);
-      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 61, queued: 0, workers: 2 }), /queue too long: eta 61s/);
-      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 40, queued: 40, workers: 1 }), /queue too long: 40 queued across 1/);
+    it('waits on ordinary long moving queues and skips only extreme ones', () => {
+      assert.equal(HORDE_MAX_QUEUED, 25000);
+      assert.equal(HORDE_MAX_QUEUE_ETA_SECONDS, 1800);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 5000, workers: 2 }), null, 'moving long queue is waited on');
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 150, queued: 9000, workers: 2 }), null);
+      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 25001, workers: 2 }), /queue too long: 25001 queued/);
+      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 1801, queued: 0, workers: 2 }), /queue too long: eta 1801s/);
       assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 0, workers: 2 }), null);
       assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 30, queued: 50, workers: 1 }), null);
-      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 60, queued: 100, workers: 25 }), null);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 1800, queued: 25000, workers: 25 }), null);
       assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: null, queued: 0 }), null, 'unknown eta is not skipped');
       assert.equal(hordeQueueSkipReason({ provider: 'kilo', eta: 300, queued: 900 }), null, 'non-Horde untouched');
     });
@@ -527,6 +528,23 @@ describe('live model-list fetchers (mocked fetch)', () => {
       responder = () => jsonRes({ data: [] });
       const list = await listModels({});
       assert.deepEqual(list.filter((m) => m.provider === 'horde').map((m) => m.id), ['any']);
+    });
+
+    it('lists venice guest only when the Worker GET advertises the new build', async () => {
+      responder = (url) => {
+        if (url.includes('aihorde.net')) return jsonRes([]);
+        if (url.includes('venice-guest')) return jsonRes({ ok: true, models: [{ id: 'deepseek-v4-1-flash-uncensored' }] });
+        return jsonRes({ data: [] });
+      };
+      const fresh = await listModels({});
+      assert.deepEqual(fresh.filter((m) => m.provider === 'venice-guest').map((m) => m.id), ['deepseek-v4-1-flash-uncensored']);
+      responder = (url) => {
+        if (url.includes('aihorde.net')) return jsonRes([]);
+        if (url.includes('venice-guest')) return jsonRes({ ok: true, service: 'venice-guest', model: 'deepseek-v4-1-flash-uncensored' });
+        return jsonRes({ data: [] });
+      };
+      const old = await listModels({});
+      assert.equal(old.filter((m) => m.provider === 'venice-guest').length, 0, 'dead old-build guest rows are replaced');
     });
 
     it('resolves a pinned worker only while it is online', async () => {

@@ -24,6 +24,26 @@ export const MODELS = Object.freeze([
 
 export const DEFAULT_MODEL_ID = "deepseek-v4-1-flash-uncensored";
 
+// One warm browser/page is reused across calls; these are the Worker's
+// tighter waits. The old 25s fixed boot sleep, 2s poll and 120s reply wait
+// made one guest credit slow and wasted cap when a reply was already done.
+export const WORKER_TIMING = Object.freeze({
+  maxPromptChars: 12000,
+  bootWaitMs: 10000,
+  replyWaitMs: 75000,
+  pollMs: 700,
+  stablePolls: 2,
+  keepAliveMs: 600000,
+  sessionIdleMs: 600000,
+  rateLimitCooldownMs: 60000,
+});
+
+/** UTC midnight after `now` — the daily guest cap reset boundary. */
+export function nextUtcMidnight(now = Date.now()) {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0);
+}
+
 const normalize = (value) => String(value ?? "")
   .trim()
   .toLowerCase()

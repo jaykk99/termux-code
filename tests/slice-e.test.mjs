@@ -29,8 +29,9 @@ describe('slice E uncensored flagships', () => {
   });
 
   it('pins flagships first and weak 2-4B rungs not at all', () => {
-    assert.deepEqual(HORDE_PREFERRED_ORDER.slice(0, 4), [
+    assert.deepEqual(HORDE_PREFERRED_ORDER.slice(0, 5), [
       'Qwen/Qwen4-35B-A3B',
+      'koboldcpp/Qwen4-35B-A3B-OBLITERATED',
       'Qwen/Qwen3.8-Flash-Next',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
       'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',

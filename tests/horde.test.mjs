@@ -6,7 +6,7 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { clearHordeWorkerMemory, noteHordeWorkerFailure } from '../lib/models.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
@@ -29,36 +29,38 @@ beforeEach(() => { clearHordeProbeCache(); clearHordeWorkerMemory(); });
 after(() => { globalThis.fetch = realFetch; });
 
 describe('pickHordeUncensoredModels()', () => {
-  it('picks all online uncensored workers with a short queue, idle first then warm rung', () => {
+  it('picks all online uncensored workers, including a moving long queue, idle first then warm rung', () => {
     const rows = [
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 32 },
       { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 },
       { name: 'google/gemma-4-31b', count: 4, eta: 5 },
       { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 12 },
-      // eta 91s is over the 60s queue limit: skipped before submit.
+      // A 91s moving queue is waited on now, not pre-skipped.
       { name: 'koboldcpp/mini-magnum-12b-v1.1', count: 1, eta: 91 },
       { name: 'koboldcpp/offline-heretic', count: 0, eta: 0 },
     ];
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
       'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
+      'koboldcpp/mini-magnum-12b-v1.1',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
     ]);
   });
 
-  it('skips workers over the live queue limits: >100 queued or >60s eta (or deep backlog)', () => {
+  it('skips only extreme queues: >25,000 queued or >1,800s eta', () => {
     const rows = [
-      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0, queued: 150 },
-      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 75, queued: 5 },
-      { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 40, queued: 40 },
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0, queued: 26000 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 1900, queued: 5 },
+      { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 400, queued: 9000 },
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 2, eta: 0, queued: 20 },
     ];
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      'koboldcpp/demigod-goliath-120b',
     ]);
     assert.deepEqual(pickHordeUncensoredModels([
-      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 300, queued: 900 },
-      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 101 },
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 2000, queued: 30000 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 25001 },
     ]), []);
   });
 
@@ -72,11 +74,11 @@ describe('pickHordeUncensoredModels()', () => {
     );
   });
 
-  it('picks the Dec 17 marker-less rungs with short queues (Skyfall and idle 8B), skipping long queues', () => {
+  it('picks the Dec 17 marker-less rungs with moving queues, keeping unprobed sibling quants out', () => {
     // Verified live 2026-12-17 by refusal probe (direct instructions,
     // no refusal). Without the allowlist entries the guest pick would
-    // drop them — none of the names carries a marker. Queue limits skip
-    // workers whose eta is over 60s; an unprobed sibling quant stays out.
+    // drop them — none of the names carries a marker. Long moving queues
+    // stay usable; an unprobed sibling quant stays out.
     const rows = [
       { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 48 },
       { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M', count: 2, eta: 0 },
@@ -89,6 +91,9 @@ describe('pickHordeUncensoredModels()', () => {
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'koboldcpp/demigod-goliath-120b',
+      'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
+      'koboldcpp/L3-Super-Nova-RP-8B',
     ]);
   });
 
@@ -277,9 +282,9 @@ describe('callHorde() via complete()', () => {
     ['unexpected payload', () => jsonRes({ error: 'bad response' }), /worker status unavailable/],
     ['empty worker list', () => jsonRes([]), /no uncensored workers online/],
     ['all workers queued too long', () => jsonRes([
-      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 300, queued: 2000 },
-      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 101 },
-    ]), /no uncensored workers online with a short queue/],
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 1900, queued: 26000 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 25001 },
+    ]), /no uncensored workers online \(refusing/],
   ]) {
     it(`reports ${reason} without submitting a job`, async () => {
       const requests = [];
@@ -400,6 +405,36 @@ describe('callHorde() via complete()', () => {
     };
     await assert.rejects(() => complete(model,[{role:'user',content:'hello'}],{AIHORDE_API_KEY:'configured-key'}),err=>err.status===429);
     assert.deepEqual(submits,['configured-key']);
+  });
+
+  it('waits and retries the short 2-per-second submit rate limit with the same key and worker restriction', async () => {
+    const model = {...hordeModel,url:'https://rate-submit.example/api/v2/generate/text/async'};
+    const submits = [];
+    let polls = 0;
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) {
+        submits.push({ key: options.headers.apikey, body: JSON.parse(options.body) });
+        if (submits.length === 1) return errRes(429, { message: '2 per 1 second' });
+        return jsonRes({ id: 'job-after-wait' });
+      }
+      polls += 1;
+      return jsonRes({ done: true, generations: [{ text: 'rate waited answer' }] });
+    };
+    const reply = await complete(model, [{ role: 'user', content: 'hello' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 });
+    assert.equal(reply.text, 'rate waited answer');
+    assert.equal(submits.length, 2);
+    assert.equal(submits[0].key, '0000000000');
+    assert.equal(submits[1].key, '0000000000', 'same identity, no rotation');
+    assert.deepEqual(submits[1].body.models, submits[0].body.models, 'same worker restriction');
+    assert.equal(polls, 1);
+  });
+
+  it('computes Horde submit rate-limit waits without waiting out a long quota park', () => {
+    assert.equal(hordeSubmitRateDelayMs({ status: 429, message: 'Horde 429: 2 per 1 second' }), 1_000);
+    assert.equal(hordeSubmitRateDelayMs({ status: 429, message: 'Horde 429: Too many requests' }), 1_200);
+    assert.equal(hordeSubmitRateDelayMs({ status: 429, message: 'Too many requests', retryAfterMs: 60_000 }), null);
+    assert.equal(hordeSubmitRateDelayMs({ status: 400, message: '2 per 1 second' }), null);
   });
 
   it('fails fast on a faulted job instead of polling until the deadline', async () => {
@@ -642,6 +677,7 @@ describe('callHorde() via complete()', () => {
     assert.equal(hordeShouldAbandon({ waitSeconds: 99, remainingMs: 122_000 }), false, '99s ETA fits 122s left (old 30s grace abandoned it)');
     assert.equal(hordeShouldAbandon({ waitSeconds: 120, remainingMs: 122_000 }), true, 'ETA plus grace past remaining abandons');
     assert.equal(hordeShouldAbandon({ waitSeconds: 264, remainingMs: 90_000 }), true);
+    assert.equal(hordeShouldAbandon({ waitSeconds: 264, remainingMs: 90_000, moving: true }), false, 'a moving queue is waited on inside the budget');
     assert.equal(hordeShouldAbandon({ processing: true, waitSeconds: 500, remainingMs: 1_000 }), false, 'a generating job is never dropped');
     assert.equal(hordeShouldAbandon({ isPossible: false, processing: false, remainingMs: 90_000 }), true);
   });
@@ -663,12 +699,9 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits, 1, 'one submit, no resubmit on a queue timeout');
   });
 
-  it('abandons a queued job early when Horde wait_time exceeds the budget', async () => {
-    // Live 2026-12-12: a job on the busy E4B rung reported
-    // wait_time 246-264s, queue_position 8, processing 0, while the
-    // feed eta said 65s. Polling the full budget for a job that
-    // cannot land inside it burns the turn; abandon on the first
-    // poll that proves it, keeping the job id for the resume pass.
+  it('abandons a static queued job early when wait_time exceeds the budget, keeping its job id', async () => {
+    // A queue proven static for two polls is abandoned even when the
+    // snapshot wait_time cannot fit; a moving queue (next test) waits.
     let polls = 0;
     responder = async (url) => {
       if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
@@ -681,8 +714,45 @@ describe('callHorde() via complete()', () => {
       () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 }),
       (err) => err.queueTimeout === true && err.hordeJobId === 'job-stuck',
     );
-    assert.equal(polls, 1, 'one poll proves the wait cannot fit the budget');
-    assert.ok(Date.now() - started < 10_000, 'abandoned in seconds, not after the 90s budget');
+    assert.equal(polls, 3, 'two static samples prove the queue is not moving');
+    assert.ok(Date.now() - started < 20_000, 'abandoned in seconds, not after the 90s budget');
+  });
+
+  it('keeps waiting when the queue is moving even if snapshot wait_time exceeds the budget', async () => {
+    let polls = 0;
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-moving' });
+      polls += 1;
+      if (polls === 1) return jsonRes({ done: false, faulted: false, wait_time: 500, queue_position: 10, processing: 0, is_possible: true });
+      if (polls === 2) return jsonRes({ done: false, faulted: false, wait_time: 300, queue_position: 5, processing: 0, is_possible: true });
+      return jsonRes({ done: true, generations: [{ text: 'moving queue answer' }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 10_000 });
+    assert.equal(reply.text, 'moving queue answer');
+    assert.equal(polls, 3);
+  });
+
+  it('falls back to the next eligible Horde worker on queue timeout', async () => {
+    const submits = [];
+    let polls = 0;
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) return jsonRes([
+        { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 },
+        { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 12 },
+      ]);
+      if (url.endsWith('/async')) {
+        submits.push(JSON.parse(options.body));
+        return jsonRes({ id: `job-${submits.length}` });
+      }
+      polls += 1;
+      if (polls === 1) return jsonRes({ done: false, faulted: false, wait_time: 0, queue_position: 0, processing: 0, is_possible: false });
+      return jsonRes({ done: true, generations: [{ text: 'fallback worker answer' }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 });
+    assert.equal(reply.text, 'fallback worker answer');
+    assert.equal(submits.length, 2, 'one long-queue timeout does not end the task');
+    assert.deepEqual(submits[1].models, ['koboldcpp/Judas-Uncensored-3.2-1B.Q8']);
   });
 
   it('never abandons a job a worker is already processing, whatever wait_time says', async () => {

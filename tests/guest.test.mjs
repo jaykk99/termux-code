@@ -89,8 +89,8 @@ test('guestChain skips Horde workers whose queue is too long, and omits Horde wh
   clearGuestChainCache();
   const deps = {
     fetchHordeLiveModels: async () => [
-      { id: 'w-busy-queued', provider: 'horde', label: 'busy queued', eta: 0, queued: 500, workers: 2 },
-      { id: 'w-busy-eta', provider: 'horde', label: 'busy eta', eta: 90, queued: 4, workers: 2 },
+      { id: 'w-busy-queued', provider: 'horde', label: 'busy queued', eta: 0, queued: 26000, workers: 2 },
+      { id: 'w-busy-eta', provider: 'horde', label: 'busy eta', eta: 1900, queued: 4, workers: 2 },
       { id: 'w-good', provider: 'horde', label: 'good', eta: 5, queued: 10, workers: 2 },
     ],
     fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
@@ -101,8 +101,8 @@ test('guestChain skips Horde workers whose queue is too long, and omits Horde wh
   clearGuestChainCache();
   const allBusy = await guestChain({}, {
     fetchHordeLiveModels: async () => [
-      { id: 'w1', provider: 'horde', label: 'w1', eta: 0, queued: 150, workers: 2 },
-      { id: 'w2', provider: 'horde', label: 'w2', eta: 70, queued: 1, workers: 2 },
+      { id: 'w1', provider: 'horde', label: 'w1', eta: 0, queued: 26000, workers: 2 },
+      { id: 'w2', provider: 'horde', label: 'w2', eta: 1900, queued: 1, workers: 2 },
     ],
     fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
   });

@@ -491,7 +491,10 @@ async function main() {
   lines.push(compact
     ? '- Prompt: compact HookWatch fallback prompt used when the 100k main run hits crowded routes. Every model received the same bytes.'
     : '- Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02 and CANARY_REQ_03. Every model received the same bytes.');
-  lines.push('- Routes: real zero-key routes only (Free AI public endpoint, AI Horde live workers, Venice guest Worker). No stubs or scripted substitutes; all provider API keys were removed from every child process environment. The Venice guest Worker was not deployed.');
+  lines.push('- Routes: real zero-key routes only (Free AI public endpoint, AI Horde live workers, and the Venice guest Worker when its GET advertises the new build). No stubs or scripted substitutes; all provider API keys were removed from every child process environment. The Venice guest Worker was not deployed.');
+  if (veniceBuild.oldBuild) {
+    lines.push('- Replacement: the Venice guest Worker is still the old build (GET has no model list), so its 3 dead default slots were replaced by live-verified keyless Horde uncensored models Qwen4-35B-A3B-OBLITERATED, RPBizkit-Gemma4-v2-26B-A4B and MiMo-V2.6-Distill-Qwen-9B; the Worker efficiency code was updated but not deployed.');
+  }
   lines.push(`- Models started together: ${mergedRuns.length}, one CLI process per model, isolated HOME and workspace, child timeout ${CHILD_TIMEOUT_MS} ms.`);
   if (results.rerunAt && runs.length) lines.push(`- Re-run of fixed/repaired routes: ${runs.map((r) => `${r.provider}/${r.id}`).join(', ')} at ${results.rerunAt}.`);
   lines.push(`- Kilo live feed at run time: ${kiloStats.rows ?? 'unreachable'} model rows, ${kiloStats.freeRows ?? 'unknown'} zero-priced/free rows, ${kiloStats.freeUncensored ?? 0} uncensored free rows; keyless uncensored Kilo models added: 0.`);
@@ -533,7 +536,7 @@ async function main() {
   } else {
     lines.push('- Venice guest Worker GET is reachable; the shared guest cap is about 8 prompts/day across all guest models on the Worker egress.');
   }
-  lines.push('- AI Horde queue-too-long preflight skips (queued > 100 or eta > 60s), empty/truncated worker generations and small-worker context/tool limits are real capacity blockers. Empty/truncated generations now retry once on the same worker, then move to the next eligible worker at once, and bad workers are tried last this session.');
+  lines.push('- AI Horde long moving queues are waited on within the route time budget (only extreme queues over 25,000 queued or 1,800s eta are pre-skipped), and the 2-per-second anonymous submit limit is waited out and retried on the same identity instead of parking the provider. Empty/truncated generations retry once on the same worker, queue timeouts try the next eligible worker, then move to the next eligible worker; bad workers are tried last this session.');
   lines.push('- Kilo live feed has zero free uncensored rows; LLM7 uncensored rows are key-gated (keyless 401 missing_api_key) so they stay out of the zero-key default list. Free AI (`freeai/free-ai`) is the added public no-signup keyless uncensored route.');
   lines.push('');
   await writeFile(REPORT_FILE, lines.join('\n') + '\n');

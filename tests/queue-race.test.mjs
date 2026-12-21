@@ -27,25 +27,26 @@ const freshBudget = () => new RaceBudget();
 
 describe('queue preflight', () => {
   it('skips busy routes before submit, cheapest healthy first', () => {
-    const busy = horde('busy-heretic-31B', { eta: 240, queued: 900, workers: 2 });
-    const warmDeep = horde('warm-heretic-31B', { eta: 60, queued: 40, workers: 2 });
+    const busy = horde('busy-heretic-31B', { eta: 240, queued: 26000, workers: 2 });
+    const slow = horde('warm-heretic-31B', { eta: 1900, queued: 40, workers: 2 });
     const idle = horde('idle-heretic-35B', { eta: 5 });
     const idle2 = horde('idle2-heretic-31B', { eta: 20 });
-    const { eligible, skipped } = preflightRoutes([busy, warmDeep, idle2, idle]);
+    const { eligible, skipped } = preflightRoutes([busy, slow, idle2, idle]);
     assert.deepEqual(eligible.map((m) => m.id), ['idle-heretic-35B', 'idle2-heretic-31B']);
     assert.equal(skipped.length, 2);
-    assert.match(skipped[0].reason, /queue too long: 900 queued jobs \(limit 100\)/);
-    assert.match(skipped[1].reason, /queue too long: 40 queued across 2 worker\(s\)/);
+    assert.match(skipped[0].reason, /queue too long: 26000 queued jobs \(limit 25000\)/);
+    assert.match(skipped[1].reason, /queue too long: eta 1900s/);
   });
 
-  it('skips queued > 100 even with short eta, and eta > 60 even with few queued', () => {
-    const queuedOnly = horde('queued-only-heretic-35B', { eta: 0, queued: 150, workers: 4 });
-    const slowEta = horde('slow-eta-heretic-35B', { eta: 61, queued: 2, workers: 4 });
+  it('keeps ordinary long moving queues eligible; skips only extreme queued/eta', () => {
+    const moving = horde('moving-heretic-35B', { eta: 150, queued: 5000, workers: 4 });
+    const queuedOnly = horde('queued-only-heretic-35B', { eta: 0, queued: 25001, workers: 4 });
+    const slowEta = horde('slow-eta-heretic-35B', { eta: 1801, queued: 2, workers: 4 });
     const good = horde('good-heretic-35B', { eta: 10, queued: 12, workers: 4 });
-    const { eligible, skipped } = preflightRoutes([queuedOnly, slowEta, good]);
-    assert.deepEqual(eligible.map((m) => m.id), ['good-heretic-35B']);
-    assert.match(skipped[0].reason, /queue too long: 150 queued jobs/);
-    assert.match(skipped[1].reason, /queue too long: eta 61s/);
+    const { eligible, skipped } = preflightRoutes([queuedOnly, slowEta, good, moving]);
+    assert.deepEqual(eligible.map((m) => m.id), ['good-heretic-35B', 'moving-heretic-35B']);
+    assert.match(skipped[0].reason, /queue too long: 25001 queued jobs/);
+    assert.match(skipped[1].reason, /queue too long: eta 1801s/);
   });
 
   it('skips parked/cooling/backoff/no-worker routes; unknown eta is not busy', () => {
@@ -66,8 +67,8 @@ describe('queue preflight', () => {
 
   it('all busy: eligible is empty, preflight never promotes a deep-queue rung', () => {
     const { eligible, skipped } = preflightRoutes([
-      horde('a-heretic-31B', { eta: 300 }),
-      horde('b-heretic-31B', { eta: 150 }),
+      horde('a-heretic-31B', { eta: 2000 }),
+      horde('b-heretic-31B', { eta: 1900 }),
     ]);
     assert.deepEqual(eligible, []);
     assert.equal(skipped.length, 2);
@@ -302,7 +303,7 @@ describe('sticky fast route', () => {
     sticky.record('coding', a, 90_000);
     sticky.record('coding', b, 15_000);
     assert.deepEqual(sticky.reorder([a, b], 'coding').map((m) => m.id), [b.id, a.id]);
-    const busyB = horde('b-heretic-31B', { eta: 240 });
+    const busyB = horde('b-heretic-31B', { eta: 2000 });
     assert.deepEqual(sticky.reorder([a, busyB], 'coding').map((m) => m.id), [a.id, b.id]);
     assert.deepEqual(sticky.reorder([a, b], 'research').map((m) => m.id), [a.id, b.id]);
   });
@@ -418,7 +419,7 @@ describe('completeWithFailover queueRace opt-in', () => {
   });
 
   it('without the opt-in a long-queue worker is still skipped, next short-queue route answers', async () => {
-    const a = horde('a-heretic-35B', { eta: 240, queued: 900 });
+    const a = horde('a-heretic-35B', { eta: 240, queued: 26000 });
     const b = horde('b-heretic-31B', { eta: 0, queued: 0 });
     const submitted = [];
     const out = await completeWithFailover([a, b], msgs, async (model) => {
@@ -430,8 +431,8 @@ describe('completeWithFailover queueRace opt-in', () => {
   });
 
   it('every Horde route too long: fails over straight to venice-guest with a plain skip event', async () => {
-    const a = horde('a-heretic-35B', { eta: 0, queued: 150 });
-    const b = horde('b-heretic-31B', { eta: 61, queued: 3 });
+    const a = horde('a-heretic-35B', { eta: 0, queued: 26000 });
+    const b = horde('b-heretic-31B', { eta: 1900, queued: 3 });
     const events = [];
     const submitted = [];
     const out = await completeWithFailover([a, b, guest], msgs, async (model) => {
@@ -449,7 +450,7 @@ describe('completeWithFailover queueRace opt-in', () => {
   });
 
   it('any-worker entry is skipped too when every listed Horde worker is too busy', async () => {
-    const busy = horde('a-heretic-35B', { eta: 0, queued: 400 });
+    const busy = horde('a-heretic-35B', { eta: 0, queued: 26000 });
     const anyHorde = { ...horde('any', { eta: null, queued: null }), label: 'Any uncensored worker' };
     const submitted = [];
     const out = await completeWithFailover([busy, anyHorde, guest], msgs, async (model) => {
