@@ -9046,12 +9046,6 @@ async function main(workspaceOverride = null) {
       console.log(C.amber('  [session] ' + quietStart.notice));
     }
   }
-  if (!oneShot) {
-    // Termux startup: auto-fix missing phone_control pieces (chromium,
-    // adb wireless debugging) and run one read-only phone_control check. Non-Termux
-    // hosts skip in silence.
-    await autoSetupPhone({ env: process.env, onLine: logPhoneAuto }).catch(() => {});
-  }
   let queueCaptureActive = false;
   let queueInterruptRequested = false;
   let queueHintShown = false;

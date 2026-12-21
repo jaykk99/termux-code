@@ -59,9 +59,9 @@ invoke.
 **Requires both** the compatible Termux:API Android app and
 `pkg install termux-api`, plus the corresponding Android permissions.
 `phone_control` uses adb over the phone's own wireless debugging:
-startup and `/doctor` auto-install `android-tools`, read the port, pair
-when you give the pairing code, and reconnect after a reboot. No extra
-app is needed.
+Normal launch opens the chat without phone setup. If you want
+`phone_control`, run `/doctor` to install `android-tools`, pair using
+Android’s code, or reconnect after a reboot. No extra app is needed.
 Hard walls stay: banking/password FLAG_SECURE screens capture black,
 biometrics and the lock screen need the owner, other apps' private data
 stays private, no credential harvesting or CAPTCHA defeating.
