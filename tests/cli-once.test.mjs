@@ -574,6 +574,44 @@ describe('big 102,550-character stdin prompts', () => {
     }
   });
 
+  it('sends only a compact continuation from step two after a 100k prompt reaches several tool calls', async () => {
+    const call = (name, args) => ({ text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' } });
+    const stub = await stubGateway([
+      call('write_file', { path: 'hookwatch/notes.txt', content: 'marker one\n' }),
+      call('append_file', { path: 'hookwatch/notes.txt', content: 'marker two\n' }),
+      { text: FINAL.text, toolCalls: [], assistantMessage: { role: 'assistant', content: FINAL.text } },
+    ]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const head = '# HUGE NOTES TASK\n\nSTART-HUGE-UNIQUE\n\n';
+      const tail = '\nEND-HUGE-UNIQUE Write notes in the hookwatch folder with two marker lines.\n';
+      const unit = '# Filler clause for the 100,000-character no-replay route test.\n';
+      const need = 100_000 - head.length - tail.length;
+      let fill = '';
+      while (fill.length < need) fill += unit;
+      const mid = fill.indexOf('\n', Math.floor(need / 2));
+      fill = (fill.slice(0, mid + 1) + '# MID-HUGE-UNIQUE\n' + fill.slice(mid + 1)).slice(0, need);
+      const prompt = head + fill.slice(0, need) + tail;
+      assert.ok(prompt.length >= 100_000);
+      const out = await runCliStdin(['--json', '--yes', '--allowed-tools', 'write_file,append_file'], ctx, prompt);
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(stub.seen.length, 3, 'three model calls after two tool calls');
+      const first = JSON.stringify(stub.seen[0].messages);
+      const later = [JSON.stringify(stub.seen[1].messages), JSON.stringify(stub.seen[2].messages)];
+      assert.ok(first.includes('MID-HUGE-UNIQUE') || JSON.stringify(stub.seen[0]).includes('MID-HUGE-UNIQUE'), 'first request carries the task');
+      for (const [i, text] of later.entries()) {
+        assert.ok(!text.includes('MID-HUGE-UNIQUE'), `request ${i + 2} does not resend the 100k prompt`);
+        assert.ok(text.length < 30_000, `request ${i + 2} stays compact (${text.length})`);
+        assert.match(text, /Staged request already ingested|\[CONTINUATION\]|Staged request/);
+        assert.match(text, /\.termux-code\/prompts\/[0-9a-f]{64}\.txt/);
+      }
+      assert.equal(await fs.readFile(path.join(ctx.project, 'hookwatch/notes.txt'), 'utf8'), 'marker one\nmarker two\n');
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
   it('preserves leading and trailing whitespace from piped stdin exactly', async () => {
     const stub = await stubGateway([FINAL]);
     const ctx = await sandbox(stub.url);

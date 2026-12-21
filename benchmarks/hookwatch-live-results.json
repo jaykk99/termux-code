@@ -1,7 +1,7 @@
 {
   "startedAt": "2026-12-21T14:30:50.611Z",
-  "finishedAt": "2026-12-21T14:45:30.325Z",
-  "rerunAt": "2026-12-21T14:44:45.095Z",
+  "finishedAt": "2026-12-21T15:29:49.673Z",
+  "rerunAt": "2026-12-21T15:29:49.673Z",
   "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
   "promptChars": 101025,
   "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
@@ -69,8 +69,8 @@
       "id": "Qwen/Qwen3.8-Flash-Next",
       "label": "Qwen3.8-Flash-Next",
       "result": "FAIL",
-      "durationMs": 3762,
-      "error": "horde/Qwen/Qwen3.8-Flash-Next parked: queue too long — skipped before submit (queue too long: 7648 queued jobs (limit 100))"
+      "durationMs": 23602,
+      "error": "horde/Qwen/Qwen3.8-Flash-Next failed: empty reply — \u001b[2m [chain] horde/Qwen/Qwen3.8-Flash-Next failed (21.2s): Horde: job finished with an empty generation. — trying the next route\u001b[0m"
     },
     {
       "provider": "horde",
@@ -682,7 +682,7 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 3762,
+      "durationMs": 23602,
       "ok": false,
       "outcome": {
         "status": "interrupted",
@@ -701,8 +701,8 @@
         "reportRoutes": [
           {
             "route": "horde/Qwen/Qwen3.8-Flash-Next",
-            "status": "parked",
-            "reason": "queue too long — skipped before submit (queue too long: 7648 queued jobs (limit 100))",
+            "status": "failed",
+            "reason": "empty reply",
             "count": 1
           }
         ],
@@ -728,9 +728,9 @@
       "files": [],
       "testRun": null,
       "answerTail": "",
-      "error": "horde/Qwen/Qwen3.8-Flash-Next parked: queue too long — skipped before submit (queue too long: 7648 queued jobs (limit 100))",
+      "error": "horde/Qwen/Qwen3.8-Flash-Next failed: empty reply — \u001b[2m [chain] horde/Qwen/Qwen3.8-Flash-Next failed (21.2s): Horde: job finished with an empty generation. — trying the next route\u001b[0m",
       "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797863450269/horde__Qwen_Qwen3.8-Flash-Next"
+      "workspace": "/tmp/hookwatch-live-1797866965580/horde__Qwen_Qwen3.8-Flash-Next"
     },
     {
       "provider": "horde",

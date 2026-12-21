@@ -2169,6 +2169,7 @@ describe('screen narration shows work, not provider plumbing', () => {
     assert.match(screen, /Plan: 0 of 2 done · now: writing the note/);
     assert.match(screen, /\[work\] Writing note\.txt/);
     assert.match(screen, /\[work\] Changed: note\.txt/);
+    assert.equal((screen.match(/\[switch\] Previous model failed; switching to the next model and continuing from the saved checkpoint\./g) || []).length, 4, 'one plain line per route switch');
     assert.doesNotMatch(screen,
       /Trying |Skipping|skipped|parked|queue|Horde|gateway|route \d|route limit|total wait limit|retrying|re-walk|model-a|model-b|model-c|Using llm7|\[chain\]|\[quota\]|\[provider\]|\[proxy\]|Refreshing the model list|Worker is generating|Waiting in Horde|eta about|budget/i,
       screen);

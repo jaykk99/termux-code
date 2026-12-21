@@ -19,7 +19,8 @@ import {
   hasPinnedPromptReference,
   summaryFromMessages,
 } from '../lib/context.mjs';
-import { hordePrompt, veniceGuestPrompt, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { hordePrompt, veniceGuestPrompt, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT, isBigPromptIngested, bigPromptContinuationText, compactBigPromptMessages } from '../lib/agent.mjs';
+import { turn } from '../bin/termux-code.mjs';
 import { detectSecrets } from '../lib/secrets-vault.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -165,11 +166,25 @@ test('a big prompt is staged exactly on disk with a bounded outline and pinned r
   }
 });
 
-test('small-context Horde, Venice and HF prompts use the pinned path/outline/tail instead of a tail-only slice', async () => {
+test('small-context Horde and Venice first delivery use the pinned path/outline/tail; mid-task steps send only the continuation note', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-horde-big-'));
   try {
     const raw = makeBigPrompt();
     const ctx = await stageBigPrompt(raw, root);
+    const protocol = 'P'.repeat(2_200);
+    const first = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: raw },
+    ];
+    const firstPrompt = hordePrompt(first, protocol, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
+    assert.ok(firstPrompt.includes(ctx.path), 'path is pinned');
+    assert.ok(firstPrompt.includes(ctx.sha256), 'sha256 is pinned');
+    assert.ok(firstPrompt.includes('Outline'));
+    assert.ok(firstPrompt.includes('SUCCESS CHECK:'));
+    assert.ok(firstPrompt.includes('proves the tail was never cut'));
+    assert.ok(firstPrompt.includes('[PINNED ORIGINAL REQUEST'));
+    assert.equal(isBigPromptIngested(first, ctx), false);
+
     const sec = ctx.sections.find((s) => s.chars === Math.max(...ctx.sections.map((x) => x.chars)));
     const sectionText = raw.split('\n').slice(sec.startLine - 1, sec.endLine).join('\n');
     const messages = [
@@ -178,24 +193,29 @@ test('small-context Horde, Venice and HF prompts use the pinned path/outline/tai
       { role: 'assistant', content: 'call read_file', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
       { role: 'tool', tool_call_id: 'c1', name: 'read_file', content: sectionText },
     ];
-    const protocol = 'P'.repeat(2_200);
+    assert.equal(isBigPromptIngested(messages, ctx), true, 'a tool step means the prompt was already ingested');
     const prompt = hordePrompt(messages, protocol, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
     assert.ok(prompt.length < 12_000, `Horde prompt stayed inside its budget (${prompt.length})`);
     assert.ok(prompt.length < raw.length);
-    assert.ok(prompt.includes(ctx.path), 'path is pinned');
-    assert.ok(prompt.includes(ctx.sha256), 'sha256 is pinned');
-    assert.ok(prompt.includes('Outline'));
-    assert.ok(prompt.includes('SUCCESS CHECK:'));
-    assert.ok(prompt.includes('proves the tail was never cut'));
+    assert.ok(prompt.includes(ctx.path), 'path is pinned in the continuation note');
+    assert.ok(prompt.includes(ctx.sha256), 'sha256 is pinned in the continuation note');
+    assert.ok(prompt.includes('already ingested') || prompt.includes('[CONTINUATION]'));
+    assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), 'staged request is not re-sent as a fresh prompt mid-task');
+    assert.ok(!prompt.includes('SUCCESS CHECK:'), 'the deliverable tail is not re-sent mid-task');
+    assert.ok(!prompt.includes('proves the tail was never cut'), 'the tail is not replayed mid-task');
     assert.ok(prompt.includes(sectionText), 'a full bounded section fits without clipping on Horde');
     assert.ok(!prompt.includes('clipped to fit this small model'), 'section is not silently clipped');
-    assert.ok(prompt.includes('[PINNED ORIGINAL REQUEST'));
 
     const venice = veniceGuestPrompt(messages, protocol, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
     assert.ok(venice.length <= 11_000, `Venice prompt stays under the Worker cap (${venice.length})`);
     assert.ok(venice.includes(ctx.path));
-    assert.ok(venice.includes('SUCCESS CHECK:'));
-    assert.ok(venice.includes('proves the tail was never cut'));
+    assert.ok(!venice.includes('[PINNED ORIGINAL REQUEST'));
+    assert.ok(!venice.includes('SUCCESS CHECK:'));
+    assert.ok(!venice.includes('proves the tail was never cut'));
+
+    const compacted = compactBigPromptMessages(messages, ctx);
+    assert.ok(!compacted.some((m) => String(m.content || '').includes('BEGIN-MARKER')), '100k request is removed from the native route history');
+    assert.ok(compacted.some((m) => String(m.content || '').includes(ctx.path)));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -236,8 +256,9 @@ test('compaction pins the original huge request by path, outline and tail across
 
     const prompt = hordePrompt(messages, 'P'.repeat(2_200), null, { bigPrompt: ctx });
     assert.ok(prompt.includes(ctx.path));
-    assert.ok(prompt.includes('SUCCESS CHECK:'));
-    assert.ok(prompt.includes('proves the tail was never cut'));
+    assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), 'compaction does not replay the staged request as fresh');
+    assert.ok(!prompt.includes('SUCCESS CHECK:'), 'compaction does not replay the prompt tail');
+    assert.ok(!prompt.includes('proves the tail was never cut'));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -270,6 +291,71 @@ test('stageBigPrompt returns null for ordinary prompts and hashes the exact text
     assert.equal(await stageBigPrompt('small prompt', root), null);
     assert.equal(promptSha256('abc'), crypto.createHash('sha256').update('abc').digest('hex'));
   } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a 100,000-character prompt reaches several tool calls without replaying the staged request', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-big-no-replay-'));
+  const realLog = console.log;
+  console.log = () => {};
+  try {
+    const raw = makeBigPrompt();
+    assert.ok(raw.length >= 100_000);
+    const ctx = await stageBigPrompt(raw, root);
+    const messages = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: raw },
+    ];
+    const prompts = [];
+    let calls = 0;
+    const replies = [
+      { text: '', toolCalls: [{ name: 'write_file', args: { path: 'result.txt', content: 'BEGIN-MARKER\nresult line one\nresult line two\n' } }] },
+      { text: '', toolCalls: [{ name: 'append_file', args: { path: 'result.txt', content: 'result line three\nresult line four\n' } }] },
+      { text: '', toolCalls: [{ name: 'read_file', args: { path: 'result.txt' } }] },
+      { text: 'Done.', toolCalls: [] },
+    ];
+    const complete = async (_model, context) => {
+      calls += 1;
+      const forCall = Array.isArray(context) ? context : messages;
+      prompts.push(hordePrompt(forCall, 'P'.repeat(2_200), TEXT_SYSTEM_PROMPT, { bigPrompt: ctx }));
+      // The CLI's provider wrapper marks the staged prompt ingested after the
+      // first actual attempt so every later step/route sends only a continuation.
+      if (calls === 1) ctx.ingested = true;
+      const r = replies.shift() || { text: 'Done.', toolCalls: [] };
+      return {
+        text: r.text,
+        toolCalls: r.toolCalls,
+        assistantMessage: { role: 'assistant', content: r.text },
+        responseRoute: { provider: 'fake', id: 'fake-big' },
+      };
+    };
+    await turn(
+      { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' },
+      messages,
+      null,
+      root,
+      complete,
+      { promptContext: ctx },
+      {
+        qualityGates: false, maxSteps: 8, autoContinue: false, verify: { enabled: false },
+        toolRunner: (name, args, toolCtx) => runTool(name, args, { ...toolCtx, root, approve: async () => true, requireReads: false }),
+      },
+    );
+    assert.equal(calls, 4, 'model was called again after each tool result (several tool calls)');
+    assert.equal(await fs.readFile(path.join(root, 'result.txt'), 'utf8'), 'BEGIN-MARKER\nresult line one\nresult line two\nresult line three\nresult line four\n');
+    assert.ok(prompts[0].includes('[PINNED ORIGINAL REQUEST'), 'first call delivers the pinned staged request once');
+    assert.ok(prompts[0].includes('proves the tail was never cut'));
+    for (const [i, prompt] of prompts.slice(1).entries()) {
+      assert.ok(prompt.length < 12_000, `step ${i + 2} prompt stays small (${prompt.length})`);
+      assert.ok(prompt.includes(ctx.path), `step ${i + 2} names the staged path`);
+      assert.ok(prompt.includes('already ingested'), `step ${i + 2} is a continuation note`);
+      assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), `step ${i + 2} does not resend the staged request`);
+      assert.ok(!prompt.includes('BEGIN-MARKER'), `step ${i + 2} does not re-ingest the original prompt body`);
+      assert.ok(!prompt.includes('proves the tail was never cut'), `step ${i + 2} does not replay the tail; no prompt replay loop`);
+    }
+  } finally {
+    console.log = realLog;
     await fs.rm(root, { recursive: true, force: true });
   }
 });

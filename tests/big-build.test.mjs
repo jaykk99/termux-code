@@ -23,6 +23,9 @@ import { taskSummaryLines } from '../lib/task-summary.mjs';
 import { runTool } from '../lib/tools.mjs';
 import { clearReads } from '../lib/edit-guard.mjs';
 import { turn } from '../bin/termux-code.mjs';
+import { stageBigPrompt } from '../lib/prompt-input.mjs';
+import { readBuildState } from '../lib/build-state.mjs';
+import { hordePrompt, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 
 const M = (id, provider, auth, extra = {}) => ({ id, provider, auth, label: `${id} uncensored`, ...extra });
 
@@ -358,6 +361,16 @@ describe('big-task speed (2026-12-18)', () => {
     assert.equal(s.packageJson.path, 'package.json');
     assert.match(s.packageJson.content, /"type": "module"/);
   });
+  it('scaffold normalizes ./ paths, writes package.json for .js builds, and puts the plan on disk from step zero', () => {
+    const plan = { order: ['index.html', 'bin/hookwatch.js', './hookwatch/RESEARCH.md', 'README.md'] };
+    const s = bigBuildScaffold(plan);
+    assert.deepEqual(s.dirs.sort(), ['bin', 'hookwatch']);
+    assert.equal(s.packageJson.path, 'package.json');
+    assert.equal(JSON.parse(s.packageJson.content).type, 'module');
+    assert.equal(s.planFile.path, '.termux-code/build-plan.md');
+    assert.match(s.planFile.content, /1\. index\.html \(first file\)/);
+    assert.match(s.planFile.content, /hookwatch\/RESEARCH\.md/);
+  });
   it('module ceiling is 6 steps, not 12', () => {
     assert.equal(MODULE_STEP_CEILING, 6);
   });
@@ -414,5 +427,118 @@ describe('target parsing: per-module minimum is not the total', () => {
     assert.equal(r.targetLines, 1000);
     assert.equal(detectBigBuild('Build a system, modules at least 120 lines each, thousands of lines').targetLines, null);
     assert.equal(detectBigBuild('build a system, 2000 lines').targetLines, 2000);
+  });
+});
+
+describe('big-build start early, persist files across a failure, and resume from checkpoint', () => {
+  it('writes the plan before the first model reply, persists the first landed file, and resumes the compact checkpoint without replaying the prompt', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-big-resume-flow-'));
+    const realLog = console.log;
+    console.log = () => {};
+    try {
+      const head = '# HookWatch build\n\nBuild a full system with CLI, HTTP server, storage, replay engine, tests and documentation, 1000+ lines total across code and tests.\n\nFiles: index.html, bin/hookwatch.js, hookwatch/RESEARCH.md, README.md\n\nCANARY_REQ_01: keep this marker.\n\n';
+      const unit = '# Filler clause for the big-build early-plan and resume route test.\n';
+      const need = 16_000 - head.length - 20;
+      let fill = '';
+      while (fill.length < need) fill += unit;
+      fill = fill.slice(0, need);
+      const mid = fill.indexOf('\n', Math.floor(need / 2));
+      fill = (fill.slice(0, mid + 1) + '# RESUME-UNIQUE-MARKER\n' + fill.slice(mid + 1)).slice(0, need);
+      const raw = head + fill + '\nEND-RESUME-TAIL\n';
+      const ctx = await stageBigPrompt(raw, root);
+      assert.ok(ctx && ctx.reference);
+      const model = { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' };
+
+      let firstCall = 0;
+      let sawEarlyPlan = null;
+      let sawLandedAfterWrite = null;
+      let promptsSeen = [];
+      const firstMessages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: raw },
+      ];
+      const firstTurn = await turn(model, firstMessages, null, root, async () => {
+        firstCall += 1;
+        if (firstCall === 1) {
+          // Plan exists on disk before the model produced anything.
+          sawEarlyPlan = await readBuildState(root);
+          ctx.ingested = true;
+          const text = JSON.stringify(firstMessages);
+          assert.match(text, /index\.html/);
+          assert.match(text, /Write index\.html first|Durable file plan/);
+          return {
+            text: '', toolCalls: [{ name: 'write_file', args: { path: 'index.html', content: '<!doctype html>\n<html><body><main>HookWatch dashboard</main></body></html>\n' } }],
+            assistantMessage: { role: 'assistant', content: '' },
+            responseRoute: { provider: 'fake', id: 'fake' },
+          };
+        }
+        // After the first write landed, its file set is durable before the next step.
+        sawLandedAfterWrite = await readBuildState(root);
+        throw new Error('provider route went away mid-task');
+      }, { promptContext: ctx }, {
+        maxSteps: 4, autoContinue: false, verify: { enabled: false }, metrics: {},
+        toolRunner: (name, args) => runTool(name, args, { root, approve: async () => true, requireReads: false }),
+      });
+      assert.equal(firstTurn, null);
+      assert.deepEqual(sawEarlyPlan?.plan, ['index.html', 'bin/hookwatch.js', 'hookwatch/RESEARCH.md', 'README.md']);
+      assert.equal(sawEarlyPlan?.landed.length || 0, 0, 'plan is written early, before any model reply or file');
+      assert.deepEqual(sawLandedAfterWrite?.landed.map((m) => m.path), ['index.html'], 'first real file persists immediately');
+      assert.equal((await fs.readFile(path.join(root, 'index.html'), 'utf8')).includes('HookWatch dashboard'), true);
+      const checkpoint = await readTaskCheckpoint(root);
+      assert.ok(checkpoint?.changedFiles?.includes('index.html'), 'checkpoint carries the changed file');
+      assert.ok(checkpoint?.modules?.some((m) => m.path === 'index.html'), 'checkpoint carries landed module lines');
+      const firstWriteStep = checkpoint?.plan?.find((s) => /^Write\s+index\.html\b/i.test(String(s?.text || '')));
+      assert.equal(firstWriteStep?.done, true, 'landing index.html marks its plan step done so resume points at the next file');
+      assert.ok(checkpoint.plan.some((s) => !s.done && /^Write\s+bin\/hookwatch\.js\b/i.test(String(s?.text || ''))), 'next file stays open in the saved plan');
+
+      // Resume: same prompt staged again is reused and already ingested.
+      const ctx2 = await stageBigPrompt(raw, root);
+      assert.equal(ctx2.reused, true, 'already staged prompt is not staged again');
+      ctx2.ingested = true;
+      promptsSeen = [];
+      let secondCall = 0;
+      let sawLandedPaths = [];
+      const secondMessages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: raw },
+      ];
+      const secondTurn = await turn(model, secondMessages, null, root, async () => {
+        secondCall += 1;
+        if (secondCall === 1) {
+          const text = JSON.stringify(secondMessages);
+          assert.match(text, /Recovered task checkpoint|\[Build state\]/, 'resume carries the checkpoint/build-state note');
+          assert.match(text, /index\.html/, 'resume names the landed file instead of starting from zero');
+          assert.match(text, /Recorded plan: 1\/7 done/, 'resume plan counts the landed first file as done');
+          assert.doesNotMatch(text, /Still open: Write index\.html|Next unfinished module: index\.html/, 'resume plan does not send the model back to the already-landed first file');
+          assert.match(text, /Still open: Write bin\/hookwatch\.js/, 'resume plan points at the next unfinished file');
+          const prompt = hordePrompt(secondMessages, 'P'.repeat(2_200), TEXT_SYSTEM_PROMPT, { bigPrompt: ctx2 });
+          promptsSeen.push(prompt);
+          assert.ok(prompt.length < 12_000, `resume prompt is compact (${prompt.length})`);
+          assert.ok(prompt.includes(ctx2.path));
+          assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), 'resume does not re-read the whole prompt');
+          assert.ok(!prompt.includes('RESUME-UNIQUE-MARKER'), 'resume does not resend the prompt body');
+          assert.match(prompt, /Files already on disk: index\.html|index\.html/);
+          return {
+            text: '', toolCalls: [{ name: 'write_file', args: { path: 'bin/hookwatch.js', content: 'export const hookwatchReady = true;\n' } }],
+            assistantMessage: { role: 'assistant', content: '' },
+            responseRoute: { provider: 'fake', id: 'fake' },
+          };
+        }
+        const state = await readBuildState(root);
+        sawLandedPaths = state?.landed?.map((m) => m.path) || [];
+        throw new Error('stop after resume step');
+      }, { promptContext: ctx2 }, {
+        maxSteps: 4, autoContinue: false, verify: { enabled: false }, metrics: {},
+        toolRunner: (name, args) => runTool(name, args, { root, approve: async () => true, requireReads: false }),
+      });
+      assert.equal(secondTurn, null);
+      assert.deepEqual(sawLandedPaths.sort(), ['bin/hookwatch.js', 'index.html'], 'file set survives the route switch');
+      assert.equal(await fs.readFile(path.join(root, 'index.html'), 'utf8'), '<!doctype html>\n<html><body><main>HookWatch dashboard</main></body></html>\n', 'resume did not restart or rewrite the landed file');
+      assert.equal(await fs.readFile(path.join(root, 'bin/hookwatch.js'), 'utf8'), 'export const hookwatchReady = true;\n');
+      assert.equal((await readBuildState(root))?.plan.length, 4, 'plan survives the route switch');
+    } finally {
+      console.log = realLog;
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

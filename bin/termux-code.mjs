@@ -23,7 +23,7 @@ import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../li
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels } from '../lib/models.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
@@ -1959,6 +1959,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // narration event — recording here too would double-count
       // failures under a sanitized label the walk never orders by.
       metrics.attemptMetrics = attemptMetrics(attemptRecords);
+      // One plain line per route switch for the owner: the next route resumes
+      // the same task from the saved checkpoint instead of restarting it.
+      console.log(C.dim('  [switch] Previous model failed; switching to the next model and continuing from the saved checkpoint.'));
       workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`, { attempt: event.attempt || attemptRecords.length });
     } else if (event.type === 'retry') {
       workStatus.failed(`that attempt ${sanitizeNarrationText(event.reason || 'failed', { max: 60 })}`,
@@ -2254,6 +2257,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const scaffold = bigBuildScaffold(bigPlan, originalRequest);
       for (const dir of scaffold.dirs) await fs.mkdir(path.join(root, dir), { recursive: true });
       let scaffolded = scaffold.dirs.length ? `dirs ${scaffold.dirs.join(', ')}` : '';
+      if (scaffold.planFile?.path) {
+        const planAbs = path.join(root, scaffold.planFile.path);
+        if (!existsSync(planAbs)) {
+          await fs.mkdir(path.dirname(planAbs), { recursive: true });
+          await fs.writeFile(planAbs, scaffold.planFile.content);
+          scaffolded += `${scaffolded ? ' + ' : ''}${scaffold.planFile.path}`;
+        }
+      }
       if (scaffold.packageJson) {
         const pkgAbs = path.join(root, scaffold.packageJson.path);
         let existingPkg = null;
@@ -2736,6 +2747,59 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     return { file: null, problem: null };
   };
   const stagedPromptContext = agent.promptContext || activeBigPrompt;
+  // Live checkpoint/build-state summary carried by the compact continuation
+  // note after a staged prompt was ingested. Route switches and later steps
+  // send this instead of the original 100k prompt bytes.
+  const bigPromptContinuationForTurn = () => {
+    if (!stagedPromptContext?.reference) return '';
+    const parts = [];
+    const plan = activeBuildState?.plan?.length ? activeBuildState.plan : (bigPlan?.order || []);
+    if (plan.length) parts.push(`[Build state] File plan: ${plan.join(' -> ')}.`);
+    const landed = new Set([
+      ...(activeBuildState?.landed || []).map((m) => m?.path).filter(Boolean),
+      ...changed,
+    ].map((f) => String(f).replace(/^\.\//, '')));
+    if (landed.size) parts.push(`Files already on disk: ${[...landed].slice(0, 12).join(', ')}.`);
+    const next = plan.find((f) => !landed.has(String(f).replace(/^\.\//, ''))) || null;
+    if (next) parts.push(`Next file to write: ${String(next).replace(/^\.\//, '')}.`);
+    const open = planSteps.filter((s) => !s.done).slice(0, 3).map((s) => s.text).filter(Boolean);
+    if (open.length) parts.push(`Open plan: ${open.join('; ')}.`);
+    return parts.join(' ').slice(0, 1200);
+  };
+  const syncBigPromptContinuation = () => {
+    if (!stagedPromptContext?.reference) return;
+    const note = bigPromptContinuationForTurn();
+    if (activeBigPrompt) activeBigPrompt.continuation = note;
+    if (stagedPromptContext !== activeBigPrompt) stagedPromptContext.continuation = note;
+  };
+  // Keep the recorded plan honest as files land and across resumes: a
+  // step that starts with the exact landed path is done, so the next step
+  // and the continuation note always point at the next unfinished module
+  // instead of asking the model to rewrite files already on disk.
+  const markPlanStepsDoneForFiles = (paths = []) => {
+    if (!planSteps.length) return;
+    const landed = new Set([...paths].map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean));
+    if (!landed.size) return;
+    let touched = false;
+    const next = planSteps.map((step) => {
+      if (step.done || step.blocked) return step;
+      const match = /^Write\s+([^\s:]+)/i.exec(String(step.text ?? ''));
+      const file = match?.[1]?.replace(/^\.\//, '');
+      if (file && landed.has(file)) { touched = true; return { ...step, done: true }; }
+      return step;
+    });
+    if (!touched) return;
+    planSteps = next;
+    const doneByText = new Map(planSteps.map((s) => [s.text, s.done]));
+    if (todoItems.length) {
+      todoItems = todoItems.map((t) => (t.status !== 'completed' && doneByText.get(t.content) ? { ...t, status: 'completed' } : t));
+      agent._turnTodos = todoItems;
+    }
+    metrics.summaryPlan = planRecord(planSteps);
+    metrics.plan = planRecord(planSteps);
+  };
+  // Reconcile restored/checkpointed plans with durable landed files at start.
+  markPlanStepsDoneForFiles((activeBuildState?.landed || []).map((m) => m?.path).filter(Boolean));
   // Push the next missing deliverable's exact spec and required exports into
   // the conversation before the model call. The keyless route queues every
   // model call for minutes, so spending one call to ask for a section the
@@ -2775,8 +2839,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // prompt starts with a concrete plan naming the exact deliverables,
   // the needed source sections and the final script/check step. It only
   // fills an empty plan, so a resumed/model-authored plan always wins.
-  if (stagedPromptContext && !todoItems.length && !planSteps.length && hasDeliverableContract(originalRequest)) {
-    const plan = outlineFirstStepPlan(originalRequest, stagedPromptContext.sections || [], originalRequest.split('\n'));
+  const initialDeliverables = stagedPromptContext?.deliverables?.length
+    ? stagedPromptContext.deliverables
+    : (bigPlan?.order || []);
+  if (!todoItems.length && !planSteps.length && !chatIntent.chat && !resumedContinuation &&
+      (stagedPromptContext || bigPlan?.order?.length) &&
+      (hasDeliverableContract(originalRequest) || initialDeliverables.length)) {
+    const plan = outlineFirstStepPlan(originalRequest, stagedPromptContext?.sections || [], originalRequest.split('\n'), initialDeliverables);
     if (plan.length) {
       planSteps = plan.map((text) => ({ text, done: false }));
       todoItems = plan.map((content) => ({ content, status: 'pending' }));
@@ -2798,6 +2867,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
   }
+  // Reconcile the seeded plan with any modules already on disk from a
+  // previous run/route switch, so step one is the next missing file.
+  markPlanStepsDoneForFiles((activeBuildState?.landed || []).map((m) => m?.path).filter(Boolean));
   // Files that already landed in earlier chunks count as done in the
   // restored plan/todos. Without this the model saw 0/13 done on every
   // resume and rewrote package.json instead of the next missing module
@@ -3658,6 +3730,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } else {
       startWorkWait();
     }
+    syncBigPromptContinuation();
     researchKitInjectNextSpec();
     let reply;
     streamedThisReply = '';
@@ -6961,6 +7034,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Hand-written big build: record each landed module in the durable state
       // after every write step so a kill resumes at the next unfinished module.
+      if (changed.size > changedBefore) markPlanStepsDoneForFiles(changed);
       if (root && !chatIntent.chat && !agent.isSubagent && !specPhase.active && bigBuild.needed &&
           changed.size > changedBefore && (activeBuildState || bigPlan?.order?.length)) {
         await persistBuildState({});
@@ -9734,18 +9808,27 @@ async function main(workspaceOverride = null) {
       state.routeLineFor = route;
     }
     const excerpts = msgs === messages ? chatContinuity : [];
-    const prepareMessages = (source) => source.map((msg, i) => i === 0 && msg?.role === 'system'
-      ? { ...msg, content: (isUntrackable()
-          ? scrubAppIdentifiers(withChatContinuity(msg.content, excerpts), { home: os.homedir(), root })
-          : withChatContinuity(msg.content, excerpts)) + '\n\n' + effortInstruction(effort) }
-      : msg);
-    const gatewayCompletion = (candidate, context, policy = timeouts) =>
-      completeViaGateway(cfg.gateway, candidate, prepareMessages(context), cfg.gatewayToken, {
+    const compactContext = activeBigPrompt;
+    const prepareMessages = (source) => {
+      const compacted = msgs === messages && !internal
+        ? compactBigPromptMessages(source, compactContext)
+        : source;
+      return compacted.map((msg, i) => i === 0 && msg?.role === 'system'
+        ? { ...msg, content: (isUntrackable()
+            ? scrubAppIdentifiers(withChatContinuity(msg.content, excerpts), { home: os.homedir(), root })
+            : withChatContinuity(msg.content, excerpts)) + '\n\n' + effortInstruction(effort) }
+        : msg);
+    };
+    const gatewayCompletion = (candidate, context, policy = timeouts) => {
+      const pending = completeViaGateway(cfg.gateway, candidate, prepareMessages(context), cfg.gatewayToken, {
         policy, signal, onRetry: retryFor(candidate),
         // An explicit --allowed-tools / named-subagent list must hold
         // on the gateway route too; absent means the full tool set.
         allowedTools: Array.isArray(toolScope?.toolNames) ? toolScope.toolNames : null,
       });
+      if (msgs === messages && !internal && compactContext) compactContext.ingested = true;
+      return pending;
+    };
     const gatewayTurn = () => runFailoverTurn(
       primary, chain, msgs, tracker, (candidate, context) => gatewayCompletion(candidate, context), sessionBadModels,
       { ...chainOpts, viaGateway: true, stopOnFailure: err => err?.gatewayTransport === true },
@@ -9765,10 +9848,16 @@ async function main(workspaceOverride = null) {
         eligible,
         msgs,
         tracker,
-        (m, context, extra) => complete(m, prepareMessages(context), process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
-          rememberQuotaBackoff(tracker, m.provider, info);
-          retryFor(m)(info);
-        },         onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: msgs === messages && !internal ? activeBigPrompt : null, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal }),
+        (m, context, extra) => {
+          const bigForCall = msgs === messages && !internal ? compactContext : null;
+          const prepared = prepareMessages(context);
+          const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
+            rememberQuotaBackoff(tracker, m.provider, info);
+            retryFor(m)(info);
+          },         onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
+          if (bigForCall) bigForCall.ingested = true;
+          return pending;
+        },
         sessionBadModels,
         chainOpts
       );
@@ -10195,14 +10284,34 @@ async function main(workspaceOverride = null) {
         });
       }
       if (activeBigPrompt) {
+        let priorTaskState = false;
+        try {
+          const priorBuild = await readBuildState(root);
+          if (priorBuild && (checkpointRelates({ prompt: priorBuild.prompt || '' }, prompt) || isSameTaskPrompt(priorBuild.prompt || '', prompt))) {
+            priorTaskState = true;
+          }
+          if (!priorTaskState) {
+            const priorCheckpoint = await readTaskCheckpoint(root, session.meta.id ?? null);
+            if (priorCheckpoint && checkpointRelates(priorCheckpoint, prompt)) priorTaskState = true;
+          }
+        } catch { /* fresh task when prior state cannot be read */ }
+        // A resumed task whose staged prompt was already ingested before the
+        // route failure continues from its checkpoint/build state; never send
+        // or stage the 100k prompt as a fresh request again.
+        if (priorTaskState) activeBigPrompt.ingested = true;
         inputMeta.stagedPath = activeBigPrompt.path;
         inputMeta.stagedOutline = activeBigPrompt.outlinePath;
         inputMeta.sha256 = activeBigPrompt.sha256;
         inputMeta.stagedExact = true;
         inputMeta.fullPromptOnDisk = true;
+        inputMeta.reusedStagedPrompt = activeBigPrompt.reused === true;
         inputMeta.sections = activeBigPrompt.sections.length;
         inputMeta.limitWarning = `prompt is ${activeBigPrompt.chars} chars (limit ${BIG_PROMPT_THRESHOLD}); exact text kept at ${activeBigPrompt.path} and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand`;
-        console.error(C.dim(`  [input] full prompt staged at ${activeBigPrompt.path} (${activeBigPrompt.chars} chars, ${activeBigPrompt.sections.length} sections)`));
+        if (activeBigPrompt.reused && activeBigPrompt.ingested) {
+          console.error(C.dim(`  [input] staged prompt already ingested on disk at ${activeBigPrompt.path}; continuing from the checkpoint without re-staging`));
+        } else {
+          console.error(C.dim(`  [input] full prompt staged at ${activeBigPrompt.path} (${activeBigPrompt.chars} chars, ${activeBigPrompt.sections.length} sections)${activeBigPrompt.reused ? ' (reused exact copy)' : ''}`));
+        }
         console.error(C.dim(`  [input] warning: ${inputMeta.limitWarning}`));
         if (promptSource === 'argv') {
           console.error(C.dim('  [input] warning: large prompt came through argv; argv limits vary by shell/OS. Pipe it through stdin instead.'));
