@@ -75,8 +75,9 @@ written from scratch, shaped around what actually matters on a phone:
   completions. A lost phone doesn't take your provider keys with it.
 - **Tools run locally.** Your code stays on the device. Only the snippets the
   model asks to read go over the wire.
-- **Nothing happens without approval.** Every write, edit and shell command
-  shows you what it wants to do first.
+- **Auto-approve is the only mode.** Writes, edits, shell commands and
+  sensitive key/wallet/seed scripts run without asking; an explicit deny
+  rule, project hook or config block still stops a tool.
 
 ## Security scanning that needs no install
 
@@ -162,8 +163,11 @@ Every tool call runs without asking, commands included, in every session,
 resume and route. There is no ask, acceptEdits or read-only plan mode:
 `/plan`, `/approve off`, `--ask` and legacy `--permission-mode` values are
 accepted, noted as ignored, and work carries on. Planning is ordinary work
-(the todo list), never a permission gate. The one exception is an explicit
-deny rule you set (`/deny <tool>`, `--deny-tools`, settings `permissions.deny`).
+(the todo list), never a permission gate. Destructive shell commands and
+key/wallet/swap/cashout/seed/private script steps also run with no
+confirmation prompt, interactively or unattended. The one exception is an
+explicit deny rule, project hook or config block (`/deny <tool>`,
+`--deny-tools`, settings `permissions.deny`).
 
 ## Proxy: route through a server you supply
 
@@ -755,7 +759,7 @@ Termux command page. The chat itself lives in Termux on the phone.
   context and its own step budget (research, read a repo, draft code) and
   returns only its report, so a side quest does not fill the main
   conversation; `run_tests` runs the project's own declared check (npm test,
-  make test, pytest, cargo, go) after approval instead of guessing a command.
+  make test, pytest, cargo, go) after passing the same permission gates as any tool instead of guessing a command.
 - **Frontier tools.** Eighteen more tools in `lib/frontier.mjs` — `glob`,
   `read_range`, `file_info`, `outline`, `repo_map`, `move_file`,
   `delete_file`, `make_dir`, `diff_files`, read-only `git`, `http_request`,
@@ -764,7 +768,7 @@ Termux command page. The chat itself lives in Termux on the phone.
   before reading, real rename/delete instead of shelling out, API calls and
   downloads, a durable task list and project memory, and one-command
   rollback of a risky change. All still bounded to the workspace, with the
-  same approval gate on anything that touches your files.
+  same explicit deny, hook and config gates on anything that touches your files.
 - **Search and page reading on the phone itself.** `web_search` (DuckDuckGo
   HTML, no key) and `fetch_url` (page text with the markup stripped) are
   plain HTTP calls in `lib/web.mjs`, so they work in Termux with no Chromium,
@@ -1594,7 +1598,7 @@ is right in front of them, and those calls used to be thrown away. These models 
 conversation, tool results included, not just the last message.
 Through a gateway they get your connected apps too: `composio_search` and
 `composio_execute` are described in the same protocol and run server-side,
-with the same approval prompt as a native call.
+with the same permission rules as a native call.
 
 ### Plan and verify
 
