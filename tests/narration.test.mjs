@@ -13,6 +13,7 @@ import {
   formatElapsed,
   narrationEnabled,
   planProgressText,
+  planSentenceText,
   planStepText,
   safeUrlLabel,
   sanitizeNarrationText,
@@ -312,6 +313,22 @@ describe('work narration helpers', () => {
     ]), 'step 3 of 5: writing the CLI');
     assert.equal(planStepText([{ text: 'a', done: true }]), 'finishing up');
     assert.equal(planStepText([]), '');
+  });
+
+  it('a plan step with no label shows the tool activity, never a bare step', () => {
+    const unlabeled = [{ status: 'in_progress' }, { status: 'pending' }];
+    assert.equal(planStepText(unlabeled, { activity: 'running the tests' }),
+      'step 1 of 2: running the tests');
+    assert.equal(planStepText(unlabeled), 'step 1 of 2: working on this step');
+    assert.doesNotMatch(planStepText(unlabeled, { activity: '' }), /^step \d+ of \d+$/);
+  });
+
+  it('plan sentence reads as one plain-words plan of 3 to 5 steps', () => {
+    assert.equal(planSentenceText([
+      { content: 'reading the project files' },
+      { content: 'building the solution' },
+      { content: 'running the tests' },
+    ]), "I'll start by reading the project files, then building the solution, then running the tests.");
   });
 
   it('wait line shows work, never a model, queue or countdown', () => {

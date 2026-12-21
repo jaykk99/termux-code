@@ -46,7 +46,7 @@ import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
-import { isHordeIpBlock, providerFailureKind, providerFailureSummary, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
+import { isHordeIpBlock, providerFailureKind, providerFailureSummary, routeRejectionNote, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
 import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
 import {
   CHAT_FILES, CHAT_FILE_LIMIT, loadChatFiles, saveChatFile, clearChatFile,
@@ -147,7 +147,7 @@ import { LOCAL_RECON_URL, RECON_CONFIG_PRESETS, ensureReconBackendInBackground, 
 import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
-import { changedFilesText, chatHistoryText, checkResultText, createNarration, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
+import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import { createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
@@ -1816,6 +1816,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     narration.note(`Task: ${anchor.goal}`);
   }
   let lastPlanNote = '';
+  let displayPlanItems = [];
+  let planSentenceShown = false;
+  const currentPlanItems = () => todoItems.length ? todoItems : planSteps.length ? planSteps : displayPlanItems;
+  const showPlanSentence = (items) => {
+    if (planSentenceShown) return;
+    const sentence = planSentenceText(items);
+    if (!sentence) return;
+    planSentenceShown = true;
+    narration.note(`Plan: ${sentence}`);
+  };
   let recoveryNoticeShown = false;
   const noteRecovery = (detail) => {
     if (agent.verbose) console.log(C.dim(`  [workflow] ${detail}`));
@@ -1825,8 +1835,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
   };
   const notePlanProgress = () => {
-    workStatus.setPlan(todoItems.length ? todoItems : planSteps);
-    const text = planProgressText(todoItems.length ? todoItems : planSteps);
+    workStatus.setPlan(currentPlanItems());
+    const text = planProgressText(currentPlanItems());
     if (text && text !== lastPlanNote) {
       lastPlanNote = text;
       narration.note(text);
@@ -1851,10 +1861,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const startWorkWait = () => {
     const wait = workWaitText({
       goal: originalRequest,
-      planItems: todoItems.length ? todoItems : planSteps,
+      planItems: currentPlanItems(),
+      activity: workStatus.snapshot?.().activity || 'working on this step',
       switchAfterMs: agent.timeouts?.stallMs ?? 0,
     });
-    workStatus.setPlan(todoItems.length ? todoItems : planSteps);
+    workStatus.setPlan(currentPlanItems());
     narration.start(wait.label, wait.detail, { keepElapsed: true, startedAt: turnStartedAt });
   };
   // Provider-walk narration state for one model step. Reset before each
@@ -2031,8 +2042,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       recordReportRoute(metrics.reportRoutes, route, kind === 'quota/rate limit' || kind === 'IP access block' ? 'parked' : 'failed', kind);
       providerLastFailure = { route, kind };
       // The quota line in runFailoverTurn already names this one.
+      const rejection = routeRejectionNote(event.error);
       if (kind === 'IP access block') {
         narration.note('Horde blocked access; skipping other Horde models.');
+      } else if (rejection) {
+        narration.note(`${route} rejected the call: ${rejection}; moving on`);
       } else if (kind !== 'quota/rate limit' && event.status !== 429 && event.status !== 402) {
         const plain = {
           timeout: 'timed out',
@@ -3815,7 +3829,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               knownWaitMs: decision.knownWaitMs || 0, waitCapped: Boolean(decision.waitCapped),
               checkpointSaved: Boolean(outageCheckpoint),
             });
-            const stepText = planStepText(todoItems.length ? todoItems : planSteps);
+            const stepText = planStepText(currentPlanItems(), { activity: workStatus.snapshot?.().activity });
             const goalText = workGoalText(originalRequest);
             const where = stepText ? `Still on ${stepText}` : goalText ? `Working on: ${goalText}` : 'Still working';
             if (agent.verbose) {
@@ -6010,8 +6024,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (agent.qualityGates && !agent.isSubagent && !planGateUsed &&
         needsPlanFirst({ enabled: true, coding: progress.coding, step: spent, planSteps, toolCalls: reply.toolCalls })) {
       planGateUsed = true;
-      pendingPlanNote = `\n[Plan] ${PLAN_FIRST_NUDGE} The change above already ran; record the plan now and keep working it.`;
-      console.log(C.dim('  [quality] No plan recorded yet; letting the change run and asking for a plan with its result.'));
+      pendingPlanNote = `\n[Plan] ${PLAN_FIRST_NUDGE} The first tool call above already ran; record the plan now and keep working it.`;
+      console.log(C.dim('  [quality] No plan recorded yet; letting the tool call run and asking for a plan with its result.'));
+    }
+
+    // Say the plan in plain words before the first tool call runs. Use the
+    // model's own todo_write list when this reply carries one; otherwise
+    // show a short default plan and still ask the model to record its own.
+    if (!planSentenceShown && !agent.isSubagent && !agent.autopilot && !chatIntent.chat && reply.toolCalls.length) {
+      let planned = null;
+      for (const call of reply.toolCalls) {
+        const items = call.name === 'todo_write' ? call.args?.items
+          : (call.name === 'todo' && call.args?.action === 'write' ? call.args?.items : null);
+        if (!Array.isArray(items) || !items.length) continue;
+        const parsed = validateTodos(items);
+        if (parsed.ok && parsed.items.length) { planned = parsed.items; break; }
+      }
+      if (planned) {
+        displayPlanItems = planned;
+        workStatus.setPlan(planned);
+        showPlanSentence(planned);
+      } else {
+        displayPlanItems = defaultTaskPlan({
+          coding: progress.coding,
+          research: Boolean(progress.research || progress.researchTurns),
+        });
+        workStatus.setPlan(displayPlanItems);
+        showPlanSentence(displayPlanItems);
+      }
     }
 
     // Track whether this step did any work at all: every call a no-work

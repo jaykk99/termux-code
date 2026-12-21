@@ -255,6 +255,17 @@ describe('kilo live discovery', () => {
     assert.ok(!out.some((m) => m.id === 'lab/dolphin-paid'));
   });
 
+  it('recognises free rows by zero pricing even without a :free suffix', () => {
+    const out = filterKiloFreeModels([
+      { id: 'lab/dolphin-zero', name: 'Dolphin Zero', pricing: { prompt: '0', completion: '0' } },
+      { id: 'lab/dolphin-paid', name: 'Dolphin Paid', pricing: { prompt: '0.2', completion: '0.8' } },
+      { id: 'lab/claude-free', name: 'Aligned Free', pricing: { prompt: '0', completion: '0' } },
+    ]);
+    assert.deepEqual(out.map((m) => m.id), ['lab/dolphin-zero']);
+    assert.equal(out[0].auth, 'none');
+    assert.equal(out[0].free, true);
+  });
+
   it('a live list with no uncensored free models yields nothing — stale ids never re-enter', () => {
     const rows = [
       { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', name: 'Nemotron' },

@@ -186,23 +186,59 @@ else
   broken="\$(APP="\$APP" node -e '
     const fs = require("node:fs");
     const path = require("node:path");
+    const cp = require("node:child_process");
     const app = process.env.APP;
-    let lines = [];
-    try { lines = fs.readFileSync(path.join(app, ".install-manifest"), "utf8").split("\n"); }
-    catch { console.log(".install-manifest"); process.exit(0); }
-    for (const line of lines) {
-      const m = line.match(/^(\d+) (.+)$/);
-      if (!m) continue;
+    const manifestPath = path.join(app, ".install-manifest");
+    const sizeBroken = () => {
+      let lines = [];
+      try { lines = fs.readFileSync(manifestPath, "utf8").split("\n"); }
+      catch { return ".install-manifest"; }
+      for (const line of lines) {
+        const m = line.match(/^(\d+) (.+)$/);
+        if (!m) continue;
+        try {
+          if (fs.statSync(path.join(app, m[2])).size !== Number(m[1])) return m[2];
+        } catch { return m[2]; }
+      }
+      return "";
+    };
+    let broken = sizeBroken();
+    if (broken) {
+      // A git pull in the app dir leaves the old manifest behind. When the
+      // working tree matches git HEAD, refresh the manifest and start normally.
+      let clean = false;
       try {
-        if (fs.statSync(path.join(app, m[2])).size !== Number(m[1])) { console.log(m[2]); process.exit(0); }
-      } catch { console.log(m[2]); process.exit(0); }
+        const head = cp.execFileSync("git", ["-C", app, "rev-parse", "HEAD"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+        const status = cp.execFileSync("git", ["-C", app, "status", "--porcelain", "--", "bin", "lib"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+        clean = Boolean(head) && status === "";
+      } catch { clean = false; }
+      if (clean) {
+        const files = [];
+        const walk = (rel) => {
+          let entries = [];
+          try { entries = fs.readdirSync(path.join(app, rel), { withFileTypes: true }); } catch { return; }
+          for (const e of entries) {
+            const child = rel + "/" + e.name;
+            if (e.isDirectory()) walk(child);
+            else if (e.isFile() && child.endsWith(".mjs")) files.push(child);
+          }
+        };
+        walk("bin"); walk("lib");
+        files.sort();
+        const lines = files.map((rel) => String(fs.statSync(path.join(app, rel)).size) + " " + rel);
+        if (lines.length) {
+          try { fs.writeFileSync(manifestPath, lines.join("\n") + "\n"); broken = ""; } catch {}
+        }
+      }
     }
+    if (broken) console.log(broken);
   ' 2>/dev/null)"
 fi
 
 if [ -n "\$broken" ]; then
   if [ -n "\${TERMUX_CODE_REPAIR_TRIED:-}" ] || ! command -v curl >/dev/null 2>&1; then
     echo "termux-code install is damaged (missing or incomplete: \$broken)." >&2
+    echo "Fix: run the installer again: curl -fsSL \$INSTALL_URL | bash" >&2
     echo "Repair it with: curl -fsSL \$INSTALL_URL | bash" >&2
     exit 1
   fi
