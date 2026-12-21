@@ -587,6 +587,23 @@ describe('syntaxCheckChangedFiles', () => {
     }
   });
 
+  it('preserves input order across independent checks and only parses source', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-order-'));
+    try {
+      await Promise.all([
+        writeFile(path.join(dir, 'app.mjs'), 'throw new Error("must not execute");'),
+        writeFile(path.join(dir, 'data.json'), '{}'),
+        writeFile(path.join(dir, 'bad.mjs'), 'const x = ;'),
+        writeFile(path.join(dir, 'bad.json'), '{'),
+      ]);
+      const out = await syntaxCheckChangedFiles(dir, ['app.mjs', 'bad.mjs', 'data.json', 'bad.json']);
+      assert.deepEqual(out.checked.map(({ file }) => file), ['app.mjs', 'data.json']);
+      assert.deepEqual(out.failures.map(({ file }) => file), ['bad.mjs', 'bad.json']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('respects maxFiles', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
     try {
