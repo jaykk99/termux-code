@@ -317,12 +317,10 @@ untouched and new secrets save fresh — configuring the passphrase
 later merges the old ones in. Nothing is ever prompted for, and
 nothing is deleted.
 
-The model can pull secrets when a task needs them, by name or all,
-without asking: the secrets tool (`list`, `get`, `get_all`), or env
-injection via the bash tool's `secrets: ["openai-key"]` /
-`$SECRET_OPENAI_KEY` (output echoing a value is redacted). Pulled
-values live in task context only — redacted from the screen,
-narration, task report and persisted session, and never committed.
+The model-facing secrets tool returns names or presence, not values.
+Keep card details and wallet recovery phrases out of the agent. Enter
+payment information only in the provider's verified checkout; sign in
+your own wallet. Model-run commands are not a secure checkout.
 Ask for one back in plain words — "what is my openai key", "give me
 that key" — or explicitly: `/secret set <name>` (value prompted
 hidden, never typed on the command line), `/secret get <name>`,
@@ -574,8 +572,7 @@ Copy `.env.example` to `.env.local` for local development.
 ### Uncensored-first catalogue
 
 Every model shown by default is an uncensored build. Stock/non-uncensored
-entries are registered but hidden unless you pass `--all-models` (or
-`/models --all`); `/models` and `/model` otherwise show uncensored ids only.
+entries are registered but hidden unless you pass `--all-models`; `/models` and `/model` show only configured routes explicitly marked free in the loaded catalogue. A configured route is not a guarantee that a live request will succeed.
 The default seat is the **free** DeepSeek V4.1 Flash Uncensored endpoint.
 
 Free first (a free tier or a free key):
@@ -621,9 +618,9 @@ Or keep keys in the CLI config (mode 0600) instead of the shell:
 ```sh
 termux-code          # then, inside the REPL:
 /key ONEAI_API_KEY …
-/models --free       # only free entries
+/models              # configured free entries
 /model deepseek      # filter and switch mid-session
-/models --all        # include stock builds (same as --all-models)
+termux-code --all-models   # include stock entries in session catalogue
 ```
 
 ```json
@@ -1131,9 +1128,8 @@ prompts does not bury the conversation you were actually in.
 | Command | |
 | --- | --- |
 | `/model` | Pick a model for local read/edit/bash work |
-| `/models` | Catalogue with free/paid, tools, reasoning, context and the key each entry needs (uncensored only) |
-| `/models --free` | Only the free entries |
-| `/models --all` | Include stock builds (same as `--all-models`) |
+| `/models` | Configured free routes and declared capabilities; paid, unknown-cost and unavailable entries hidden |
+| `/models --free` | Alias for `/models` |
 | `/fork [title]` | Fork this session into a new one and continue there |
 | `/resume` | Reopen the newest saved session |
 | `/cost [--total]` | Accurate session ledger, or today/week/month and per-model totals |
@@ -1674,7 +1670,7 @@ MIT.
 
 ### Optional free-only inference mode
 
-Run `termux-code --free-only` (or set `TERMUX_CODE_FREE_ONLY=1`) to restrict inference to locally listed models explicitly marked free, excluding the hosted gateway and the opaque Bro broker, even during failover. This relies on provider price metadata rather than a billing guarantee. Normal provider quotas still apply. The registry and default mode are unchanged.
+Run `termux-code --free-only` (or set `TERMUX_CODE_FREE_ONLY=1`) to restrict inference to locally listed models explicitly marked free, excluding the hosted gateway and the opaque Bro broker, even during failover. This relies on provider price metadata rather than a billing guarantee. Normal provider quotas still apply. The registry and default execution mode are unchanged. The interactive model displays hide paid and unconfigured routes; use `--free-only` to enforce that cost policy during execution as well.
 
 ## Network and device privacy
 

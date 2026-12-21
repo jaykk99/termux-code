@@ -192,11 +192,13 @@ test('use by name: bash env injection, echoed value redacted from result', async
   const listed = await runTool('secrets', { action: 'list' }, ctx);
   assert.match(listed, /openai-key/);
   assert.ok(!listed.includes(FAKE_KEY));
-  // Model pulls by name and all, no passphrase, no asking.
+  // Model receives metadata only.
   const pulled = await runTool('secrets', { action: 'get', name: 'openai-key' }, ctx);
-  assert.ok(pulled.includes(FAKE_KEY), 'model get returns the value for the task');
+  assert.match(pulled, /is saved locally/);
+  assert.ok(!pulled.includes(FAKE_KEY));
   const pulledAll = await runTool('secrets', { action: 'get_all' }, ctx);
-  assert.ok(pulledAll.includes(FAKE_KEY), 'model get_all returns every value');
+  assert.match(pulledAll, /openai-key/);
+  assert.ok(!pulledAll.includes(FAKE_KEY));
   // But the task report still redacts a pulled value.
   const metrics2 = { reportPrompt: 'use the key', reportSteps: [], reportRoutes: [] };
   recordReportStep(metrics2.reportSteps, { name: 'secrets', args: { action: 'get', name: 'openai-key' } }, vault.redact(pulled), true);

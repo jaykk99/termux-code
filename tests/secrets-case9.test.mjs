@@ -12,7 +12,7 @@
  * ever see a placeholder, secrets(set) is a real verified action,
  * and nothing claims saved without confirmation. Every assertion
  * below counts occurrences of the fake value: zero, everywhere
- * except the vault store itself and an explicit model get.
+ * except the vault store itself.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -104,7 +104,7 @@ describe('case 9 turn: vault-save before the model, zero leaks', () => {
 });
 
 describe('secrets tool actions are consistent and honest', () => {
-  it('set saves verified without echoing; get pulls; missing never claims saved', async () => {
+  it('set saves verified without echoing; get reports presence only', async () => {
     const store = new Map();
     const ctx = {
       root: '/tmp',
@@ -118,12 +118,45 @@ describe('secrets tool actions are consistent and honest', () => {
     assert.match(setResult, /Saved as test-api-key in the vault \(verified present\)/);
     assert.equal(occurrences(setResult), 0, 'set result never echoes the value');
     const getResult = await runTool('secrets', { action: 'get', name: 'test-api-key' }, ctx);
-    assert.equal(occurrences(getResult), 1, 'explicit get is the one place the model pulls it');
+    assert.match(getResult, /is saved locally/);
+    assert.equal(occurrences(getResult), 0);
     const missing = await runTool('secrets', { action: 'get', name: 'nope-key' }, ctx);
     assert.match(missing, /No secret named "nope-key"/);
     const noVault = await runTool('secrets', { action: 'set', name: 'x-key', value: VALUE }, { root: '/tmp' });
     assert.match(noVault, /Nothing was saved; do not claim it was/);
     assert.equal(occurrences(noVault), 0);
+  });
+
+  it('keeps dummy vault values out of the next model request', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-private-vault-'));
+    const fake = '4242 4242 4242 4242';
+    const requests = [];
+    const result = (action) => ({
+      text: '', toolCalls: [{ name: 'secrets', args: { action, name: 'dummy-card' } }],
+      assistantMessage: { role: 'assistant', content: '' },
+    });
+    let pulls = 0;
+    const messages = [{ role: 'system', content: 'test' }, { role: 'user', content: 'List available vault names.' }];
+    try {
+      await turn({ id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' },
+        messages, null, root, async () => {
+          requests.push(JSON.stringify(messages));
+          if (requests.length === 1) return result('get');
+          if (requests.length === 2) return result('get_all');
+          return { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } };
+        }, {}, {
+          verify: { enabled: false }, autoContinue: false, maxSteps: 5,
+          toolRunner: (name, args, ctx) => runTool(name, args, {
+            ...ctx, approve: async () => true, secretsList: async () => ['dummy-card'],
+            secretsGet: async () => { pulls++; return { 'dummy-card': fake }; },
+          }),
+        });
+      assert.ok(requests.length >= 3);
+      assert.ok(requests.slice(1).every((request) => !request.includes(fake)));
+      assert.equal(pulls, 0, 'the model tool never invokes a raw-value getter');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('remember refuses secret values and writes nothing', async () => {

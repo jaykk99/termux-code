@@ -1240,6 +1240,39 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('routes a direct test request through the normal tool permission gate', async () => {
+    for (const denied of [true, false]) {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'tc-direct-test-'));
+      let calls = 0;
+      let toolCalls = 0;
+      let commandResult = '';
+      try {
+        await writeFile(path.join(root, 'package.json'), JSON.stringify({
+          scripts: { test: 'node fixture.mjs' },
+        }));
+        await writeFile(path.join(root, 'fixture.mjs'), "console.log('harmless fixture passed');\n");
+        const { lines } = await captureLog(() => turn(
+          fakeModel, [{ role: 'user', content: 'Run the tests.' }], null, root, async () => calls++ === 0
+            ? { text: '', toolCalls: [{ name: 'bash', args: { command: 'npm test' } }], assistantMessage: { role: 'assistant', content: '' } }
+            : plainAnswer('Stopped.'),
+          {}, {
+            maxSteps: 4, autoContinue: false, verify: { enabled: false },
+            allowedTools: denied ? ['read_file'] : ['bash'],
+            toolRunner: async (name, args, ctx) => {
+              toolCalls++;
+              commandResult = await runTool(name, args, { ...ctx, approve: async () => true });
+              return commandResult;
+            },
+          },
+        ));
+        assert.ok(calls >= 1, 'test request must not use the shell shortcut');
+        assert.equal(toolCalls, denied ? 0 : 1);
+        if (denied) assert.doesNotMatch(lines.join('\n'), /harmless fixture passed/);
+        else assert.match(commandResult, /harmless fixture passed/);
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+
   it('does not turn a denied or unrelated command into a project repair attempt', async () => {
     for (const [command, result] of [
       ['npm test', 'Declined by the user.'],

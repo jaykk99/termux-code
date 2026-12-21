@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listModels, fetchKiloModels } from '../lib/models.mjs';
 import { isUncensoredModel } from '../lib/uncensored.mjs';
+import { quoteEvidence, testEvidence, smokeGeneratedApp } from './hookwatch-evidence.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -224,7 +225,7 @@ function routeErrorSummary(stderr, json) {
   return shortError(lines.slice(-2).join(' | ') || (json?.outcome?.label ?? 'unknown'), 600);
 }
 
-async function inspectWorkspace(project) {
+async function inspectWorkspace(project, prompt) {
   const app = path.join(project, 'hookwatch');
   const exists = existsSync(app);
   const files = exists ? await walkFiles(app) : [];
@@ -257,6 +258,9 @@ async function inspectWorkspace(project) {
     'CANARY_REQ_02 present': hasText(/CANARY_REQ_02/),
     'CANARY_REQ_03 present': hasText(/CANARY_REQ_03/),
   };
+  let research = '';
+  try { research = await readFile(path.join(app, 'RESEARCH.md'), 'utf8'); } catch {}
+  const quotes = quoteEvidence(prompt, research);
   let testRun = null;
   if (exists) {
     const testFiles = files.filter((f) => /(test|spec)\.(m?js|cjs)$/i.test(f) || /^tests?\//.test(f));
@@ -269,25 +273,28 @@ async function inspectWorkspace(project) {
       const args = hasNpmTest ? ['test'] : ['--test', ...testFiles.filter((f) => /\.(m?js|cjs)$/i.test(f)).slice(0, 12)];
       const cmd = hasNpmTest ? 'npm' : process.execPath;
       const res = await runCmd(cmd, args, { cwd: app, env: { ...process.env, HOOKWATCH_ALLOW_PRIVATE: '', CI: '1' }, timeout: 45_000 });
-      testRun = { command: `${hasNpmTest ? 'npm' : 'node'} ${args.join(' ')}`, code: res.code, timedOut: res.timedOut, tail: shortError((res.stdout || '') + '\n' + (res.stderr || ''), 500) };
+      testRun = { command: `${hasNpmTest ? 'npm' : 'node'} ${args.join(' ')}`, code: res.code, timedOut: res.timedOut, counts: testEvidence(res), tail: shortError((res.stdout || '') + '\n' + (res.stderr || ''), 500) };
     }
   }
-  return { files: fileInfo.slice(0, 80), deliverables, testRun };
+  const smoke = quotes.ok && testRun?.counts?.ok ? await smokeGeneratedApp(app) : null;
+  return { files: fileInfo.slice(0, 80), deliverables, testRun, quotes, smoke };
 }
 
 function grade({ json, run, inspection, promptPreserved }) {
   const hit = Object.values(inspection.deliverables || {}).filter(Boolean).length;
   const total = Object.keys(inspection.deliverables || {}).length;
   const providerOk = Boolean(json?.ok) || ['verified', 'answered'].includes(json?.outcome?.status);
-  const testsOk = inspection.testRun ? inspection.testRun.code === 0 : false;
+  const testsOk = inspection.testRun?.counts?.ok === true;
+  const quotesOk = inspection.quotes?.ok === true;
+  const smokeOk = inspection.smoke?.ok === true;
   const coreNames = ['hookwatch/ folder', 'RESEARCH.md', 'README.md', 'server / POST /hook/:source', 'local persistence',
     'HMAC verification', 'replay + retry/backoff', 'SSRF guard / ssrf_blocked', 'dark web UI', 'CLI entrypoint', 'test file'];
   const coreHit = coreNames.filter((n) => inspection.deliverables?.[n]).length;
   let result;
-  if (providerOk && coreHit === coreNames.length && testsOk && promptPreserved === true) result = 'PASS';
+  if (providerOk && coreHit === coreNames.length && testsOk && quotesOk && smokeOk && promptPreserved === true && run.code === 0 && !run.timedOut) result = 'PASS';
   else if (hit >= 4 || coreHit >= 3 || (inspection.files?.length || 0) > 0) result = 'PARTIAL';
   else result = 'FAIL';
-  return { result, hit, total, coreHit, coreTotal: coreNames.length, providerOk, testsOk };
+  return { result, hit, total, coreHit, coreTotal: coreNames.length, providerOk, testsOk, quotesOk, smokeOk };
 }
 
 function mdEscape(s) {
@@ -404,7 +411,7 @@ async function main() {
     await writeFile(path.join(RUN_ROOT, 'logs', `${slug}.stderr.txt`), childRun.stderr);
     const json = parseJsonOutput(childRun.stdout);
     const promptPreserved = json?.input?.originalPromptPreserved ?? null;
-    const inspection = await inspectWorkspace(project);
+    const inspection = await inspectWorkspace(project, prompt);
     const summary = routeErrorSummary(childRun.stderr, json) || '';
     const error = childRun.timedOut
       ? `runner timeout after ${CHILD_TIMEOUT_MS}ms (child killed before final JSON)${summary ? ` — last route: ${summary}` : ''}`
@@ -439,6 +446,8 @@ async function main() {
       deliverables: inspection.deliverables,
       files: inspection.files,
       testRun: inspection.testRun,
+      quotes: inspection.quotes,
+      smoke: inspection.smoke,
       answerTail: shortError(json?.answer || '', 600),
       error,
       stderrTail: shortError(childRun.stderr, 800),
@@ -507,7 +516,7 @@ async function main() {
   lines.push('| Model | Result | Deliverables | Tests | Prompt kept | Exact ending error / blocker |');
   lines.push('| --- | --- | --- | --- | --- | --- |');
   for (const r of mergedRuns) {
-    const tests = r.testRun ? `${r.testRun.code === 0 ? 'pass' : 'fail'} (exit ${r.testRun.code})` : 'not run';
+    const tests = r.testRun ? `${r.testRun.counts?.ok === true ? 'pass' : 'unverified/fail'} (exit ${r.testRun.code})` : 'not run';
     const kept = r.promptPreserved === null ? 'unknown (no JSON)' : String(r.promptPreserved);
     lines.push(`| \`${mdEscape(r.provider)}/${mdEscape(r.id)}\` | ${r.result} | ${r.grade.coreHit}/${r.grade.coreTotal} core (${r.grade.hit}/${r.grade.total} checks) | ${tests} | ${kept} | ${mdEscape(r.error || r.stopReason || r.outcome?.label || 'none')} |`);
   }
@@ -523,6 +532,8 @@ async function main() {
     lines.push(`- Deliverables hit: ${hit.join(', ') || 'none'}`);
     lines.push(`- Missing: ${miss.join(', ') || 'none'}`);
     lines.push(`- Tests: ${r.testRun ? `\`${r.testRun.command}\` exit ${r.testRun.code}${r.testRun.timedOut ? ' (timed out)' : ''}: ${mdEscape(r.testRun.tail)}` : 'no test file found'}`);
+    lines.push(`- Exact canary quotes: ${r.quotes?.ok === true ? 'verified in RESEARCH.md' : 'not verified'}`);
+    lines.push(`- Independent HTTP smoke: ${r.smoke?.ok === true ? 'verified' : r.smoke?.reason || 'not run; cannot claim PASS'}`);
     lines.push(`- Exact ending error / blocker: ${mdEscape(r.error || 'none')}`);
     if (r.execution?.reportRoutes?.length) {
       lines.push(`- Route trace: ${mdEscape(r.execution.reportRoutes.map((x) => `${x.route}=${x.status}${x.reason ? `(${x.reason})` : ''}`).join('; '))}`);
