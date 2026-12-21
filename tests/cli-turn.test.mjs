@@ -1962,18 +1962,19 @@ describe('runFailoverTurn()', () => {
     assert.equal(failures[0].provider, 'kilo');
   });
 
-  it('verbose shows the failed route and the winner as they happen', async () => {
+  it('verbose shows the failed route safely and the winner as they happen', async () => {
     const chosen = M('a', 'kilo');
     const models = [chosen, M('b', 'llm7')];
     const { out, lines } = await captureLog(() =>
       runFailoverTurn(chosen, models, messages, new FailureTracker(), async (m) => {
-        if (m.id === 'a') throw new Error('kilo down');
+        if (m.id === 'a') throw new Error('HTTP 403: echoed credential EXAMPLE-PRIVATE-VALUE');
         return replyFor(m);
       }, new Set(), { verbose: true }));
     assert.equal(out.text, 'from b');
     const chain = lines.filter((l) => l.includes('[chain]'));
     assert.equal(chain.length, 2);
-    assert.match(chain[0], /kilo\/a failed .*kilo down.*trying the next route/);
+    assert.match(chain[0], /kilo: auth\/access \(HTTP 403\).*trying the next route/);
+    assert.doesNotMatch(lines.join('\n'), /EXAMPLE-PRIVATE-VALUE|echoed credential/);
     assert.match(chain[1], /answered by llm7\/b/);
   });
 
