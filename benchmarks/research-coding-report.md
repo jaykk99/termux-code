@@ -232,6 +232,13 @@ fake or stub model used):
   uses the relative `src/...` path instead of writing `tmp/...` inside the
   workspace.
 
+## Tests after these fixes
+
+- Full suite with `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`:
+  **3,090 tests, 3,090 pass, 0 fail, exit 0** (duration 408 s, 2026-12-21
+  00:14 UTC). `benchmarks/pentest-report.md` was restored after the suite
+  rewrote its run metadata.
+
 ## What still blocks a live pass
 
 The same two blockers remain, now with exact live evidence:
