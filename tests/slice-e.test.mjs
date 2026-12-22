@@ -88,8 +88,8 @@ describe('slice E error ladder', () => {
 
   it('redacts secrets and stacks from quoted error text', () => {
     const line = explainError(new Error('GET https://x/?api_key=sk-1234567890abcdef failed\n    at foo (x.js:1)'));
-    assert.doesNotMatch(line, /sk-1234|at foo/);
-    assert.match(line, /redacted/);
+    assert.doesNotMatch(line, /sk-1234|at foo|api_key/);
+    assert.match(line, /The request failed/);
     assert.doesNotMatch(redactErrorText('Bearer abcdefghij'), /abcdefghij/);
   });
 

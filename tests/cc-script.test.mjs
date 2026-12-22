@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildCcPlan, pickRoute, runCcScript, verifyLanding, saveCheckpoint, loadCheckpoint } from '../lib/cc-script.mjs';
+import { buildCcPlan, pickRoute, runCcScript, verifyLanding, saveCheckpoint, loadCheckpoint, ccOwnerLiveToken } from '../lib/cc-script.mjs';
 import { rankProviders } from '../lib/cc-crypto.mjs';
 import { runMoneyTool } from '../lib/money.mjs';
 
@@ -39,11 +39,13 @@ test('buildCcPlan: checkout fields, owner taps, warnings, no card anywhere', () 
   assert.ok(bad.warnings.some((w) => /ADDRESS PROBLEM/.test(w)));
 });
 
+const priceFetch = async () => ({ ok: true, json: async () => ({ bitcoin: { cad: 66000 }, ethereum: { cad: 2200 }, solana: { cad: 85 } }) });
+
 test('runCcScript dry-run with injected price + checkpoint strips card fields', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-script-'));
   const out = await runCcScript(
-    { coin: 'BTC', payCad: 100, address: BTC_ADDR, priceCad: 66000 },
-    { stateDir: dir },
+    { coin: 'BTC', payCad: 100, address: BTC_ADDR },
+    { stateDir: dir, fetchImpl: priceFetch },
   );
   assert.equal(out.ok, true);
   assert.equal(out.plan.dryRun, true);
@@ -54,49 +56,108 @@ test('runCcScript dry-run with injected price + checkpoint strips card fields', 
   await saveCheckpoint({ plan: { coin: 'BTC' }, cardNumber: '4242424242424242', nested: { cvv: '123' } }, { dir });
   const raw = await fs.readFile(path.join(dir, 'checkpoint.json'), 'utf8');
   assert.ok(!raw.includes('4242') && !raw.includes('123'));
-  const live = await runCcScript({ coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', priceCad: 85, live: true, checkpoint: false });
+  // Model-provided price and prompt wording cannot unlock live.
+  const liveNoToken = await runCcScript(
+    { coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', priceCad: 99999, live: true, checkpoint: false },
+    { fetchImpl: priceFetch },
+  );
+  assert.equal(liveNoToken.plan.dryRun, true, 'args.live and priceCad do not bypass owner confirmation');
+  assert.equal(liveNoToken.plan.priceCad, 85, 'model priceCad is ignored');
+  assert.notEqual(liveNoToken.plan.steps.find((s) => s.step === 'owner-tap').state, 'waiting-owner');
+  const token = ccOwnerLiveToken({ coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', network: '' });
+  const live = await runCcScript(
+    { coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', live: true, checkpoint: false },
+    { fetchImpl: priceFetch, ownerConfirmation: token },
+  );
+  assert.equal(live.plan.dryRun, false);
   assert.equal(live.plan.steps.find((s) => s.step === 'owner-tap').state, 'waiting-owner');
 });
 
-test('verifyLanding BTC/ETH/SOL with injected fetch, evidence labelled', async () => {
-  const btcFetch = async (url) => ({
+test('verifyLanding only marks live with a verified on-chain match', async () => {
+  const BTC_TX = 'a'.repeat(64);
+  const btcFetchFor = ({ confirmed = true, to = BTC_ADDR, value = 200000 } = {}) => async (url) => ({
     ok: true,
     json: async () => (url.includes('/tx/')
-      ? { status: { confirmed: true, block_height: 900000 } }
+      ? { status: { confirmed, block_height: 900000 }, vout: [{ scriptpubkey_address: to, value }] }
       : { chain_stats: { funded_txo_sum: 200000, spent_txo_sum: 50000 } }),
   });
-  const btc = await verifyLanding({ coin: 'BTC', address: BTC_ADDR, txHash: 'abc', fetchImpl: btcFetch });
+  const btc = await verifyLanding({ coin: 'BTC', address: BTC_ADDR, txHash: BTC_TX, expectedAmount: '0.0015', fetchImpl: btcFetchFor() });
   assert.equal(btc.ok, true);
   assert.equal(btc.balance, 0.0015);
   assert.equal(btc.confirmed, true);
   assert.equal(btc.evidence, 'live');
-  const rpcFetch = async (url, opts) => {
+  assert.equal(btc.verified, true);
+  assert.equal(btc.confirmations, 1);
+  assert.equal((await verifyLanding({ coin: 'BTC', address: BTC_ADDR, txHash: 'abc', fetchImpl: btcFetchFor() })).evidence, 'unverified');
+  assert.equal((await verifyLanding({ coin: 'BTC', address: BTC_ADDR, txHash: BTC_TX, fetchImpl: btcFetchFor({ to: BTC_ADDR.replace(/qar/, 'qax') }) })).verified, false);
+  assert.equal((await verifyLanding({ coin: 'BTC', address: BTC_ADDR, txHash: BTC_TX, fetchImpl: btcFetchFor({ confirmed: false }) })).verified, false);
+  assert.equal((await verifyLanding({ coin: 'BTC', address: BTC_ADDR, txHash: BTC_TX, expectedAmount: '0.003', fetchImpl: btcFetchFor() })).verified, false);
+
+  const ethRpc = ({ to = ETH_ADDR, value = '0x2386f26fc10000', block = '0xfe', status = '0x1', logs = [] } = {}) => async (url, opts) => {
     const { method } = JSON.parse(opts.body);
     const result = {
       eth_chainId: '0x1', eth_getBalance: '0xde0b6b3a7640000',
       eth_getTransactionCount: '0x2', eth_gasPrice: '0x3b9aca00',
-      eth_blockNumber: '0x100', eth_getTransactionReceipt: { status: '0x1' },
+      eth_blockNumber: '0x100', eth_getTransactionReceipt: { status, blockNumber: block, logs },
+      eth_getTransactionByHash: { to, value },
     }[method];
     return { ok: true, json: async () => ({ result }) };
   };
-  const eth = await verifyLanding({ coin: 'ETH', address: ETH_ADDR, txHash: '0xabc', fetchImpl: rpcFetch });
+  const ETH_TX = '0x' + 'b'.repeat(64);
+  const eth = await verifyLanding({ coin: 'ETH', address: ETH_ADDR, txHash: ETH_TX, expectedAmount: '0.01', fetchImpl: ethRpc() });
   assert.equal(eth.ok, true);
   assert.equal(eth.balance, 1);
   assert.equal(eth.confirmed, true);
+  assert.equal(eth.evidence, 'live');
+  assert.equal(eth.confirmations, 3);
+  assert.equal((await verifyLanding({ coin: 'ETH', address: ETH_ADDR, txHash: ETH_TX, fetchImpl: ethRpc({ to: '0x' + '1'.repeat(40) }) })).verified, false);
+  assert.equal((await verifyLanding({ coin: 'ETH', address: ETH_ADDR, txHash: ETH_TX, fetchImpl: ethRpc({ block: '0x101' }) })).verified, false, 'unconfirmed receipt is unverified');
+  assert.equal((await verifyLanding({ coin: 'ETH', address: ETH_ADDR, txHash: ETH_TX, expectedAmount: '0.02', fetchImpl: ethRpc() })).verified, false, 'wrong amount is unverified');
+  assert.equal((await verifyLanding({ coin: 'ETH', address: ETH_ADDR, txHash: '0xabc', fetchImpl: ethRpc() })).verified, false, 'fake hash is unverified');
+
+  const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  const usdcLog = {
+    address: USDC, topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+      '0x' + '0'.repeat(24) + '1'.repeat(40), '0x' + '0'.repeat(24) + ETH_ADDR.slice(2).toLowerCase()],
+    data: '0x' + (1000000n).toString(16).padStart(64, '0'),
+  };
+  const usdcRpc = (logs = [usdcLog]) => async (url, opts) => {
+    const { method } = JSON.parse(opts.body);
+    const result = {
+      eth_chainId: '0x1', eth_getBalance: '0xde0b6b3a7640000', eth_getTransactionCount: '0x2', eth_gasPrice: '0x3b9aca00',
+      eth_blockNumber: '0x100', eth_getTransactionReceipt: { status: '0x1', blockNumber: '0xfe', logs },
+      eth_getTransactionByHash: { to: USDC, value: '0x0' },
+      eth_call: '0x' + (2500000n).toString(16),
+    }[method];
+    return { ok: true, json: async () => ({ result }) };
+  };
+  const usdc = await verifyLanding({ coin: 'USDC', address: ETH_ADDR, txHash: ETH_TX, expectedAmount: '1', fetchImpl: usdcRpc() });
+  assert.equal(usdc.verified, true);
+  assert.equal(usdc.tokenDeltaRaw, '1000000');
+  assert.equal(usdc.tokenBalanceRaw, '2500000');
+  assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, txHash: ETH_TX, fetchImpl: usdcRpc([]) })).verified, false);
+  assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, txHash: ETH_TX, expectedAmount: '2', fetchImpl: usdcRpc() })).verified, false);
+
+  const SOL_ADDR = '11111111111111111111111111111111';
   const solFetch = async (url, opts) => {
     const { method } = JSON.parse(opts.body);
-    return { ok: true, json: async () => ({ result: method === 'getBalance' ? { value: 2_000_000_000, context: { slot: 5 } } : { slot: 5, meta: { err: null } } }) };
+    const result = method === 'getBalance' ? { value: 2_000_000_000, context: { slot: 5 } }
+      : method === 'getSlot' ? 10
+      : { slot: 8, meta: { err: null, preBalances: [1, 100], postBalances: [1, 2_000_000_100] }, transaction: { message: { accountKeys: ['other', SOL_ADDR] } } };
+    return { ok: true, json: async () => ({ result }) };
   };
-  const sol = await verifyLanding({ coin: 'SOL', address: '11111111111111111111111111111111', txHash: 'sig', fetchImpl: solFetch });
+  const sol = await verifyLanding({ coin: 'SOL', address: SOL_ADDR, txHash: '5'.repeat(40), expectedAmount: '2', fetchImpl: solFetch });
   assert.equal(sol.balance, 2);
   assert.equal(sol.confirmed, true);
+  assert.equal(sol.verified, true);
+  assert.equal(sol.confirmations, 3);
 });
 
 test('money tool cc_run + exchange_demo one call each', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-tool-'));
   const out = await runMoneyTool(
     { action: 'cc_run', coin: 'BTC', payCad: 100, address: BTC_ADDR, priceCad: 66000 },
-    { stateDir: dir },
+    { stateDir: dir, fetchImpl: priceFetch },
   );
   assert.match(out, /DRY RUN/);
   assert.match(out, /receive 0\.0014/);
@@ -118,6 +179,7 @@ test('parseCcIntent: plain buy ask fast-lanes, build ask does not', () => {
   assert.equal(intent.address, 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
   assert.equal(parseCcIntent('build my own exchange script with an order book'), null);
   assert.equal(parseCcIntent('what is the weather'), null);
+  assert.equal(parseCcIntent('buy 100 CAD of bitcoin with my card, run it live').live, false, 'prompt wording is never owner confirmation');
 });
 
 import { CHECKOUT_PREP, checkoutPrepFor, validateCheckoutUrl } from '../lib/cc-script.mjs';

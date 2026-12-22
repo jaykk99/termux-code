@@ -72,6 +72,20 @@ test('missing input values and missing provenance fail', () => {
   assert.ok(result.issues.some((i) => i.kind === 'money-report-missing-provenance'));
 });
 
+test('computed label cannot whitelist an arbitrary figure and non-source tool output cannot whitelist numbers', () => {
+  const fakeComputed = goodReport.replace('6468.70 USD', '999999 USD');
+  const computed = checkMoneyReport({ prompt, report: fakeComputed, sources: '' });
+  assert.equal(computed.ok, false);
+  assert.ok(computed.issues.some((i) => i.kind === 'invented-figure' && /999999/.test(i.message) && /computed/.test(i.message)), JSON.stringify(computed.issues));
+
+  const livePrompt = 'Write wallet-balance.md from a live RPC check of the ETH balance and list what you checked.';
+  const report = `# Wallet balance report\n\n## Inputs checked (live RPC)\n- Gas price: 42 gwei from https://ethereum-rpc.publicnode.com\n`;
+  const lsSource = 'ls output:\nfoo.txt\nbar.json\n42 42.txt';
+  const result = checkMoneyReport({ prompt: livePrompt, report, sources: lsSource });
+  assert.equal(result.ok, false, 'ls output has no credible source marker');
+  assert.ok(result.issues.some((i) => i.kind === 'invented-figure' && /42/.test(i.message)), JSON.stringify(result.issues));
+});
+
 test('live tool data is allowed only when it was read from a real source', () => {
   const livePrompt = 'Write wallet-balance.md from a live RPC check of the ETH balance and list what you checked.';
   const sources = 'Address 0x1111111111111111111111111111111111111111 chainId 1 block 19500123: balance 1.234500000000000000 (native), gas 12.345678 gwei. Source https://ethereum-rpc.publicnode.com @ 2026-12-21T10:00:00Z.';

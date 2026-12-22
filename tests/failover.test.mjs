@@ -549,7 +549,8 @@ describe('formatAttempts()', () => {
       { provider: 'groq', modelId: 'x', ok: false, latencyMs: 12, error: '429 rate limited' },
       { provider: 'kilo', modelId: 'y', ok: true, latencyMs: 900, error: null },
     ]);
-    assert.match(lines[0], /\[fail\] groq\/x 12ms — 429 rate limited/);
+    assert.match(lines[0], /\[fail\] groq\/x 12ms — groq: quota\/rate limit \(HTTP 429\)/);
+    assert.doesNotMatch(lines[0], /429 rate limited/);
     assert.match(lines[1], /\[ok\] kilo\/y 900ms/);
   });
 });
@@ -630,7 +631,8 @@ describe('renderError() — no more "[object Object]"', () => {
     });
     const lines = formatAttempts([a]);
     assert.doesNotMatch(lines[0], /\[object Object\]/);
-    assert.match(lines[0], /queue rejected the job/);
+    assert.match(lines[0], /horde: unclassified error/);
+    assert.doesNotMatch(lines[0], /queue rejected the job/);
   });
 });
 
@@ -1174,6 +1176,20 @@ describe('quiet failure reporting', async () => {
     assert.match(lines[0], /No provider answered/);
     assert.ok(lines.some((l) => l.startsWith('[fail] horde/m1')));
     assert.equal(lines.filter((l) => l.startsWith('[fail]')).length, 3);
+  });
+
+  it('never prints raw provider HTML or model error text, even in verbose', () => {
+    const hostile = [{
+      ok: false, provider: 'horde', modelId: 'm1', latencyMs: 10,
+      error: 'HTTP 500 <img src=x onerror=alert(1)> raw provider body and stack',
+    }];
+    for (const verbose of [false, true]) {
+      const lines = chainFailureLines({ attempts: hostile }, { verbose });
+      const out = lines.join('\n');
+      assert.doesNotMatch(out, /<img|onerror|raw provider body/i);
+      assert.match(out, /service error/i);
+      assert.match(out, /\/model|--model/);
+    }
   });
 
   it('says something useful when there were no attempts at all', () => {

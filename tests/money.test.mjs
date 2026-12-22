@@ -4,7 +4,7 @@ import {
   detectMoneyTask, moneyNote, detectSecrets, redactSecrets, secretRefusalNote,
   compareQuotes, formatQuoteComparison, keccak256, checksumAddress,
   validateAddress, buildTxPreview, decodeCalldata, checkAddress,
-  runMoneyTool, MONEY_RULE, MONEY_RULE_SHORT,
+  runMoneyTool, MONEY_RULE, MONEY_RULE_SHORT, mainnetOwnerToken,
 } from '../lib/money.mjs';
 import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
@@ -137,13 +137,33 @@ test('testnet tx preview works; mainnet refused without explicit confirmation', 
   const mainnet = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20' });
   assert.equal(mainnet.ok, false);
   assert.match(mainnet.error, /MAINNET \(real money\)/);
-  const confirmed = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', mainnetConfirm: 'MAINNET' });
+  const confirmAlone = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', mainnetConfirm: 'MAINNET' });
+  assert.equal(confirmAlone.ok, false, 'model-supplied MAINNET string is not owner confirmation');
+  assert.match(confirmAlone.error, /owner action token/);
+  const ownerToken = mainnetOwnerToken({ chain: 'ethereum', to: ADDR, valueEth: '0.01' });
+  const gas = { gasSource: 'https://gas.example/api', gasCheckedAt: '2026-12-19T12:00:00Z' };
+  const confirmed = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
   assert.equal(confirmed.ok, true);
   assert.equal(confirmed.network, 'MAINNET');
+  const wrongAmount = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.02', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(wrongAmount.ok, false, 'owner token is bound to the exact amount');
+  const zeroGas = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '0', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(zeroGas.ok, false);
+  const noChecksum = buildTxPreview({ chain: 'ethereum', to: ADDR.toLowerCase(), valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(noChecksum.ok, false);
+  const noGasLabel = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken });
+  assert.equal(noGasLabel.ok, false);
+  const zeroAddress = buildTxPreview({ chain: 'ethereum', to: '0x' + '0'.repeat(40), valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(zeroAddress.ok, false);
 
   const viaTool = await runMoneyTool({ action: 'preview_tx', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20' });
   assert.match(viaTool, /Unsigned tx preview \(testnet sepolia/);
   assert.match(viaTool, /worst-case total 0\.01042 ETH/);
+  // A model-supplied token in tool args is ignored; only owner/CLI context counts.
+  const modelToken = await runMoneyTool({ action: 'preview_tx', chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', mainnetConfirm: 'MAINNET', ownerConfirmation: ownerToken });
+  assert.match(modelToken, /Refused|refused without an owner action token/);
+  const ownerTool = await runMoneyTool({ action: 'preview_tx', chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', ...gas }, { ownerMainnetConfirmation: ownerToken });
+  assert.match(ownerTool, /MAINNET ethereum/);
 });
 
 test('unlimited approval decoded and flagged; capped approval is not', () => {

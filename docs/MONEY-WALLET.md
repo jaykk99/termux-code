@@ -77,9 +77,11 @@ unrecoverable); small test buy first on a new provider/destination.
   `money check_address` (read-only JSON-RPC balance/nonce/gas,
   source + time labelled; read methods only, no send path exists).
 - Code that moves funds defaults to testnet (Sepolia etc.).
-  Mainnet requires the owner's explicit confirmation naming amount,
-  chain and destination (`mainnetConfirm: "MAINNET"` in
-  `money preview_tx`).
+  Mainnet requires an owner action token bound to the exact chain,
+  destination and amount (`TERMUX_CODE_MAINNET_CONFIRM`, format
+  `MAINNET:<chain>:<to>:<amount>`). A model-supplied `mainnetConfirm`
+  string is never enough; `money preview_tx` and mainnet
+  `withdrawPrep` refuse without the token.
 - Preview before signing, always: value + gas ceiling + worst-case
   total, decoded calldata, exact wei math. The preview is watch-only
   and unsigned (`watchOnly: true`, `signing: none`): public addresses
@@ -92,14 +94,19 @@ unrecoverable); small test buy first on a new provider/destination.
   source/time label warns instead of understating or faking cost.
 - Only public-address, read-only RPC calls exist (`eth_chainId`,
   `eth_getBalance`, `eth_getTransactionCount`, `eth_gasPrice`,
-  `eth_blockNumber`); there is no sign or broadcast path in this app.
+  `eth_blockNumber`, `eth_getTransactionReceipt`,
+  `eth_getTransactionByHash`, `eth_call` read-only `balanceOf`); there
+  is no sign or broadcast path in this app.
 - Receipts: `money receipt_record` stores provider, coin, pay/receive,
   fee, spot, source+time, tx hash/explorer URL and evidence level in
   `~/.termux-code/cc-script/receipts.jsonl` (mode 0600); landed runs
   write one automatically after explorer/RPC verification.
   `money receipts_list` reads them back. Receipts are `live` only
-  with a tx hash or explorer URL, otherwise `unverified`, and card
-  numbers/seeds are stripped/redacted before writing.
+  after an on-chain match: status 1, recipient matches, value matches
+  (token transfer log and token delta for USDC/USDT), and at least one
+  confirmation. A fake/other-recipient/wrong-amount/unconfirmed tx or
+  a bare hash stays `unverified`; card numbers/seeds are
+  stripped/redacted before writing.
 - Scam checks: contract/destination addresses from the official
   source only, no support-DM/airdrop links, a too-good rate means a
   fake site, small test amount first on a new destination.
@@ -117,8 +124,10 @@ unrecoverable); small test buy first on a new provider/destination.
   conversion, and similar). A report must list every input value and
   its source in an "Inputs checked" section, label derived figures
   `computed`, and never state a balance, price or gas figure that is
-  not in the prompt data or read from a real tool/live source this
-  turn. Invented figures and unverified balance claims fail the check;
+  not in the prompt data or read from a credible live source this
+  turn. A `computed` label does not whitelist an arbitrary figure: it
+  must follow from the listed inputs, and non-source tool output such
+  as `ls` cannot supply numbers. Invented figures and unverified balance claims fail the check;
   the agent gets up to two repair nudges, then stops with
   `money_report_unverified`. Tests are in
   `tests/money-report-check.test.mjs`.

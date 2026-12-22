@@ -7,6 +7,7 @@ import { EscrowBook } from '../lib/exchange/escrow.mjs';
 import { RiskEngine } from '../lib/exchange/risk.mjs';
 import { AuditLog } from '../lib/exchange/audit.mjs';
 import { Exchange } from '../lib/exchange/engine.mjs';
+import { mainnetOwnerToken } from '../lib/money.mjs';
 import { parseUnits, formatUnits } from '../lib/exchange/decimal.mjs';
 
 test('ledger double-entry: balanced only, no protected negatives, derived balances', () => {
@@ -136,7 +137,20 @@ test('engine end to end paper: deposit, match+settle+fees, AMM swap, escrow, wit
   assert.equal(prep.unsignedPreview.ok, true);
   assert.equal(prep.unsignedPreview.network, 'testnet');
   assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', {}).ok, false);
-  assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: '0xabc' }).ok, true);
+  assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: '0xabc' }).ok, false);
+  const realHash = '0x' + 'a'.repeat(64);
+  assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: realHash }).ok, false, 'hash alone is not verified proof');
+  const proof = { verified: true, evidence: 'live', txHash: realHash, coin: 'ETH', confirmations: 2 };
+  assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: realHash, landing: proof }).ok, true);
+  // Mainnet withdrawal requires the owner action token bound to chain/to/amount.
+  ex.deposit('j', 'ETH', '1');
+  const mainnetRefused = ex.withdrawPrep('j', 'ETH', '0.1', { address: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', chain: 'ethereum', maxFeePerGasGwei: '10' });
+  assert.equal(mainnetRefused.ok, false);
+  assert.match(mainnetRefused.error, /owner action token/);
+  const token = mainnetOwnerToken({ chain: 'ethereum', to: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', amount: '0.1' });
+  const mainnetOk = ex.withdrawPrep('j', 'ETH', '0.1', { address: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', chain: 'ethereum', maxFeePerGasGwei: '10', gasSource: 'https://gas.example/api', gasCheckedAt: '2026-12-19T12:00:00Z', ownerConfirmation: token });
+  assert.equal(mainnetOk.ok, true, mainnetOk.error);
+  assert.equal(mainnetOk.unsignedPreview.network, 'MAINNET');
   const dash = ex.dashboard('j');
   assert.equal(dash.ledger.ok, true);
   assert.equal(dash.audit.ok, true);

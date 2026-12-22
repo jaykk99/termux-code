@@ -213,6 +213,11 @@ test('oversized records shrink to fit instead of vanishing', async () => {
   const back = await readTaskCheckpoint(root);
   assert.ok(back);
   assert.ok(back.prompt.length <= 240);
+  assert.ok(back.promptPath, 'oversize checkpoint keeps a staged prompt path');
+  const full = await fs.readFile(path.join(root, back.promptPath), 'utf8');
+  assert.equal(full.length, CHECKPOINT_LIMIT * 2, 'full prompt is preserved on disk');
+  const withPath = checkpointSnapshot(progress(), { prompt: 'task', promptPath: '.termux-code/prompts/staged.txt' });
+  assert.equal(withPath.promptPath, '.termux-code/prompts/staged.txt');
 });
 
 test('validation drops unknown fields and wrong statuses', () => {

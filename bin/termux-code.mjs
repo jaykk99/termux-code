@@ -1690,9 +1690,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const { parseCcIntent, runCcScript } = await import('../lib/cc-script.mjs');
       const ccIntent = parseCcIntent(String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
       if (ccIntent) {
-        const out = await runCcScript(ccIntent);
+        const out = await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
         const answer = out.ok
-          ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.plan.elapsedMs}ms · dry-run, say "run it live" to advance to your tap`
+          ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.plan.elapsedMs}ms · ${out.plan.dryRun ? 'DRY RUN — live needs the owner confirmation token (TERMUX_CODE_CC_LIVE_CONFIRM), not a prompt word' : 'LIVE — stopped at owner-tap; owner action required'}`
           : `CC script could not quote live: ${out.error}. No numbers guessed; retry in a minute.`;
         metrics.stopReason = 'model_answer';
         metrics.verification = 'not_run';
@@ -1759,11 +1759,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             console.error(`  [research] preflight ok: fetched=${out.fetched.length} cached=${out.cached.length} ${out.written ? `wrote ${out.written}` : 'research.md already valid'} facts=${out.factsFile} (${out.elapsedMs}ms)`);
           }
         } else if (agent.verbose && out.error) {
-          console.error(`  [research] preflight skipped: ${out.error}`);
+          console.error('  [research] preflight skipped: no usable source data this turn');
         }
       }
-    } catch (err) {
-      if (agent.verbose) console.error(`  [research] preflight failed: ${String(err?.message || err).slice(0, 200)}`);
+    } catch {
+      if (agent.verbose) console.error('  [research] preflight failed: unavailable this turn');
     }
   }
   // Local deterministic lane (efficiency 2026-12-19): plain git
@@ -2526,6 +2526,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } : progress;
       return await writeTaskCheckpoint(root, checkpointSnapshot(state, {
         prompt: redactSecrets(resumedTask?.prompt || originalRequest),
+        promptPath: activeBigPrompt?.path ?? resumedTask?.promptPath ?? null,
         stopReason,
         sessionId: agent.sessionId ?? null,
         plan: planSteps.length ? planSteps : resumedTask?.plan,
@@ -4161,7 +4162,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             ? 'every completed provider attempt returned no usable reply before the wait limit'
             : 'every provider route was still busy or down at the wait limit',
           'resume from the checkpoint');
-        console.log(C.amber('  [provider] ' + err.message));
+        console.log(C.amber('  [provider] ' + (explainError(err)?.message || 'Provider routes are unavailable right now.')));
         if (err.providerFailures?.length) {
           metrics.providerFailures = err.providerFailures;
           metrics.providerAttemptDetails = err.providerAttemptDetails;
@@ -8418,6 +8419,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           if (progress.coding || progress.outputFile || outageEligibleTask({ request: lastUser })) {
             await writeTaskCheckpoint(root, checkpointSnapshot(progress, {
               prompt: resumedCheckpoint?.prompt || lastUser,
+              promptPath: activeBigPrompt?.path ?? resumedCheckpoint?.promptPath ?? null,
               stopReason: 'internal_error',
               sessionId,
               plan: agent.metrics?.summaryPlan ?? resumedCheckpoint?.plan ?? [],

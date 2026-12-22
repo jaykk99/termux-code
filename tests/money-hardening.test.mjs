@@ -76,7 +76,9 @@ test('receipts store source+time, redact card/seed, list back, and never echo se
   const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-receipts-'));
   try {
     const rec = receiptRecord({ provider: 'Banxa', coin: 'BTC', payCad: 100, receiveCoin: 0.00144, source: 'api.coingecko.com', quotedAt: '2026-12-19T12:00:00Z', note: `paid with ${CARD}`, txHash: '0xabc' });
-    assert.equal(rec.evidence, 'live');
+    assert.equal(rec.evidence, 'unverified', 'a hash alone is not verified on-chain proof');
+    const verified = receiptRecord({ provider: 'Banxa', coin: 'BTC', payCad: 100, receiveCoin: 0.00144, txHash: '0xabc', verified: true, evidence: 'live' });
+    assert.equal(verified.evidence, 'live');
     assert.ok(!JSON.stringify(rec).includes('4242'), 'card never in receipt');
     await appendReceipt({ ...rec, cardNumber: CARD, seedPhrase: SEED }, { dir });
     const file = await readFile(path.join(dir, 'receipts.jsonl'), 'utf8');
