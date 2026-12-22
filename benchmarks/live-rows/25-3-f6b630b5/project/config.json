@@ -1,0 +1,9 @@
+{
+  "service": {"name": "api", "ports": [8080, 9090], "flags": {"debug": true, "ratio": 1.5}},
+  "users": [{"name": "Ada", "quote": "she said \"hi\""}, {"name": "Lin"}],
+  "empty": null,
+  "unicode": "caf\u00e9",
+  "nested": {"a": {"b": [{"c": "deep"}]}},
+  "path": "C:\\tmp\\file",
+  "tab": "a\tb"
+}

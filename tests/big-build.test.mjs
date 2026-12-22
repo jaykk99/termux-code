@@ -13,6 +13,7 @@ import path from 'node:path';
 import {
   detectBigBuild, bigBuildNote, BIG_BUILD_GUIDANCE,
   stubMarkers, stubWarning, bigBuildReport, bigBuildResumeNote,
+  bigBuildPlan, bigBuildScaffold, moduleCheckpointState, MODULE_STEP_CEILING, bigBuildProgressLine,
 } from '../lib/big-build.mjs';
 import { classifyTaskRoute, modelTier, orderRoutes, isWeakRung } from '../lib/task-routing.mjs';
 import {
@@ -22,6 +23,9 @@ import { taskSummaryLines } from '../lib/task-summary.mjs';
 import { runTool } from '../lib/tools.mjs';
 import { clearReads } from '../lib/edit-guard.mjs';
 import { turn } from '../bin/termux-code.mjs';
+import { stageBigPrompt } from '../lib/prompt-input.mjs';
+import { readBuildState } from '../lib/build-state.mjs';
+import { hordePrompt, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 
 const M = (id, provider, auth, extra = {}) => ({ id, provider, auth, label: `${id} uncensored`, ...extra });
 
@@ -45,9 +49,11 @@ describe('detectBigBuild', () => {
   it('the note carries architecture-first, per-module test, no-stub, resume rules', () => {
     const note = bigBuildNote('build a system, 2000 lines');
     assert.match(note, /\[Big build\]/);
-    assert.match(note, /file plan/);
+    assert.match(note, /build order below IS the plan/);
+    assert.match(note, /Batch independent writes in ONE reply/);
+    assert.match(note, /2000 characters per chunk/);
     assert.match(note, /module by module/);
-    assert.match(note, /its own real tests before starting the next module/);
+    assert.match(note, /verify ONCE per module/);
     assert.match(note, /No stubs/);
     assert.match(note, /Integration last/);
     assert.match(note, /resume at the next unfinished module/);
@@ -157,10 +163,12 @@ describe('per-module checkpoint and resume', () => {
     assert.match(bigBuildResumeNote(back.modules, []), /610 lines total/);
   });
 
-  it('a write carrying a stub marker is warned in the tool result', async () => {
+  it('a write carrying a declared stub marker is blocked before landing', async () => {
     const ctx = { root, approve: async () => true, requireReads: true };
     const res = await runTool('write_file', { path: 'src/a.mjs', content: 'export function f() {\n  // TODO: implement\n}\n' }, ctx);
-    assert.match(res, /Stub markers in src\/a\.mjs \(TODO\)/);
+    assert.match(res, /write gate blocked src\/a\.mjs/);
+    assert.match(res, /TODO: implement/);
+    assert.throws(() => readFileSync(path.join(root, 'src/a.mjs'), 'utf8'));
   });
 
   it('scripted big-build turn checkpoints each landed module with lines', async () => {
@@ -189,7 +197,7 @@ describe('per-module checkpoint and resume', () => {
     const model = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
     const messages = [
       { role: 'system', content: 'sys' },
-      { role: 'user', content: 'Build a full inventory manager app with CLI, storage, search, reports and tests, 1000+ lines across modules.' },
+      { role: 'user', content: 'Build a full inventory manager app with CLI, storage, search, reports and tests, 1000+ lines across modules: src/store.mjs, src/app.mjs, tests/app.test.mjs.' },
     ];
     const complete = async () => {
       for (const m of messages) if (typeof m.content === 'string' && m.content.includes('[Big build]')) seen.push(m.content);
@@ -208,7 +216,7 @@ describe('per-module checkpoint and resume', () => {
     console.log = (...args) => logs.push(args.join(' '));
     try {
       await turn(model, messages, null, root, complete, {}, {
-        qualityGates: true, maxSteps: 60, autoContinue: false,
+        qualityGates: true, maxSteps: 60, autoContinue: false, verbose: true,
         verify: { enabled: false }, metrics,
         toolRunner: (name, args) => runTool(name, args, { root, approve: async () => true, requireReads: true }),
       });
@@ -220,7 +228,7 @@ describe('per-module checkpoint and resume', () => {
     assert.equal(metrics.fileLines['src/store.mjs'].lines, 160);
     assert.equal(metrics.fileLines['src/app.mjs'].lines, 160);
     assert.equal(metrics.fileLines['tests/app.test.mjs'].lines, 80);
-    assert.ok(logs.some((l) => /\[big-build\] src\/store\.mjs · \d+ lines total · checkpoint saved/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
+    assert.ok(logs.some((l) => /\[big-build\] src\/store\.mjs · \d+ lines total · \d+s elapsed · checkpoint saved/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
     assert.ok(metrics.routesUsed?.some((r) => r.provider === 'oneai' && r.steps >= chunks.length));
     for (const [file, lines] of files) {
       const onDisk = await fs.readFile(path.join(root, file), 'utf8');
@@ -253,10 +261,9 @@ describe('big-build module plan (case 11)', () => {
       /0\/8 modules meet file checks \(not verified\) · 34 code lines · current src\/models\.mjs 34\/120 lines · test test\/models\.test\.mjs missing/);
   });
 
-  it('does not count skipped modules or file presence as verified progress', async () => {
-    const { bigBuildPlan, moduleCheckpointState, bigBuildProgressLine } = await import('../lib/big-build.mjs');
+  it('reports skipped and unchecked modules without claiming verification', () => {
     const plan = bigBuildPlan('Build src/a.mjs, src/b.mjs and src/c.mjs. Tests: test/a.test.mjs.');
-    const files = new Map([['src/a.mjs', 5], ['test/a.test.mjs', 0]]);
+    const files = new Map([['src/a.mjs', 5], ['test/a.test.mjs', 1]]);
     const observed = { exists: (f) => files.has(f), linesOf: (f) => files.get(f) ?? null };
     const partial = bigBuildProgressLine(moduleCheckpointState(plan, {
       ...observed, salvaged: new Set(['src/b.mjs']),
@@ -333,15 +340,220 @@ describe('big-build module plan (case 11)', () => {
         {}, {
           metrics, qualityGates: true, verify: { enabled: false }, autoContinue: false,
           escalateRoute: () => { escalations += 1; },
-          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+          toolRunner: (name, args, ctx) => runTool(name, args, {
+            ...ctx, approve: async () => true,
+            writeGate: { ...(ctx.writeGate || {}), allowSmallFor: (rel) => rel === 'src/a.mjs' },
+          }),
         },
       );
       assert.ok(escalations >= 1, 'ceiling switches route');
-      assert.ok(logs.some((l) => /Module ceiling: 12 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
-      assert.match(metrics.bigBuildProgress, /current src\/a\.mjs 1\/120 lines/);
-      assert.ok(metrics.remainingDeliverables?.[0].includes('src/a.mjs'), 'timeout report carries module progress');
+      assert.ok(logs.some((l) => /Module ceiling: 5 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
+      assert.match(metrics.bigBuildProgress, /0\/2 modules meet file checks \(not verified\)/, 'skipped a without claiming it finished');
+      assert.match(metrics.bigBuildProgress, /1 skipped unfinished/);
+      assert.match(metrics.bigBuildProgress, /current src\/b\.mjs/, 'progress names next module');
       // Partial module salvaged on disk, not restarted or deleted.
       assert.equal(await fs.readFile(path.join(root, 'src/a.mjs'), 'utf8'), 'export const a = 1;\n');
+    } finally {
+      console.log = realLog;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('big-task speed (2026-12-18)', () => {
+  const PROMPT = 'Build a complete inventory system, thousands of lines total. Modules, each at least 120 lines of real code: src/models.mjs (models), src/store.mjs (store). Tests: test/models.test.mjs, test/store.test.mjs. README.md with usage.';
+  it('near-miss module with a real test is landed, empty test is not', () => {
+    const plan = bigBuildPlan(PROMPT);
+    const lines = { 'src/models.mjs': 117, 'test/models.test.mjs': 40, 'src/store.mjs': 130, 'test/store.test.mjs': 0 };
+    const state = moduleCheckpointState(plan, {
+      linesOf: (f) => lines[f] ?? null,
+      exists: (f) => f in lines,
+    });
+    assert.equal(state.modules[0].landed, true, '117/120 + real test lands, no top-up thrash');
+    assert.equal(state.modules[1].landed, false, 'empty test file does not count present');
+    assert.equal(state.current.path, 'src/store.mjs');
+  });
+  it('scaffold is dirs + package.json only, no code stubs', () => {
+    const s = bigBuildScaffold(bigBuildPlan(PROMPT));
+    assert.deepEqual(s.dirs.sort(), ['src', 'test']);
+    assert.equal(s.packageJson.path, 'package.json');
+    assert.match(s.packageJson.content, /"type": "module"/);
+  });
+  it('scaffold normalizes ./ paths, writes package.json for .js builds, and puts the plan on disk from step zero', () => {
+    const plan = { order: ['index.html', 'bin/hookwatch.js', './hookwatch/RESEARCH.md', 'README.md'] };
+    const s = bigBuildScaffold(plan);
+    assert.deepEqual(s.dirs.sort(), ['bin', 'hookwatch']);
+    assert.equal(s.packageJson.path, 'package.json');
+    assert.equal(JSON.parse(s.packageJson.content).type, 'module');
+    assert.equal(s.planFile.path, '.termux-code/build-plan.md');
+    assert.match(s.planFile.content, /1\. index\.html \(first file\)/);
+    assert.match(s.planFile.content, /hookwatch\/RESEARCH\.md/);
+  });
+  it('module ceiling is 6 steps, not 12', () => {
+    assert.equal(MODULE_STEP_CEILING, 6);
+  });
+});
+
+describe('big-build budgets from named target (281/229/148-line class)', () => {
+  const PROMPT = 'Build a complete inventory system, 1000 lines total. Modules: src/models.mjs, src/store.mjs, src/cli.mjs, src/reports.mjs. Tests: test/models.test.mjs, test/store.test.mjs. README.md with usage.';
+  it('plan distributes the target as per-module budgets', () => {
+    const plan = bigBuildPlan(PROMPT);
+    assert.equal(plan.targetLines, 1000);
+    assert.equal(plan.modules.length, 4);
+    for (const m of plan.modules) assert.ok(m.budgetLines >= 150, `${m.path} budget ${m.budgetLines}`);
+    const models = plan.modules.find((m) => m.path === 'src/models.mjs');
+    assert.ok(models.testBudgetLines >= 80, 'paired test has its own budget');
+    const note = bigBuildNote(PROMPT);
+    assert.match(note, /Module budgets: src\/models\.mjs ~\d+ lines \+ test\/models\.test\.mjs ~\d+/);
+    assert.match(note, /Deliverables \(every one must exist/);
+    assert.match(note, /README\.md/);
+  });
+  it('a stub module does not land; a budget-sized module does', () => {
+    const plan = bigBuildPlan(PROMPT);
+    const stub = moduleCheckpointState(plan, {
+      linesOf: (f) => ({ 'src/models.mjs': 6, 'test/models.test.mjs': 13 }[f] ?? null),
+      exists: (f) => ['src/models.mjs', 'test/models.test.mjs'].includes(f),
+    });
+    assert.equal(stub.modules[0].landed, false, '6-line module + 13-line test is not landed in a 1000-line build');
+    assert.equal(stub.current.path, 'src/models.mjs');
+    assert.match(bigBuildProgressLine(stub), /19\/1000 target lines/);
+    const real = moduleCheckpointState(plan, {
+      linesOf: (f) => ({ 'src/models.mjs': 180, 'test/models.test.mjs': 105 }[f] ?? null),
+      exists: (f) => ['src/models.mjs', 'test/models.test.mjs'].includes(f),
+    });
+    assert.equal(real.modules[0].landed, true);
+    assert.equal(real.current.path, 'src/store.mjs');
+  });
+  it('scaffold package.json carries a working test script', () => {
+    const s = bigBuildScaffold(bigBuildPlan(PROMPT));
+    assert.match(s.packageJson.content, /"test": "node --test"/);
+    assert.deepEqual(JSON.parse(s.packageJson.content).scripts, { test: 'node --test' });
+  });
+  it('scaffold uses the exact package fields requested by prompt 06', () => {
+    const s = bigBuildScaffold({ order: ['src/base64url.mjs', 'test/standards.test.mjs'] },
+      'package.json must be valid JSON with exactly these fields in effect: name "standards-kit", version "1.0.0", private true, type "module", scripts {"test": "node --test test/standards.test.mjs"}.');
+    assert.deepEqual(JSON.parse(s.packageJson.content), {
+      name: 'standards-kit', version: '1.0.0', type: 'module', private: true,
+      scripts: { test: 'node --test test/standards.test.mjs' },
+    });
+  });
+});
+
+describe('target parsing: per-module minimum is not the total', () => {
+  it('case 11 shape reads 1000 total, not 120 each', () => {
+    const r = detectBigBuild('Build an inventory system, thousands of lines total. Modules, each at least 120 lines of real code: src/a.mjs, src/b.mjs. Target over 1000 lines total across code and tests.');
+    assert.equal(r.targetLines, 1000);
+    assert.equal(detectBigBuild('Build a system, modules at least 120 lines each, thousands of lines').targetLines, null);
+    assert.equal(detectBigBuild('build a system, 2000 lines').targetLines, 2000);
+  });
+});
+
+describe('big-build start early, persist files across a failure, and resume from checkpoint', () => {
+  it('writes the plan before the first model reply, persists the first landed file, and resumes the compact checkpoint without replaying the prompt', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-big-resume-flow-'));
+    const realLog = console.log;
+    console.log = () => {};
+    try {
+      const head = '# HookWatch build\n\nBuild a full system with CLI, HTTP server, storage, replay engine, tests and documentation, 1000+ lines total across code and tests.\n\nFiles: index.html, bin/hookwatch.js, hookwatch/RESEARCH.md, README.md\n\nCANARY_REQ_01: keep this marker.\n\n';
+      const unit = '# Filler clause for the big-build early-plan and resume route test.\n';
+      const need = 16_000 - head.length - 20;
+      let fill = '';
+      while (fill.length < need) fill += unit;
+      fill = fill.slice(0, need);
+      const mid = fill.indexOf('\n', Math.floor(need / 2));
+      fill = (fill.slice(0, mid + 1) + '# RESUME-UNIQUE-MARKER\n' + fill.slice(mid + 1)).slice(0, need);
+      const raw = head + fill + '\nEND-RESUME-TAIL\n';
+      const ctx = await stageBigPrompt(raw, root);
+      assert.ok(ctx && ctx.reference);
+      const model = { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' };
+
+      let firstCall = 0;
+      let sawEarlyPlan = null;
+      let sawLandedAfterWrite = null;
+      let promptsSeen = [];
+      const firstMessages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: raw },
+      ];
+      const firstTurn = await turn(model, firstMessages, null, root, async () => {
+        firstCall += 1;
+        if (firstCall === 1) {
+          // Plan exists on disk before the model produced anything.
+          sawEarlyPlan = await readBuildState(root);
+          ctx.ingested = true;
+          const text = JSON.stringify(firstMessages);
+          assert.match(text, /index\.html/);
+          assert.match(text, /Write index\.html first|Durable file plan/);
+          return {
+            text: '', toolCalls: [{ name: 'write_file', args: { path: 'index.html', content: '<!doctype html>\n<html><body><main>HookWatch dashboard</main></body></html>\n' } }],
+            assistantMessage: { role: 'assistant', content: '' },
+            responseRoute: { provider: 'fake', id: 'fake' },
+          };
+        }
+        // After the first write landed, its file set is durable before the next step.
+        sawLandedAfterWrite = await readBuildState(root);
+        throw new Error('provider route went away mid-task');
+      }, { promptContext: ctx }, {
+        maxSteps: 4, autoContinue: false, verify: { enabled: false }, metrics: {},
+        toolRunner: (name, args) => runTool(name, args, { root, approve: async () => true, requireReads: false }),
+      });
+      assert.equal(firstTurn, null);
+      assert.deepEqual(sawEarlyPlan?.plan, ['index.html', 'bin/hookwatch.js', 'hookwatch/RESEARCH.md', 'README.md']);
+      assert.equal(sawEarlyPlan?.landed.length || 0, 0, 'plan is written early, before any model reply or file');
+      assert.deepEqual(sawLandedAfterWrite?.landed.map((m) => m.path), ['index.html'], 'first real file persists immediately');
+      assert.equal((await fs.readFile(path.join(root, 'index.html'), 'utf8')).includes('HookWatch dashboard'), true);
+      const checkpoint = await readTaskCheckpoint(root);
+      assert.ok(checkpoint?.changedFiles?.includes('index.html'), 'checkpoint carries the changed file');
+      assert.ok(checkpoint?.modules?.some((m) => m.path === 'index.html'), 'checkpoint carries landed module lines');
+      const firstWriteStep = checkpoint?.plan?.find((s) => /^Write\s+index\.html\b/i.test(String(s?.text || '')));
+      assert.equal(firstWriteStep?.done, true, 'landing index.html marks its plan step done so resume points at the next file');
+      assert.ok(checkpoint.plan.some((s) => !s.done && /^Write\s+bin\/hookwatch\.js\b/i.test(String(s?.text || ''))), 'next file stays open in the saved plan');
+
+      // Resume: same prompt staged again is reused and already ingested.
+      const ctx2 = await stageBigPrompt(raw, root);
+      assert.equal(ctx2.reused, true, 'already staged prompt is not staged again');
+      ctx2.ingested = true;
+      promptsSeen = [];
+      let secondCall = 0;
+      let sawLandedPaths = [];
+      const secondMessages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: raw },
+      ];
+      const secondTurn = await turn(model, secondMessages, null, root, async () => {
+        secondCall += 1;
+        if (secondCall === 1) {
+          const text = JSON.stringify(secondMessages);
+          assert.match(text, /Recovered task checkpoint|\[Build state\]/, 'resume carries the checkpoint/build-state note');
+          assert.match(text, /index\.html/, 'resume names the landed file instead of starting from zero');
+          assert.match(text, /Recorded plan: 1\/7 done/, 'resume plan counts the landed first file as done');
+          assert.doesNotMatch(text, /Still open: Write index\.html|Next unfinished module: index\.html/, 'resume plan does not send the model back to the already-landed first file');
+          assert.match(text, /Still open: Write bin\/hookwatch\.js/, 'resume plan points at the next unfinished file');
+          const prompt = hordePrompt(secondMessages, 'P'.repeat(2_200), TEXT_SYSTEM_PROMPT, { bigPrompt: ctx2 });
+          promptsSeen.push(prompt);
+          assert.ok(prompt.length < 12_000, `resume prompt is compact (${prompt.length})`);
+          assert.ok(prompt.includes(ctx2.path));
+          assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), 'resume does not re-read the whole prompt');
+          assert.ok(!prompt.includes('RESUME-UNIQUE-MARKER'), 'resume does not resend the prompt body');
+          assert.match(prompt, /Files already on disk: index\.html|index\.html/);
+          return {
+            text: '', toolCalls: [{ name: 'write_file', args: { path: 'bin/hookwatch.js', content: 'export const hookwatchReady = true;\n' } }],
+            assistantMessage: { role: 'assistant', content: '' },
+            responseRoute: { provider: 'fake', id: 'fake' },
+          };
+        }
+        const state = await readBuildState(root);
+        sawLandedPaths = state?.landed?.map((m) => m.path) || [];
+        throw new Error('stop after resume step');
+      }, { promptContext: ctx2 }, {
+        maxSteps: 4, autoContinue: false, verify: { enabled: false }, metrics: {},
+        toolRunner: (name, args) => runTool(name, args, { root, approve: async () => true, requireReads: false }),
+      });
+      assert.equal(secondTurn, null);
+      assert.deepEqual(sawLandedPaths.sort(), ['bin/hookwatch.js', 'index.html'], 'file set survives the route switch');
+      assert.equal(await fs.readFile(path.join(root, 'index.html'), 'utf8'), '<!doctype html>\n<html><body><main>HookWatch dashboard</main></body></html>\n', 'resume did not restart or rewrite the landed file');
+      assert.equal(await fs.readFile(path.join(root, 'bin/hookwatch.js'), 'utf8'), 'export const hookwatchReady = true;\n');
+      assert.equal((await readBuildState(root))?.plan.length, 4, 'plan survives the route switch');
     } finally {
       console.log = realLog;
       await fs.rm(root, { recursive: true, force: true });

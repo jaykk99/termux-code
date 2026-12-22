@@ -304,6 +304,21 @@ describe('complete() — Venice guest dispatch', () => {
     assert.equal(seen[0].url, 'https://venice-guest.example.workers.dev');
     assert.equal(typeof sentBody.prompt, 'string');
     assert.ok(sentBody.prompt.includes('hi'));
+    assert.equal(sentBody.model, 'deepseek-v4-1-flash-uncensored', 'posts the selected guest model id');
+  });
+
+  it('posts a different Venice guest model id when that entry is selected', async () => {
+    seen = [];
+    let sentBody;
+    responder = (url, options) => {
+      sentBody = JSON.parse(options.body);
+      return jsonRes({ ok: true, text: 'pong', model: 'venice-uncensored-1-2' });
+    };
+    const model = { ...guestModel, id: 'venice-uncensored-1-2', label: 'Venice Uncensored 1.2 (Venice guest)' };
+    const reply = await complete(model, [{ role: 'user', content: 'hi' }], env);
+    assert.equal(reply.text, 'pong');
+    assert.equal(sentBody.model, 'venice-uncensored-1-2');
+    assert.ok(sentBody.prompt.includes('hi'));
   });
 
   it('sends the access code when one is set, and none when it is not', async () => {

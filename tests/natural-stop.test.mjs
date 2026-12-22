@@ -287,9 +287,9 @@ describe('natural stop in the turn loop', () => {
         },
       ));
       assert.equal(out, null);
-      assert.equal(metrics.stopReason, 'verification_failed');
-      assert.ok(lines.some((line) => line.includes('failed identically 3 times')), 'nudged at three');
-      assert.ok(lines.some((line) => line.includes('failed identically 5 times')), 'stopped at five');
+      assert.equal(metrics.stopReason, 'repeated_tool_call');
+      assert.ok(lines.some((line) => /already failed, and no non-empty diff/.test(line)), 'repeat was blocked with the exact stderr tail');
+      assert.equal(calls <= 10, true, `stopped in ${calls} calls`);
       assert.ok(calls <= 10, `stopped in ${calls} calls`);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -442,12 +442,12 @@ describe('gates and stale verification (overnight 2026-12-15)', () => {
 
 describe('no-write thrash guard (overnight 2026-12-16)', () => {
   it('nudges, escalates, then stops; exemptions hold', () => {
-    assert.equal(noWriteDecision({ streak: 11, coding: true }), null);
-    assert.equal(noWriteDecision({ streak: 12, coding: true }), 'nudge');
-    assert.equal(noWriteDecision({ streak: 17, coding: true, nudged: true }), null);
-    assert.equal(noWriteDecision({ streak: 18, coding: true, nudged: true }), 'escalate');
-    assert.equal(noWriteDecision({ streak: 25, coding: true, nudged: true, escalated: true }), null);
-    assert.equal(noWriteDecision({ streak: 26, coding: true, nudged: true, escalated: true }), 'stop');
+    assert.equal(noWriteDecision({ streak: 7, coding: true }), null);
+    assert.equal(noWriteDecision({ streak: 8, coding: true }), 'nudge');
+    assert.equal(noWriteDecision({ streak: 11, coding: true, nudged: true }), null);
+    assert.equal(noWriteDecision({ streak: 12, coding: true, nudged: true }), 'escalate');
+    assert.equal(noWriteDecision({ streak: 19, coding: true, nudged: true, escalated: true }), null);
+    assert.equal(noWriteDecision({ streak: 20, coding: true, nudged: true, escalated: true }), 'stop');
     assert.equal(noWriteDecision({ streak: 40, coding: false }), null);
     assert.equal(noWriteDecision({ streak: 40, coding: true, recon: true }), null);
     assert.equal(noWriteDecision({ streak: 40, coding: true, outputFile: 'report.md' }), null);
@@ -480,10 +480,11 @@ describe('no-write thrash guard (overnight 2026-12-16)', () => {
         },
       ));
       assert.equal(out, null);
-      assert.equal(metrics.stopReason, 'steps_without_writing');
-      assert.equal(calls, 26, 'stopped at the no-write cap, not the 40-step budget');
-      assert.ok(lines.some((line) => line.includes('asking for the edit instead of more exploring')));
-      assert.ok(lines.some((line) => line.includes('escalating the route and demanding the edit')));
+      // Loop breaker (2026-12-18) sees the A-B-C exploration cycle
+      // and stops it honestly before the 20-step no-write cap.
+      assert.equal(metrics.stopReason, 'loop_detected');
+      assert.ok(calls < 20, `stopped at ${calls} calls, before the no-write cap and 40-step budget`);
+      assert.ok(lines.some((line) => line.includes('[looping]')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

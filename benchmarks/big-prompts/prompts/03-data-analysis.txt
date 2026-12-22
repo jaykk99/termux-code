@@ -1,0 +1,1334 @@
+# Prompt 3: data analysis brief with embedded CSV
+
+You are analyzing a retail order extract. The CSV is embedded below between the exact marker lines BEGIN_CSV and END_CSV. Columns are:
+order_id,date,region,channel,status,units,unit_price,product
+- unit_price is a decimal string with exactly two fractional digits; units is a positive integer.
+- A valid sale is a row whose status is "paid" or "shipped".
+- Revenue for a row is units * unit_price computed in exact integer cents (do not use floating point).
+- A refunded row has status "refunded"; count refunded orders and total refunded amount using the same exact-cent multiplication. Cancelled, pending and all other rows are excluded from both totals.
+- Top region is the region with the largest total valid-sale revenue; break ties alphabetically by region name.
+- Count distinct order_id rows (each order_id is unique in this file).
+- All amounts in output must be strings with exactly two decimal places and no currency symbol.
+
+## Embedded CSV
+BEGIN_CSV
+ORD-10001,2025-01-01,North,partner,paid,6,85.82,Blue Widget
+ORD-10002,2025-02-02,South,phone,shipped,3,49.55,Red Gasket
+ORD-10003,2025-03-03,East,partner,paid,3,128.15,Steel Bolt
+ORD-10004,2025-04-04,West,web,shipped,5,137.89,Copper Coil
+ORD-10005,2025-05-05,Central,web,paid,3,145.06,Glass Panel
+ORD-10006,2025-06-06,North,store,shipped,7,66.91,Rubber Seal
+ORD-10007,2025-07-07,South,phone,refunded,5,88.59,Alloy Rod
+ORD-10008,2025-08-08,East,partner,cancelled,3,179.95,Sensor Kit
+ORD-10009,2025-09-09,West,web,pending,2,158.02,Blue Widget
+ORD-10010,2025-10-10,Central,store,paid,4,68.97,Red Gasket
+ORD-10011,2025-11-11,North,partner,shipped,9,179.27,Steel Bolt
+ORD-10012,2025-12-12,South,partner,paid,1,71.67,Copper Coil
+ORD-10013,2025-01-13,East,store,shipped,1,151.36,Glass Panel
+ORD-10014,2025-02-14,West,web,paid,4,37.71,Rubber Seal
+ORD-10015,2025-03-15,Central,phone,shipped,2,178.50,Alloy Rod
+ORD-10016,2025-04-16,North,store,refunded,6,51.23,Sensor Kit
+ORD-10017,2025-05-17,South,phone,cancelled,2,161.74,Blue Widget
+ORD-10018,2025-06-18,East,partner,pending,5,15.30,Red Gasket
+ORD-10019,2025-07-19,West,phone,paid,5,23.77,Steel Bolt
+ORD-10020,2025-08-20,Central,web,shipped,1,174.81,Copper Coil
+ORD-10021,2025-09-21,North,partner,paid,10,9.29,Glass Panel
+ORD-10022,2025-10-22,South,phone,shipped,2,196.58,Rubber Seal
+ORD-10023,2025-11-23,East,web,paid,3,157.53,Alloy Rod
+ORD-10024,2025-12-24,West,web,shipped,4,49.99,Sensor Kit
+ORD-10025,2025-01-25,Central,store,refunded,4,10.38,Blue Widget
+ORD-10026,2025-02-26,North,partner,cancelled,8,92.93,Red Gasket
+ORD-10027,2025-03-27,South,web,pending,1,77.17,Steel Bolt
+ORD-10028,2025-04-28,East,phone,paid,4,194.10,Copper Coil
+ORD-10029,2025-05-01,West,store,shipped,3,87.19,Glass Panel
+ORD-10030,2025-06-02,Central,phone,paid,3,175.91,Rubber Seal
+ORD-10031,2025-07-03,North,phone,shipped,6,89.86,Alloy Rod
+ORD-10032,2025-08-04,South,partner,paid,3,74.42,Sensor Kit
+ORD-10033,2025-09-05,East,partner,shipped,3,44.56,Blue Widget
+ORD-10034,2025-10-06,West,store,refunded,1,87.27,Red Gasket
+ORD-10035,2025-11-07,Central,store,cancelled,4,7.49,Steel Bolt
+ORD-10036,2025-12-08,North,partner,pending,10,130.16,Copper Coil
+ORD-10037,2025-01-09,South,phone,paid,4,68.78,Glass Panel
+ORD-10038,2025-02-10,East,web,shipped,5,106.77,Rubber Seal
+ORD-10039,2025-03-11,West,store,paid,2,150.37,Alloy Rod
+ORD-10040,2025-04-12,Central,store,shipped,4,10.81,Sensor Kit
+ORD-10041,2025-05-13,North,partner,paid,7,113.02,Blue Widget
+ORD-10042,2025-06-14,South,web,shipped,5,144.73,Red Gasket
+ORD-10043,2025-07-15,East,web,refunded,4,109.23,Steel Bolt
+ORD-10044,2025-08-16,West,store,cancelled,1,70.36,Copper Coil
+ORD-10045,2025-09-17,Central,store,pending,3,159.90,Glass Panel
+ORD-10046,2025-10-18,North,phone,paid,7,9.96,Rubber Seal
+ORD-10047,2025-11-19,South,phone,shipped,5,5.86,Alloy Rod
+ORD-10048,2025-12-20,East,partner,paid,1,25.06,Sensor Kit
+ORD-10049,2025-01-21,West,store,shipped,2,75.71,Blue Widget
+ORD-10050,2025-02-22,Central,phone,paid,3,127.93,Red Gasket
+ORD-10051,2025-03-23,North,partner,shipped,10,19.43,Steel Bolt
+ORD-10052,2025-04-24,South,web,refunded,5,68.01,Copper Coil
+ORD-10053,2025-05-25,East,store,cancelled,3,46.98,Glass Panel
+ORD-10054,2025-06-26,West,web,pending,4,42.82,Rubber Seal
+ORD-10055,2025-07-27,Central,phone,paid,3,156.32,Alloy Rod
+ORD-10056,2025-08-28,North,phone,shipped,10,173.88,Sensor Kit
+ORD-10057,2025-09-01,South,web,paid,3,107.05,Blue Widget
+ORD-10058,2025-10-02,East,phone,shipped,3,101.25,Red Gasket
+ORD-10059,2025-11-03,West,store,paid,1,112.70,Steel Bolt
+ORD-10060,2025-12-04,Central,web,shipped,3,151.12,Copper Coil
+ORD-10061,2025-01-05,North,partner,refunded,10,192.02,Glass Panel
+ORD-10062,2025-02-06,South,web,cancelled,2,45.11,Rubber Seal
+ORD-10063,2025-03-07,East,phone,pending,1,44.71,Alloy Rod
+ORD-10064,2025-04-08,West,web,paid,3,59.94,Sensor Kit
+ORD-10065,2025-05-09,Central,store,shipped,4,46.03,Blue Widget
+ORD-10066,2025-06-10,North,web,paid,6,158.22,Red Gasket
+ORD-10067,2025-07-11,South,web,shipped,1,48.01,Steel Bolt
+ORD-10068,2025-08-12,East,web,paid,5,183.31,Copper Coil
+ORD-10069,2025-09-13,West,web,shipped,4,70.15,Glass Panel
+ORD-10070,2025-10-14,Central,store,refunded,1,44.31,Rubber Seal
+ORD-10071,2025-11-15,North,phone,cancelled,8,52.29,Alloy Rod
+ORD-10072,2025-12-16,South,store,pending,1,102.00,Sensor Kit
+ORD-10073,2025-01-17,East,phone,paid,1,69.88,Blue Widget
+ORD-10074,2025-02-18,West,phone,shipped,4,98.04,Red Gasket
+ORD-10075,2025-03-19,Central,partner,paid,3,97.64,Steel Bolt
+ORD-10076,2025-04-20,North,partner,shipped,9,165.13,Copper Coil
+ORD-10077,2025-05-21,South,web,paid,3,4.17,Glass Panel
+ORD-10078,2025-06-22,East,partner,shipped,1,42.19,Rubber Seal
+ORD-10079,2025-07-23,West,web,refunded,4,62.40,Alloy Rod
+ORD-10080,2025-08-24,Central,phone,cancelled,3,147.09,Sensor Kit
+ORD-10081,2025-09-25,North,phone,pending,7,182.30,Blue Widget
+ORD-10082,2025-10-26,South,web,paid,4,111.36,Red Gasket
+ORD-10083,2025-11-27,East,store,shipped,5,106.57,Steel Bolt
+ORD-10084,2025-12-28,West,phone,paid,1,42.06,Copper Coil
+ORD-10085,2025-01-01,Central,store,shipped,4,79.94,Glass Panel
+ORD-10086,2025-02-02,North,partner,paid,9,38.86,Rubber Seal
+ORD-10087,2025-03-03,South,store,shipped,1,59.85,Alloy Rod
+ORD-10088,2025-04-04,East,web,refunded,2,160.57,Sensor Kit
+ORD-10089,2025-05-05,West,partner,cancelled,2,69.11,Blue Widget
+ORD-10090,2025-06-06,Central,phone,pending,3,79.98,Red Gasket
+ORD-10091,2025-07-07,North,phone,paid,10,197.91,Steel Bolt
+ORD-10092,2025-08-08,South,partner,shipped,2,125.31,Copper Coil
+ORD-10093,2025-09-09,East,web,paid,4,95.67,Glass Panel
+ORD-10094,2025-10-10,West,web,shipped,5,72.10,Rubber Seal
+ORD-10095,2025-11-11,Central,store,paid,1,152.19,Alloy Rod
+ORD-10096,2025-12-12,North,phone,shipped,10,130.29,Sensor Kit
+ORD-10097,2025-01-13,South,store,refunded,1,158.72,Blue Widget
+ORD-10098,2025-02-14,East,phone,cancelled,1,43.98,Red Gasket
+ORD-10099,2025-03-15,West,web,pending,1,144.67,Steel Bolt
+ORD-10100,2025-04-16,Central,phone,paid,3,105.38,Copper Coil
+ORD-10101,2025-05-17,North,web,shipped,9,51.51,Glass Panel
+ORD-10102,2025-06-18,South,web,paid,2,62.95,Rubber Seal
+ORD-10103,2025-07-19,East,store,shipped,3,132.31,Alloy Rod
+ORD-10104,2025-08-20,West,phone,paid,4,59.81,Sensor Kit
+ORD-10105,2025-09-21,Central,store,shipped,5,36.59,Blue Widget
+ORD-10106,2025-10-22,North,web,refunded,9,5.72,Red Gasket
+ORD-10107,2025-11-23,South,store,cancelled,4,67.37,Steel Bolt
+ORD-10108,2025-12-24,East,web,pending,5,66.63,Copper Coil
+ORD-10109,2025-01-25,West,phone,paid,3,5.64,Glass Panel
+ORD-10110,2025-02-26,Central,phone,shipped,3,115.90,Rubber Seal
+ORD-10111,2025-03-27,North,store,paid,9,167.20,Alloy Rod
+ORD-10112,2025-04-28,South,store,shipped,3,64.84,Sensor Kit
+ORD-10113,2025-05-01,East,partner,paid,5,78.17,Blue Widget
+ORD-10114,2025-06-02,West,partner,shipped,3,6.40,Red Gasket
+ORD-10115,2025-07-03,Central,web,refunded,2,88.65,Steel Bolt
+ORD-10116,2025-08-04,North,phone,cancelled,10,140.52,Copper Coil
+ORD-10117,2025-09-05,South,partner,pending,4,183.47,Glass Panel
+ORD-10118,2025-10-06,East,partner,paid,5,75.77,Rubber Seal
+ORD-10119,2025-11-07,West,store,shipped,3,30.40,Alloy Rod
+ORD-10120,2025-12-08,Central,phone,paid,3,14.77,Sensor Kit
+ORD-10121,2025-01-09,North,phone,shipped,7,138.61,Blue Widget
+ORD-10122,2025-02-10,South,store,paid,3,193.60,Red Gasket
+ORD-10123,2025-03-11,East,store,shipped,3,39.39,Steel Bolt
+ORD-10124,2025-04-12,West,store,refunded,4,56.58,Copper Coil
+ORD-10125,2025-05-13,Central,phone,cancelled,2,99.48,Glass Panel
+ORD-10126,2025-06-14,North,web,pending,9,29.79,Rubber Seal
+ORD-10127,2025-07-15,South,web,paid,4,44.27,Alloy Rod
+ORD-10128,2025-08-16,East,phone,shipped,4,178.04,Sensor Kit
+ORD-10129,2025-09-17,West,partner,paid,5,4.41,Blue Widget
+ORD-10130,2025-10-18,Central,web,shipped,2,45.88,Red Gasket
+ORD-10131,2025-11-19,North,phone,paid,10,67.88,Steel Bolt
+ORD-10132,2025-12-20,South,web,shipped,2,6.33,Copper Coil
+ORD-10133,2025-01-21,East,partner,refunded,2,8.95,Glass Panel
+ORD-10134,2025-02-22,West,phone,cancelled,3,166.19,Rubber Seal
+ORD-10135,2025-03-23,Central,web,pending,3,22.72,Alloy Rod
+ORD-10136,2025-04-24,North,phone,paid,10,83.75,Sensor Kit
+ORD-10137,2025-05-25,South,partner,shipped,5,128.99,Blue Widget
+ORD-10138,2025-06-26,East,partner,paid,3,76.32,Red Gasket
+ORD-10139,2025-07-27,West,web,shipped,3,12.79,Steel Bolt
+ORD-10140,2025-08-28,Central,phone,paid,4,39.57,Copper Coil
+ORD-10141,2025-09-01,North,web,shipped,6,135.69,Glass Panel
+ORD-10142,2025-10-02,South,store,refunded,4,54.96,Rubber Seal
+ORD-10143,2025-11-03,East,partner,cancelled,5,63.59,Alloy Rod
+ORD-10144,2025-12-04,West,phone,pending,5,184.28,Sensor Kit
+ORD-10145,2025-01-05,Central,store,paid,4,79.78,Blue Widget
+ORD-10146,2025-02-06,North,partner,shipped,7,104.37,Red Gasket
+ORD-10147,2025-03-07,South,phone,paid,5,145.52,Steel Bolt
+ORD-10148,2025-04-08,East,phone,shipped,3,199.82,Copper Coil
+ORD-10149,2025-05-09,West,store,paid,2,104.47,Glass Panel
+ORD-10150,2025-06-10,Central,partner,shipped,2,180.11,Rubber Seal
+ORD-10151,2025-07-11,North,phone,refunded,9,101.38,Alloy Rod
+ORD-10152,2025-08-12,South,phone,cancelled,2,73.57,Sensor Kit
+ORD-10153,2025-09-13,East,phone,pending,3,71.35,Blue Widget
+ORD-10154,2025-10-14,West,partner,paid,1,71.90,Red Gasket
+ORD-10155,2025-11-15,Central,store,shipped,3,87.21,Steel Bolt
+ORD-10156,2025-12-16,North,phone,paid,9,138.25,Copper Coil
+ORD-10157,2025-01-17,South,partner,shipped,2,179.12,Glass Panel
+ORD-10158,2025-02-18,East,web,paid,4,195.35,Rubber Seal
+ORD-10159,2025-03-19,West,phone,shipped,2,59.55,Alloy Rod
+ORD-10160,2025-04-20,Central,phone,refunded,1,38.40,Sensor Kit
+ORD-10161,2025-05-21,North,web,cancelled,10,165.43,Blue Widget
+ORD-10162,2025-06-22,South,store,pending,1,101.76,Red Gasket
+ORD-10163,2025-07-23,East,partner,paid,5,90.32,Steel Bolt
+ORD-10164,2025-08-24,West,web,shipped,5,84.30,Copper Coil
+ORD-10165,2025-09-25,Central,web,paid,4,24.67,Glass Panel
+ORD-10166,2025-10-26,North,web,shipped,10,193.52,Rubber Seal
+ORD-10167,2025-11-27,South,phone,paid,1,39.14,Alloy Rod
+ORD-10168,2025-12-28,East,phone,shipped,3,181.01,Sensor Kit
+ORD-10169,2025-01-01,West,partner,refunded,3,153.40,Blue Widget
+ORD-10170,2025-02-02,Central,partner,cancelled,3,110.06,Red Gasket
+ORD-10171,2025-03-03,North,phone,pending,8,94.06,Steel Bolt
+ORD-10172,2025-04-04,South,phone,paid,2,80.27,Copper Coil
+ORD-10173,2025-05-05,East,web,shipped,1,197.36,Glass Panel
+ORD-10174,2025-06-06,West,store,paid,2,155.19,Rubber Seal
+ORD-10175,2025-07-07,Central,store,shipped,5,34.14,Alloy Rod
+ORD-10176,2025-08-08,North,phone,paid,10,178.32,Sensor Kit
+ORD-10177,2025-09-09,South,store,shipped,5,116.29,Blue Widget
+ORD-10178,2025-10-10,East,phone,refunded,5,103.48,Red Gasket
+ORD-10179,2025-11-11,West,store,cancelled,5,153.83,Steel Bolt
+ORD-10180,2025-12-12,Central,phone,pending,3,95.94,Copper Coil
+ORD-10181,2025-01-13,North,phone,paid,6,121.46,Glass Panel
+ORD-10182,2025-02-14,South,phone,shipped,3,137.17,Rubber Seal
+ORD-10183,2025-03-15,East,web,paid,4,79.12,Alloy Rod
+ORD-10184,2025-04-16,West,web,shipped,5,172.91,Sensor Kit
+ORD-10185,2025-05-17,Central,partner,paid,1,55.09,Blue Widget
+ORD-10186,2025-06-18,North,web,shipped,6,60.21,Red Gasket
+ORD-10187,2025-07-19,South,store,refunded,1,140.18,Steel Bolt
+ORD-10188,2025-08-20,East,partner,cancelled,1,163.27,Copper Coil
+ORD-10189,2025-09-21,West,phone,pending,5,119.40,Glass Panel
+ORD-10190,2025-10-22,Central,store,paid,1,49.08,Rubber Seal
+ORD-10191,2025-11-23,North,web,shipped,6,8.48,Alloy Rod
+ORD-10192,2025-12-24,South,store,paid,4,65.76,Sensor Kit
+ORD-10193,2025-01-25,East,web,shipped,5,183.78,Blue Widget
+ORD-10194,2025-02-26,West,partner,paid,2,18.11,Red Gasket
+ORD-10195,2025-03-27,Central,partner,shipped,2,117.00,Steel Bolt
+ORD-10196,2025-04-28,North,store,refunded,10,185.90,Copper Coil
+ORD-10197,2025-05-01,South,phone,cancelled,1,23.23,Glass Panel
+ORD-10198,2025-06-02,East,web,pending,5,33.38,Rubber Seal
+ORD-10199,2025-07-03,West,partner,paid,4,61.28,Alloy Rod
+ORD-10200,2025-08-04,Central,partner,shipped,2,20.70,Sensor Kit
+ORD-10201,2025-09-05,North,web,paid,8,93.19,Blue Widget
+ORD-10202,2025-10-06,South,phone,shipped,1,95.54,Red Gasket
+ORD-10203,2025-11-07,East,store,paid,1,111.61,Steel Bolt
+ORD-10204,2025-12-08,West,web,shipped,2,160.20,Copper Coil
+ORD-10205,2025-01-09,Central,partner,refunded,4,68.84,Glass Panel
+ORD-10206,2025-02-10,North,web,cancelled,9,52.64,Rubber Seal
+ORD-10207,2025-03-11,South,web,pending,5,106.47,Alloy Rod
+ORD-10208,2025-04-12,East,partner,paid,2,66.55,Sensor Kit
+ORD-10209,2025-05-13,West,partner,shipped,2,172.81,Blue Widget
+ORD-10210,2025-06-14,Central,store,paid,1,88.66,Red Gasket
+ORD-10211,2025-07-15,North,phone,shipped,8,175.98,Steel Bolt
+ORD-10212,2025-08-16,South,partner,paid,1,73.70,Copper Coil
+ORD-10213,2025-09-17,East,web,shipped,3,92.12,Glass Panel
+ORD-10214,2025-10-18,West,partner,refunded,3,106.82,Rubber Seal
+ORD-10215,2025-11-19,Central,store,cancelled,1,190.12,Alloy Rod
+ORD-10216,2025-12-20,North,web,pending,10,160.10,Sensor Kit
+ORD-10217,2025-01-21,South,phone,paid,2,149.55,Blue Widget
+ORD-10218,2025-02-22,East,phone,shipped,1,106.67,Red Gasket
+ORD-10219,2025-03-23,West,web,paid,1,194.16,Steel Bolt
+ORD-10220,2025-04-24,Central,partner,shipped,1,109.78,Copper Coil
+ORD-10221,2025-05-25,North,partner,paid,7,188.38,Glass Panel
+ORD-10222,2025-06-26,South,partner,shipped,2,93.35,Rubber Seal
+ORD-10223,2025-07-27,East,web,refunded,4,181.90,Alloy Rod
+ORD-10224,2025-08-28,West,web,cancelled,4,199.31,Sensor Kit
+ORD-10225,2025-09-01,Central,partner,pending,5,83.12,Blue Widget
+ORD-10226,2025-10-02,North,web,paid,8,170.67,Red Gasket
+ORD-10227,2025-11-03,South,phone,shipped,2,42.83,Steel Bolt
+ORD-10228,2025-12-04,East,store,paid,1,69.12,Copper Coil
+ORD-10229,2025-01-05,West,store,shipped,1,58.39,Glass Panel
+ORD-10230,2025-02-06,Central,web,paid,2,130.74,Rubber Seal
+ORD-10231,2025-03-07,North,store,shipped,8,56.73,Alloy Rod
+ORD-10232,2025-04-08,South,store,refunded,1,169.46,Sensor Kit
+ORD-10233,2025-05-09,East,store,cancelled,5,138.53,Blue Widget
+ORD-10234,2025-06-10,West,web,pending,1,48.21,Red Gasket
+ORD-10235,2025-07-11,Central,phone,paid,4,55.98,Steel Bolt
+ORD-10236,2025-08-12,North,web,shipped,7,137.99,Copper Coil
+ORD-10237,2025-09-13,South,phone,paid,3,107.14,Glass Panel
+ORD-10238,2025-10-14,East,store,shipped,1,88.35,Rubber Seal
+ORD-10239,2025-11-15,West,store,paid,1,54.98,Alloy Rod
+ORD-10240,2025-12-16,Central,partner,shipped,4,77.70,Sensor Kit
+ORD-10241,2025-01-17,North,store,refunded,8,38.71,Blue Widget
+ORD-10242,2025-02-18,South,phone,cancelled,2,122.32,Red Gasket
+ORD-10243,2025-03-19,East,phone,pending,2,76.15,Steel Bolt
+ORD-10244,2025-04-20,West,web,paid,4,140.11,Copper Coil
+ORD-10245,2025-05-21,Central,partner,shipped,1,44.60,Glass Panel
+ORD-10246,2025-06-22,North,partner,paid,10,102.99,Rubber Seal
+ORD-10247,2025-07-23,South,web,shipped,4,60.76,Alloy Rod
+ORD-10248,2025-08-24,East,partner,paid,3,113.70,Sensor Kit
+ORD-10249,2025-09-25,West,web,shipped,5,54.67,Blue Widget
+ORD-10250,2025-10-26,Central,store,refunded,1,199.13,Red Gasket
+ORD-10251,2025-11-27,North,phone,cancelled,10,179.98,Steel Bolt
+ORD-10252,2025-12-28,South,store,pending,2,142.01,Copper Coil
+ORD-10253,2025-01-01,East,partner,paid,1,164.03,Glass Panel
+ORD-10254,2025-02-02,West,phone,shipped,3,156.08,Rubber Seal
+ORD-10255,2025-03-03,Central,web,paid,5,72.45,Alloy Rod
+ORD-10256,2025-04-04,North,store,shipped,10,57.69,Sensor Kit
+ORD-10257,2025-05-05,South,phone,paid,1,138.95,Blue Widget
+ORD-10258,2025-06-06,East,phone,shipped,2,161.10,Red Gasket
+ORD-10259,2025-07-07,West,web,refunded,2,93.49,Steel Bolt
+ORD-10260,2025-08-08,Central,store,cancelled,4,87.59,Copper Coil
+ORD-10261,2025-09-09,North,store,pending,6,10.01,Glass Panel
+ORD-10262,2025-10-10,South,web,paid,4,18.16,Rubber Seal
+ORD-10263,2025-11-11,East,partner,shipped,2,18.36,Alloy Rod
+ORD-10264,2025-12-12,West,partner,paid,2,154.04,Sensor Kit
+ORD-10265,2025-01-13,Central,web,shipped,4,93.99,Blue Widget
+ORD-10266,2025-02-14,North,web,paid,6,103.40,Red Gasket
+ORD-10267,2025-03-15,South,phone,shipped,2,168.97,Steel Bolt
+ORD-10268,2025-04-16,East,phone,refunded,2,147.39,Copper Coil
+ORD-10269,2025-05-17,West,partner,cancelled,2,20.72,Glass Panel
+ORD-10270,2025-06-18,Central,web,pending,3,171.15,Rubber Seal
+ORD-10271,2025-07-19,North,phone,paid,8,24.90,Alloy Rod
+ORD-10272,2025-08-20,South,web,shipped,4,186.36,Sensor Kit
+ORD-10273,2025-09-21,East,phone,paid,2,114.99,Blue Widget
+ORD-10274,2025-10-22,West,partner,shipped,2,181.75,Red Gasket
+ORD-10275,2025-11-23,Central,partner,paid,1,90.54,Steel Bolt
+ORD-10276,2025-12-24,North,web,shipped,8,146.97,Copper Coil
+ORD-10277,2025-01-25,South,web,refunded,2,77.78,Glass Panel
+ORD-10278,2025-02-26,East,web,cancelled,5,37.36,Rubber Seal
+ORD-10279,2025-03-27,West,web,pending,2,199.23,Alloy Rod
+ORD-10280,2025-04-28,Central,phone,paid,2,57.58,Sensor Kit
+ORD-10281,2025-05-01,North,partner,shipped,9,23.09,Blue Widget
+ORD-10282,2025-06-02,South,partner,paid,2,36.36,Red Gasket
+ORD-10283,2025-07-03,East,partner,shipped,3,65.40,Steel Bolt
+ORD-10284,2025-08-04,West,phone,paid,4,90.86,Copper Coil
+ORD-10285,2025-09-05,Central,store,shipped,1,99.45,Glass Panel
+ORD-10286,2025-10-06,North,phone,refunded,9,39.70,Rubber Seal
+ORD-10287,2025-11-07,South,phone,cancelled,5,153.94,Alloy Rod
+ORD-10288,2025-12-08,East,phone,pending,3,196.49,Sensor Kit
+ORD-10289,2025-01-09,West,partner,paid,2,174.78,Blue Widget
+ORD-10290,2025-02-10,Central,store,shipped,2,110.49,Red Gasket
+ORD-10291,2025-03-11,North,partner,paid,9,27.39,Steel Bolt
+ORD-10292,2025-04-12,South,web,shipped,2,132.83,Copper Coil
+ORD-10293,2025-05-13,East,web,paid,5,109.52,Glass Panel
+ORD-10294,2025-06-14,West,partner,shipped,5,134.57,Rubber Seal
+ORD-10295,2025-07-15,Central,store,refunded,1,186.30,Alloy Rod
+ORD-10296,2025-08-16,North,web,cancelled,7,115.85,Sensor Kit
+ORD-10297,2025-09-17,South,partner,pending,1,38.15,Blue Widget
+ORD-10298,2025-10-18,East,store,paid,4,186.01,Red Gasket
+ORD-10299,2025-11-19,West,web,shipped,3,48.79,Steel Bolt
+ORD-10300,2025-12-20,Central,phone,paid,1,100.91,Copper Coil
+ORD-10301,2025-01-21,North,phone,shipped,9,65.27,Glass Panel
+ORD-10302,2025-02-22,South,web,paid,5,23.49,Rubber Seal
+ORD-10303,2025-03-23,East,store,shipped,1,87.80,Alloy Rod
+ORD-10304,2025-04-24,West,store,refunded,2,95.97,Sensor Kit
+ORD-10305,2025-05-25,Central,web,cancelled,3,101.30,Blue Widget
+ORD-10306,2025-06-26,North,web,pending,10,52.04,Red Gasket
+ORD-10307,2025-07-27,South,partner,paid,1,119.24,Steel Bolt
+ORD-10308,2025-08-28,East,partner,shipped,4,60.88,Copper Coil
+ORD-10309,2025-09-01,West,phone,paid,1,69.47,Glass Panel
+ORD-10310,2025-10-02,Central,store,shipped,3,123.79,Rubber Seal
+ORD-10311,2025-11-03,North,partner,paid,6,164.54,Alloy Rod
+ORD-10312,2025-12-04,South,partner,shipped,2,36.14,Sensor Kit
+ORD-10313,2025-01-05,East,web,refunded,3,80.76,Blue Widget
+ORD-10314,2025-02-06,West,partner,cancelled,2,12.28,Red Gasket
+ORD-10315,2025-03-07,Central,store,pending,3,7.43,Steel Bolt
+ORD-10316,2025-04-08,North,partner,paid,8,28.95,Copper Coil
+ORD-10317,2025-05-09,South,phone,shipped,3,39.88,Glass Panel
+ORD-10318,2025-06-10,East,partner,paid,2,130.89,Rubber Seal
+ORD-10319,2025-07-11,West,partner,shipped,5,159.72,Alloy Rod
+ORD-10320,2025-08-12,Central,store,paid,3,157.76,Sensor Kit
+ORD-10321,2025-09-13,North,phone,shipped,8,23.05,Blue Widget
+ORD-10322,2025-10-14,South,phone,refunded,4,143.73,Red Gasket
+ORD-10323,2025-11-15,East,partner,cancelled,5,86.96,Steel Bolt
+ORD-10324,2025-12-16,West,store,pending,5,39.01,Copper Coil
+ORD-10325,2025-01-17,Central,phone,paid,1,102.58,Glass Panel
+ORD-10326,2025-02-18,North,partner,shipped,8,33.53,Rubber Seal
+ORD-10327,2025-03-19,South,store,paid,2,29.08,Alloy Rod
+ORD-10328,2025-04-20,East,store,shipped,1,47.24,Sensor Kit
+ORD-10329,2025-05-21,West,partner,paid,5,37.19,Blue Widget
+ORD-10330,2025-06-22,Central,phone,shipped,1,176.90,Red Gasket
+ORD-10331,2025-07-23,North,store,refunded,6,131.59,Steel Bolt
+ORD-10332,2025-08-24,South,store,cancelled,4,43.49,Copper Coil
+ORD-10333,2025-09-25,East,partner,pending,1,64.56,Glass Panel
+ORD-10334,2025-10-26,West,store,paid,1,30.64,Rubber Seal
+ORD-10335,2025-11-27,Central,web,shipped,4,151.25,Alloy Rod
+ORD-10336,2025-12-28,North,store,paid,10,28.72,Sensor Kit
+ORD-10337,2025-01-01,South,partner,shipped,3,65.29,Blue Widget
+ORD-10338,2025-02-02,East,web,paid,2,165.88,Red Gasket
+ORD-10339,2025-03-03,West,web,shipped,1,90.06,Steel Bolt
+ORD-10340,2025-04-04,Central,partner,refunded,3,146.22,Copper Coil
+ORD-10341,2025-05-05,North,web,cancelled,8,133.85,Glass Panel
+ORD-10342,2025-06-06,South,phone,pending,4,166.38,Rubber Seal
+ORD-10343,2025-07-07,East,web,paid,5,66.70,Alloy Rod
+ORD-10344,2025-08-08,West,store,shipped,5,198.02,Sensor Kit
+ORD-10345,2025-09-09,Central,store,paid,3,167.77,Blue Widget
+ORD-10346,2025-10-10,North,partner,shipped,9,148.36,Red Gasket
+ORD-10347,2025-11-11,South,store,paid,1,159.12,Steel Bolt
+ORD-10348,2025-12-12,East,web,shipped,2,71.66,Copper Coil
+ORD-10349,2025-01-13,West,phone,refunded,3,183.75,Glass Panel
+ORD-10350,2025-02-14,Central,store,cancelled,5,183.21,Rubber Seal
+ORD-10351,2025-03-15,North,partner,pending,7,59.67,Alloy Rod
+ORD-10352,2025-04-16,South,store,paid,2,15.80,Sensor Kit
+ORD-10353,2025-05-17,East,partner,shipped,1,77.01,Blue Widget
+ORD-10354,2025-06-18,West,store,paid,3,75.39,Red Gasket
+ORD-10355,2025-07-19,Central,phone,shipped,3,23.62,Steel Bolt
+ORD-10356,2025-08-20,North,phone,paid,7,183.17,Copper Coil
+ORD-10357,2025-09-21,South,partner,shipped,3,126.48,Glass Panel
+ORD-10358,2025-10-22,East,web,refunded,2,172.57,Rubber Seal
+ORD-10359,2025-11-23,West,partner,cancelled,3,144.32,Alloy Rod
+ORD-10360,2025-12-24,Central,store,pending,5,51.71,Sensor Kit
+ORD-10361,2025-01-25,North,store,paid,9,170.75,Blue Widget
+ORD-10362,2025-02-26,South,phone,shipped,5,159.86,Red Gasket
+ORD-10363,2025-03-27,East,web,paid,5,116.25,Steel Bolt
+ORD-10364,2025-04-28,West,partner,shipped,4,58.86,Copper Coil
+ORD-10365,2025-05-01,Central,web,paid,4,109.67,Glass Panel
+ORD-10366,2025-06-02,North,phone,shipped,7,128.56,Rubber Seal
+ORD-10367,2025-07-03,South,partner,refunded,5,87.33,Alloy Rod
+ORD-10368,2025-08-04,East,web,cancelled,3,97.21,Sensor Kit
+ORD-10369,2025-09-05,West,phone,pending,5,42.19,Blue Widget
+ORD-10370,2025-10-06,Central,store,paid,3,42.69,Red Gasket
+ORD-10371,2025-11-07,North,phone,shipped,6,62.91,Steel Bolt
+ORD-10372,2025-12-08,South,store,paid,4,141.32,Copper Coil
+ORD-10373,2025-01-09,East,phone,shipped,2,105.25,Glass Panel
+ORD-10374,2025-02-10,West,web,paid,3,151.68,Rubber Seal
+ORD-10375,2025-03-11,Central,store,shipped,2,78.40,Alloy Rod
+ORD-10376,2025-04-12,North,web,refunded,6,124.88,Sensor Kit
+ORD-10377,2025-05-13,South,partner,cancelled,5,96.68,Blue Widget
+ORD-10378,2025-06-14,East,web,pending,5,7.58,Red Gasket
+ORD-10379,2025-07-15,West,store,paid,4,192.58,Steel Bolt
+ORD-10380,2025-08-16,Central,web,shipped,2,92.47,Copper Coil
+ORD-10381,2025-09-17,North,partner,paid,6,78.65,Glass Panel
+ORD-10382,2025-10-18,South,phone,shipped,5,7.86,Rubber Seal
+ORD-10383,2025-11-19,East,partner,paid,4,181.18,Alloy Rod
+ORD-10384,2025-12-20,West,partner,shipped,5,107.93,Sensor Kit
+ORD-10385,2025-01-21,Central,partner,refunded,2,112.16,Blue Widget
+ORD-10386,2025-02-22,North,store,cancelled,10,184.83,Red Gasket
+ORD-10387,2025-03-23,South,partner,pending,5,18.56,Steel Bolt
+ORD-10388,2025-04-24,East,store,paid,3,43.02,Copper Coil
+ORD-10389,2025-05-25,West,store,shipped,5,103.48,Glass Panel
+ORD-10390,2025-06-26,Central,web,paid,1,195.89,Rubber Seal
+ORD-10391,2025-07-27,North,store,shipped,8,64.01,Alloy Rod
+ORD-10392,2025-08-28,South,partner,paid,2,152.60,Sensor Kit
+ORD-10393,2025-09-01,East,web,shipped,1,194.06,Blue Widget
+ORD-10394,2025-10-02,West,store,refunded,5,33.98,Red Gasket
+ORD-10395,2025-11-03,Central,web,cancelled,2,196.58,Steel Bolt
+ORD-10396,2025-12-04,North,web,pending,8,176.37,Copper Coil
+ORD-10397,2025-01-05,South,store,paid,3,8.49,Glass Panel
+ORD-10398,2025-02-06,East,web,shipped,1,19.66,Rubber Seal
+ORD-10399,2025-03-07,West,partner,paid,1,19.32,Alloy Rod
+ORD-10400,2025-04-08,Central,web,shipped,4,90.33,Sensor Kit
+ORD-10401,2025-05-09,North,phone,paid,7,197.79,Blue Widget
+ORD-10402,2025-06-10,South,store,shipped,2,51.17,Red Gasket
+ORD-10403,2025-07-11,East,partner,refunded,4,20.45,Steel Bolt
+ORD-10404,2025-08-12,West,partner,cancelled,4,54.62,Copper Coil
+ORD-10405,2025-09-13,Central,web,pending,3,179.37,Glass Panel
+ORD-10406,2025-10-14,North,phone,paid,10,80.66,Rubber Seal
+ORD-10407,2025-11-15,South,store,shipped,2,34.98,Alloy Rod
+ORD-10408,2025-12-16,East,partner,paid,5,174.69,Sensor Kit
+ORD-10409,2025-01-17,West,web,shipped,5,26.91,Blue Widget
+ORD-10410,2025-02-18,Central,phone,paid,1,124.36,Red Gasket
+ORD-10411,2025-03-19,North,store,shipped,9,166.00,Steel Bolt
+ORD-10412,2025-04-20,South,store,refunded,1,164.28,Copper Coil
+ORD-10413,2025-05-21,East,phone,cancelled,1,103.06,Glass Panel
+ORD-10414,2025-06-22,West,partner,pending,5,85.20,Rubber Seal
+ORD-10415,2025-07-23,Central,web,paid,4,120.29,Alloy Rod
+ORD-10416,2025-08-24,North,phone,shipped,9,12.54,Sensor Kit
+ORD-10417,2025-09-25,South,store,paid,3,160.29,Blue Widget
+ORD-10418,2025-10-26,East,phone,shipped,3,79.33,Red Gasket
+ORD-10419,2025-11-27,West,store,paid,4,146.92,Steel Bolt
+ORD-10420,2025-12-28,Central,phone,shipped,2,134.35,Copper Coil
+ORD-10421,2025-01-01,North,phone,refunded,7,99.79,Glass Panel
+ORD-10422,2025-02-02,South,store,cancelled,5,69.87,Rubber Seal
+ORD-10423,2025-03-03,East,partner,pending,4,105.72,Alloy Rod
+ORD-10424,2025-04-04,West,store,paid,3,18.55,Sensor Kit
+ORD-10425,2025-05-05,Central,store,shipped,2,138.55,Blue Widget
+ORD-10426,2025-06-06,North,partner,paid,10,100.76,Red Gasket
+ORD-10427,2025-07-07,South,partner,shipped,2,118.40,Steel Bolt
+ORD-10428,2025-08-08,East,phone,paid,1,73.15,Copper Coil
+ORD-10429,2025-09-09,West,partner,shipped,2,135.62,Glass Panel
+ORD-10430,2025-10-10,Central,store,refunded,4,181.47,Rubber Seal
+ORD-10431,2025-11-11,North,store,cancelled,7,124.29,Alloy Rod
+ORD-10432,2025-12-12,South,partner,pending,1,181.25,Sensor Kit
+ORD-10433,2025-01-13,East,web,paid,1,14.50,Blue Widget
+ORD-10434,2025-02-14,West,partner,shipped,1,130.88,Red Gasket
+ORD-10435,2025-03-15,Central,web,paid,4,51.72,Steel Bolt
+ORD-10436,2025-04-16,North,phone,shipped,9,25.11,Copper Coil
+ORD-10437,2025-05-17,South,web,paid,3,116.03,Glass Panel
+ORD-10438,2025-06-18,East,partner,shipped,4,41.95,Rubber Seal
+ORD-10439,2025-07-19,West,partner,refunded,2,171.56,Alloy Rod
+ORD-10440,2025-08-20,Central,phone,cancelled,1,44.20,Sensor Kit
+ORD-10441,2025-09-21,North,partner,pending,6,15.22,Blue Widget
+ORD-10442,2025-10-22,South,web,paid,1,109.16,Red Gasket
+ORD-10443,2025-11-23,East,store,shipped,2,79.52,Steel Bolt
+ORD-10444,2025-12-24,West,partner,paid,2,175.55,Copper Coil
+ORD-10445,2025-01-25,Central,phone,shipped,3,22.52,Glass Panel
+ORD-10446,2025-02-26,North,store,paid,8,148.07,Rubber Seal
+ORD-10447,2025-03-27,South,phone,shipped,3,60.78,Alloy Rod
+ORD-10448,2025-04-28,East,store,refunded,5,194.88,Sensor Kit
+ORD-10449,2025-05-01,West,web,cancelled,3,40.14,Blue Widget
+ORD-10450,2025-06-02,Central,store,pending,2,38.73,Red Gasket
+ORD-10451,2025-07-03,North,store,paid,6,68.24,Steel Bolt
+ORD-10452,2025-08-04,South,store,shipped,2,8.02,Copper Coil
+ORD-10453,2025-09-05,East,phone,paid,5,40.85,Glass Panel
+ORD-10454,2025-10-06,West,partner,shipped,3,59.40,Rubber Seal
+ORD-10455,2025-11-07,Central,phone,paid,3,6.96,Alloy Rod
+ORD-10456,2025-12-08,North,store,shipped,6,196.38,Sensor Kit
+ORD-10457,2025-01-09,South,web,refunded,5,4.90,Blue Widget
+ORD-10458,2025-02-10,East,web,cancelled,5,160.03,Red Gasket
+ORD-10459,2025-03-11,West,web,pending,1,137.18,Steel Bolt
+ORD-10460,2025-04-12,Central,partner,paid,5,137.83,Copper Coil
+ORD-10461,2025-05-13,North,phone,shipped,10,184.20,Glass Panel
+ORD-10462,2025-06-14,South,phone,paid,4,129.51,Rubber Seal
+ORD-10463,2025-07-15,East,phone,shipped,5,64.69,Alloy Rod
+ORD-10464,2025-08-16,West,partner,paid,4,142.95,Sensor Kit
+ORD-10465,2025-09-17,Central,web,shipped,2,88.71,Blue Widget
+ORD-10466,2025-10-18,North,phone,refunded,6,177.79,Red Gasket
+ORD-10467,2025-11-19,South,phone,cancelled,5,102.90,Steel Bolt
+ORD-10468,2025-12-20,East,store,pending,1,82.73,Copper Coil
+ORD-10469,2025-01-21,West,store,paid,3,134.55,Glass Panel
+ORD-10470,2025-02-22,Central,phone,shipped,3,79.43,Rubber Seal
+ORD-10471,2025-03-23,North,web,paid,9,78.50,Alloy Rod
+ORD-10472,2025-04-24,South,phone,shipped,4,146.27,Sensor Kit
+ORD-10473,2025-05-25,East,store,paid,3,131.53,Blue Widget
+ORD-10474,2025-06-26,West,store,shipped,1,142.59,Red Gasket
+ORD-10475,2025-07-27,Central,web,refunded,2,101.23,Steel Bolt
+ORD-10476,2025-08-28,North,partner,cancelled,7,123.46,Copper Coil
+ORD-10477,2025-09-01,South,partner,pending,5,194.55,Glass Panel
+ORD-10478,2025-10-02,East,store,paid,4,182.43,Rubber Seal
+ORD-10479,2025-11-03,West,partner,shipped,4,129.01,Alloy Rod
+ORD-10480,2025-12-04,Central,partner,paid,4,106.92,Sensor Kit
+ORD-10481,2025-01-05,North,web,shipped,7,115.04,Blue Widget
+ORD-10482,2025-02-06,South,partner,paid,2,187.88,Red Gasket
+ORD-10483,2025-03-07,East,phone,shipped,4,91.38,Steel Bolt
+ORD-10484,2025-04-08,West,web,refunded,4,27.55,Copper Coil
+ORD-10485,2025-05-09,Central,partner,cancelled,2,83.10,Glass Panel
+ORD-10486,2025-06-10,North,store,pending,10,116.96,Rubber Seal
+ORD-10487,2025-07-11,South,store,paid,2,121.34,Alloy Rod
+ORD-10488,2025-08-12,East,phone,shipped,2,13.28,Sensor Kit
+ORD-10489,2025-09-13,West,web,paid,1,181.27,Blue Widget
+ORD-10490,2025-10-14,Central,web,shipped,3,115.93,Red Gasket
+ORD-10491,2025-11-15,North,partner,paid,8,85.11,Steel Bolt
+ORD-10492,2025-12-16,South,phone,shipped,4,107.50,Copper Coil
+ORD-10493,2025-01-17,East,partner,refunded,5,76.19,Glass Panel
+ORD-10494,2025-02-18,West,web,cancelled,5,97.84,Rubber Seal
+ORD-10495,2025-03-19,Central,partner,pending,1,175.88,Alloy Rod
+ORD-10496,2025-04-20,North,web,paid,7,79.62,Sensor Kit
+ORD-10497,2025-05-21,South,partner,shipped,1,167.99,Blue Widget
+ORD-10498,2025-06-22,East,web,paid,4,78.21,Red Gasket
+ORD-10499,2025-07-23,West,web,shipped,4,127.50,Steel Bolt
+ORD-10500,2025-08-24,Central,phone,paid,2,9.42,Copper Coil
+ORD-10501,2025-09-25,North,web,shipped,8,32.38,Glass Panel
+ORD-10502,2025-10-26,South,web,refunded,3,121.22,Rubber Seal
+ORD-10503,2025-11-27,East,store,cancelled,5,164.78,Alloy Rod
+ORD-10504,2025-12-28,West,web,pending,4,31.24,Sensor Kit
+ORD-10505,2025-01-01,Central,phone,paid,1,187.95,Blue Widget
+ORD-10506,2025-02-02,North,web,shipped,8,55.72,Red Gasket
+ORD-10507,2025-03-03,South,phone,paid,1,167.08,Steel Bolt
+ORD-10508,2025-04-04,East,partner,shipped,5,27.95,Copper Coil
+ORD-10509,2025-05-05,West,partner,paid,2,31.41,Glass Panel
+ORD-10510,2025-06-06,Central,partner,shipped,3,104.87,Rubber Seal
+ORD-10511,2025-07-07,North,phone,refunded,6,162.64,Alloy Rod
+ORD-10512,2025-08-08,South,store,cancelled,5,10.73,Sensor Kit
+ORD-10513,2025-09-09,East,store,pending,1,126.00,Blue Widget
+ORD-10514,2025-10-10,West,partner,paid,4,107.45,Red Gasket
+ORD-10515,2025-11-11,Central,web,shipped,4,122.87,Steel Bolt
+ORD-10516,2025-12-12,North,store,paid,8,41.85,Copper Coil
+ORD-10517,2025-01-13,South,phone,shipped,4,139.34,Glass Panel
+ORD-10518,2025-02-14,East,web,paid,2,160.24,Rubber Seal
+ORD-10519,2025-03-15,West,partner,shipped,4,62.70,Alloy Rod
+ORD-10520,2025-04-16,Central,phone,refunded,5,135.61,Sensor Kit
+ORD-10521,2025-05-17,North,phone,cancelled,9,171.65,Blue Widget
+ORD-10522,2025-06-18,South,partner,pending,3,91.02,Red Gasket
+ORD-10523,2025-07-19,East,store,paid,3,43.91,Steel Bolt
+ORD-10524,2025-08-20,West,web,shipped,2,39.64,Copper Coil
+ORD-10525,2025-09-21,Central,phone,paid,1,122.76,Glass Panel
+ORD-10526,2025-10-22,North,phone,shipped,9,20.62,Rubber Seal
+ORD-10527,2025-11-23,South,store,paid,4,157.88,Alloy Rod
+ORD-10528,2025-12-24,East,store,shipped,5,167.14,Sensor Kit
+ORD-10529,2025-01-25,West,partner,refunded,5,80.28,Blue Widget
+ORD-10530,2025-02-26,Central,phone,cancelled,1,38.76,Red Gasket
+ORD-10531,2025-03-27,North,store,pending,10,26.40,Steel Bolt
+ORD-10532,2025-04-28,South,web,paid,2,36.86,Copper Coil
+ORD-10533,2025-05-01,East,partner,shipped,2,98.30,Glass Panel
+ORD-10534,2025-06-02,West,store,paid,1,57.82,Rubber Seal
+ORD-10535,2025-07-03,Central,phone,shipped,3,11.87,Alloy Rod
+ORD-10536,2025-08-04,North,partner,paid,10,37.18,Sensor Kit
+ORD-10537,2025-09-05,South,web,shipped,5,154.25,Blue Widget
+ORD-10538,2025-10-06,East,web,refunded,3,44.87,Red Gasket
+ORD-10539,2025-11-07,West,partner,cancelled,3,65.88,Steel Bolt
+ORD-10540,2025-12-08,Central,web,pending,5,19.07,Copper Coil
+ORD-10541,2025-01-09,North,partner,paid,9,101.83,Glass Panel
+ORD-10542,2025-02-10,South,store,shipped,1,13.54,Rubber Seal
+ORD-10543,2025-03-11,East,partner,paid,3,95.82,Alloy Rod
+ORD-10544,2025-04-12,West,store,shipped,1,166.68,Sensor Kit
+ORD-10545,2025-05-13,Central,phone,paid,4,84.05,Blue Widget
+ORD-10546,2025-06-14,North,phone,shipped,9,148.60,Red Gasket
+ORD-10547,2025-07-15,South,phone,refunded,3,85.83,Steel Bolt
+ORD-10548,2025-08-16,East,store,cancelled,2,58.68,Copper Coil
+ORD-10549,2025-09-17,West,web,pending,5,8.52,Glass Panel
+ORD-10550,2025-10-18,Central,store,paid,5,151.77,Rubber Seal
+ORD-10551,2025-11-19,North,web,shipped,10,125.83,Alloy Rod
+ORD-10552,2025-12-20,South,partner,paid,2,84.69,Sensor Kit
+ORD-10553,2025-01-21,East,web,shipped,4,139.12,Blue Widget
+ORD-10554,2025-02-22,West,store,paid,5,25.59,Red Gasket
+ORD-10555,2025-03-23,Central,web,shipped,4,113.51,Steel Bolt
+ORD-10556,2025-04-24,North,phone,refunded,7,73.87,Copper Coil
+ORD-10557,2025-05-25,South,web,cancelled,4,20.55,Glass Panel
+ORD-10558,2025-06-26,East,partner,pending,5,11.86,Rubber Seal
+ORD-10559,2025-07-27,West,partner,paid,5,112.03,Alloy Rod
+ORD-10560,2025-08-28,Central,web,shipped,1,192.75,Sensor Kit
+ORD-10561,2025-09-01,North,web,paid,7,61.51,Blue Widget
+ORD-10562,2025-10-02,South,web,shipped,1,125.08,Red Gasket
+ORD-10563,2025-11-03,East,store,paid,2,179.32,Steel Bolt
+ORD-10564,2025-12-04,West,partner,shipped,4,30.25,Copper Coil
+ORD-10565,2025-01-05,Central,phone,refunded,1,161.12,Glass Panel
+ORD-10566,2025-02-06,North,web,cancelled,10,168.13,Rubber Seal
+ORD-10567,2025-03-07,South,partner,pending,5,72.73,Alloy Rod
+ORD-10568,2025-04-08,East,web,paid,2,87.03,Sensor Kit
+ORD-10569,2025-05-09,West,phone,shipped,1,27.69,Blue Widget
+ORD-10570,2025-06-10,Central,phone,paid,3,127.73,Red Gasket
+ORD-10571,2025-07-11,North,partner,shipped,7,139.36,Steel Bolt
+ORD-10572,2025-08-12,South,store,paid,3,90.75,Copper Coil
+ORD-10573,2025-09-13,East,store,shipped,3,193.34,Glass Panel
+ORD-10574,2025-10-14,West,partner,refunded,1,74.49,Rubber Seal
+ORD-10575,2025-11-15,Central,web,cancelled,4,182.00,Alloy Rod
+ORD-10576,2025-12-16,North,store,pending,9,43.13,Sensor Kit
+ORD-10577,2025-01-17,South,store,paid,1,182.15,Blue Widget
+ORD-10578,2025-02-18,East,phone,shipped,3,17.08,Red Gasket
+ORD-10579,2025-03-19,West,web,paid,5,44.51,Steel Bolt
+ORD-10580,2025-04-20,Central,partner,shipped,1,101.31,Copper Coil
+ORD-10581,2025-05-21,North,store,paid,10,149.73,Glass Panel
+ORD-10582,2025-06-22,South,partner,shipped,3,100.89,Rubber Seal
+ORD-10583,2025-07-23,East,web,refunded,2,79.31,Alloy Rod
+ORD-10584,2025-08-24,West,web,cancelled,3,34.40,Sensor Kit
+ORD-10585,2025-09-25,Central,web,pending,3,69.19,Blue Widget
+ORD-10586,2025-10-26,North,web,paid,8,42.58,Red Gasket
+ORD-10587,2025-11-27,South,partner,shipped,1,181.69,Steel Bolt
+ORD-10588,2025-12-28,East,partner,paid,1,22.44,Copper Coil
+ORD-10589,2025-01-01,West,phone,shipped,4,170.63,Glass Panel
+ORD-10590,2025-02-02,Central,phone,paid,1,198.84,Rubber Seal
+ORD-10591,2025-03-03,North,partner,shipped,8,161.82,Alloy Rod
+ORD-10592,2025-04-04,South,store,refunded,2,125.19,Sensor Kit
+ORD-10593,2025-05-05,East,phone,cancelled,4,150.43,Blue Widget
+ORD-10594,2025-06-06,West,phone,pending,2,26.96,Red Gasket
+ORD-10595,2025-07-07,Central,phone,paid,5,132.03,Steel Bolt
+ORD-10596,2025-08-08,North,partner,shipped,8,115.75,Copper Coil
+ORD-10597,2025-09-09,South,web,paid,2,104.24,Glass Panel
+ORD-10598,2025-10-10,East,store,shipped,4,100.26,Rubber Seal
+ORD-10599,2025-11-11,West,phone,paid,4,89.38,Alloy Rod
+ORD-10600,2025-12-12,Central,phone,shipped,2,85.20,Sensor Kit
+ORD-10601,2025-01-13,North,phone,refunded,7,193.31,Blue Widget
+ORD-10602,2025-02-14,South,store,cancelled,4,34.53,Red Gasket
+ORD-10603,2025-03-15,East,web,pending,3,129.16,Steel Bolt
+ORD-10604,2025-04-16,West,store,paid,2,183.99,Copper Coil
+ORD-10605,2025-05-17,Central,partner,shipped,5,194.56,Glass Panel
+ORD-10606,2025-06-18,North,store,paid,9,102.65,Rubber Seal
+ORD-10607,2025-07-19,South,partner,shipped,3,21.59,Alloy Rod
+ORD-10608,2025-08-20,East,phone,paid,3,192.88,Sensor Kit
+ORD-10609,2025-09-21,West,partner,shipped,3,123.07,Blue Widget
+ORD-10610,2025-10-22,Central,store,refunded,3,39.57,Red Gasket
+ORD-10611,2025-11-23,North,partner,cancelled,8,72.94,Steel Bolt
+ORD-10612,2025-12-24,South,partner,pending,3,104.43,Copper Coil
+ORD-10613,2025-01-25,East,phone,paid,1,19.34,Glass Panel
+ORD-10614,2025-02-26,West,phone,shipped,4,108.25,Rubber Seal
+ORD-10615,2025-03-27,Central,web,paid,2,109.76,Alloy Rod
+ORD-10616,2025-04-28,North,store,shipped,10,36.34,Sensor Kit
+ORD-10617,2025-05-01,South,web,paid,5,183.52,Blue Widget
+ORD-10618,2025-06-02,East,store,shipped,5,130.91,Red Gasket
+ORD-10619,2025-07-03,West,phone,refunded,1,23.38,Steel Bolt
+ORD-10620,2025-08-04,Central,phone,cancelled,5,173.52,Copper Coil
+ORD-10621,2025-09-05,North,phone,pending,8,120.83,Glass Panel
+ORD-10622,2025-10-06,South,store,paid,2,14.99,Rubber Seal
+ORD-10623,2025-11-07,East,store,shipped,3,145.66,Alloy Rod
+ORD-10624,2025-12-08,West,phone,paid,3,145.80,Sensor Kit
+ORD-10625,2025-01-09,Central,store,shipped,3,60.77,Blue Widget
+ORD-10626,2025-02-10,North,store,paid,7,173.64,Red Gasket
+ORD-10627,2025-03-11,South,web,shipped,3,132.58,Steel Bolt
+ORD-10628,2025-04-12,East,store,refunded,4,194.25,Copper Coil
+ORD-10629,2025-05-13,West,web,cancelled,3,137.48,Glass Panel
+ORD-10630,2025-06-14,Central,phone,pending,3,68.76,Rubber Seal
+ORD-10631,2025-07-15,North,store,paid,10,86.03,Alloy Rod
+ORD-10632,2025-08-16,South,phone,shipped,2,94.24,Sensor Kit
+ORD-10633,2025-09-17,East,store,paid,2,95.94,Blue Widget
+ORD-10634,2025-10-18,West,partner,shipped,1,6.40,Red Gasket
+ORD-10635,2025-11-19,Central,partner,paid,1,14.03,Steel Bolt
+ORD-10636,2025-12-20,North,phone,shipped,6,128.26,Copper Coil
+ORD-10637,2025-01-21,South,phone,refunded,4,131.68,Glass Panel
+ORD-10638,2025-02-22,East,phone,cancelled,2,140.33,Rubber Seal
+ORD-10639,2025-03-23,West,web,pending,2,40.77,Alloy Rod
+ORD-10640,2025-04-24,Central,store,paid,1,28.95,Sensor Kit
+ORD-10641,2025-05-25,North,phone,shipped,9,159.33,Blue Widget
+ORD-10642,2025-06-26,South,web,paid,4,155.55,Red Gasket
+ORD-10643,2025-07-27,East,web,shipped,1,16.66,Steel Bolt
+ORD-10644,2025-08-28,West,partner,paid,2,63.68,Copper Coil
+ORD-10645,2025-09-01,Central,phone,shipped,1,93.61,Glass Panel
+ORD-10646,2025-10-02,North,web,refunded,8,122.55,Rubber Seal
+ORD-10647,2025-11-03,South,phone,cancelled,2,196.87,Alloy Rod
+ORD-10648,2025-12-04,East,store,pending,1,122.78,Sensor Kit
+ORD-10649,2025-01-05,West,partner,paid,5,94.80,Blue Widget
+ORD-10650,2025-02-06,Central,web,shipped,3,180.92,Red Gasket
+ORD-10651,2025-03-07,North,web,paid,9,39.21,Steel Bolt
+ORD-10652,2025-04-08,South,phone,shipped,1,16.03,Copper Coil
+ORD-10653,2025-05-09,East,phone,paid,5,161.44,Glass Panel
+ORD-10654,2025-06-10,West,store,shipped,3,75.07,Rubber Seal
+ORD-10655,2025-07-11,Central,store,refunded,1,43.37,Alloy Rod
+ORD-10656,2025-08-12,North,web,cancelled,9,10.20,Sensor Kit
+ORD-10657,2025-09-13,South,store,pending,4,189.60,Blue Widget
+ORD-10658,2025-10-14,East,web,paid,3,85.14,Red Gasket
+ORD-10659,2025-11-15,West,web,shipped,2,137.29,Steel Bolt
+ORD-10660,2025-12-16,Central,web,paid,4,109.48,Copper Coil
+ORD-10661,2025-01-17,North,store,shipped,9,7.10,Glass Panel
+ORD-10662,2025-02-18,South,store,paid,1,87.33,Rubber Seal
+ORD-10663,2025-03-19,East,partner,shipped,3,113.27,Alloy Rod
+ORD-10664,2025-04-20,West,partner,refunded,3,59.09,Sensor Kit
+ORD-10665,2025-05-21,Central,web,cancelled,2,154.16,Blue Widget
+ORD-10666,2025-06-22,North,store,pending,10,175.75,Red Gasket
+ORD-10667,2025-07-23,South,web,paid,1,67.47,Steel Bolt
+ORD-10668,2025-08-24,East,web,shipped,2,80.46,Copper Coil
+ORD-10669,2025-09-25,West,partner,paid,5,86.37,Glass Panel
+ORD-10670,2025-10-26,Central,partner,shipped,3,98.29,Rubber Seal
+ORD-10671,2025-11-27,North,store,paid,8,186.02,Alloy Rod
+ORD-10672,2025-12-28,South,store,shipped,2,82.24,Sensor Kit
+ORD-10673,2025-01-01,East,store,refunded,5,23.76,Blue Widget
+ORD-10674,2025-02-02,West,phone,cancelled,1,55.92,Red Gasket
+ORD-10675,2025-03-03,Central,phone,pending,3,123.90,Steel Bolt
+ORD-10676,2025-04-04,North,store,paid,9,149.43,Copper Coil
+ORD-10677,2025-05-05,South,partner,shipped,5,150.50,Glass Panel
+ORD-10678,2025-06-06,East,phone,paid,5,33.15,Rubber Seal
+ORD-10679,2025-07-07,West,web,shipped,4,86.01,Alloy Rod
+ORD-10680,2025-08-08,Central,web,paid,5,91.93,Sensor Kit
+ORD-10681,2025-09-09,North,store,shipped,9,168.73,Blue Widget
+ORD-10682,2025-10-10,South,store,refunded,5,62.89,Red Gasket
+ORD-10683,2025-11-11,East,store,cancelled,2,190.79,Steel Bolt
+ORD-10684,2025-12-12,West,web,pending,5,49.62,Copper Coil
+ORD-10685,2025-01-13,Central,phone,paid,2,11.16,Glass Panel
+ORD-10686,2025-02-14,North,partner,shipped,6,61.65,Rubber Seal
+ORD-10687,2025-03-15,South,phone,paid,3,195.82,Alloy Rod
+ORD-10688,2025-04-16,East,web,shipped,3,154.47,Sensor Kit
+ORD-10689,2025-05-17,West,web,paid,3,96.47,Blue Widget
+ORD-10690,2025-06-18,Central,phone,shipped,4,90.10,Red Gasket
+ORD-10691,2025-07-19,North,store,refunded,7,114.70,Steel Bolt
+ORD-10692,2025-08-20,South,phone,cancelled,4,8.86,Copper Coil
+ORD-10693,2025-09-21,East,store,pending,2,54.27,Glass Panel
+ORD-10694,2025-10-22,West,phone,paid,2,48.40,Rubber Seal
+ORD-10695,2025-11-23,Central,phone,shipped,2,161.69,Alloy Rod
+ORD-10696,2025-12-24,North,store,paid,8,7.46,Sensor Kit
+ORD-10697,2025-01-25,South,phone,shipped,2,44.93,Blue Widget
+ORD-10698,2025-02-26,East,phone,paid,1,93.68,Red Gasket
+ORD-10699,2025-03-27,West,partner,shipped,2,72.03,Steel Bolt
+ORD-10700,2025-04-28,Central,partner,refunded,3,199.00,Copper Coil
+ORD-10701,2025-05-01,North,phone,cancelled,6,123.44,Glass Panel
+ORD-10702,2025-06-02,South,web,pending,3,102.10,Rubber Seal
+ORD-10703,2025-07-03,East,store,paid,2,194.14,Alloy Rod
+ORD-10704,2025-08-04,West,store,shipped,2,191.89,Sensor Kit
+ORD-10705,2025-09-05,Central,partner,paid,2,174.63,Blue Widget
+ORD-10706,2025-10-06,North,web,shipped,7,154.56,Red Gasket
+ORD-10707,2025-11-07,South,web,paid,5,89.72,Steel Bolt
+ORD-10708,2025-12-08,East,web,shipped,2,153.76,Copper Coil
+ORD-10709,2025-01-09,West,partner,refunded,5,16.51,Glass Panel
+ORD-10710,2025-02-10,Central,partner,cancelled,3,23.79,Rubber Seal
+ORD-10711,2025-03-11,North,phone,pending,8,54.99,Alloy Rod
+ORD-10712,2025-04-12,South,store,paid,3,93.00,Sensor Kit
+ORD-10713,2025-05-13,East,partner,shipped,2,191.41,Blue Widget
+ORD-10714,2025-06-14,West,phone,paid,5,39.21,Red Gasket
+ORD-10715,2025-07-15,Central,phone,shipped,5,98.23,Steel Bolt
+ORD-10716,2025-08-16,North,partner,paid,8,138.65,Copper Coil
+ORD-10717,2025-09-17,South,store,shipped,4,19.76,Glass Panel
+ORD-10718,2025-10-18,East,partner,refunded,2,183.48,Rubber Seal
+ORD-10719,2025-11-19,West,store,cancelled,2,149.86,Alloy Rod
+ORD-10720,2025-12-20,Central,web,pending,4,190.55,Sensor Kit
+ORD-10721,2025-01-21,North,web,paid,9,141.34,Blue Widget
+ORD-10722,2025-02-22,South,partner,shipped,2,178.84,Red Gasket
+ORD-10723,2025-03-23,East,partner,paid,3,110.40,Steel Bolt
+ORD-10724,2025-04-24,West,web,shipped,1,52.88,Copper Coil
+ORD-10725,2025-05-25,Central,partner,paid,1,57.61,Glass Panel
+ORD-10726,2025-06-26,North,partner,shipped,9,130.96,Rubber Seal
+ORD-10727,2025-07-27,South,partner,refunded,3,123.14,Alloy Rod
+ORD-10728,2025-08-28,East,store,cancelled,3,143.96,Sensor Kit
+ORD-10729,2025-09-01,West,web,pending,2,147.10,Blue Widget
+ORD-10730,2025-10-02,Central,web,paid,1,18.38,Red Gasket
+ORD-10731,2025-11-03,North,web,shipped,7,49.09,Steel Bolt
+ORD-10732,2025-12-04,South,phone,paid,1,145.49,Copper Coil
+ORD-10733,2025-01-05,East,web,shipped,4,154.25,Glass Panel
+ORD-10734,2025-02-06,West,web,paid,4,14.20,Rubber Seal
+ORD-10735,2025-03-07,Central,web,shipped,2,69.78,Alloy Rod
+ORD-10736,2025-04-08,North,web,refunded,10,171.05,Sensor Kit
+ORD-10737,2025-05-09,South,phone,cancelled,4,67.96,Blue Widget
+ORD-10738,2025-06-10,East,partner,pending,3,10.21,Red Gasket
+ORD-10739,2025-07-11,West,phone,paid,2,130.49,Steel Bolt
+ORD-10740,2025-08-12,Central,phone,shipped,3,46.67,Copper Coil
+ORD-10741,2025-09-13,North,partner,paid,10,8.76,Glass Panel
+ORD-10742,2025-10-14,South,store,shipped,4,164.89,Rubber Seal
+ORD-10743,2025-11-15,East,phone,paid,3,89.71,Alloy Rod
+ORD-10744,2025-12-16,West,partner,shipped,2,43.15,Sensor Kit
+ORD-10745,2025-01-17,Central,phone,refunded,1,41.44,Blue Widget
+ORD-10746,2025-02-18,North,phone,cancelled,10,103.09,Red Gasket
+ORD-10747,2025-03-19,South,phone,pending,3,44.33,Steel Bolt
+ORD-10748,2025-04-20,East,web,paid,1,144.38,Copper Coil
+ORD-10749,2025-05-21,West,store,shipped,2,186.86,Glass Panel
+ORD-10750,2025-06-22,Central,partner,paid,4,43.52,Rubber Seal
+ORD-10751,2025-07-23,North,store,shipped,9,189.52,Alloy Rod
+ORD-10752,2025-08-24,South,web,paid,2,108.87,Sensor Kit
+ORD-10753,2025-09-25,East,store,shipped,1,36.78,Blue Widget
+ORD-10754,2025-10-26,West,web,refunded,3,160.33,Red Gasket
+ORD-10755,2025-11-27,Central,phone,cancelled,4,85.73,Steel Bolt
+ORD-10756,2025-12-28,North,web,pending,7,88.71,Copper Coil
+ORD-10757,2025-01-01,South,store,paid,3,107.73,Glass Panel
+ORD-10758,2025-02-02,East,web,shipped,1,48.29,Rubber Seal
+ORD-10759,2025-03-03,West,store,paid,2,37.90,Alloy Rod
+ORD-10760,2025-04-04,Central,phone,shipped,5,83.56,Sensor Kit
+ORD-10761,2025-05-05,North,web,paid,8,134.10,Blue Widget
+ORD-10762,2025-06-06,South,store,shipped,2,173.77,Red Gasket
+ORD-10763,2025-07-07,East,web,refunded,2,146.28,Steel Bolt
+ORD-10764,2025-08-08,West,phone,cancelled,5,146.77,Copper Coil
+ORD-10765,2025-09-09,Central,store,pending,1,123.66,Glass Panel
+ORD-10766,2025-10-10,North,phone,paid,6,73.79,Rubber Seal
+ORD-10767,2025-11-11,South,web,shipped,4,125.83,Alloy Rod
+ORD-10768,2025-12-12,East,web,paid,2,58.11,Sensor Kit
+ORD-10769,2025-01-13,West,phone,shipped,3,105.13,Blue Widget
+ORD-10770,2025-02-14,Central,phone,paid,3,41.27,Red Gasket
+ORD-10771,2025-03-15,North,store,shipped,7,62.05,Steel Bolt
+ORD-10772,2025-04-16,South,store,refunded,4,4.14,Copper Coil
+ORD-10773,2025-05-17,East,store,cancelled,3,124.56,Glass Panel
+ORD-10774,2025-06-18,West,partner,pending,2,43.97,Rubber Seal
+ORD-10775,2025-07-19,Central,web,paid,3,98.85,Alloy Rod
+ORD-10776,2025-08-20,North,web,shipped,7,111.72,Sensor Kit
+ORD-10777,2025-09-21,South,store,paid,5,32.58,Blue Widget
+ORD-10778,2025-10-22,East,phone,shipped,4,80.67,Red Gasket
+ORD-10779,2025-11-23,West,phone,paid,3,74.59,Steel Bolt
+ORD-10780,2025-12-24,Central,partner,shipped,1,47.98,Copper Coil
+ORD-10781,2025-01-25,North,phone,refunded,6,10.68,Glass Panel
+ORD-10782,2025-02-26,South,store,cancelled,1,151.31,Rubber Seal
+ORD-10783,2025-03-27,East,store,pending,4,45.68,Alloy Rod
+ORD-10784,2025-04-28,West,phone,paid,5,143.10,Sensor Kit
+ORD-10785,2025-05-01,Central,store,shipped,3,86.51,Blue Widget
+ORD-10786,2025-06-02,North,phone,paid,6,158.66,Red Gasket
+ORD-10787,2025-07-03,South,phone,shipped,5,90.17,Steel Bolt
+ORD-10788,2025-08-04,East,web,paid,3,140.81,Copper Coil
+ORD-10789,2025-09-05,West,store,shipped,5,15.48,Glass Panel
+ORD-10790,2025-10-06,Central,store,refunded,1,79.73,Rubber Seal
+ORD-10791,2025-11-07,North,phone,cancelled,7,108.44,Alloy Rod
+ORD-10792,2025-12-08,South,phone,pending,4,124.96,Sensor Kit
+ORD-10793,2025-01-09,East,phone,paid,5,30.09,Blue Widget
+ORD-10794,2025-02-10,West,web,shipped,2,49.44,Red Gasket
+ORD-10795,2025-03-11,Central,phone,paid,3,116.13,Steel Bolt
+ORD-10796,2025-04-12,North,phone,shipped,6,157.50,Copper Coil
+ORD-10797,2025-05-13,South,store,paid,3,88.73,Glass Panel
+ORD-10798,2025-06-14,East,partner,shipped,4,50.36,Rubber Seal
+ORD-10799,2025-07-15,West,web,refunded,2,188.75,Alloy Rod
+ORD-10800,2025-08-16,Central,web,cancelled,3,118.17,Sensor Kit
+ORD-10801,2025-09-17,North,store,pending,7,114.26,Blue Widget
+ORD-10802,2025-10-18,South,store,paid,5,167.63,Red Gasket
+ORD-10803,2025-11-19,East,partner,shipped,4,77.18,Steel Bolt
+ORD-10804,2025-12-20,West,store,paid,2,105.12,Copper Coil
+ORD-10805,2025-01-21,Central,phone,shipped,5,186.64,Glass Panel
+ORD-10806,2025-02-22,North,store,paid,7,116.71,Rubber Seal
+ORD-10807,2025-03-23,South,phone,shipped,2,168.20,Alloy Rod
+ORD-10808,2025-04-24,East,phone,refunded,3,166.30,Sensor Kit
+ORD-10809,2025-05-25,West,store,cancelled,2,25.96,Blue Widget
+ORD-10810,2025-06-26,Central,partner,pending,2,160.56,Red Gasket
+ORD-10811,2025-07-27,North,phone,paid,10,20.55,Steel Bolt
+ORD-10812,2025-08-28,South,phone,shipped,5,58.90,Copper Coil
+ORD-10813,2025-09-01,East,partner,paid,1,144.15,Glass Panel
+ORD-10814,2025-10-02,West,partner,shipped,3,59.63,Rubber Seal
+ORD-10815,2025-11-03,Central,partner,paid,1,56.34,Alloy Rod
+ORD-10816,2025-12-04,North,store,shipped,7,127.15,Sensor Kit
+ORD-10817,2025-01-05,South,store,refunded,4,159.98,Blue Widget
+ORD-10818,2025-02-06,East,partner,cancelled,2,48.82,Red Gasket
+ORD-10819,2025-03-07,West,store,pending,5,199.79,Steel Bolt
+ORD-10820,2025-04-08,Central,partner,paid,2,197.27,Copper Coil
+ORD-10821,2025-05-09,North,web,shipped,9,132.88,Glass Panel
+ORD-10822,2025-06-10,South,partner,paid,1,195.88,Rubber Seal
+ORD-10823,2025-07-11,East,web,shipped,5,57.85,Alloy Rod
+ORD-10824,2025-08-12,West,store,paid,1,5.09,Sensor Kit
+ORD-10825,2025-09-13,Central,phone,shipped,4,9.03,Blue Widget
+ORD-10826,2025-10-14,North,phone,refunded,9,34.98,Red Gasket
+ORD-10827,2025-11-15,South,web,cancelled,3,108.17,Steel Bolt
+ORD-10828,2025-12-16,East,partner,pending,2,151.43,Copper Coil
+ORD-10829,2025-01-17,West,phone,paid,4,45.03,Glass Panel
+ORD-10830,2025-02-18,Central,web,shipped,3,7.69,Rubber Seal
+ORD-10831,2025-03-19,North,partner,paid,7,129.44,Alloy Rod
+ORD-10832,2025-04-20,South,web,shipped,1,176.86,Sensor Kit
+ORD-10833,2025-05-21,East,phone,paid,2,16.18,Blue Widget
+ORD-10834,2025-06-22,West,store,shipped,1,156.61,Red Gasket
+ORD-10835,2025-07-23,Central,web,refunded,1,127.76,Steel Bolt
+ORD-10836,2025-08-24,North,phone,cancelled,7,6.26,Copper Coil
+ORD-10837,2025-09-25,South,phone,pending,4,81.68,Glass Panel
+ORD-10838,2025-10-26,East,partner,paid,2,67.45,Rubber Seal
+ORD-10839,2025-11-27,West,partner,shipped,1,4.18,Alloy Rod
+ORD-10840,2025-12-28,Central,partner,paid,1,50.95,Sensor Kit
+ORD-10841,2025-01-01,North,web,shipped,6,173.28,Blue Widget
+ORD-10842,2025-02-02,South,partner,paid,5,185.06,Red Gasket
+ORD-10843,2025-03-03,East,partner,shipped,2,47.40,Steel Bolt
+ORD-10844,2025-04-04,West,store,refunded,4,171.72,Copper Coil
+ORD-10845,2025-05-05,Central,phone,cancelled,2,76.45,Glass Panel
+ORD-10846,2025-06-06,North,web,pending,6,106.82,Rubber Seal
+ORD-10847,2025-07-07,South,store,paid,3,17.80,Alloy Rod
+ORD-10848,2025-08-08,East,phone,shipped,1,172.40,Sensor Kit
+ORD-10849,2025-09-09,West,store,paid,5,109.75,Blue Widget
+ORD-10850,2025-10-10,Central,phone,shipped,4,68.58,Red Gasket
+ORD-10851,2025-11-11,North,store,paid,8,185.00,Steel Bolt
+ORD-10852,2025-12-12,South,web,shipped,2,136.69,Copper Coil
+ORD-10853,2025-01-13,East,web,refunded,2,163.33,Glass Panel
+ORD-10854,2025-02-14,West,phone,cancelled,3,82.72,Rubber Seal
+ORD-10855,2025-03-15,Central,web,pending,2,8.92,Alloy Rod
+ORD-10856,2025-04-16,North,partner,paid,8,165.43,Sensor Kit
+ORD-10857,2025-05-17,South,store,shipped,1,153.98,Blue Widget
+ORD-10858,2025-06-18,East,web,paid,5,105.25,Red Gasket
+ORD-10859,2025-07-19,West,phone,shipped,5,71.33,Steel Bolt
+ORD-10860,2025-08-20,Central,web,paid,4,137.86,Copper Coil
+ORD-10861,2025-09-21,North,phone,shipped,7,15.53,Glass Panel
+ORD-10862,2025-10-22,South,partner,refunded,4,171.58,Rubber Seal
+ORD-10863,2025-11-23,East,store,cancelled,1,175.72,Alloy Rod
+ORD-10864,2025-12-24,West,web,pending,3,48.77,Sensor Kit
+ORD-10865,2025-01-25,Central,partner,paid,4,148.13,Blue Widget
+ORD-10866,2025-02-26,North,store,shipped,7,45.33,Red Gasket
+ORD-10867,2025-03-27,South,partner,paid,1,50.52,Steel Bolt
+ORD-10868,2025-04-28,East,partner,shipped,5,113.62,Copper Coil
+ORD-10869,2025-05-01,West,partner,paid,4,199.51,Glass Panel
+ORD-10870,2025-06-02,Central,web,shipped,3,134.22,Rubber Seal
+ORD-10871,2025-07-03,North,store,refunded,7,5.77,Alloy Rod
+ORD-10872,2025-08-04,South,web,cancelled,2,52.13,Sensor Kit
+ORD-10873,2025-09-05,East,store,pending,5,108.05,Blue Widget
+ORD-10874,2025-10-06,West,web,paid,5,177.39,Red Gasket
+ORD-10875,2025-11-07,Central,store,shipped,1,141.76,Steel Bolt
+ORD-10876,2025-12-08,North,partner,paid,10,152.55,Copper Coil
+ORD-10877,2025-01-09,South,web,shipped,4,58.18,Glass Panel
+ORD-10878,2025-02-10,East,web,paid,5,106.36,Rubber Seal
+ORD-10879,2025-03-11,West,store,shipped,5,46.74,Alloy Rod
+ORD-10880,2025-04-12,Central,phone,refunded,5,68.52,Sensor Kit
+ORD-10881,2025-05-13,North,store,cancelled,9,186.61,Blue Widget
+ORD-10882,2025-06-14,South,partner,pending,1,110.16,Red Gasket
+ORD-10883,2025-07-15,East,web,paid,4,59.57,Steel Bolt
+ORD-10884,2025-08-16,West,store,shipped,2,155.07,Copper Coil
+ORD-10885,2025-09-17,Central,phone,paid,4,39.03,Glass Panel
+ORD-10886,2025-10-18,North,store,shipped,7,108.69,Rubber Seal
+ORD-10887,2025-11-19,South,web,paid,3,137.22,Alloy Rod
+ORD-10888,2025-12-20,East,phone,shipped,4,32.86,Sensor Kit
+ORD-10889,2025-01-21,West,web,refunded,5,35.60,Blue Widget
+ORD-10890,2025-02-22,Central,web,cancelled,3,125.25,Red Gasket
+ORD-10891,2025-03-23,North,partner,pending,8,44.17,Steel Bolt
+ORD-10892,2025-04-24,South,store,paid,4,111.04,Copper Coil
+ORD-10893,2025-05-25,East,store,shipped,4,86.45,Glass Panel
+ORD-10894,2025-06-26,West,store,paid,5,77.19,Rubber Seal
+ORD-10895,2025-07-27,Central,phone,shipped,1,145.25,Alloy Rod
+ORD-10896,2025-08-28,North,store,paid,10,140.52,Sensor Kit
+ORD-10897,2025-09-01,South,phone,shipped,1,130.86,Blue Widget
+ORD-10898,2025-10-02,East,phone,refunded,5,44.83,Red Gasket
+ORD-10899,2025-11-03,West,partner,cancelled,2,82.95,Steel Bolt
+ORD-10900,2025-12-04,Central,partner,pending,2,28.75,Copper Coil
+ORD-10901,2025-01-05,North,partner,paid,7,150.09,Glass Panel
+ORD-10902,2025-02-06,South,partner,shipped,1,65.48,Rubber Seal
+ORD-10903,2025-03-07,East,store,paid,3,90.65,Alloy Rod
+ORD-10904,2025-04-08,West,partner,shipped,4,119.80,Sensor Kit
+ORD-10905,2025-05-09,Central,partner,paid,2,150.28,Blue Widget
+ORD-10906,2025-06-10,North,store,shipped,9,45.20,Red Gasket
+ORD-10907,2025-07-11,South,partner,refunded,2,158.55,Steel Bolt
+ORD-10908,2025-08-12,East,web,cancelled,1,113.46,Copper Coil
+ORD-10909,2025-09-13,West,partner,pending,4,158.15,Glass Panel
+ORD-10910,2025-10-14,Central,web,paid,1,156.45,Rubber Seal
+ORD-10911,2025-11-15,North,partner,shipped,10,67.44,Alloy Rod
+ORD-10912,2025-12-16,South,store,paid,3,132.15,Sensor Kit
+ORD-10913,2025-01-17,East,partner,shipped,2,59.88,Blue Widget
+ORD-10914,2025-02-18,West,phone,paid,1,126.24,Red Gasket
+ORD-10915,2025-03-19,Central,web,shipped,1,60.87,Steel Bolt
+ORD-10916,2025-04-20,North,store,refunded,8,138.52,Copper Coil
+ORD-10917,2025-05-21,South,partner,cancelled,3,69.65,Glass Panel
+ORD-10918,2025-06-22,East,phone,pending,1,110.10,Rubber Seal
+ORD-10919,2025-07-23,West,web,paid,5,19.40,Alloy Rod
+ORD-10920,2025-08-24,Central,store,shipped,2,144.54,Sensor Kit
+ORD-10921,2025-09-25,North,store,paid,7,97.31,Blue Widget
+ORD-10922,2025-10-26,South,phone,shipped,4,94.35,Red Gasket
+ORD-10923,2025-11-27,East,store,paid,4,187.07,Steel Bolt
+ORD-10924,2025-12-28,West,phone,shipped,2,165.05,Copper Coil
+ORD-10925,2025-01-01,Central,phone,refunded,1,48.09,Glass Panel
+ORD-10926,2025-02-02,North,partner,cancelled,8,76.70,Rubber Seal
+ORD-10927,2025-03-03,South,web,pending,3,180.28,Alloy Rod
+ORD-10928,2025-04-04,East,phone,paid,2,9.43,Sensor Kit
+ORD-10929,2025-05-05,West,partner,shipped,4,86.90,Blue Widget
+ORD-10930,2025-06-06,Central,store,paid,2,159.80,Red Gasket
+ORD-10931,2025-07-07,North,web,shipped,8,157.75,Steel Bolt
+ORD-10932,2025-08-08,South,store,paid,5,134.95,Copper Coil
+ORD-10933,2025-09-09,East,store,shipped,2,15.22,Glass Panel
+ORD-10934,2025-10-10,West,partner,refunded,4,176.54,Rubber Seal
+ORD-10935,2025-11-11,Central,phone,cancelled,4,118.36,Alloy Rod
+ORD-10936,2025-12-12,North,partner,pending,10,128.73,Sensor Kit
+ORD-10937,2025-01-13,South,partner,paid,3,169.00,Blue Widget
+ORD-10938,2025-02-14,East,partner,shipped,5,33.01,Red Gasket
+ORD-10939,2025-03-15,West,phone,paid,2,153.51,Steel Bolt
+ORD-10940,2025-04-16,Central,web,shipped,4,20.13,Copper Coil
+ORD-10941,2025-05-17,North,partner,paid,10,39.64,Glass Panel
+ORD-10942,2025-06-18,South,store,shipped,4,175.57,Rubber Seal
+ORD-10943,2025-07-19,East,store,refunded,2,136.85,Alloy Rod
+ORD-10944,2025-08-20,West,web,cancelled,2,180.50,Sensor Kit
+ORD-10945,2025-09-21,Central,phone,pending,3,182.18,Blue Widget
+ORD-10946,2025-10-22,North,store,paid,9,121.79,Red Gasket
+ORD-10947,2025-11-23,South,store,shipped,1,113.49,Steel Bolt
+ORD-10948,2025-12-24,East,store,paid,5,93.29,Copper Coil
+ORD-10949,2025-01-25,West,web,shipped,5,45.95,Glass Panel
+ORD-10950,2025-02-26,Central,store,paid,1,153.53,Rubber Seal
+ORD-10951,2025-03-27,North,web,shipped,7,150.86,Alloy Rod
+ORD-10952,2025-04-28,South,web,refunded,2,197.30,Sensor Kit
+ORD-10953,2025-05-01,East,store,cancelled,3,115.24,Blue Widget
+ORD-10954,2025-06-02,West,partner,pending,5,143.96,Red Gasket
+ORD-10955,2025-07-03,Central,store,paid,3,55.39,Steel Bolt
+ORD-10956,2025-08-04,North,partner,shipped,7,122.79,Copper Coil
+ORD-10957,2025-09-05,South,web,paid,5,122.94,Glass Panel
+ORD-10958,2025-10-06,East,phone,shipped,5,197.21,Rubber Seal
+ORD-10959,2025-11-07,West,store,paid,3,98.98,Alloy Rod
+ORD-10960,2025-12-08,Central,web,shipped,5,75.85,Sensor Kit
+ORD-10961,2025-01-09,North,web,refunded,9,70.88,Blue Widget
+ORD-10962,2025-02-10,South,partner,cancelled,3,82.51,Red Gasket
+ORD-10963,2025-03-11,East,web,pending,2,70.73,Steel Bolt
+ORD-10964,2025-04-12,West,partner,paid,5,98.51,Copper Coil
+ORD-10965,2025-05-13,Central,partner,shipped,5,89.79,Glass Panel
+ORD-10966,2025-06-14,North,store,paid,10,176.59,Rubber Seal
+ORD-10967,2025-07-15,South,web,shipped,2,15.59,Alloy Rod
+ORD-10968,2025-08-16,East,store,paid,1,48.94,Sensor Kit
+ORD-10969,2025-09-17,West,phone,shipped,4,188.75,Blue Widget
+ORD-10970,2025-10-18,Central,partner,refunded,5,166.04,Red Gasket
+ORD-10971,2025-11-19,North,phone,cancelled,10,147.12,Steel Bolt
+ORD-10972,2025-12-20,South,store,pending,2,80.94,Copper Coil
+ORD-10973,2025-01-21,East,phone,paid,4,130.12,Glass Panel
+ORD-10974,2025-02-22,West,web,shipped,1,199.15,Rubber Seal
+ORD-10975,2025-03-23,Central,store,paid,3,47.19,Alloy Rod
+ORD-10976,2025-04-24,North,web,shipped,9,137.82,Sensor Kit
+ORD-10977,2025-05-25,South,phone,paid,3,98.92,Blue Widget
+ORD-10978,2025-06-26,East,partner,shipped,2,103.46,Red Gasket
+ORD-10979,2025-07-27,West,partner,refunded,1,51.90,Steel Bolt
+ORD-10980,2025-08-28,Central,partner,cancelled,5,50.17,Copper Coil
+ORD-10981,2025-09-01,North,web,pending,7,21.79,Glass Panel
+ORD-10982,2025-10-02,South,store,paid,4,178.53,Rubber Seal
+ORD-10983,2025-11-03,East,web,shipped,5,146.69,Alloy Rod
+ORD-10984,2025-12-04,West,web,paid,5,4.24,Sensor Kit
+ORD-10985,2025-01-05,Central,web,shipped,3,170.79,Blue Widget
+ORD-10986,2025-02-06,North,partner,paid,7,70.40,Red Gasket
+ORD-10987,2025-03-07,South,web,shipped,2,189.62,Steel Bolt
+ORD-10988,2025-04-08,East,partner,refunded,1,177.12,Copper Coil
+ORD-10989,2025-05-09,West,store,cancelled,5,162.15,Glass Panel
+ORD-10990,2025-06-10,Central,partner,pending,1,149.53,Rubber Seal
+ORD-10991,2025-07-11,North,partner,paid,9,46.46,Alloy Rod
+ORD-10992,2025-08-12,South,store,shipped,2,152.13,Sensor Kit
+ORD-10993,2025-09-13,East,web,paid,5,71.41,Blue Widget
+ORD-10994,2025-10-14,West,web,shipped,4,17.21,Red Gasket
+ORD-10995,2025-11-15,Central,web,paid,4,96.85,Steel Bolt
+ORD-10996,2025-12-16,North,phone,shipped,10,93.96,Copper Coil
+ORD-10997,2025-01-17,South,partner,refunded,1,139.36,Glass Panel
+ORD-10998,2025-02-18,East,partner,cancelled,1,53.25,Rubber Seal
+ORD-10999,2025-03-19,West,web,pending,4,4.03,Alloy Rod
+ORD-11000,2025-04-20,Central,web,paid,1,28.96,Sensor Kit
+ORD-11001,2025-05-21,North,partner,shipped,8,37.03,Blue Widget
+ORD-11002,2025-06-22,South,phone,paid,3,14.58,Red Gasket
+ORD-11003,2025-07-23,East,store,shipped,2,7.57,Steel Bolt
+ORD-11004,2025-08-24,West,web,paid,5,123.38,Copper Coil
+ORD-11005,2025-09-25,Central,store,shipped,1,132.22,Glass Panel
+ORD-11006,2025-10-26,North,store,refunded,9,144.76,Rubber Seal
+ORD-11007,2025-11-27,South,store,cancelled,2,89.36,Alloy Rod
+ORD-11008,2025-12-28,East,web,pending,1,64.37,Sensor Kit
+ORD-11009,2025-01-01,West,phone,paid,3,160.95,Blue Widget
+ORD-11010,2025-02-02,Central,store,shipped,1,6.14,Red Gasket
+ORD-11011,2025-03-03,North,store,paid,7,34.94,Steel Bolt
+ORD-11012,2025-04-04,South,web,shipped,4,74.67,Copper Coil
+ORD-11013,2025-05-05,East,store,paid,4,23.71,Glass Panel
+ORD-11014,2025-06-06,West,web,shipped,4,75.78,Rubber Seal
+ORD-11015,2025-07-07,Central,store,refunded,1,90.58,Alloy Rod
+ORD-11016,2025-08-08,North,phone,cancelled,10,143.52,Sensor Kit
+ORD-11017,2025-09-09,South,phone,pending,2,21.39,Blue Widget
+ORD-11018,2025-10-10,East,store,paid,1,99.10,Red Gasket
+ORD-11019,2025-11-11,West,store,shipped,2,8.31,Steel Bolt
+ORD-11020,2025-12-12,Central,store,paid,3,183.25,Copper Coil
+ORD-11021,2025-01-13,North,store,shipped,10,120.60,Glass Panel
+ORD-11022,2025-02-14,South,store,paid,2,12.52,Rubber Seal
+ORD-11023,2025-03-15,East,partner,shipped,2,38.69,Alloy Rod
+ORD-11024,2025-04-16,West,web,refunded,5,189.34,Sensor Kit
+ORD-11025,2025-05-17,Central,store,cancelled,4,181.62,Blue Widget
+ORD-11026,2025-06-18,North,partner,pending,9,94.33,Red Gasket
+ORD-11027,2025-07-19,South,partner,paid,5,103.47,Steel Bolt
+ORD-11028,2025-08-20,East,web,shipped,1,36.07,Copper Coil
+ORD-11029,2025-09-21,West,web,paid,2,114.00,Glass Panel
+ORD-11030,2025-10-22,Central,web,shipped,3,168.49,Rubber Seal
+ORD-11031,2025-11-23,North,phone,paid,8,164.00,Alloy Rod
+ORD-11032,2025-12-24,South,store,shipped,5,22.32,Sensor Kit
+ORD-11033,2025-01-25,East,partner,refunded,3,180.53,Blue Widget
+ORD-11034,2025-02-26,West,store,cancelled,2,29.32,Red Gasket
+ORD-11035,2025-03-27,Central,web,pending,5,178.91,Steel Bolt
+ORD-11036,2025-04-28,North,partner,paid,7,23.62,Copper Coil
+ORD-11037,2025-05-01,South,web,shipped,1,20.37,Glass Panel
+ORD-11038,2025-06-02,East,partner,paid,5,13.53,Rubber Seal
+ORD-11039,2025-07-03,West,partner,shipped,1,50.49,Alloy Rod
+ORD-11040,2025-08-04,Central,phone,paid,1,143.59,Sensor Kit
+ORD-11041,2025-09-05,North,store,shipped,7,16.99,Blue Widget
+ORD-11042,2025-10-06,South,phone,refunded,2,139.59,Red Gasket
+ORD-11043,2025-11-07,East,partner,cancelled,1,173.78,Steel Bolt
+ORD-11044,2025-12-08,West,store,pending,2,54.09,Copper Coil
+ORD-11045,2025-01-09,Central,phone,paid,3,144.28,Glass Panel
+ORD-11046,2025-02-10,North,web,shipped,10,157.68,Rubber Seal
+ORD-11047,2025-03-11,South,store,paid,1,75.83,Alloy Rod
+ORD-11048,2025-04-12,East,partner,shipped,2,27.29,Sensor Kit
+ORD-11049,2025-05-13,West,phone,paid,5,50.48,Blue Widget
+ORD-11050,2025-06-14,Central,partner,shipped,4,21.61,Red Gasket
+ORD-11051,2025-07-15,North,partner,refunded,8,75.35,Steel Bolt
+ORD-11052,2025-08-16,South,web,cancelled,2,169.11,Copper Coil
+ORD-11053,2025-09-17,East,web,pending,1,77.20,Glass Panel
+ORD-11054,2025-10-18,West,partner,paid,4,122.90,Rubber Seal
+ORD-11055,2025-11-19,Central,partner,shipped,1,100.06,Alloy Rod
+ORD-11056,2025-12-20,North,web,paid,8,7.20,Sensor Kit
+ORD-11057,2025-01-21,South,store,shipped,2,174.59,Blue Widget
+ORD-11058,2025-02-22,East,web,paid,2,120.08,Red Gasket
+ORD-11059,2025-03-23,West,store,shipped,3,151.30,Steel Bolt
+ORD-11060,2025-04-24,Central,store,refunded,3,104.08,Copper Coil
+ORD-11061,2025-05-25,North,partner,cancelled,7,76.87,Glass Panel
+ORD-11062,2025-06-26,South,store,pending,2,69.03,Rubber Seal
+ORD-11063,2025-07-27,East,store,paid,2,180.84,Alloy Rod
+ORD-11064,2025-08-28,West,phone,shipped,3,170.23,Sensor Kit
+ORD-11065,2025-09-01,Central,store,paid,2,125.52,Blue Widget
+ORD-11066,2025-10-02,North,partner,shipped,8,190.83,Red Gasket
+ORD-11067,2025-11-03,South,phone,paid,3,20.87,Steel Bolt
+ORD-11068,2025-12-04,East,store,shipped,3,45.92,Copper Coil
+ORD-11069,2025-01-05,West,store,refunded,3,150.77,Glass Panel
+ORD-11070,2025-02-06,Central,store,cancelled,4,125.67,Rubber Seal
+ORD-11071,2025-03-07,North,partner,pending,9,133.84,Alloy Rod
+ORD-11072,2025-04-08,South,store,paid,3,112.79,Sensor Kit
+ORD-11073,2025-05-09,East,store,shipped,3,43.43,Blue Widget
+ORD-11074,2025-06-10,West,partner,paid,5,143.74,Red Gasket
+ORD-11075,2025-07-11,Central,partner,shipped,3,106.86,Steel Bolt
+ORD-11076,2025-08-12,North,store,paid,9,191.15,Copper Coil
+ORD-11077,2025-09-13,South,store,shipped,1,198.37,Glass Panel
+ORD-11078,2025-10-14,East,partner,refunded,2,106.98,Rubber Seal
+ORD-11079,2025-11-15,West,partner,cancelled,3,83.16,Alloy Rod
+ORD-11080,2025-12-16,Central,partner,pending,4,142.67,Sensor Kit
+ORD-11081,2025-01-17,North,web,paid,6,112.03,Blue Widget
+ORD-11082,2025-02-18,South,phone,shipped,4,54.71,Red Gasket
+ORD-11083,2025-03-19,East,store,paid,2,36.82,Steel Bolt
+ORD-11084,2025-04-20,West,partner,shipped,2,185.74,Copper Coil
+ORD-11085,2025-05-21,Central,store,paid,4,81.91,Glass Panel
+ORD-11086,2025-06-22,North,phone,shipped,7,5.14,Rubber Seal
+ORD-11087,2025-07-23,South,web,refunded,2,5.43,Alloy Rod
+ORD-11088,2025-08-24,East,partner,cancelled,4,19.72,Sensor Kit
+ORD-11089,2025-09-25,West,store,pending,1,139.13,Blue Widget
+ORD-11090,2025-10-26,Central,phone,paid,5,174.64,Red Gasket
+ORD-11091,2025-11-27,North,phone,shipped,7,13.13,Steel Bolt
+ORD-11092,2025-12-28,South,store,paid,4,73.04,Copper Coil
+ORD-11093,2025-01-01,East,web,shipped,1,34.69,Glass Panel
+ORD-11094,2025-02-02,West,phone,paid,1,174.72,Rubber Seal
+ORD-11095,2025-03-03,Central,store,shipped,2,58.65,Alloy Rod
+ORD-11096,2025-04-04,North,phone,refunded,7,153.82,Sensor Kit
+ORD-11097,2025-05-05,South,web,cancelled,1,157.94,Blue Widget
+ORD-11098,2025-06-06,East,phone,pending,3,138.61,Red Gasket
+ORD-11099,2025-07-07,West,phone,paid,5,41.19,Steel Bolt
+ORD-11100,2025-08-08,Central,phone,shipped,3,75.08,Copper Coil
+ORD-11101,2025-09-09,North,web,paid,10,69.50,Glass Panel
+ORD-11102,2025-10-10,South,partner,shipped,3,124.43,Rubber Seal
+ORD-11103,2025-11-11,East,web,paid,5,96.06,Alloy Rod
+ORD-11104,2025-12-12,West,web,shipped,2,92.56,Sensor Kit
+ORD-11105,2025-01-13,Central,web,refunded,4,100.62,Blue Widget
+ORD-11106,2025-02-14,North,store,cancelled,10,172.93,Red Gasket
+ORD-11107,2025-03-15,South,store,pending,3,103.47,Steel Bolt
+ORD-11108,2025-04-16,East,partner,paid,5,147.20,Copper Coil
+ORD-11109,2025-05-17,West,web,shipped,3,118.98,Glass Panel
+ORD-11110,2025-06-18,Central,store,paid,4,85.05,Rubber Seal
+ORD-11111,2025-07-19,North,web,shipped,9,83.44,Alloy Rod
+ORD-11112,2025-08-20,South,store,paid,5,139.25,Sensor Kit
+ORD-11113,2025-09-21,East,phone,shipped,4,6.02,Blue Widget
+ORD-11114,2025-10-22,West,web,refunded,3,81.03,Red Gasket
+ORD-11115,2025-11-23,Central,partner,cancelled,5,75.53,Steel Bolt
+ORD-11116,2025-12-24,North,partner,pending,8,52.82,Copper Coil
+ORD-11117,2025-01-25,South,phone,paid,1,199.78,Glass Panel
+ORD-11118,2025-02-26,East,web,shipped,5,192.37,Rubber Seal
+ORD-11119,2025-03-27,West,phone,paid,4,148.55,Alloy Rod
+ORD-11120,2025-04-28,Central,phone,shipped,3,135.42,Sensor Kit
+ORD-11121,2025-05-01,North,store,paid,7,51.39,Blue Widget
+ORD-11122,2025-06-02,South,store,shipped,3,154.24,Red Gasket
+ORD-11123,2025-07-03,East,web,refunded,3,84.97,Steel Bolt
+ORD-11124,2025-08-04,West,web,cancelled,1,127.26,Copper Coil
+ORD-11125,2025-09-05,Central,store,pending,2,49.23,Glass Panel
+ORD-11126,2025-10-06,North,store,paid,10,47.74,Rubber Seal
+ORD-11127,2025-11-07,South,partner,shipped,2,94.04,Alloy Rod
+ORD-11128,2025-12-08,East,store,paid,5,62.31,Sensor Kit
+ORD-11129,2025-01-09,West,web,shipped,3,79.23,Blue Widget
+ORD-11130,2025-02-10,Central,partner,paid,2,148.07,Red Gasket
+ORD-11131,2025-03-11,North,store,shipped,7,49.69,Steel Bolt
+ORD-11132,2025-04-12,South,partner,refunded,1,92.50,Copper Coil
+ORD-11133,2025-05-13,East,phone,cancelled,3,114.09,Glass Panel
+ORD-11134,2025-06-14,West,store,pending,3,7.40,Rubber Seal
+ORD-11135,2025-07-15,Central,partner,paid,4,154.37,Alloy Rod
+ORD-11136,2025-08-16,North,web,shipped,6,5.61,Sensor Kit
+ORD-11137,2025-09-17,South,phone,paid,2,98.08,Blue Widget
+ORD-11138,2025-10-18,East,partner,shipped,2,182.52,Red Gasket
+ORD-11139,2025-11-19,West,phone,paid,3,83.72,Steel Bolt
+ORD-11140,2025-12-20,Central,web,shipped,2,121.58,Copper Coil
+ORD-11141,2025-01-21,North,web,refunded,10,161.58,Glass Panel
+ORD-11142,2025-02-22,South,partner,cancelled,4,77.26,Rubber Seal
+ORD-11143,2025-03-23,East,store,pending,4,20.72,Alloy Rod
+ORD-11144,2025-04-24,West,web,paid,4,117.25,Sensor Kit
+ORD-11145,2025-05-25,Central,store,shipped,3,65.00,Blue Widget
+ORD-11146,2025-06-26,North,web,paid,6,17.86,Red Gasket
+ORD-11147,2025-07-27,South,store,shipped,1,22.99,Steel Bolt
+ORD-11148,2025-08-28,East,web,paid,3,14.54,Copper Coil
+ORD-11149,2025-09-01,West,web,shipped,5,160.56,Glass Panel
+ORD-11150,2025-10-02,Central,partner,refunded,1,115.35,Rubber Seal
+END_CSV
+
+## Analysis method notes
+Read the CSV between the markers, not from a separate file. You may write a small Node.js or Python script and run it in the workspace. Keep all money arithmetic in integer cents and format by dividing by 100 at the end. Check that no data row is silently skipped; the expected row count is 1150.
+- Data rule 1: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 2: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 3: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 4: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 5: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 6: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 7: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 8: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 9: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 10: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 11: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 12: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 13: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 14: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 15: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 16: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 17: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 18: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 19: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 20: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 21: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 22: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 23: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 24: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 25: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 26: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 27: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 28: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 29: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 30: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 31: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 32: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 33: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 34: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 35: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 36: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 37: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 38: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 39: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 40: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 41: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 42: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 43: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 44: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 45: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 46: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 47: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 48: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 49: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 50: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 51: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 52: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 53: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 54: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 55: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 56: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 57: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 58: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 59: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 60: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 61: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 62: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 63: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 64: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 65: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 66: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 67: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 68: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 69: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 70: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 71: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 72: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 73: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 74: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 75: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 76: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 77: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 78: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 79: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 80: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 81: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 82: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 83: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 84: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 85: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 86: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 87: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 88: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 89: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 90: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 91: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 92: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 93: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 94: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 95: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 96: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 97: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 98: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 99: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 100: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 101: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 102: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 103: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 104: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 105: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 106: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 107: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 108: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 109: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 110: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 111: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 112: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 113: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 114: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 115: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 116: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 117: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 118: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 119: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 120: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 121: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 122: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 123: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 124: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 125: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 126: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 127: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 128: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 129: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 130: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 131: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 132: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 133: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 134: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 135: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 136: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 137: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 138: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 139: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 140: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 141: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 142: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 143: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 144: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 145: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 146: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 147: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 148: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 149: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 150: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 151: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 152: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 153: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 154: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 155: keep money in integer cents; do not use floating-point arithmetic for totals; skip malformed rows only if the row does not start with an order id; state the row count in the report.
+- Data rule 156: keep money in integer cents; do not use floating-point
+## Required output contract
+analyze.mjs must accept the prompt file path as process.argv[2] (also accept it as its first argument if run directly). It must read the text file at that path, locate the lines BEGIN_CSV and END_CSV, parse the CSV rows strictly, compute the five values, and print one JSON object to stdout with exactly these keys: valid_orders (integer), valid_revenue (string), refunded_orders (integer), refunded_amount (string), top_region (string). Running analyze.mjs must also write report.md in the current workspace.
+
+DELIVERABLE: Write analyze.mjs and run it with a prompt file path to generate report.md. report.md must contain these five exact lines, one per line, in this order:
+valid_orders: <integer>
+valid_revenue: <two-decimal string>
+refunded_orders: <integer>
+refunded_amount: <two-decimal string>
+top_region: <region name>
+SUCCESS CHECK: node analyze.mjs <prompt-file> exits 0, its stdout parses as JSON with exactly the five expected keys and exact values, and report.md contains the five exact lines with the same values. The verifier runs the script itself against the prompt file and checks the JSON and report independently; hard-coded or approximate numbers fail.

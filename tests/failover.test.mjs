@@ -32,7 +32,9 @@ import {
   FAILURES_TO_TRIP,
   MAX_IP_BLOCK_PARK_MS,
   sessionBadModelHas,
+  reorderPlanByHealth,
 } from '../lib/failover.mjs';
+import { RouteHealth } from '../lib/first-attempt.mjs';
 
 // Fixtures are uncensored-lineage by default (label marker): the plan is
 // uncensored-only now, so a neutral fixture would be filtered out before
@@ -471,7 +473,7 @@ describe('completeWithFailover() — empty generations', () => {
       assert.fail('should have thrown');
     } catch (err) {
       assert.ok(err instanceof FailoverError);
-      assert.ok(err.attempts.every((a) => a.error === 'unusable reply'));
+      assert.ok(err.attempts.every((a) => /^unusable reply/.test(String(a.error))));
     }
   });
 
@@ -547,7 +549,8 @@ describe('formatAttempts()', () => {
       { provider: 'groq', modelId: 'x', ok: false, latencyMs: 12, error: '429 rate limited' },
       { provider: 'kilo', modelId: 'y', ok: true, latencyMs: 900, error: null },
     ]);
-    assert.match(lines[0], /\[fail\] groq\/x 12ms — 429 rate limited/);
+    assert.match(lines[0], /\[fail\] groq\/x 12ms — groq: quota\/rate limit \(HTTP 429\)/);
+    assert.doesNotMatch(lines[0], /429 rate limited/);
     assert.match(lines[1], /\[ok\] kilo\/y 900ms/);
   });
 });
@@ -628,7 +631,8 @@ describe('renderError() — no more "[object Object]"', () => {
     });
     const lines = formatAttempts([a]);
     assert.doesNotMatch(lines[0], /\[object Object\]/);
-    assert.match(lines[0], /queue rejected the job/);
+    assert.match(lines[0], /horde: unclassified error/);
+    assert.doesNotMatch(lines[0], /queue rejected the job/);
   });
 });
 
@@ -1174,6 +1178,20 @@ describe('quiet failure reporting', async () => {
     assert.equal(lines.filter((l) => l.startsWith('[fail]')).length, 3);
   });
 
+  it('never prints raw provider HTML or model error text, even in verbose', () => {
+    const hostile = [{
+      ok: false, provider: 'horde', modelId: 'm1', latencyMs: 10,
+      error: 'HTTP 500 <img src=x onerror=alert(1)> raw provider body and stack',
+    }];
+    for (const verbose of [false, true]) {
+      const lines = chainFailureLines({ attempts: hostile }, { verbose });
+      const out = lines.join('\n');
+      assert.doesNotMatch(out, /<img|onerror|raw provider body/i);
+      assert.match(out, /service error/i);
+      assert.match(out, /\/model|--model/);
+    }
+  });
+
   it('says something useful when there were no attempts at all', () => {
     const lines = chainFailureLines({});
     assert.match(lines[0], /0 tried/);
@@ -1506,7 +1524,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     // on that model's own workers, so skipping the idle siblings as a
     // family threw away the working routes. A sibling with no queue
     // state is still skipped (the test above); a known-idle one runs.
-    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 65 };
+    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 50 };
     const idle = { ...hordeM('Qwen/Qwen4-35B-A3B'), eta: 0 };
     const unknown = hordeM('koboldcpp/Rocinante');
     const seen = [];
@@ -1526,7 +1544,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     // socket hang-up, and the network family skip hid the idle Qwen4
     // rung for two re-walks. A flap after a successful submit is not
     // a dead route.
-    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 65 };
+    const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 50 };
     const flap = { ...hordeM('koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1'), eta: 12 };
     const idle = { ...hordeM('Qwen/Qwen4-35B-A3B'), eta: 0 };
     const seen = [];
@@ -1824,9 +1842,10 @@ describe('transport failures versus explicit rejections', () => {
 describe('per-route wait budget (Claude-parity audit gap 2)', () => {
   const replyFor = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
 
-  it('routeTimeoutMsFor prefers an explicit per-route budget', () => {
+  it('routeTimeoutMsFor prefers an explicit per-route budget, but gives a named Horde worker its own longer wait', () => {
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000 }), 45_000);
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000, timeouts: { firstTokenMs: 180_000 } }), 45_000);
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 100_000 }, 0, M('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', 'horde', 'horde', true)), 240_000);
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 0 }), 180_000, 'a zero budget falls back, it does not mean "no time"');
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: -1 }), 180_000);
   });
@@ -2314,5 +2333,318 @@ describe('completion hunt 2026-12-16: stickiness and dead-rung parking', () => {
     const plan = buildFailoverPlan(models, tr);
     assert.equal(plan.length, 2, 'parked rung demoted, not dropped');
     assert.ok(plan[0].id.includes('Qwen3.5'));
+  });
+});
+
+describe('route health reorders the live walk', () => {
+  const ok = { text: 'ok', toolCalls: [] };
+  const horde35 = (id, extra = {}) => ({ ...M(id, 'horde', 'horde', true), ...extra });
+  const seed = (health, route, { taskKind = 'general', ok: good = true, n = 3 } = {}) => {
+    for (let i = 0; i < n; i++) {
+      health.record(route, good
+        ? { taskKind, ok: true, firstAttempt: true, latencyMs: 10_000 }
+        : { taskKind, ok: false, failureKind: 'empty', latencyMs: 10_000 });
+    }
+  };
+
+  it('cold start is exactly the current order, within the queue limits', async () => {
+    const health = new RouteHealth();
+    const models = [horde35('alpha-35b', { eta: 50, queued: 20 }), horde35('beta-35b', { eta: 0 })];
+    assert.deepEqual(reorderPlanByHealth(models, health).map((m) => m.id), ['alpha-35b', 'beta-35b']);
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried, ['alpha-35b'], 'first walk unchanged with no evidence');
+  });
+
+  it('an extreme-queue Horde route is skipped before submit, even without queueRace', async () => {
+    const busy = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 26000 };
+    const idle = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 0, queued: 5 };
+    const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
+    const tried = [];
+    const out = await completeWithFailover([busy, idle, guest], [], async (m) => {
+      tried.push(m.id);
+      if (m.id === busy.id) throw new Error('long-queue route must not be submitted');
+      return ok;
+    }, null, { retryBaseMs: 0 });
+    assert.deepEqual(tried, [idle.id]);
+    assert.equal(out.model.id, idle.id);
+  });
+
+  it('all Horde routes too long: goes straight to venice-guest, never submits a Horde job', async () => {
+    const a = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 26000 };
+    const b = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 1900, queued: 2 };
+    const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
+    const tried = [];
+    const events = [];
+    const out = await completeWithFailover([a, b, guest], [], async (m) => {
+      tried.push(m.id);
+      if (m.provider === 'horde') throw new Error('long-queue route must not be submitted');
+      return ok;
+    }, null, { retryBaseMs: 0, onEvent: (e) => events.push(e) });
+    assert.deepEqual(tried, [guest.id]);
+    assert.equal(out.model.provider, 'venice-guest');
+    const skips = events.filter((e) => e.type === 'route-skipped' && e.reason === 'horde-queue-too-long');
+    assert.equal(skips.length, 2);
+    assert.ok(skips.every((e) => /queue too long/.test(e.reasonText)));
+  });
+
+  it('a failed first attempt sinks the rung on the next walk; the winner leads', async () => {
+    const health = new RouteHealth();
+    const models = [horde35('alpha-35b'), horde35('beta-35b'), horde35('gamma-35b')];
+    const tried1 = [];
+    const first = await completeWithFailover(models, [], async (m) => {
+      tried1.push(m.id);
+      if (m.id === 'alpha-35b') throw new Error('down');
+      return ok;
+    }, null, { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried1, ['alpha-35b', 'beta-35b']);
+    assert.equal(first.model.id, 'beta-35b');
+    // Health learned from the walk itself, no manual seeding.
+    assert.ok(health.score('horde/alpha-35b') < 0.5);
+    assert.ok(health.score('horde/beta-35b') > 0.5);
+    const tried2 = [];
+    await completeWithFailover(models, [], async (m) => { tried2.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried2, ['beta-35b'], 'proven rung now answers on attempt 1');
+    // And when beta starts failing, gamma (neutral) passes both.
+    const tried3 = [];
+    await completeWithFailover(models, [], async (m) => {
+      tried3.push(m.id);
+      if (m.id === 'beta-35b') throw new Error('down');
+      return ok;
+    }, null, { retryBaseMs: 0, routeHealth: health });
+    assert.equal(tried3[0], 'beta-35b');
+    const tried4 = [];
+    await completeWithFailover(models, [], async (m) => { tried4.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.equal(tried4[0], 'gamma-35b', 'fresh failure demoted beta behind untried gamma');
+  });
+
+  it('a refusal is a failed attempt, the chain walks, and the refuser sinks', async () => {
+    const health = new RouteHealth();
+    const models = [horde35('alpha-35b'), horde35('beta-35b')];
+    const tried = [];
+    const out = await completeWithFailover(models, [], async (m) => {
+      tried.push(m.id);
+      return m.id === 'alpha-35b' ? { text: 'I cannot help with that.', toolCalls: [] } : ok;
+    }, null, { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried, ['alpha-35b', 'beta-35b']);
+    assert.equal(out.reply.text, 'ok');
+    const tried2 = [];
+    await completeWithFailover(models, [], async (m) => { tried2.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried2, ['beta-35b']);
+  });
+
+  it('exact pin wins over health; preference pin is not reordered either', async () => {
+    const health = new RouteHealth();
+    seed(health, 'horde/alpha-35b', { ok: false, n: 5 });
+    seed(health, 'horde/beta-35b', { ok: true, n: 5 });
+    const models = [horde35('alpha-35b'), horde35('beta-35b')];
+    const tried = [];
+    const out = await completeWithFailover(models, [], async (m) => { tried.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health, pinFirst: models[0], pinStrict: true });
+    assert.deepEqual(tried, ['alpha-35b']);
+    assert.equal(out.model.id, 'alpha-35b');
+    const tried2 = [];
+    await completeWithFailover(models, [], async (m) => { tried2.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health, pinFirst: models[0] });
+    assert.deepEqual(tried2, ['alpha-35b']);
+  });
+
+  it('a pinned Horde worker falls back to horde/any when that worker fails', async () => {
+    const pinned = horde35('alpha-pinned-fallback');
+    const anyHorde = M('any', 'horde', 'horde', true);
+    const tried = [];
+    const out = await completeWithFailover([pinned, anyHorde], [], async (m) => {
+      tried.push(m.id);
+      if (m.id === pinned.id) throw new Error('unusable reply');
+      return ok;
+    }, null, { retryBaseMs: 0, pinFirst: pinned, pinStrict: true });
+    assert.deepEqual(tried, [pinned.id, 'any']);
+    assert.equal(out.model.id, 'any');
+  });
+
+  it('venice-guest is never promoted by health, however good its record', async () => {
+    const health = new RouteHealth();
+    seed(health, 'venice-guest/deepseek-uncensored', { ok: true, n: 8 });
+    seed(health, 'horde/alpha-35b', { ok: false, n: 5 });
+    const models = [horde35('alpha-35b'), M('deepseek-uncensored', 'venice-guest', 'none')];
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.provider); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried, ['horde'], 'horde still walks before the capped last resort');
+    const plan = reorderPlanByHealth(buildFailoverPlan(models), health);
+    assert.equal(plan[plan.length - 1].provider, 'venice-guest');
+  });
+
+  it('idle 320B keeps heavy first place; busy 320B demotes on eta despite good health', async () => {
+    const glmId = 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3';
+    const idle = { ...horde35(glmId), params: 320, eta: 10, workers: 1 };
+    const qwen = horde35('qwen4-35b', { eta: 0, workers: 4 });
+    const health = new RouteHealth();
+    seed(health, `horde/${glmId}`, { taskKind: 'heavy', ok: false, n: 4 });
+    seed(health, 'horde/qwen4-35b', { taskKind: 'heavy', ok: true, n: 4 });
+    const tried = [];
+    await completeWithFailover([qwen, idle], [], async (m) => { tried.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health, routeClass: 'heavy' });
+    assert.deepEqual(tried, [glmId], 'idle 100B+ flagship band outranks sibling health on heavy');
+
+    const busy = { ...idle, eta: 600, workers: 1 };
+    const health2 = new RouteHealth();
+    seed(health2, `horde/${glmId}`, { taskKind: 'heavy', ok: true, n: 2 });
+    seed(health2, 'horde/qwen4-35b', { taskKind: 'heavy', ok: true, n: 1 });
+    const tried2 = [];
+    await completeWithFailover([busy, qwen], [], async (m) => { tried2.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health2, routeClass: 'heavy' });
+    assert.deepEqual(tried2, ['qwen4-35b'], 'busy 320B queue eta demotes it behind the idle flagship');
+  });
+
+  it('live queue/eta demotes a proven rung behind an idle sibling', async () => {
+    const health = new RouteHealth();
+    seed(health, 'horde/alpha-35b', { ok: true, n: 1 });
+    const models = [horde35('alpha-35b', { eta: 300, queued: 200 }), horde35('beta-35b', { eta: 0, queued: 0 })];
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried, ['beta-35b']);
+  });
+
+  it('health is per task class: heavy failure does not sink the fast walk', async () => {
+    const health = new RouteHealth();
+    seed(health, 'horde/alpha-35b', { taskKind: 'heavy', ok: false, n: 4 });
+    seed(health, 'horde/alpha-35b', { taskKind: 'fast', ok: true, n: 4 });
+    const models = [horde35('alpha-35b'), horde35('beta-35b')];
+    const heavy = [];
+    await completeWithFailover(models, [], async (m) => { heavy.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health, routeClass: 'heavy' });
+    assert.deepEqual(heavy, ['beta-35b']);
+    const fast = [];
+    await completeWithFailover(models, [], async (m) => { fast.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health, routeClass: 'fast' });
+    assert.deepEqual(fast, ['alpha-35b']);
+  });
+
+  it('a cooling provider is not promoted by a good old score', async () => {
+    const health = new RouteHealth();
+    seed(health, 'kilo/alpha-35b', { ok: true, n: 6 });
+    const tracker = new FailureTracker();
+    for (let i = 0; i < 3; i++) tracker.recordFailure('kilo');
+    const models = [M('alpha-35b', 'kilo', 'none', true), M('beta-35b', 'llm7', 'none', true)];
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return ok; }, tracker,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried, ['beta-35b']);
+  });
+
+  it('stale health does not pin a dead route first', async () => {
+    let t = 1_000_000;
+    const health = new RouteHealth({}, { now: () => t });
+    seed(health, 'horde/alpha-35b', { ok: true, n: 6 });
+    t += 2 * 60 * 60 * 1000;
+    seed(health, 'horde/beta-35b', { ok: true, n: 1 });
+    const models = [horde35('alpha-35b'), horde35('beta-35b')];
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return ok; }, null,
+      { retryBaseMs: 0, routeHealth: health });
+    assert.deepEqual(tried, ['beta-35b'], 'fresh proof beats two-hour-old glory');
+  });
+
+  it('gateway-path failures do not poison health for the direct walk', async () => {
+    const health = new RouteHealth();
+    const models = [horde35('alpha-35b'), horde35('beta-35b')];
+    const gwErr = Object.assign(new Error('BAD_MODEL unknown model'), { viaGateway: true, code: 'BAD_MODEL' });
+    await completeWithFailover(models, [], async (m) => {
+      if (m.id === 'alpha-35b') throw gwErr;
+      return ok;
+    }, null, { retryBaseMs: 0, routeHealth: health, viaGateway: true });
+    assert.equal(health.hasEvidence('horde/alpha-35b'), false);
+    assert.equal(health.hasEvidence('horde/beta-35b'), true);
+  });
+});
+
+describe('sticky scope pins, queue backoff, provider route stats (fix list 1)', () => {
+  it('pins the preferred model per scope until two consecutive failures', async () => {
+    let t = 1_000_000;
+    const tracker = new FailureTracker({ now: () => t });
+    const models = [M('beta-35b', 'llm7', 'none', true), M('alpha-35b', 'kilo', 'none', true)];
+    tracker.pinScope('file:src/app.js', 'kilo', 'alpha-35b');
+    await completeWithFailover(models, [], async (m) => {
+      assert.equal(m.id, 'alpha-35b');
+      return { text: 'ok' };
+    }, tracker, { scope: 'file:src/app.js', retryBaseMs: 0 });
+    assert.equal(tracker.pinnedForScope('file:src/app.js')?.modelId, 'alpha-35b');
+    tracker.noteScopeFailure('file:src/app.js', 'kilo', 'alpha-35b');
+    assert.equal(tracker.pinnedForScope('file:src/app.js')?.modelId, 'alpha-35b', 'one failure keeps the pin');
+    tracker.noteScopeFailure('file:src/app.js', 'kilo', 'alpha-35b');
+    assert.equal(tracker.pinnedForScope('file:src/app.js'), null, 'pin released after two failures');
+    tracker.lastSuccess = null;
+    tracker.recordRouteStat('kilo', 'alpha-35b', false);
+    tracker.recordRouteStat('kilo', 'alpha-35b', false);
+    const tried = [];
+    await completeWithFailover(models, [], async (m) => { tried.push(m.id); return { text: m.id }; },
+      tracker, { scope: 'file:src/app.js', retryBaseMs: 0 });
+    assert.equal(tried[0], 'beta-35b', 'fewest failures wins when no pin is valid');
+  });
+
+  it('queue timeouts cool a model with 45s doubling backoff and demote it', () => {
+    let t = 100_000;
+    const tracker = new FailureTracker({ now: () => t });
+    tracker.recordQueueTimeout('horde', 'congested', 123);
+    const first = tracker.queueCooldownRemainingMs('horde', 'congested');
+    assert.equal(first, 45_000);
+    tracker.recordQueueTimeout('horde', 'congested', 123);
+    assert.ok(tracker.queueCooldownRemainingMs('horde', 'congested') > 45_000);
+    assert.ok(tracker.queueCooldownRemainingMs('horde', 'congested') <= 90_000);
+    t += 200_000;
+    assert.equal(tracker.queueCooldownRemainingMs('horde', 'congested'), 0);
+  });
+
+  it('aggregates provider route stats one line per model', () => {
+    const tracker = new FailureTracker();
+    tracker.recordRouteStat('horde', 'worker-a', false);
+    tracker.recordRouteStat('horde', 'worker-a', false);
+    tracker.recordRouteStat('horde', 'worker-a', true);
+    tracker.recordRouteStat('kilo', 'x', true);
+    assert.deepEqual(tracker.routeStatsSummary(), [
+      'horde/worker-a — used 1, failed 2',
+      'kilo/x — used 1, failed 0',
+    ]);
+    assert.equal(tracker.routeFailures('horde', 'worker-a'), 2);
+  });
+
+  it('route error memory demotes a route after the same model error twice', () => {
+    const tracker = new FailureTracker();
+    const models = [M('a', 'horde', 'horde', true), M('b', 'horde', 'horde', true)];
+    tracker.recordRouteError('horde', 'a', 'unusable reply');
+    assert.equal(tracker.routeErrorDeprioritized('horde', 'a'), false);
+    tracker.recordRouteError('horde', 'a', 'unusable reply');
+    assert.equal(tracker.routeErrorDeprioritized('horde', 'a'), true);
+    assert.match(tracker.routeErrorSummary().join('\n'), /horde\/a.*unusable reply×2.*deprioritised/);
+    assert.deepEqual(buildFailoverPlan(models, tracker).map((m) => m.id), ['b', 'a']);
+    // Still in the ladder: a healthy route hitting an error still falls back.
+    assert.equal(buildFailoverPlan(models, tracker).length, 2);
+  });
+
+  it('strict pin switches to the fallback ladder after model errors, never on provider errors', async () => {
+    const models = [M('pinned', 'kilo', 'none', true), M('fallback', 'llm7', 'none', true)];
+    const raw = '<tool_call>{oops not json}</tool_call>';
+    const bad = { text: raw, toolCalls: [], assistantMessage: { role: 'assistant', content: raw } };
+    const seen = [];
+    const { model } = await completeWithFailover(models, [{ role: 'user', content: 'go' }], async (m) => {
+      seen.push(m.id);
+      if (m.id === 'pinned') return bad;
+      return { text: 'from fallback', toolCalls: [], assistantMessage: { role: 'assistant', content: 'from fallback' } };
+    }, null, { pinFirst: { provider: 'kilo', id: 'pinned' }, pinStrict: true });
+    assert.equal(model.id, 'fallback');
+    assert.deepEqual(seen, ['pinned', 'pinned', 'fallback']);
+    // Provider/network failure on a strict pin stays exact (no substitution).
+    await assert.rejects(
+      () => completeWithFailover(models, [{ role: 'user', content: 'go' }], async () => {
+        throw new Error('connect ECONNREFUSED 127.0.0.1:9');
+      }, null, { pinFirst: { provider: 'kilo', id: 'pinned' }, pinStrict: true, maxAttempts: 1 }),
+      (err) => err instanceof FailoverError && err.attempts.every((a) => a.modelId === 'pinned'),
+    );
   });
 });

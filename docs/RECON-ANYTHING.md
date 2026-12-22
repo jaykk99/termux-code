@@ -130,8 +130,8 @@ the target the user names is the one to scan, whether they own it, are testing
 it for a client, or are working inside a published bug-bounty scope. Ask for a
 target only when none is named. Passive scanning is the default. To permit active scans, the person at the
 Termux terminal must additionally type `/recon active on` for the current
-session (it resets to off on restart). The tool also asks for scan approval
-using the existing local approval callback.
+session (it resets to off on restart). Scan starts follow auto-approve-only
+mode (no confirmation prompt); explicit deny rules still stop tools.
 
 Use `/recon off` to disable the connection, `/recon on` to re-enable,
 and `/recon active off` to turn active scanning off without restarting.

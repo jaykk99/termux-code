@@ -1,6 +1,8 @@
 # Prompt benchmark tracker
 
-View the [December 6 baseline](./BASELINE.md) and the [ten prompts](./prompt-catalog.json). These are disposable local benchmark scenarios, not tests run on someone’s device or private files.
+Start with the [benchmark summary](./summary.md) for the last measured live
+and controlled score per suite, with dates, models/routes and blockers. View
+the [December 6 baseline](./BASELINE.md) and the [ten prompts](./prompt-catalog.json). These are disposable local benchmark scenarios, not tests run on someone’s device or private files.
 
 ## Crazy tasks (ten long, terminal-heavy prompts)
 
@@ -24,14 +26,25 @@ fixture. It needs no key, but a pass is **controlled**, not live: it proves the
 application's planning, tools, approval, verification and resume behaviour, not
 a hosted model's choices.
 
-## 25 complex prompts (round 2)
+## 25 complex prompts (round 2) + money workflows
 
-[`run-25-tasks.mjs`](./run-25-tasks.mjs) runs 25 longer, artifact-heavy prompts
+[`run-25-tasks.mjs`](./run-25-tasks.mjs) runs the 25 longer, artifact-heavy
+prompts plus 4 exact-decimal money workflow cases (wallet balance report, swap
+quote with fees, multi-step transfer plan with gas, and fiat conversion)
 through the same real CLI + scripted-gateway setup, one at a time. Every task
-has its own fixture and an independent check that runs the deliverable (sums the
-ledger, greps the history, hashes the restore, fuzzes the protocol, measures the
-speedup) — the model's final prose is never evidence. Cases live in
-[`tasks-25/`](./tasks-25/).
+has an independent check — the model's final prose is never evidence. The money
+cases recompute every expected figure with Python `decimal.Decimal` and compare
+to the last digit; their scripted reports use `lib/exact-decimal.mjs`. Cases live
+in [`tasks-25/`](./tasks-25/).
+
+Run the four money cases live on the real default route (no model override, no
+stub, no fixture) and write the per-case score/model/turns/time report:
+
+```sh
+node benchmarks/run-money-live.mjs --report benchmarks/money-workflows-report.md
+```
+
+The live money report is [`money-workflows-report.md`](./money-workflows-report.md).
 
 ```sh
 node benchmarks/run-25-tasks.mjs --report benchmarks/tasks-25-report.md

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 
 import {
   startStallBudget, queueStatusIsProgress, LoopDetector, stepSignature,
-  stallNarrationLine, DEFAULT_STALL_MS,
+  stallNarrationLine, DEFAULT_STALL_MS, StallError,
 } from '../lib/stall.mjs';
 import { completeWithFailover, FailureTracker } from '../lib/failover.mjs';
 import { resolveTimeouts, withProviderWaitLimit, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
@@ -81,9 +81,55 @@ describe('scripted stalled route recovers on the next route', () => {
     assert.deepEqual(order, ['start:stuck', 'checkpoint:stuck', 'start:fast']);
     const stalled = events.filter((e) => e.type === 'route-stalled');
     assert.equal(stalled.length, 1, 'stuck narrated exactly once');
-    assert.match(attempts[0].error, /stall timeout.*no token or tool progress/i);
+    assert.match(attempts[0].error, /stalled.*no token or tool progress/i);
     assert.equal(attempts[1].ok, true);
     console.log(`  [stall-proof] stalled route cancelled and step finished in ${recoveryMs}ms (stall window 80ms)`);
+  });
+
+  it('records job id, model and wait time and waits for an async checkpoint before the next route', async () => {
+    const order = [];
+    const events = [];
+    let checkpointInfo = null;
+    const models = [M('stall-route', 'horde'), M('fast', 'llm7')];
+    const { model, reply, attempts } = await completeWithFailover(models, [], async (m, _msgs, extra) => {
+      order.push(`start:${m.id}`);
+      if (m.id === 'stall-route') {
+        extra?.onJobId?.('job-stall-1');
+        return new Promise(() => {});
+      }
+      return replyFor(m);
+    }, new FailureTracker(), {
+      routeTimeoutMs: 5_000,
+      stallMs: 60,
+      maxRetryDelayMs: 0,
+      onEvent: (e) => events.push(e),
+      onStallCheckpoint: async ({ model: m, error, jobId, waitMs }) => {
+        checkpointInfo = { model: `${m.provider}/${m.id}`, jobId, waitMs, stalled: error.stalled };
+        await sleep(30);
+        order.push(`checkpoint:${m.id}`);
+      },
+    });
+    assert.equal(model.id, 'fast');
+    assert.equal(reply.text, 'from fast');
+    assert.ok(checkpointInfo, 'stall checkpoint was requested');
+    assert.equal(checkpointInfo.model, 'horde/stall-route');
+    assert.equal(checkpointInfo.jobId, 'job-stall-1');
+    assert.equal(checkpointInfo.stalled, true);
+    assert.ok(checkpointInfo.waitMs >= 55, `waitMs ${checkpointInfo.waitMs}`);
+    assert.deepEqual(order, ['start:stall-route', 'checkpoint:stall-route', 'start:fast']);
+    const stalled = events.find((e) => e.type === 'route-stalled');
+    assert.ok(stalled, 'route-stalled event emitted');
+    assert.equal(stalled.jobId, 'job-stall-1');
+    assert.equal(stalled.modelId, 'stall-route');
+    assert.equal(stalled.provider, 'horde');
+    assert.ok(stalled.waitMs >= 55);
+    assert.equal(stalled.stalled, true);
+    assert.match(attempts[0].error, /Stalled: no token or tool progress/);
+    assert.match(attempts[0].error, /job_id=job-stall-1/);
+    const err = new StallError({ stallMs: 105_000, idleMs: 105_000, routeLabel: 'horde/x', model: 'horde/x', jobId: 'job-x' });
+    assert.equal(err.jobId, 'job-x');
+    assert.equal(err.model, 'horde/x');
+    assert.equal(err.waitMs, 105_000);
   });
 
   it('a route making token progress is not stalled, ceiling still caps it', async () => {

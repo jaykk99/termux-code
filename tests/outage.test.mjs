@@ -14,6 +14,7 @@ import { FailoverError, FailureTracker, completeWithFailover, VENICE_GUEST_PARK_
 import { ProviderWaitLimitError, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
 import { readTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { StallError } from '../lib/stall.mjs';
 import { turn } from '../bin/termux-code.mjs';
 
 const timeoutWalk = () => new FailoverError('All provider attempts failed.', [
@@ -214,6 +215,51 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
     console.log = (...args) => lines.push(args.join(' '));
     try { return { out: await fn(), lines }; } finally { console.log = realLog; }
   }
+
+  it('a stalled route keeps the task alive, checkpoints, and retries the same step', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-stall-'));
+    const sleeps = [];
+    let calls = 0;
+    let checkpointSeen = null;
+    const metrics = {};
+    const stall = new StallError({
+      stallMs: 105_000, idleMs: 105_000, routeLabel: 'horde/qwen',
+      model: 'horde/qwen', jobId: 'job-held-42',
+    });
+    assert.equal(outageFailureKind(stall), 'outage');
+    assert.equal(isOutageFailure(stall), true);
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Create the file hello.txt with the word hi' }],
+        null, root,
+        async () => {
+          calls++;
+          if (calls === 1) throw stall;
+          if (calls === 2) {
+            return { text: '', toolCalls: [{ name: 'write_file', args: { path: 'hello.txt', content: 'hi\n' } }], assistantMessage: { role: 'assistant', content: '' } };
+          }
+          return { text: 'Done, hello.txt created.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done, hello.txt created.' } };
+        },
+        {},
+        {
+          maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics,
+          timeouts: { providerWaitMs: 300_000, outageWaitMs: 1_800_000, heartbeatMs: 5_000 },
+          outageSleep: async (ms) => {
+            sleeps.push(ms);
+            checkpointSeen = await readTaskCheckpoint(root);
+          },
+          toolRunner: undefined,
+        },
+      ));
+      assert.equal(out, 'Done, hello.txt created.', lines.join('\n'));
+      assert.equal(calls, 3, 'the same step is retried after the stall');
+      assert.deepEqual(sleeps, [30_000], 'stall waits once like an outage, never ends the task');
+      assert.equal(checkpointSeen?.stopReason, 'provider_outage');
+      assert.ok(Array.isArray(metrics.outageWaits) && metrics.outageWaits[0]?.kind === 'outage', JSON.stringify(metrics.outageWaits));
+      assert.match(await readFile(path.join(root, 'hello.txt'), 'utf8'), /hi/);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 
   it('a coding task survives two full wipeouts and finishes when a provider returns', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-outage-'));

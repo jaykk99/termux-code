@@ -110,3 +110,33 @@ test('passing syntax checks never report that project tests executed',async()=>{
     assert.deepEqual(result.coverage,{sourceChecks:1,sourcePassed:1,manifestChecks:0,unsupportedSource:0,projectTestsExecuted:false});
   } finally {await rm(root,{recursive:true,force:true});}
 });
+
+test('CLI checks all 49 Python modules offline and does not import or run them', async (t) => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  if (spawnSync('python3', ['--version']).status !== 0) return t.skip('python3 unavailable');
+  const root = await mkdtemp(path.join(tmpdir(), 'tc-verify-python-'));
+  try {
+    const main = fileURLToPath(new URL('../bin/termux-code.mjs', import.meta.url));
+    const run = () => spawnSync(process.execPath, [main, '--verify-local'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, PYTHONPATH: root }, timeout: 50_000,
+    });
+    await Promise.all(Array.from({length: 48}, (_, i) => writeFile(path.join(root, `app_${i}.py`), 'raise RuntimeError("not executed")\n')));
+    await writeFile(path.join(root, 'sitecustomize.py'), 'open("imported", "w").close()\n');
+    const good = run();
+    assert.equal(good.status, 0, good.stderr);
+    const result = JSON.parse(good.stdout);
+    assert.equal(result.checked, 49);
+    assert.equal(result.coverage.sourcePassed, 49);
+    assert.equal(result.coverage.projectTestsExecuted, false);
+    assert.equal(result.checks.every(c => c.type === 'python'), true);
+    await assert.rejects(access(path.join(root, 'imported')));
+    await assert.rejects(access(path.join(root, '__pycache__')));
+    await writeFile(path.join(root, 'app_24.py'), 'def broken(:\n');
+    const bad = run();
+    assert.equal(bad.status, 1, bad.stderr);
+    const failed = JSON.parse(bad.stdout);
+    assert.equal(failed.failed, 1);
+    assert.equal(failed.checks.find(c => c.path === 'app_24.py').status, 'failed');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

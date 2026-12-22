@@ -65,7 +65,8 @@ describe('textBrief() with MCP tools', () => {
     // minimal name-only line in the brief, same reason as below.
     // 1800 -> 1950 summing the money tool line (+100) and the secrets
     // tool line plus secrets? arg on bash/run_tests (+50), 2026-12-17.
-    assert.ok(brief.length < 1950, `brief is ${brief.length} chars`);
+    // 1950 -> 2100 for read_spec_section (+40), needed by the 100k prompt path.
+    assert.ok(brief.length < 2100, `brief is ${brief.length} chars`);
   });
 });
 
@@ -290,7 +291,8 @@ describe('Horde / completion-style helpers', () => {
     // tool line plus secrets? arg on bash/run_tests (+50), 2026-12-17:
     // both tools must be in the brief or small models never call them,
     // and secrets are used by name, values never seen.
-    assert.ok(brief.length < 1750, `brief is ${brief.length} chars`);
+    // 1750 -> 1900 for read_spec_section, needed by the big-prompt path.
+    assert.ok(brief.length < 1900, `brief is ${brief.length} chars`);
   });
 
   it('the protocol prompt lists the editing tools', () => {
@@ -311,7 +313,7 @@ describe('applyEdits', () => {
   it('fails without changing anything when any edit misses or is ambiguous', () => {
     assert.match(applyEdits('aa', [{ old_string: 'a', new_string: 'b' }]).error, /appears 2 times/);
     assert.match(applyEdits('abc', [{ old_string: 'a', new_string: 'b' }, { old_string: 'zz', new_string: 'q' }]).error, /Edit 2: old_string was not found/);
-    assert.match(applyEdits('if (x)  {', [{ old_string: 'if (x) {', new_string: 'y' }]).error, /whitespace/);
+    assert.equal(applyEdits('if (x)  {', [{ old_string: 'if (x) {', new_string: 'y' }]).text, 'y'); // efficiency: whitespace-unique anchor lands
   });
 });
 

@@ -112,7 +112,7 @@ test('unverified with no check found names that exact reason and next step', () 
     verifyBlocker: {
       check: 'no check was found for the changed files',
       reason: 'no local check command exists for these files, so nothing ran to prove them',
-      next: 'name a check and run it (run_tests with a command, or bash), or say "continue"',
+      next: 'name a check and run it (run_tests with a command, or bash)',
     },
   });
   assert.match(detail.check, /no check was found/);
@@ -352,7 +352,7 @@ test('paused ending replaces the glimpse box with the full report', () => {
     verifyBlocker: {
       check: 'syntax check',
       reason: 'a check passed, but spec gaps remain after two re-anchor nudges',
-      next: 'say "continue" to resume and finish the remaining deliverables above, then rerun the check',
+      next: 'finish the remaining deliverables above, then rerun the check',
     },
   }, { reportPath: '/tmp/work/.termux-code/last-report.md' });
   assert.match(text, /^# Full task report \(paused work\)/);
@@ -364,6 +364,7 @@ test('paused ending replaces the glimpse box with the full report', () => {
   assert.match(text, /- syntax check — passed/);
   assert.match(text, /horde\/koboldcpp\/MeroMero-26B — failed: timeout/);
   assert.match(text, /Remaining deliverables: named deliverable files not written: src\/store\.mjs, src\/cli\.mjs, README\.md; test cases short by 6\./);
-  assert.match(text, /Next step: say "continue" to resume/);
+  assert.match(text, /Next step: finish the remaining deliverables above/);
+  assert.doesNotMatch(text, /say "continue"/i);
   assert.doesNotMatch(text, /completion was not verified\s*$/m);
 });

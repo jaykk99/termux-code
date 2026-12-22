@@ -13,7 +13,7 @@ import {
 } from '../lib/failover.mjs';
 import { taskSummaryLines } from '../lib/task-summary.mjs';
 import { todosToPlan } from '../lib/todo.mjs';
-import { normalizeToolCall } from '../lib/agent.mjs';
+import { normalizeToolCall, applyTextProtocol } from '../lib/agent.mjs';
 
 const M = (id, provider) => ({ id, provider, auth: 'none', free: false, disabled: false, source: 'direct', label: `${id} uncensored` });
 const invalidReply = (tool = 'read_file') => ({
@@ -92,6 +92,69 @@ describe('parser repairs the dialects small models emit', () => {
     const call = normalizeToolCall({ id: '1', name: 'read_file', args: '{"path":' });
     assert.equal(typeof call.args._invalidJson, 'string');
     assert.equal(validateCall(call).ok, false);
+  });
+
+  it('shared repair layer fixes prose-wrapped calls, name variants and arg aliases', () => {
+    const text = 'searching now <tool_call>{"name":"WebSearch","args":{"search_term":"hookwatch"}}</tool_call> done';
+    const r = applyTextProtocol({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+    assert.equal(r.toolCalls.length, 1);
+    assert.equal(r.toolCalls[0].name, 'web_search');
+    assert.equal(r.toolCalls[0].args.query, 'hookwatch');
+    assert.equal(isInvalidToolCallReply(r), false);
+  });
+
+  it('shared repair layer keeps two calls in one block and repairs JSON damage', () => {
+    const text = '<tool_call>{"name":"read_file","args":{"file_path":"a.js",}}</tool_call>' +
+      '<tool_call>{"name":"search",args:{q:"x"}}</tool_call>';
+    const r = applyTextProtocol({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+    assert.equal(r.toolCalls.length, 2);
+    assert.deepEqual(r.toolCalls[0].args, { path: 'a.js' });
+    assert.equal(r.toolCalls[1].name, 'web_search');
+    assert.equal(r.toolCalls[1].args.query, 'x');
+  });
+
+  it('a reply cut off mid-call gets a short format retry and then recovers', async () => {
+    const cut = '<tool_call>{"name":"read_file","args":{"path":"a.js","content":"half';
+    const good = { text: '', toolCalls: [{ id: '1', name: 'read_file', args: { path: 'a.js' } }], assistantMessage: { role: 'assistant', content: 'ok' } };
+    let calls = 0;
+    let hint = '';
+    const { model, reply } = await completeWithFailover(
+      [M('small', 'kilo')],
+      [{ role: 'user', content: 'read a.js' }],
+      async (m, messages) => {
+        calls += 1;
+        hint = String(messages[messages.length - 1]?.content || '');
+        return calls === 1 ? { text: cut, toolCalls: [], assistantMessage: { role: 'assistant', content: cut } } : good;
+      },
+      null,
+      {},
+    );
+    assert.equal(model.id, 'small');
+    assert.equal(reply.toolCalls.length, 1);
+    assert.equal(calls, 2);
+    assert.match(hint, /Format retry/);
+    assert.match(hint, /ONE line only/);
+  });
+
+  it('a garbled reply is treated as unusable and retried on the short hint', async () => {
+    let calls = 0;
+    let hint = '';
+    const { reply } = await completeWithFailover(
+      [M('small', 'kilo')],
+      [{ role: 'user', content: 'answer' }],
+      async (m, messages) => {
+        calls += 1;
+        hint = String(messages[messages.length - 1]?.content || '');
+        return calls === 1
+          ? { text: 'garbage \u0000\u0001\u0002\u0003\u0004\u0005', toolCalls: [], assistantMessage: { role: 'assistant', content: 'bad' } }
+          : { text: 'clean answer', toolCalls: [], assistantMessage: { role: 'assistant', content: 'clean answer' } };
+      },
+      null,
+      {},
+    );
+    assert.equal(calls, 2);
+    assert.equal(reply.text, 'clean answer');
+    assert.match(hint, /Format retry/);
   });
 });
 

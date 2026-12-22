@@ -4,7 +4,7 @@ import {
   detectMoneyTask, moneyNote, detectSecrets, redactSecrets, secretRefusalNote,
   compareQuotes, formatQuoteComparison, keccak256, checksumAddress,
   validateAddress, buildTxPreview, decodeCalldata, checkAddress,
-  runMoneyTool, MONEY_RULE, MONEY_RULE_SHORT,
+  runMoneyTool, MONEY_RULE, MONEY_RULE_SHORT, mainnetOwnerToken,
 } from '../lib/money.mjs';
 import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { TOOL_SCHEMA, runTool } from '../lib/tools.mjs';
@@ -30,7 +30,7 @@ test('money task detection: cc-to-crypto, wallet, and non-money dev work untouch
 test('playbook note: live research, Canada, KYC, fee math, hard lines', () => {
   const note = moneyNote('buy crypto with my card in Canada');
   for (const needle of ['fetch_url', 'Canada', 'KYC', 'compare_quotes', 'source URL + time',
-    'settlement', 'Never ask for the card number', 'no KYC/AML evasion', 'test buy']) {
+    'settlement', 'cc_compare', 'no KYC/AML evasion', 'test buy']) {
     assert.ok(note.includes(needle), `note missing: ${needle}`);
   }
   const wallet = moneyNote('check my wallet and send eth');
@@ -47,20 +47,25 @@ test('prompt rules ship on both routes and the money tool is offered read-only',
   assert.equal(isReadOnlyTool('money', { action: 'preview_tx' }), true);
 });
 
-test('offered card/seed/key: detected, refused, redirected, never in the report', async () => {
+test('offered card is owner data; seed/key refused note; none in report', async () => {
+  // J: cards should not be secret. Stored in vault, full show, model
+  // pulls when he asks. Redaction still guards reports/git/public.
+  assert.deepEqual(detectSecrets(`here you go ${TEST_CARD}`), ['card']);
+  assert.equal(secretRefusalNote(`use this ${TEST_CARD} to buy eth`), null);
   for (const [offered, kind] of [[TEST_CARD, 'card'], [TEST_SEED, 'seed-phrase'], [TEST_KEY, 'private-key']]) {
     assert.deepEqual(detectSecrets(`here you go ${offered}`), [kind]);
-    const note = secretRefusalNote(`use this ${offered} to buy eth`);
-    assert.match(note, /Do NOT repeat, store, log or use it/);
-    assert.match(note, /provider's own checkout/);
-    assert.match(note, /treated as exposed/);
-    assert.ok(!note.includes(offered.replace(/^[^:]*: /, '')), 'secret value leaked into note');
+    if (kind !== 'card') {
+      const note = secretRefusalNote(`use this ${offered} to buy eth`);
+      assert.match(note, /Do NOT repeat, store, log or use it/);
+      assert.match(note, /treated as exposed/);
+      assert.ok(!note.includes(offered.replace(/^[^:]*: /, '')), 'secret value leaked into note');
+    }
     const redacted = redactSecrets(`report: paid with ${offered} ok`);
     assert.ok(redacted.includes(`[redacted:${kind}]`));
     assert.ok(!redacted.includes('4242') && !redacted.includes('abandon') && !redacted.includes('abab'));
-    // The tool refuses secret args without echoing them.
+    // Tool refuses seed/key args, accepts card, never echoes either.
     const refused = await runMoneyTool({ action: 'validate_address', address: offered });
-    assert.match(refused, /Refused: secret material/);
+    if (kind !== 'card') assert.match(refused, /Refused: secret material/);
     assert.ok(!refused.includes('4242') && !refused.includes('abandon'));
   }
   // A bare tx hash is not a secret; a normal sentence is not a seed.
@@ -132,13 +137,33 @@ test('testnet tx preview works; mainnet refused without explicit confirmation', 
   const mainnet = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20' });
   assert.equal(mainnet.ok, false);
   assert.match(mainnet.error, /MAINNET \(real money\)/);
-  const confirmed = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', mainnetConfirm: 'MAINNET' });
+  const confirmAlone = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', mainnetConfirm: 'MAINNET' });
+  assert.equal(confirmAlone.ok, false, 'model-supplied MAINNET string is not owner confirmation');
+  assert.match(confirmAlone.error, /owner action token/);
+  const ownerToken = mainnetOwnerToken({ chain: 'ethereum', to: ADDR, valueEth: '0.01' });
+  const gas = { gasSource: 'https://gas.example/api', gasCheckedAt: '2026-12-19T12:00:00Z' };
+  const confirmed = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
   assert.equal(confirmed.ok, true);
   assert.equal(confirmed.network, 'MAINNET');
+  const wrongAmount = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.02', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(wrongAmount.ok, false, 'owner token is bound to the exact amount');
+  const zeroGas = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '0', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(zeroGas.ok, false);
+  const noChecksum = buildTxPreview({ chain: 'ethereum', to: ADDR.toLowerCase(), valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(noChecksum.ok, false);
+  const noGasLabel = buildTxPreview({ chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken });
+  assert.equal(noGasLabel.ok, false);
+  const zeroAddress = buildTxPreview({ chain: 'ethereum', to: '0x' + '0'.repeat(40), valueEth: '0.01', maxFeePerGasGwei: '20', ownerConfirmation: ownerToken, ...gas });
+  assert.equal(zeroAddress.ok, false);
 
   const viaTool = await runMoneyTool({ action: 'preview_tx', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20' });
   assert.match(viaTool, /Unsigned tx preview \(testnet sepolia/);
   assert.match(viaTool, /worst-case total 0\.01042 ETH/);
+  // A model-supplied token in tool args is ignored; only owner/CLI context counts.
+  const modelToken = await runMoneyTool({ action: 'preview_tx', chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', mainnetConfirm: 'MAINNET', ownerConfirmation: ownerToken });
+  assert.match(modelToken, /Refused|refused without an owner action token/);
+  const ownerTool = await runMoneyTool({ action: 'preview_tx', chain: 'ethereum', to: ADDR, valueEth: '0.01', maxFeePerGasGwei: '20', ...gas }, { ownerMainnetConfirmation: ownerToken });
+  assert.match(ownerTool, /MAINNET ethereum/);
 });
 
 test('unlimited approval decoded and flagged; capped approval is not', () => {

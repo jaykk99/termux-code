@@ -85,6 +85,31 @@ test('session ids: issued ids are hex, client ids are validated', () => {
   assert.equal(cleanSessionId(42), null);
 });
 
+test('guestChain skips Horde workers whose queue is too long, and omits Horde when all are busy', async () => {
+  clearGuestChainCache();
+  const deps = {
+    fetchHordeLiveModels: async () => [
+      { id: 'w-busy-queued', provider: 'horde', label: 'busy queued', eta: 0, queued: 26000, workers: 2 },
+      { id: 'w-busy-eta', provider: 'horde', label: 'busy eta', eta: 1900, queued: 4, workers: 2 },
+      { id: 'w-good', provider: 'horde', label: 'good', eta: 5, queued: 10, workers: 2 },
+    ],
+    fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
+  };
+  const built = await guestChain({}, deps);
+  assert.deepEqual(built.map((m) => `${m.provider}/${m.id}`), ['horde/w-good', 'kilo/k1']);
+
+  clearGuestChainCache();
+  const allBusy = await guestChain({}, {
+    fetchHordeLiveModels: async () => [
+      { id: 'w1', provider: 'horde', label: 'w1', eta: 0, queued: 26000, workers: 2 },
+      { id: 'w2', provider: 'horde', label: 'w2', eta: 1900, queued: 1, workers: 2 },
+    ],
+    fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
+  });
+  assert.deepEqual(allBusy.map((m) => `${m.provider}/${m.id}`), ['kilo/k1'],
+    'all Horde routes too long: go straight to Kilo, never a long-queue or any-worker job');
+});
+
 test('guestChain: Horde live workers first, Kilo next, no HF leg; empty feeds fall back', async () => {
   clearGuestChainCache();
   const deps = {

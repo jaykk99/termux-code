@@ -436,9 +436,10 @@ describe('bounded verification discovery', () => {
 });
 
 test('focused Node checks require a local test path and evidence that tests ran', () => {
-  const pass = 'exit 0\nTAP version 13\n# tests 1\n';
+  const pass = 'exit 0\nTAP version 13\n# tests 1\n# pass 1\n# fail 0\n';
   assert.equal(focusedNodeCheckStatus('node --test tests/math.test.mjs', pass), 'passed');
-  assert.equal(focusedNodeCheckStatus('node --test tests/math.test.mjs', 'exit 0\nℹ tests 1\n'), 'passed');
+  assert.equal(focusedNodeCheckStatus('node --test tests/math.test.mjs', 'exit 0\nℹ tests 1\nℹ pass 1\nℹ fail 0\n'), 'passed');
+  assert.equal(focusedNodeCheckStatus('node --test tests/math.test.mjs', 'exit 0\nℹ tests 1\n'), null);
   assert.equal(focusedNodeCheckStatus('node --test ./math.spec.js', pass.replace('exit 0', 'exit 1')), 'failed');
   for (const cmd of ['node --test ../math.test.mjs','node --test /math.test.mjs',
     'node --test --require hook.cjs','node --test math.test.mjs && true','node --test math.mjs']) {
@@ -446,6 +447,34 @@ test('focused Node checks require a local test path and evidence that tests ran'
   }
   assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', 'exit 1\nCould not find math.test.mjs'), null);
   assert.equal(focusedNodeCheckStatus('node --test math.test.mjs', pass.replace('# tests 1', '# tests 0')), null);
+});
+
+test('real focused Node tests distinguish skipped-only, passing, and failing runs', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const root = await mkdtemp(path.join(tmpdir(), 'tc-focused-reporter-'));
+  try {
+    const name = 'example.test.mjs';
+    const prefix = "import { test } from 'node:test';\n";
+    for (const reporter of ['tap', 'spec']) {
+      for (const [source, expectedExit, expectedStatus] of [
+        ["test.skip('not run', () => { throw new Error('skipped'); });", 0, null],
+        ["test.todo('not implemented');", 0, null],
+        ["test('runs', () => {}); test.skip('optional');", 0, 'passed'],
+        ["test('fails', () => { throw new Error('fixture failure'); });", 1, 'failed'],
+      ]) {
+        await writeFile(path.join(root, name), prefix + source);
+        const run = spawnSync(process.execPath, ['--test', '--test-reporter', reporter, name], {
+          cwd: root, encoding: 'utf8', env: {}, timeout: 10000,
+        });
+        assert.ifError(run.error);
+        assert.equal(run.status, expectedExit, run.stdout);
+        assert.equal(focusedNodeCheckStatus(`node --test ${name}`, `exit ${run.status}\n${run.stdout}`),
+          expectedStatus, `${reporter}: ${run.stdout}`);
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('focused check is whole-project only when it is the sole test file', async () => {
@@ -587,6 +616,23 @@ describe('syntaxCheckChangedFiles', () => {
     }
   });
 
+  it('preserves input order across independent checks and only parses source', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-order-'));
+    try {
+      await Promise.all([
+        writeFile(path.join(dir, 'app.mjs'), 'throw new Error("must not execute");'),
+        writeFile(path.join(dir, 'data.json'), '{}'),
+        writeFile(path.join(dir, 'bad.mjs'), 'const x = ;'),
+        writeFile(path.join(dir, 'bad.json'), '{'),
+      ]);
+      const out = await syntaxCheckChangedFiles(dir, ['app.mjs', 'bad.mjs', 'data.json', 'bad.json']);
+      assert.deepEqual(out.checked.map(({ file }) => file), ['app.mjs', 'data.json']);
+      assert.deepEqual(out.failures.map(({ file }) => file), ['bad.mjs', 'bad.json']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('respects maxFiles', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'tc-syntax-'));
     try {
@@ -621,4 +667,37 @@ describe('syntaxFailureMessage', () => {
     assert.match(msg, /bad\.js: SyntaxError/);
     assert.match(msg, /Fix the syntax error/);
   });
+});
+
+test('real shell output from printf is not a passing test; actual Node tests are', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const root = await mkdtemp(path.join(tmpdir(), 'tc-runner-evidence-'));
+  try {
+    const record = (cmd) => {
+      const env = { ...process.env };
+      delete env.NODE_TEST_CONTEXT;
+      const run = spawnSync('/bin/sh', ['-c', cmd], { cwd: root, env, encoding: 'utf8', timeout: 5_000 });
+      assert.equal(typeof run.status, 'number', run.error?.message);
+      return 'exit ' + run.status + '\n' + run.stdout + run.stderr;
+    };
+    const quoted = String.raw`printf 'Test Suites: 1 passed, 1 total\nTests: 4 passed, 4 total\n'`;
+    const counterfeit = record(quoted);
+    assert.match(counterfeit, /exit 0\nTest Suites: 1 passed/);
+    assert.equal(observedCheckStatus(quoted, counterfeit), null);
+    assert.equal(observedCheckStatus('node server.js', counterfeit), null);
+    assert.equal(observedCheckStatus('npm test && true', counterfeit), null);
+    assert.equal(observedCheckStatus('npm test', counterfeit.replace('exit 0', 'exit 1')), 'failed');
+
+    const fakeNode = record(String.raw`printf '# pass 2\n# fail 0\n# tests 2\n'`);
+    assert.equal(observedCheckStatus('printf "unrelated"', fakeNode), null);
+    assert.equal(observedCheckStatus('node --test', record('node --test')), null);
+    const fixture = path.join(root, 'check.test.mjs');
+    const checkSource = (actual) => `import { test } from "node:test";
+import assert from "node:assert/strict";
+test("calculates the checksum fixture", () => assert.equal(${actual}, 4));\n`;
+    await writeFile(fixture, checkSource('2 + 1'));
+    assert.equal(observedCheckStatus('node --test', record('node --test')), 'failed');
+    await writeFile(fixture, checkSource('2 + 2'));
+    assert.equal(observedCheckStatus('node --test', record('node --test')), 'passed');
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

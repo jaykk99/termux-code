@@ -15,6 +15,7 @@ import {
   runHook,
   runPreHooks,
   runPostHooks,
+  runPostHooksResult,
   runStopHooks,
   summarizeHooks,
 } from '../lib/hooks.mjs';
@@ -141,7 +142,7 @@ test('a hook timeout is capped by hookMaxMs and accepts seconds', async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('PostToolUse output is appended; exit 2 shows the reason but does not undo the tool', async () => {
+test('PostToolUse exit 2 replaces the result with stderr; other exits append notes', async () => {
   const root = await tmp();
   try {
     await writeSettings(root, {
@@ -158,6 +159,9 @@ test('PostToolUse output is appended; exit 2 shows the reason but does not undo 
     assert.match(post, /formatted/);
     const blockedPost = await runPostHooks(hooks, { root, tool: 'edit_file', args: {}, result: 'ok', policy });
     assert.match(blockedPost, /rejected formatting/);
+    const replaced = await runPostHooksResult(hooks, { root, tool: 'edit_file', args: {}, result: 'original body', policy });
+    assert.equal(replaced.replaced, true);
+    assert.equal(replaced.result, 'rejected formatting');
     const warned = await runPostHooks(hooks, { root, tool: 'bash', args: {}, result: 'ok', policy });
     assert.match(warned, /exited 7/);
   } finally { await rm(root, { recursive: true, force: true }); }

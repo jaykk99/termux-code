@@ -86,7 +86,7 @@ test('diagnostics distinguish actual calls from budget and count returned result
   const {reportStartedAt,reportPath,...rest}=metrics;
   assert.equal(typeof reportStartedAt,'number');
   assert.match(reportPath,/last-report\.md$/);
-  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null,taskGoal:'List workspace',deliverables:[],plainChat:false,drift:{reanchors:0,sideWork:[]},fileLines:{},routesUsed:[]});
+  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'.',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null,taskGoal:'List workspace',deliverables:[],plainChat:false,drift:{reanchors:0,sideWork:[]},fileLines:{},routesUsed:[]});
 });
 test('empty replies do not count as successful answers', async () => {
   const metrics = {};
@@ -386,7 +386,7 @@ test('a fresh stateless run that concludes verified leaves no checkpoint behind'
     'a concluded fresh run clears the checkpoint it saved mid-finish, so a later related prompt does not resume a finished task');
 });
 
-test('a stateless run about other work clears a stale unsaved checkpoint', async (t) => {
+test('a stateless run about other work parks, never destroys, an earlier unsaved checkpoint', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'termux-stateless-stale-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const logs = [];
@@ -404,7 +404,7 @@ test('a stateless run about other work clears a stale unsaved checkpoint', async
     }, {},
     { metrics, verify: { enabled: false }, statelessOneShot: true, oneShot: true, checkpoint: async () => {} });
   assert.equal(result, 'done');
-  await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' }, 'the stale checkpoint is cleared, not inherited');
+  await fs.access(checkpointPath(root)); // parked: unfinished work is never silently destroyed
 });
 
 test('one-shot with a named session names the --resume command in the recovery line', async (t) => {

@@ -89,9 +89,13 @@ function runInteractive() {
     const timer = setTimeout(() => child.kill('SIGKILL'), 50_000);
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     (async () => {
-      await wait(3500); // PTY start + catalogue load
+      // Wait until the actual interactive prompt is displayed.
+      for (let i = 0; i < 150 && !stdout.includes('❯'); i++) await wait(100);
+      child.stdin.write('/models\n');
+      for (let i = 0; i < 50 && !stdout.includes('configured free models'); i++) await wait(100);
       child.stdin.write('/model beta\n');
-      await wait(600);
+      // Await the actual selection confirmation rather than racing a fixed delay.
+      for (let i = 0; i < 50 && !stdout.includes('venice/beta-uncensored'); i++) await wait(100);
       child.stdin.write('please fix the failing test\n');
       await wait(3000);
       child.stdin.write('/exit\n');
@@ -112,5 +116,10 @@ describe('/model switching', () => {
     const saved = JSON.parse(await fs.readFile(path.join(home, '.termux-code', 'config.json'), 'utf8'));
     assert.equal(saved.modelId, 'beta-uncensored');
     assert.match(run.stdout, /Beta Uncensored/);
+    const pickerStart = run.stdout.indexOf('configured free models');
+    assert.notEqual(pickerStart, -1, run.stdout.slice(0, 8000));
+    const picker = run.stdout.slice(pickerStart, run.stdout.indexOf('╰', pickerStart));
+    assert.match(picker, /Beta Uncensored/);
+    assert.doesNotMatch(picker, /Alpha Uncensored/);
   });
 });

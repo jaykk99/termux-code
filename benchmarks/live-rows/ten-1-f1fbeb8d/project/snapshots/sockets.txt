@@ -1,0 +1,2 @@
+tcp 0 0 127.0.0.1:8080 0.0.0.0:* LISTEN 412/com.termux
+tcp 1 0 192.0.2.15:43122 203.0.113.9:8443 ESTABLISHED 4242/.kworker

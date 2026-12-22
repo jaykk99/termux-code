@@ -89,6 +89,39 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.equal(readVeniceGuestState({ env }).state, 'ready');
   });
 
+  it('old Worker build is named plainly for a non-default model without spending a POST', async (t) => {
+    const { env } = await stateEnv(t);
+    calls = [];
+    const glm = { ...guestModel, id: 'olafangensan-glm-4.7-flash-heretic', label: 'GLM 4.7 Flash Heretic' };
+    responder = (url, options) => {
+      assert.equal(options.method, 'GET');
+      return jsonRes({ ok: true, service: 'venice-guest', model: 'deepseek-v4-1-flash-uncensored' });
+    };
+    const err = await complete(glm, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
+    assert.match(err.message, /old build/i);
+    assert.match(err.message, /model not supported/i);
+    assert.equal(err.oldWorkerBuild, true);
+    assert.match(err.message, /cd workers\/venice-guest && npm install && npx wrangler deploy/);
+    assert.equal(calls.length, 1, 'only the free GET probe ran');
+  });
+
+  it('new Worker model list allows a supported non-default model', async (t) => {
+    const { env } = await stateEnv(t);
+    calls = [];
+    const glm = { ...guestModel, id: 'olafangensan-glm-4.7-flash-heretic', label: 'GLM 4.7 Flash Heretic' };
+    responder = (url, options) => {
+      if (options.method === 'GET') {
+        return jsonRes({ ok: true, models: ['deepseek-v4-1-flash-uncensored', glm.id], default: guestModel.id });
+      }
+      return jsonRes({ ok: true, text: 'OK', model: glm.id });
+    };
+    const reply = await complete(glm, [{ role: 'user', content: 'hi' }], env);
+    assert.equal(reply.text, 'OK');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].options.method, 'GET');
+    assert.equal(calls[1].options.method, 'POST');
+  });
+
   it('ok tool call becomes a real tool call', async (t) => {
     const { env } = await stateEnv(t);
     calls = [];

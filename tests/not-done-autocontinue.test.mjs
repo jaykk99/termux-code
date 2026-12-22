@@ -6,14 +6,14 @@
  * final report Done=all Not done=none. Blocked case lists the exact
  * blocker and does not continue.
  */
-import { describe, it } from 'node:test';
+import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
-import { buildDoneNotDone, autoContinueDecision, doneNotDoneLines } from '../lib/not-done.mjs';
+import { buildDoneNotDone, autoContinueDecision, autoContinueMessage, buildSelfReview, doneNotDoneLines } from '../lib/not-done.mjs';
 import { taskReportText } from '../lib/task-report.mjs';
 
 const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
@@ -84,6 +84,24 @@ describe('done / not done yet / next', () => {
     assert.match(next, /blocked: every provider route failed/);
   });
 
+  it('stall before the old 45s point is not a blocker: self-review keeps the run going', () => {
+    const metrics = {
+      stopReason: 'provider_error',
+      remainingDeliverables: ['Create c.txt'],
+      summaryFiles: [{ path: 'a.txt', action: 'created', lines: 1 }],
+      lastStall: { route: 'horde/aphrodite/TheDrummer/Skyfall-31B-v4.2', waitMs: 45_100 },
+    };
+    const decision = autoContinueDecision(metrics, {});
+    assert.equal(decision.action, 'continue');
+    const { notDone, next, blocker } = buildDoneNotDone(metrics);
+    assert.equal(blocker, null);
+    assert.ok(notDone.some((e) => /continue the stalled step/.test(e.item) && /Skyfall-31B/.test(e.item)));
+    assert.match(next, /^continue with: /);
+    assert.doesNotMatch(next, /blocked:/);
+    // A full outage without stall evidence stays a genuine blocker.
+    assert.equal(autoContinueDecision({ stopReason: 'provider_error', lastStall: null }, {}).action, 'stop');
+  });
+
   it('cap + progress: no progress escalates once, then stops honestly', () => {
     const metrics = { stopReason: 'todos_open', remainingDeliverables: ['Create c.txt'], toolResults: 3 };
     const first = autoContinueDecision(metrics, { continuations: 0 });
@@ -100,6 +118,107 @@ describe('done / not done yet / next', () => {
     assert.equal(stop.action, 'stop');
     assert.match(stop.reason, /no measurable progress/);
     assert.equal(autoContinueDecision(metrics, { continuations: 6 }).action, 'stop');
+  });
+});
+
+describe('per-model settings and health', () => {
+  it('every default model gets its own context, timeout, retries, tool repair and health', async () => {
+    const { modelSettingsFor, hordeModelHealth, hordeWorkerBad, noteHordeWorkerFailure, clearHordeWorkerMemory } = await import('../lib/models.mjs');
+    clearHordeWorkerMemory();
+    const smallId = 'koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS';
+    const bigId = 'Qwen/Qwen4-35B-A3B';
+    const small = modelSettingsFor({ provider: 'horde', id: smallId });
+    const big = modelSettingsFor({ provider: 'horde', id: bigId });
+    const free = modelSettingsFor({ provider: 'freeai', id: 'free-ai' });
+    assert.equal(small.contextTokens, 2048);
+    assert.equal(small.maxTokens, 512);
+    assert.equal(small.retries, 2);
+    assert.equal(small.toolRepair, 3);
+    assert.equal(big.contextTokens, 4096);
+    assert.equal(big.timeoutMs, 300_000);
+    assert.equal(free.contextTokens, 32_000);
+    assert.equal(small.health.status, 'ok');
+    assert.notEqual(small, big, 'each model has its own settings object');
+    noteHordeWorkerFailure(bigId, 'empty generation');
+    assert.equal(hordeModelHealth(bigId).status, 'degraded');
+    assert.equal(hordeWorkerBad(bigId), false);
+    noteHordeWorkerFailure(bigId, 'empty generation');
+    assert.equal(hordeModelHealth(bigId).status, 'bad');
+    assert.equal(hordeWorkerBad(bigId), true);
+    clearHordeWorkerMemory();
+  });
+});
+
+describe('self-review loop', () => {
+  it('task half done: names done and missing parts and continues in the same run', () => {
+    const metrics = {
+      stopReason: 'todos_open',
+      summaryPlan: [
+        { text: 'write the handler', done: true },
+        { text: 'wire the route', done: true },
+        { text: 'update the README', done: true },
+        { text: 'the tests', done: false },
+        { text: 'the curl smoke', done: false },
+      ],
+    };
+    const review = buildSelfReview(metrics, { originalPrompt: 'add the endpoint with tests and a curl smoke' });
+    assert.equal(review.line, 'Checked: 3 of 5 done, still missing the tests and the curl smoke');
+    assert.deepEqual(review.missing, ['the tests', 'the curl smoke']);
+    const decision = autoContinueDecision(metrics, {});
+    assert.equal(decision.action, 'continue');
+    assert.equal(decision.target, 'the tests');
+    const message = autoContinueMessage(decision, 'add the endpoint with tests and a curl smoke');
+    assert.match(message, /1\. Re-read the original task: add the endpoint/);
+    assert.match(message, /2\. Done: /);
+    assert.match(message, /3\. Still missing or unverified: the tests; the curl smoke/);
+    assert.match(message, /4\. Continue now with: the tests/);
+    assert.doesNotMatch(message, /say ["']?continue/i);
+  });
+
+  it('task with a failing test: keeps the check as missing and continues to repair', () => {
+    const metrics = {
+      stopReason: 'local_check_failed',
+      summaryChecks: [{ command: 'node --test tests/sum.test.mjs', status: 'failed' }],
+      summaryFiles: [{ path: 'sum.mjs', action: 'created', lines: 4 }],
+      summaryPlan: [],
+    };
+    const review = buildSelfReview(metrics);
+    assert.match(review.line, /^Checked: 1 of 2 done, still missing check: node --test tests\/sum\.test\.mjs/);
+    const decision = autoContinueDecision(metrics, {});
+    assert.equal(decision.action, 'continue');
+    assert.match(decision.target, /node --test/);
+  });
+
+  it('task with a missing file: continues when the model only answers done', () => {
+    const metrics = {
+      stopReason: 'model_answer',
+      deliverables: ['a.txt', 'b.txt'],
+      summaryFiles: [{ path: 'a.txt', action: 'created', lines: 1 }],
+      taskGoal: 'Create a.txt and b.txt',
+      reportPrompt: 'Create a.txt and b.txt',
+    };
+    const review = buildSelfReview(metrics, { originalPrompt: 'Create a.txt and b.txt' });
+    assert.equal(review.line, 'Checked: 1 of 2 done, still missing b.txt');
+    assert.equal(review.missing[0], 'b.txt');
+    const decision = autoContinueDecision(metrics, {});
+    assert.equal(decision.action, 'continue');
+    assert.equal(decision.target, 'b.txt');
+  });
+
+  it('complete task: self-review reports complete and stops', () => {
+    const metrics = {
+      stopReason: 'verified_answer', verification: 'passed',
+      summaryFiles: [{ path: 'a.txt', action: 'created', lines: 1 }],
+      summaryChecks: [{ command: 'node --test', status: 'passed' }],
+      deliverables: ['a.txt'],
+    };
+    const review = buildSelfReview(metrics, { originalPrompt: 'Create a.txt and pass the check' });
+    assert.equal(review.line, 'Checked: 2 of 2 done, task complete and verified');
+    assert.equal(review.missing.length, 0);
+    assert.match(review.steps[3], /^4\. Stop/);
+    const decision = autoContinueDecision(metrics, {});
+    assert.equal(decision.action, 'stop');
+    assert.match(decision.reason, /everything done and verified/);
   });
 });
 
@@ -140,6 +259,8 @@ describe('auto-continue scripted turn', () => {
         },
       ));
       assert.ok(lines.some((l) => l.includes('Not done yet — continuing with: Create c.txt')),
+        lines.join('\n'));
+      assert.ok(lines.some((l) => /Checked: \d+ of \d+ done, still missing .*Create c\.txt/.test(l)),
         lines.join('\n'));
       assert.ok(metrics.autoContinuations >= 1, `autoContinuations=${metrics.autoContinuations}`);
       for (const f of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) {

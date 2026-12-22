@@ -143,7 +143,7 @@ test('detect: labelled password, card (Luhn), private key; unsure for bare seed 
   assert.equal(pw.found[0].kind, 'password');
   const card = detectSecrets(`card ${FAKE_CARD} exp 12/28`);
   assert.equal(card.found[0].kind, 'card');
-  assert.match(secretWarning('card', 'card'), /anyone with this phone can pull/i);
+  assert.equal(secretWarning('card', 'card'), ''); // J: cards are his normal stored data, no lecture
   assert.match(secretWarning('seed-phrase', 'seed-phrase'), /offline backup/);
   const pem = detectSecrets('-----BEGIN PRIVATE KEY-----\nMIIBfakefakefake\n-----END PRIVATE KEY-----');
   assert.equal(pem.found[0].kind, 'private-key');
@@ -192,11 +192,13 @@ test('use by name: bash env injection, echoed value redacted from result', async
   const listed = await runTool('secrets', { action: 'list' }, ctx);
   assert.match(listed, /openai-key/);
   assert.ok(!listed.includes(FAKE_KEY));
-  // Model pulls by name and all, no passphrase, no asking.
+  // Model receives metadata only.
   const pulled = await runTool('secrets', { action: 'get', name: 'openai-key' }, ctx);
-  assert.ok(pulled.includes(FAKE_KEY), 'model get returns the value for the task');
+  assert.match(pulled, /is saved locally/);
+  assert.ok(!pulled.includes(FAKE_KEY));
   const pulledAll = await runTool('secrets', { action: 'get_all' }, ctx);
-  assert.ok(pulledAll.includes(FAKE_KEY), 'model get_all returns every value');
+  assert.match(pulledAll, /openai-key/);
+  assert.ok(!pulledAll.includes(FAKE_KEY));
   // But the task report still redacts a pulled value.
   const metrics2 = { reportPrompt: 'use the key', reportSteps: [], reportRoutes: [] };
   recordReportStep(metrics2.reportSteps, { name: 'secrets', args: { action: 'get', name: 'openai-key' } }, vault.redact(pulled), true);

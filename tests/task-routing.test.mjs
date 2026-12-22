@@ -60,6 +60,16 @@ describe('classifyTaskRoute()', () => {
     }
   });
 
+  it('a huge multi-file deliverable contract is heavy even when the body mentions syntax', () => {
+    const prompt = `${'# Spec\n' + 'The syntax and typo rules are quoted below.\n'.repeat(300)}\nDELIVERABLE: Write research.md and package.json, write src/base64url.mjs and src/pkce.mjs.\nSUCCESS CHECK: all files exist and tests pass.`;
+    const { routeClass, reason } = classifyTaskRoute(prompt);
+    assert.equal(routeClass, 'heavy', reason);
+    assert.match(reason, /huge\/multi-file/);
+    assert.equal(classifyTaskRoute('DELIVERABLE: Write result.md and report.json.').routeClass, 'heavy');
+    assert.equal(classifyTaskRoute('Fix the syntax error on line 12').routeClass, 'fast');
+    assert.equal(classifyTaskRoute('Fix the typo in the README').routeClass, 'fast');
+  });
+
   it('a short-output task wins over heavy keywords in the same prompt', () => {
     assert.equal(classifyTaskRoute('Write a commit message for the refactor').routeClass, 'fast');
     assert.equal(classifyTaskRoute('Summarize the multi-file refactor').routeClass, 'fast');
@@ -176,14 +186,15 @@ describe('orderRoutes()', () => {
       [skyfall.id, cydonia.id]);
   });
 
-  it('gives Skyfall a shorter stall threshold, others keep theirs', () => {
+  it('Skyfall uses the normal stall threshold, no forced 45s cancel', () => {
     const skyfall = M('aphrodite/TheDrummer/Skyfall-31B-v4.2', 'horde', 'horde');
     const cydonia = M('koboldcpp/Cydonia-24B-v4zg-Q4_K_M', 'horde', 'horde');
-    assert.equal(SKYFALL_STALL_MS, 45_000);
-    assert.equal(stallMsForRoute(skyfall, {}), 45_000);
-    assert.equal(stallMsForRoute(skyfall, { stallMs: 105_000 }), 45_000);
+    assert.equal(SKYFALL_STALL_MS, 90_000);
+    assert.equal(stallMsForRoute(skyfall, {}), 90_000);
+    assert.equal(stallMsForRoute(skyfall, { stallMs: 90_000 }), 90_000);
+    assert.equal(stallMsForRoute(skyfall, { stallMs: 60_000 }), 60_000);
     assert.equal(stallMsForRoute(skyfall, { stallMs: 30_000 }), 30_000);
-    assert.equal(stallMsForRoute(cydonia, {}), 105_000);
+    assert.equal(stallMsForRoute(cydonia, {}), 90_000);
     assert.equal(stallMsForRoute(cydonia, { timeouts: { stallMs: 60_000 } }), 60_000);
     assert.equal(stallMsForRoute(guest, {}), 0, 'venice-guest exempt, cap protection unchanged');
   });

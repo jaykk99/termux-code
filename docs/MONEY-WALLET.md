@@ -8,11 +8,13 @@ evading KYC/AML, provider limits, or law. Implementation:
 
 ## Hard lines
 
-- Never ask for, accept, store, log or print a card number, seed
-  phrase or private key. If offered: refuse to record it, don't
-  repeat it, redirect — card details only into the provider's own
-  checkout; signing only in the owner's wallet app/hardware.
-  termux-code produces unsigned transactions, previews, instructions.
+- Owner's card and seeds are his data, stored in the vault. Vault
+  display never prints a card number or seed: `/vault show <name>`
+  masks cards to the last 4 digits and shows seeds/private keys as a
+  hidden marker. The card may be used only inside the provider
+  checkout when he asks, never echoed; signing happens only in the
+  owner's wallet. Card/seed/key never go into git, public posts,
+  reports, logs, checkpoints or receipts.
 - Anything pasted into a chat is treated as exposed: seed/key →
   move funds to a fresh wallet generated inside the wallet app;
   card → watch statements, ask issuer about replacement.
@@ -24,10 +26,27 @@ evading KYC/AML, provider limits, or law. Implementation:
 
 ## Card-to-crypto: research first, fee math before any buy
 
-Candidates to check live (not recommendations; availability, fees
-and limits change): MoonPay, Transak, Ramp, Coinbase, Kraken;
-Canada: Newton, Shakepay, Bitbuy. For each, from the provider's own
-pages (web_search → fetch_url, cite source URL + time read):
+FAST PATH: one `money cc_compare {coin,payCad}` call fetches the
+live price (CoinGecko primary, Kraken CAD fallback) and ranks Canada
+card providers (Coinbase, Kraken, Banxa, MoonPay, Transak, Ramp;
+Newton/Shakepay Interac benchmark) by exact coin received, researched
+2026-12-18 in `lib/cc-crypto.mjs`. Every price carries its source and
+time (`updatedAt` from the provider or fetch time; `fetchedAt` on the
+response); a price without a source/time is never treated as real.
+`cc_plan` gives the step-by-step with official-domain + address
+checks. Re-quote live before buying.
+
+- Exact math (`buyCalc`): BigInt decimal at 1e18 scale. Fee =
+  pay × feePct / 100 + fixed fee; net = pay − fee; effective price =
+  spot × (1 + spreadPct / 100); gross coin = net / effective price;
+  receive = gross − network/withdrawal fee; total cost % and
+  break-even price are computed exactly and returned both as rounded
+  display numbers and `exact` decimal strings. No float drift.
+- Provider comparison (`cc_compare`): shows exact receive, fee +
+  spread + network breakdown, total cost %, break-even, delivery,
+  KYC, and the best-vs-worst difference. Providers whose spread is
+  unpublished (MoonPay, Ramp) are listed as unranked notes instead of
+  pretending a number.
 
 - total charged, provider fee %, network fee, rate/spread, exact
   coin amount received → run through `money compare_quotes` and
@@ -44,10 +63,12 @@ pages (web_search → fetch_url, cite source URL + time read):
   unverified. Re-check the winning quote live before buying; quotes
   move.
 
-Delivery safety: `money validate_address` the destination (EIP-55
-checksum, first/last characters), confirm the chain matches the
-coin (wrong-chain sends can be unrecoverable), small test buy first
-on a new provider/destination.
+Delivery safety: `money validate_address` / `validate_coin_address`
+the destination: EIP-55 mixed-case checksum (all-one-case warns that
+typo protection is off), BTC bech32 mixed-case rejection, first/last
+characters, and Solana base58 decoding to a real 32-byte public key.
+Confirm the chain matches the coin (wrong-chain sends can be
+unrecoverable); small test buy first on a new provider/destination.
 
 ## Wallets and transfers
 
@@ -56,18 +77,57 @@ on a new provider/destination.
   `money check_address` (read-only JSON-RPC balance/nonce/gas,
   source + time labelled; read methods only, no send path exists).
 - Code that moves funds defaults to testnet (Sepolia etc.).
-  Mainnet requires the owner's explicit confirmation naming amount,
-  chain and destination (`mainnetConfirm: "MAINNET"` in
-  `money preview_tx`).
+  Mainnet requires an owner action token bound to the exact chain,
+  destination and amount (`TERMUX_CODE_MAINNET_CONFIRM`, format
+  `MAINNET:<chain>:<to>:<amount>`). A model-supplied `mainnetConfirm`
+  string is never enough; `money preview_tx` and mainnet
+  `withdrawPrep` refuse without the token.
 - Preview before signing, always: value + gas ceiling + worst-case
-  total, decoded calldata. Unlimited ERC-20 approvals are flagged:
-  cap the amount to the trade or revoke right after. Unknown
-  contract calls get verified against the official source first.
-- Gas/fee estimation from a live source at a named time; a preview
-  with no gas price says so instead of understating cost.
+  total, decoded calldata, exact wei math. The preview is watch-only
+  and unsigned (`watchOnly: true`, `signing: none`): public addresses
+  only; any seed/private-key/card material in the request is refused,
+  never echoed. Unlimited ERC-20 approvals are flagged: cap the amount
+  to the trade or revoke right after. Unknown contract calls get
+  verified against the official source first.
+- Gas/fee estimation from a live source at a named time: pass
+  `gasSource` + `gasCheckedAt`; a preview with no gas price or no
+  source/time label warns instead of understating or faking cost.
+- Only public-address, read-only RPC calls exist (`eth_chainId`,
+  `eth_getBalance`, `eth_getTransactionCount`, `eth_gasPrice`,
+  `eth_blockNumber`, `eth_getTransactionReceipt`,
+  `eth_getTransactionByHash`, `eth_call` read-only `balanceOf`); there
+  is no sign or broadcast path in this app.
+- Receipts: `money receipt_record` stores provider, coin, pay/receive,
+  fee, spot, source+time, tx hash/explorer URL and evidence level in
+  `~/.termux-code/cc-script/receipts.jsonl` (mode 0600); landed runs
+  write one automatically after explorer/RPC verification.
+  `money receipts_list` reads them back. Receipts are `live` only
+  after an on-chain match: status 1, recipient matches, value matches
+  (token transfer log and token delta for USDC/USDT), and at least one
+  confirmation. A fake/other-recipient/wrong-amount/unconfirmed tx or
+  a bare hash stays `unverified`; card numbers/seeds are
+  stripped/redacted before writing.
 - Scam checks: contract/destination addresses from the official
   source only, no support-DM/airdrop links, a too-good rate means a
   fake site, small test amount first on a new destination.
 - Money math in reports is exact (BigInt decimal): amounts, fees,
-  slippage/rate, total vs received. Simulated numbers are never
-  presented as real; live quotes carry source + time.
+  slippage/rate, total vs received. `lib/exact-decimal.mjs` provides the
+  exact-decimal helper for report arithmetic and benchmark cases (BigInt
+  at 1e18 scale, half-up rounding, float inputs rejected), with tests in
+  `tests/exact-decimal.test.mjs`.
+  Simulated numbers are never presented as real; live quotes carry
+  source + time. Mock/fixture and paper checks are labelled SIMULATION
+  and never mixed with real chain/balance evidence; no evidence prints
+  "Real: not verified", never an unverified "Real: $0".
+- Money-report finish check: `lib/money-report-check.mjs` runs on money
+  report tasks (wallet balance, swap quote, transfer gas plan, fiat
+  conversion, and similar). A report must list every input value and
+  its source in an "Inputs checked" section, label derived figures
+  `computed`, and never state a balance, price or gas figure that is
+  not in the prompt data or read from a credible live source this
+  turn. A `computed` label does not whitelist an arbitrary figure: it
+  must follow from the listed inputs, and non-source tool output such
+  as `ls` cannot supply numbers. Invented figures and unverified balance claims fail the check;
+  the agent gets up to two repair nudges, then stops with
+  `money_report_unverified`. Tests are in
+  `tests/money-report-check.test.mjs`.

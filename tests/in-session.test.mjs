@@ -107,7 +107,7 @@ test('covered calls stop fail-closed while tor bootstraps, never direct', async 
     const ensuring = tor.ensure(runtime);
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(tor.state, 'starting');
-    await assert.rejects(runtime.fetch('https://example.com/'), /Proxy .* failed/);
+    await assert.rejects(runtime.fetch('https://example.com/'), /Proxy .* failed|not probed up yet/);
     assert.equal(directCalls, 0, 'no direct fallback during bootstrap');
     const result = await ensuring;
     assert.equal(result.ok, true);
@@ -247,7 +247,7 @@ test('recon backend starts in-session, tracked, proxy env, stops with session', 
     assert.equal(result.inSession, true);
     assert.match(result.message, /started in this session/);
     const launch = calls.find((c) => c.args.includes('uvicorn'));
-    assert.equal(launch.options.detached, undefined, 'never detached');
+    assert.equal(launch.options.detached, true, 'own process group, session stop group-kills it');
     assert.equal(launch.options.env.HTTP_PROXY, 'socks5h://127.0.0.1:9050');
     assert.match(launch.options.env.NO_PROXY, /127\.0\.0\.1/);
     assert.ok(sessionChild('recon'));

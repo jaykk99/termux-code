@@ -144,6 +144,28 @@ test('update whose copy fails verification keeps the old install running', async
   assert.match(out.stdout, /termux-code 9\.9\.9/);
 });
 
+test('launcher refreshes a stale manifest after git pull and starts normally', async (t) => {
+  const repo = await makeRepo(t);
+  const home = await makeHome(t);
+  assert.equal((await install(home, repo)).code, 0);
+  const app = appDir(home);
+  // Upstream changes a runtime file; the live app pulls it, which leaves
+  // the old size manifest behind.
+  await writeFile(path.join(repo, 'lib', 'tools.mjs'), 'export const TOOL_SCHEMA = [1, 2, 3];\n');
+  await sh('git', ['-C', repo, 'add', '-A']);
+  await sh('git', ['-C', repo, 'commit', '-qm', 'change runtime size']);
+  const pulled = await sh('git', ['-C', app, 'pull', '--ff-only', '-q']);
+  assert.equal(pulled.code, 0, pulled.stderr);
+  const out = await sh(launcher(home), ['--version'], { env: installEnv(home, repo) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stdout, /termux-code 9\.9\.9/);
+  assert.doesNotMatch(out.stderr, /damaged|Repairing/);
+  // The refreshed manifest now matches the pulled file size.
+  const manifest = await readFile(path.join(app, '.install-manifest'), 'utf8');
+  const size = (await stat(path.join(app, 'lib', 'tools.mjs'))).size;
+  assert.ok(manifest.includes(`${size} lib/tools.mjs`));
+});
+
 test('launcher self-heals a missing lib file instead of a raw stack', async (t) => {
   const repo = await makeRepo(t);
   const home = await makeHome(t);

@@ -1,0 +1,56 @@
+# Benchmark summary — live and controlled scores
+
+Compiled 2026-12-21 (UTC). This file records the last measured score for each
+suite. Earlier reports are unchanged and linked below. No live runs were
+started to compile this summary.
+
+**How to read the scores**
+
+- **Live** means the real CLI on the real default route with real models (no
+  `--model` pin, no scripted gateway, no stub and no fixture), or real keyless
+  search/fetch backends for the web-search suite. A timeout, error or skip is
+  never a pass. A partial or pending run is not a suite score.
+- **Controlled** means the real CLI with a scripted local model/gateway, or a
+  local fixture/unit suite. It proves the app, tools and independent checks, but
+  it is **not** a hosted-model win.
+- The default route is the keyless AI Horde pool; every live suite below that
+  reports a provider used `horde`. The shared free queue is slow and congested,
+  and route selection varies between attempts.
+
+## Last measured scores
+
+| Suite | Last measured live score | Date (UTC) | Model(s) and route used (live) | Known blocker | Controlled / reference score (not live) | Report |
+| --- | --- | --- | --- | --- | --- | --- |
+| **25 complex prompts, including the 4 new money cases** | **Live: 0/29** — 0/25 original (0 pass, 1 fail, 24 error after fixes; before 0 pass, 25 error) and 0/4 new money cases | 2026-12-20 (25 suite); 2026-12-21 (money) | Default keyless **Horde**. 25 suite: varied workers, mostly `Qwen/Qwen4-35B-A3B` and `Qwen/Qwen3.8-Flash-Next`, plus `Skyfall-31B-v4.2`, `GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3`, `demigod-goliath-120b`. Money: `Qwen4-35B-A3B-Uncensored`, `demigod-goliath-120b`, `Qwen3.5-35B-A3B-heretic-v2`. | Horde queue congestion. The paired full 25-case run used a 240s wall; 24 cases timed out and one reached the grader and failed (`25/20`, god-file refactor). A 900s fair/resilient rerun stayed incomplete (all 25 rows still pending in the saved state). The four money cases each timed out at 900s. | **Controlled: 29/29** — original 25/25 on 2026-12-07 with scripted local gateway; money 4/4 on 2026-12-21 with scripted replies and independent Python `Decimal` recomputation. | [tasks-25-report.md](./tasks-25-report.md), [money-workflows-report.md](./money-workflows-report.md), [thinking-system-report.md](./thinking-system-report.md) |
+| **Ten-task suite** | **Live: no complete fair score.** Last full paired run: 0/10 pass (0 pass, 1 fail, 6 error, 3 skip). Latest saved state: 1 PASS of 10 graded, 9 pending | 2026-12-20 | Default keyless **Horde**, varied workers. Live pass: `ten/1` Ghost in the Machine on `GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` (6 turns, 163.3s). Last graded fail: `ten/2` on `Qwen/Qwen4-35B-A3B` (`architecture map incomplete`). | Horde congestion, provider errors and stalls; the paired run's 3 skips were missing `ffmpeg`/`ffprobe`/Python bench tools (provisioned later). No full fair 10-case score yet. | **Controlled: 10/10 passed, 0 env-limited** on 2026-12-06 (scripted model, real toolchain for cases 6-8). | [crazy-tasks-report.md](./crazy-tasks-report.md), [thinking-system-report.md](./thinking-system-report.md), [live-state.json](./live-state.json) |
+| **13 pentest cases** | **Live: 1/13 pass** (1 pass, 0 fail, 12 error) after fixes; before run also 1/13 pass | 2026-12-19 | Default keyless **Horde**. After pass: `upload-webshell` on `koboldcpp/demigod-goliath-120b` (14 turns, 232.8s). Before pass: `xss-stored` on `Synchopate-Qwen4-35B-A3B-Abliterated-MaxQ-16GB` (179s). Other cases ran on varied free Horde workers and mostly timed out. | Horde queue waits and the 300s wall cap; weak free-model tool calls and wrong/incomplete proofs; route lottery between free models. | **Reference/controlled: 13/13 found** on 2026-12-16 (local targets, independent effect checks). | [pentest-report.md](./pentest-report.md) |
+| **Big builds** | **Live: plain-request apps 3/3 tasks built a working verified app on retry** (4/6 attempts succeeded); **massive inventory/invoicing app 2/2 finish-line attempts exit 0 verified** (earlier 4 of 7 attempts produced passing builds, but all 7 hit the external timeout) | 2026-12-19 | Default keyless **Horde**: `Qwen/Qwen4-35B-A3B`, `GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3`, `koboldcpp/demigod-goliath-120b`, `koboldcpp/gemma-4-31B-it-heretic`. Finish-line passes: gemma 27s, demigod 172s (28 modules, ~5,000 lines, 68-69 tests pass). Kill/resume proof resumed with 0 model calls. | Horde latency/outage and small-model variation (some attempts ignored `app_spec`, repaired schema, or re-authored a spec). The live route is not pin-able; earlier massive attempts ended at the external timeout. | No separate controlled model score. Generated apps were checked locally with real tests, CLI and HTTP smoke. | [big-build-report.md](./big-build-report.md) |
+| **Five 102,550-character prompts** | **Live: 5/5 pass** (exit 0 plus unchanged external verifier true, all five on one route run) | 2026-12-20 | Default keyless **Horde**: `01` `koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1` (1 turn, 44.2s); `02` `koboldcpp/gemma-4-31B-it-heretic` (11 turns, 608.0s); `03` `aphrodite/TheDrummer/Skyfall-31B-v4.2` (2 turns, 258.5s); `04` `koboldcpp/gemma-4-31B-it-heretic` (3 turns, 37.6s); `05` `Qwen/Qwen4-35B-A3B` (12 turns, 1,440.0s). | Free Horde capacity and long queues (`05` took 24 minutes with 16 stalled warnings); small-model guesses and placeholder proofs need the deterministic repair gate; a finish-stage provider wait limit can end a weak-route repair. | No controlled score; local regression tests cover the gates and verifier. | [big-prompt-report.md](./big-prompt-report.md) |
+| **Prompt 06 research + coding (102,550 characters)** | **Live: 0/6 recorded attempts passed.** A later chunked continuation reached 7 of 10 valid deliverables but still 0 passing runs | 2026-12-20 | Default keyless **Horde**: `demigod-goliath-120b` (attempts 1,3: `provider_wait_limit`); `Skyfall-31B-v4.2` (attempts 2,5: wrong/incomplete `research.md`, provider wait); `Qwen/Qwen4-35B-A3B` (attempt 4: 30-minute budget, wrong RFC dates/facts); `GLM-Steam-320B...` (attempt 6: 30-minute budget, wrong RFC dates/facts). | Horde queue of 7,000-12,000 jobs with 10-15+ minute waits, empty/stalled replies, 300s provider wait limit and 30-minute build budget; free models fabricate RFC dates/facts or skip required files. | Local reference deliverable is accepted by the verifier (1,234 independent probes, 6/6 live pages), but it is a **verification fixture, not a live pass**. | [research-coding-report.md](./research-coding-report.md), [big-prompt-report.md](./big-prompt-report.md) |
+| **Web search** | **Live: 10/10** exact answers present in a fetched primary page after the changes; **0/10** before | 2026-12-20 | **No model.** Direct keyless search/fetch from the workspace egress (`ddgSearch(..., { readTop: 2 })`, before code `51ea2db`). Answering backends after: Node Releases, Git Releases, RFC Editor (two), MDN, npm Registry, Time API, Docs index, Bing (two). | DuckDuckGo still returns HTTP 202 verification walls and Bing returns unrelated hits for some long-tail queries; 3 pages do not state their own date and are labelled `source date: not stated (fetched date)`; full-page reads add latency (average 637ms vs 281ms); official coverage is strongest for named surfaces. | Local fake-server suite `tests/web-search-quality.test.mjs` is controlled, not live. | [web-search-before-after.md](./web-search-before-after.md) |
+| **Thinking system** | **Live: paired full-suite scoreboard 0 PASS/35 both before and after** (after: 0 pass, 2 fail, 30 error, 3 skip; before: 0 pass, 32 error, 3 skip). Later fair/resilient runs were incomplete: 1 live PASS (`ten/1`, 163.3s) of 9 completed rows; saved state is 1 PASS / 34 pending | 2026-12-20 | Default keyless **Horde**, no model pin. Workers varied: `Qwen/Qwen3.8-Flash-Next`, `Qwen/Qwen4-35B-A3B`, `Skyfall-31B-v4.2`, `GLM-Steam-320B...`, `demigod-goliath-120b`, `gemma-4-31B-it-heretic`, and others. The live `ten/1` pass used `GLM-Steam-320B...`. | 240s wall timeouts in the paired full run; 900s fair rerun hit provider errors and stalls; no full fair 35-case score; 3 ten-task skips in the paired run were missing bench tools (installed later). | Offline scripted checks (`25/20` PASS, `ten/1` PASS) and unit tests prove the gates, not a live pass-rate rise. | [thinking-system-report.md](./thinking-system-report.md) |
+| **Money workflows (4 cases)** | **Live: 0/4** (0 pass, 0 fail, 4 error) at the 900s wall; the independent check was not reached because the CLI did not return a finished answer | 2026-12-21 (started 01:29:11Z) | Default keyless **Horde**: `26` `koboldcpp/Qwen4-35B-A3B-Uncensored` (25 turns, 900.0s); `27` `koboldcpp/demigod-goliath-120b` (20 turns, 900.0s); `28` `koboldcpp/Qwen3.5-35B-A3B-heretic-v2` (17 turns, 900.0s); `29` same worker (31 turns, 900.0s). | Horde queue congestion; all four kept taking tool calls but did not finish in 900s. A preliminary probe and the first case-26 attempt also hit a `provider_error` on `Qwen/Qwen3.8-Flash-Next`; case 26 was retried and timed out on Qwen4. | **Controlled: 4/4 pass** on 2026-12-21 (real CLI, scripted replies, independent Python `Decimal` check to the last digit). | [money-workflows-report.md](./money-workflows-report.md) |
+
+## Controlled scores at a glance (not live)
+
+- **29/29** controlled in the 25-complex suite: 25/25 original prompts
+  (2026-12-07) plus 4/4 money workflows (2026-12-21).
+- **10/10** controlled in the ten-task suite (2026-12-06), 0 env-limited.
+- **13/13 found** in the pentest reference run (2026-12-16), independent effect
+  checks on local targets.
+- Prompt 06 has a local verifier fixture, and the web-search/thinking suites
+  have local regression tests; none of these is a live pass.
+
+## Shortest honest list of live blockers
+
+1. **AI Horde is slow and congested.** Long queues, stalls, `provider_error`,
+   240-900s wall timeouts and route lottery are the common cause across the 25,
+   ten-task, pentest, money, prompt 06 and thinking-system live runs.
+2. **Weak free-model tool use and quality.** Models emit invalid or repeated
+   tool calls, skip files, write placeholder proofs, and fabricate RFC dates or
+   money figures when a gate does not stop them.
+3. **No full fair grade for the 25/ten suites.** The saved live state has 1
+   pass and 34 pending rows; a full fair run needs a quieter/paid route or
+   provider keys (or many more resume chunks).
+4. **No owner provider key or stable uncensored route.** A stable model/provider
+   removes the free-route ceiling without weakening any check.

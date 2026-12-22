@@ -67,7 +67,7 @@ test('the record is clamped to bounded text and a few URLs', () => {
     prompt: 'word '.repeat(400),
     stopReason: 'x'.repeat(200),
   });
-  assert.ok(snapshot.prompt.length <= 240);
+  assert.ok(snapshot.prompt.length <= 2000);
   assert.ok(!snapshot.prompt.includes('\n'));
   assert.ok(snapshot.stopReason.length <= 40);
   assert.equal(snapshot.remainingUrls.length, 5);
@@ -213,6 +213,11 @@ test('oversized records shrink to fit instead of vanishing', async () => {
   const back = await readTaskCheckpoint(root);
   assert.ok(back);
   assert.ok(back.prompt.length <= 240);
+  assert.ok(back.promptPath, 'oversize checkpoint keeps a staged prompt path');
+  const full = await fs.readFile(path.join(root, back.promptPath), 'utf8');
+  assert.equal(full.length, CHECKPOINT_LIMIT * 2, 'full prompt is preserved on disk');
+  const withPath = checkpointSnapshot(progress(), { prompt: 'task', promptPath: '.termux-code/prompts/staged.txt' });
+  assert.equal(withPath.promptPath, '.termux-code/prompts/staged.txt');
 });
 
 test('validation drops unknown fields and wrong statuses', () => {
@@ -583,7 +588,7 @@ test('exact resume state round-trips: files, checks, parked routes, unverified',
     checks: [{ command: 'python3 st.py', status: 'passed' }, { command: 'npm test', status: 'stale' }, { command: 'x', status: 'bogus' }],
     verification: 'stale', observedCheck: 'passed',
     parkedRoutes: ['horde', 'venice-guest'],
-    unverified: { check: 'npm test', reason: 'check pending after later edits', nextStep: 'say continue to rerun npm test' },
+    unverified: { check: 'npm test', reason: 'check pending after later edits', nextStep: 'rerun npm test' },
     modules: [{ path: 'st.py', lines: 42 }],
     toolResults: 7,
   });

@@ -196,7 +196,7 @@ describe('GET /api/models', () => {
     const data = await bodyOf(res);
     assert.equal(data.ok, true);
     assert.equal(data.count, data.models.length);
-    assert.equal(data.count, directModels().length);
+    assert.equal(data.count, directModels().filter((m) => m.provider !== 'venice-guest').length);
     for (const m of data.models) {
       assert.equal(typeof m.provider, 'string');
       assert.equal(typeof m.id, 'string');

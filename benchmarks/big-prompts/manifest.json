@@ -1,0 +1,39 @@
+{
+  "01-inventory-invoicing-spec": {
+    "file": "benchmarks/big-prompts/prompts/01-inventory-invoicing-spec.txt",
+    "chars": 102550,
+    "bytes": 102550,
+    "sha256": "4efb16ff5bd4ef3e001ac68f28c91e73798c661bfd794d14d7f96ba48d53c073"
+  },
+  "02-code-review": {
+    "file": "benchmarks/big-prompts/prompts/02-code-review.txt",
+    "chars": 102550,
+    "bytes": 102664,
+    "sha256": "19b12fc00b37211e8a7daf723c4127c13431a35828fe96b269fa98aa9a515692"
+  },
+  "03-data-analysis": {
+    "file": "benchmarks/big-prompts/prompts/03-data-analysis.txt",
+    "chars": 102550,
+    "bytes": 102550,
+    "sha256": "aef5d29e9a2ec4a2d1a24420dbb62826708d43e2008d3575696fb4d73456fed0"
+  },
+  "04-pentest-brief": {
+    "file": "benchmarks/big-prompts/prompts/04-pentest-brief.txt",
+    "chars": 102550,
+    "bytes": 102550,
+    "sha256": "3b6b2e88bb1187c761f1c314ef29725bcb3545e50392a2ab8096f9ec814610bb"
+  },
+  "05-money-policy": {
+    "file": "benchmarks/big-prompts/prompts/05-money-policy.txt",
+    "chars": 102550,
+    "bytes": 102550,
+    "sha256": "bc389970bb758e7be9332b3e68e2abe19cc943e9b22ed22a0c47896a7541f068"
+  },
+  "06-research-coding-kit": {
+    "file": "benchmarks/big-prompts/prompts/06-research-coding-kit.txt",
+    "chars": 102550,
+    "bytes": 102550,
+    "sha256": "3c9ce22fa09712adbbeffee3f1e0f2b4b10fd399fb23e8db66e5845094d481a0",
+    "maxTurns": 64
+  }
+}

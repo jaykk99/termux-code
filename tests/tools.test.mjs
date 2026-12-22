@@ -16,7 +16,7 @@ import { promises as fs } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { run, runTool } from '../lib/tools.mjs';
+import { run, runTool, syntaxCheck, syntaxCheckText } from '../lib/tools.mjs';
 import { getProxyRuntime, setProxyRuntime, ProxyRuntime } from '../lib/proxy.mjs';
 
 let root;
@@ -278,7 +278,7 @@ describe('grep tool', () => {
     assert.match(out, /example\.js:1: items\[0\]\.name/);
     assert.doesNotMatch(out, /items0xname/);
     assert.match(await runTool('grep', { pattern: '[', path: 'example.js', literal: true }, ctx()), /example\.js:1:/);
-    assert.match(await runTool('grep', { pattern: '[', path: 'example.js' }, ctx()), /Invalid regular expression/);
+    assert.match(await runTool('grep', { pattern: '[', path: 'example.js' }, ctx()), /literal-text matches/); // efficiency: invalid regex retries literal locally
     assert.match(await runTool('grep', { pattern: 'items', literal: 'true' }, ctx()), /literal must be a boolean/);
   });
 
@@ -622,5 +622,44 @@ describe('bash background guard', () => {
     assert.match(await runTool('bash', { command: 'echo hi 2>&1' }, ctx()), /hi/);
     assert.match(await runTool('bash', { command: 'echo hi &> out.log; cat out.log' }, ctx()), /hi/);
     assert.match(await runTool('bash', { command: 'nohup echo hi > out.log 2>&1 & sleep 0.1; cat out.log' }, ctx()), /hi/);
+  });
+});
+
+// Node 20/22 parse `.js` files that read like ESM leniently: `node --check`
+// exits 0 on `export const x = ;`. The write gate must still catch it.
+describe('syntaxCheck ESM-in-.js (Node 20/22 hole)', () => {
+  let dir;
+  before(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-syntax-esm-')); });
+  after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+  it('rejects a syntax error in a .js file that uses export', async () => {
+    const file = path.join(dir, 'broken.js');
+    const text = 'export const x = ;\n';
+    await fs.writeFile(file, text);
+    const err = await syntaxCheck(file, text);
+    assert.match(err, /^Syntax check failed:/);
+    assert.ok(err.includes(file), 'the message names the real file, not a temp path');
+    assert.doesNotMatch(err, /tc-esm-check/);
+  });
+
+  it('rejects the same error before it lands via syntaxCheckText', async () => {
+    const err = await syntaxCheckText(path.join(dir, 'new.js'), 'import fs from "node:fs";\nexport const y = ;\n');
+    assert.match(err, /Syntax check failed/);
+  });
+
+  it('passes valid ESM in .js and plain CommonJS', async () => {
+    const esm = path.join(dir, 'ok.js');
+    await fs.writeFile(esm, 'export const x = 1;\n');
+    assert.equal(await syntaxCheck(esm, 'export const x = 1;\n'), '');
+    const cjs = path.join(dir, 'ok2.js');
+    await fs.writeFile(cjs, 'module.exports = { ok: true };\n');
+    assert.equal(await syntaxCheck(cjs, 'module.exports = { ok: true };\n'), '');
+  });
+
+  it('leaves no temp checker files behind', async () => {
+    const before = (await fs.readdir(os.tmpdir())).filter((n) => n.startsWith('tc-esm-check-'));
+    await syntaxCheckText(path.join(dir, 'z.js'), 'export const z = ;\n');
+    const after = (await fs.readdir(os.tmpdir())).filter((n) => n.startsWith('tc-esm-check-'));
+    assert.equal(after.length, before.length);
   });
 });

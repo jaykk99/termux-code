@@ -46,6 +46,12 @@ test('plain questions finish without forced file edits', () => {
   assert.equal(continuationInstruction(state), null);
 });
 
+test('a god-file split request is a coding task even without the word refactor', () => {
+  const state = createTaskProgress('Take a 1200-line file with tangled responsibilities, split it into modules with clear boundaries, keep the public API identical, and prove it with the existing test suite plus a coverage comparison before and after.');
+  assert.equal(state.coding, true);
+  assert.match(continuationInstruction(state), /Inspect the workspace/);
+});
+
 test('mentioning the product name alone does not make a prompt a coding task', () => {
   // Live 2026-12-02: a recon scan of termux-code.pages.dev classified as
   // coding, because \bcode\b matches inside "termux-code", and the turn

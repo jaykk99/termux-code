@@ -1,0 +1,130 @@
+/**
+ * All-routes consistency (2026-12-21): every model and route shares the same
+ * chain order (better models first), per-model failover, long-queue skip,
+ * retry and plain status reporting.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { FailureTracker, buildFailoverPlan, completeWithFailover, FailoverError, VENICE_GUEST_PARK_MS } from '../lib/failover.mjs';
+import { directModels, filterKiloFreeModels, HORDE_MAX_QUEUED, hordeQueueSkipReason } from '../lib/models.mjs';
+import { modelTier, orderRoutes } from '../lib/task-routing.mjs';
+import { autoContinueDecision, GENUINE_BLOCKERS } from '../lib/not-done.mjs';
+
+const M = (id, provider, auth, extra = {}) => ({ id, provider, auth, label: id, ...extra });
+
+describe('better models first everywhere', () => {
+  it('ranks the three venice-guest models DeepSeek, GLM 4.7, then Venice Uncensored', () => {
+    const guest = directModels({}).filter((m) => m.provider === 'venice-guest');
+    assert.equal(guest.length, 3);
+    assert.equal(modelTier(M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'venice-guest', { free: true })), 3);
+    assert.equal(modelTier(M('olafangensan-glm-4.7-flash-heretic', 'venice-guest', 'venice-guest', { free: true })), 3);
+    assert.equal(modelTier(M('venice-uncensored-1-2', 'venice-guest', 'venice-guest', { free: true })), 1);
+    const plan = buildFailoverPlan(guest, null).filter((m) => m.provider === 'venice-guest');
+    assert.deepEqual(plan.map((m) => m.id), guest.map((m) => m.id));
+  });
+
+  it('Kilo live list puts flagship free models ahead of legacy small RP ones before capping at 12', () => {
+    const rows = [
+      ...Array.from({ length: 14 }, (_, i) => ({ id: `lab/stheno-${i}:free`, name: `Stheno ${i}` })),
+      { id: 'lab/deepseek-v4.1-flash-uncensored:free', name: 'DeepSeek V4.1 Uncensored' },
+      { id: 'lab/qwen3.8-27b-heretic:free', name: 'Qwen3.8 27B Heretic' },
+      { id: 'venice/venice-uncensored:free', name: 'Venice Uncensored' },
+    ];
+    const out = filterKiloFreeModels(rows);
+    assert.equal(out.length, 12);
+    assert.equal(out[0].id, 'lab/deepseek-v4.1-flash-uncensored:free');
+    assert.ok(out.slice(0, 3).some((m) => m.id === 'lab/qwen3.8-27b-heretic:free'));
+    assert.ok(out.some((m) => m.id === 'venice/venice-uncensored:free'));
+  });
+
+  it('the shared heavy order keeps flagships first and venice-guest last across routes', () => {
+    const guest = directModels({}).filter((m) => m.provider === 'venice-guest');
+    const pool = buildFailoverPlan([
+      M('Judas-Uncensored-3.2-1B', 'horde', 'horde', { free: true }),
+      ...guest,
+      M('0bserverx/Qwen3.8-27B-Heretic:free', 'hf', 'hf', { free: true, tools: true }),
+    ], null);
+    const ordered = orderRoutes(pool, 'heavy');
+    assert.equal(ordered.at(-1).provider, 'venice-guest');
+    const guestOrder = ordered.filter((m) => m.provider === 'venice-guest').map((m) => m.id);
+    assert.deepEqual(guestOrder, [
+      'deepseek-v4-1-flash-uncensored',
+      'olafangensan-glm-4.7-flash-heretic',
+      'venice-uncensored-1-2',
+    ]);
+    assert.equal(ordered[0].id, '0bserverx/Qwen3.8-27B-Heretic:free');
+  });
+});
+
+describe('shared long-queue skip and status', () => {
+  it('explains a long Horde queue in one plain line', () => {
+    const longQueue = M('model-a', 'horde', 'horde', { free: true, queued: HORDE_MAX_QUEUED + 1 });
+    assert.match(hordeQueueSkipReason(longQueue), /queue too long/i);
+    const eta = M('model-b', 'horde', 'horde', { free: true, queued: 5, eta: 2000 });
+    assert.match(hordeQueueSkipReason(eta), /queue too long|eta/i);
+    assert.equal(hordeQueueSkipReason(M('model-c', 'horde', 'horde', { free: true, queued: 2, eta: 10 })), null);
+  });
+});
+
+describe('venice-guest per-model failover', () => {
+  const guestModels = directModels({}).filter((m) => m.provider === 'venice-guest');
+
+  it('a failed guest model tries the next guest model before parking the shared route', async () => {
+    const tracker = new FailureTracker();
+    const tried = [];
+    const out = await completeWithFailover(guestModels, [], async (m) => {
+      tried.push(m.id);
+      if (m.id === 'deepseek-v4-1-flash-uncensored') throw new Error('request timed out');
+      return { text: 'answer from next guest model', toolCalls: [], assistantMessage: { role: 'assistant', content: 'answer from next guest model' } };
+    }, tracker, {});
+    assert.deepEqual(tried, ['deepseek-v4-1-flash-uncensored', 'olafangensan-glm-4.7-flash-heretic']);
+    assert.equal(out.model.id, 'olafangensan-glm-4.7-flash-heretic');
+    assert.ok(tracker.modelParked?.('venice-guest', 'deepseek-v4-1-flash-uncensored'), 'failed guest model parked');
+    assert.equal(tracker.isQuotaBlocked?.('venice-guest'), false, 'shared route stays open for the next guest model');
+  });
+
+  it('a capped guest model parks the whole shared route immediately', async () => {
+    const tracker = new FailureTracker();
+    let calls = 0;
+    const err = new Error('venice-guest daily cap reached');
+    err.capped = true;
+    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw err; }, tracker, {}), FailoverError);
+    assert.equal(calls, 1, 'no other guest model burns the shared cap');
+    assert.ok(tracker.quotaRemainingMs('venice-guest') > 60_000);
+  });
+
+  it('when the last guest model fails, the whole guest route is parked so outage walks skip it', async () => {
+    const tracker = new FailureTracker();
+    let calls = 0;
+    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw new Error('unusable reply'); }, tracker, {}), FailoverError);
+    assert.equal(calls, 3, 'all three guest models get one attempt each');
+    assert.ok(tracker.quotaRemainingMs('venice-guest') > VENICE_GUEST_PARK_MS - 5_000);
+    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw new Error('unusable reply'); }, tracker, {}), FailoverError);
+    assert.equal(calls, 3, 'parked guest route is not re-asked');
+  });
+});
+
+describe('auto-continue never asks the owner to say continue', () => {
+  it('finish_check_failed after one repair, unverified verified_answer, provider hiccup and budget all continue', () => {
+    for (const metrics of [
+      { stopReason: 'finish_check_failed', verification: 'failed', unverified: { check: 'deterministic finish check', reason: 'finish check failed', nextStep: 'fix the issue' } },
+      { stopReason: 'verified_answer', verification: 'not_run', unverified: { check: 'project check', reason: 'no check passed', nextStep: 'run the check' } },
+      { stopReason: 'provider_error', providerHiccup: true, unverified: { check: 'project check', reason: 'provider hiccup', nextStep: 'resume' } },
+      { stopReason: 'budget', unverified: { check: 'build verification', reason: 'budget slice ended', nextStep: 'resume' } },
+      { stopReason: 'local_check_stale', verification: 'stale', unverified: { check: 'npm test', reason: 'check pending', nextStep: 'rerun' } },
+    ]) {
+      const d = autoContinueDecision(metrics, { continuations: 0 });
+      assert.equal(d.action, 'continue', `${metrics.stopReason}: ${d.reason}`);
+    }
+    assert.equal(GENUINE_BLOCKERS.finish_check_failed, undefined);
+    assert.equal(GENUINE_BLOCKERS.budget, undefined);
+  });
+
+  it('exhausted outage, owner-only input and explicit cancel remain genuine blockers', () => {
+    for (const stopReason of ['provider_error', 'provider_wait_limit', 'awaiting_design_input', 'awaiting_brand_brief', 'cancelled']) {
+      const d = autoContinueDecision({ stopReason, unverified: { check: 'x', reason: 'y', nextStep: 'z' } }, {});
+      assert.equal(d.action, 'stop', stopReason);
+      assert.match(d.reason, /genuine blocker/, stopReason);
+    }
+  });
+});

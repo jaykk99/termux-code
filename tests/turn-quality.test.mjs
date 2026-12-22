@@ -59,7 +59,9 @@ test('a first change without a todo plan runs and carries the plan nudge', async
       done('done'),
       done('done final'),
     ]);
-    assert.equal(answer, 'done final');
+    // Syntax-only is not verification: the open plan/check keeps the turn
+    // from concluding verified even after the final reply.
+    assert.equal(answer, null);
     const contents = toolText(messages);
     assert.ok(contents.some((c) => /\[Plan\] Before changing anything/.test(c)), 'the nudge rides on the write result');
     assert.equal(await readFile(path.join(root, 'app.js'), 'utf8'), 'console.log(2);\n', 'writes run; the gate no longer confiscates the first change');

@@ -10,6 +10,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShotSession, isNoWorkToolResult, hasImplementationChange } from '../bin/termux-code.mjs';
 import { createNarration } from '../lib/narration.mjs';
+import { createWorkStatus } from '../lib/work-status.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
 import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -342,7 +343,8 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(replies.length, 0);
       assert.ok(lines.some(line => line.includes('local-marker.txt')));
       assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
-      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; say continue to resume.')));
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; the task continues automatically or /resume picks it up.')));
+      assert.ok(!lines.some(line => /say continue/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -391,7 +393,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     try {
       const { out, lines } = await captureLog(() =>
         turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
-          { maxSteps: 2, autoContinue: true, verify: { enabled: false }, metrics,
+          { maxSteps: 2, autoContinue: true, verbose: true, verify: { enabled: false }, metrics,
             checkpoint: async () => { checkpoints++; } }));
       assert.equal(out, null); // still unfinished at the hard ceiling
       assert.equal(calls, 10); // five windows of two steps
@@ -409,7 +411,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       const { out, lines } = await captureLog(() =>
         turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
           // What reasoningPolicy() hands a "fast" turn: eight steps a window.
-          { reasoning: { maxSteps: 8 }, verify: { enabled: false } }));
+          { reasoning: { maxSteps: 8 }, verbose: true, verify: { enabled: false } }));
       assert.equal(out, null);
       assert.equal(calls, 40); // five windows of eight, not a hard stop at eight
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
@@ -714,7 +716,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           assert.deepEqual(metrics.providerAttemptDetails, ['1. horde: IP access block (HTTP 403)']);
           assert.doesNotMatch(text, /no provider answered|Task interrupted by provider failure/);
           assert.match(text, /Horde blocked access/);
-          assert.match(text, /Task saved.*continue.*when a provider/);
+          assert.match(text, /Task saved.*Resume from the checkpoint when a provider/);
         }
       }
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -768,7 +770,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(report, /Checks: none run/);
       // Exact, never vague: check, why, next step.
       assert.match(report, /Check pending — check: npm test \(never ran\)\. Why: every provider route failed/);
-      assert.match(report, /Next: say "continue" when a provider is available/);
+      assert.match(report, /Next: wait for a provider to answer, then resume/);
+      assert.doesNotMatch(report, /say "continue"/i);
       assert.doesNotMatch(report, /Task is not verified/);
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
       assert.equal((await readTaskCheckpoint(root, 'paused-coding')).stopReason, 'provider_error');
@@ -896,10 +899,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(seen[3].result, /^exit 0\b/);
       assert.match(await readFile(path.join(root,'math.mjs'),'utf8'), /a \+ b/);
       assert.ok(lines.some(line=>line.includes('one repair attempt')));
-      // Focused test passed after the edit and the obvious syntax
-      // check confirms the final file: verified (J 2026-12-17).
-      assert.equal(metrics.verification, 'passed');
-      assert.equal(metrics.stopReason, 'verified_answer');
+      // Focused test passed after the edit, but the auto syntax-only pass
+      // is not whole-task verification for this fixture.
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 
@@ -1097,7 +1100,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const { out, lines } = await captureLog(() => turn(
         fakeModel, messages, null, root,
         async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
-          maxSteps: 9, autoContinue: false, metrics, verify: { enabled: false }, qualityGates: true,
+          maxSteps: 9, autoContinue: false, verbose: true, metrics, verify: { enabled: false }, qualityGates: true,
           toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
         },
       ));
@@ -1440,7 +1443,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('clears a stale checkpoint when the new turn is about something else', async () => {
+  it('parks (never destroys) an earlier checkpoint when the new turn is about something else', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-stale-'));
     try {
       await writeTaskCheckpoint(root, checkpointSnapshot({ coding: true }, { prompt: 'add a remove command to the todo CLI', stopReason: 'step_budget' }));
@@ -1453,8 +1456,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       ));
       assert.equal(out, 'It waits between attempts.');
       assert.ok(!lines.some((l) => l.includes('Found an unfinished task checkpoint')));
-      assert.ok(lines.some((l) => l.includes('Cleared a stale task checkpoint')));
-      assert.equal(await readTaskCheckpoint(root), null, 'the stale record is gone, not left for a later run to trip over');
+      assert.ok(lines.some((l) => l.includes('parked in this workspace')));
+      assert.ok(await readTaskCheckpoint(root), 'the earlier unfinished task is parked, resumable by its own prompt, never silently destroyed');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -1727,11 +1730,9 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
     }
   });
 
-  it('auto-verifies a coding finish with the syntax pre-check when no project command exists', async () => {
-    // The T7/T9 workspaces had no package.json, so no verify command
-    // existed and a finish without a check ended unverified even though
-    // the code was fine. The gate now runs node --check on the changed
-    // files and finishes verified.
+  it('runs the syntax pre-check but does not call a syntax-only finish verified', async () => {
+    // A syntax parse is not behavior evidence: it may be reported as a
+    // syntax-only check, never as a verified finish.
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-syntax-'));
     const metrics = {};
     const messages = codingMessages();
@@ -1749,14 +1750,15 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
           toolRunner,
         },
       ));
-      assert.equal(out, 'Done.');
-      assert.equal(metrics.stopReason, 'verified_answer');
-      assert.equal(metrics.verification, 'passed');
-      assert.ok(lines.some((line) => line.includes('Syntax check passed')));
+      assert.equal(out, null);
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
+      assert.ok(['syntax_only', 'unverified_changes', undefined].includes(metrics.verification), String(metrics.verification));
+      assert.ok(lines.some((line) => line.includes('Syntax checked') || line.includes('Syntax check passed')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('sends a syntax failure back and finishes verified once the model fixes it', async () => {
+  it('sends a syntax failure back and stays unverified after a syntax-only pass', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-fix-'));
     const metrics = {};
     const messages = codingMessages();
@@ -1764,9 +1766,8 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
       const replies = [
         todoPlan(),
         call('write_file', { path: 'server.js', content: 'export const x = ;\n' }),
-        plainAnswer('Done.'),
-        plainAnswer('Done.'),
         call('write_file', { path: 'server.js', content: 'export const x = 1;\n' }),
+        plainAnswer('Done.'),
         plainAnswer('Done.'),
       ];
       const { out, lines } = await captureLog(() => turn(
@@ -1776,11 +1777,12 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
           toolRunner,
         },
       ));
-      assert.equal(out, 'Done.');
-      assert.equal(metrics.stopReason, 'verified_answer');
-      assert.equal(metrics.verification, 'passed');
-      assert.ok(messages.some((m) => m.role === 'user' && /Syntax check failed/.test(String(m.content))), 'the syntax failure was sent back');
-      assert.ok(lines.some((line) => line.includes('Syntax check passed')));
+      assert.equal(out, null);
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
+      assert.ok(messages.some((m) => /write gate blocked server\.js.*syntax/i.test(String(m.content))), 'the syntax failure was blocked before landing');
+      assert.ok(!(await readFile(path.join(root, 'server.js'), 'utf8')).includes('const x = ;'), 'broken syntax never landed');
+      assert.ok(lines.some((line) => line.includes('Syntax checked') || line.includes('Syntax check passed')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -1834,8 +1836,8 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
         },
       ));
       assert.equal(out, 'Done.');
-      assert.equal(metrics.stopReason, 'verified_answer');
-      assert.equal(metrics.verification, 'passed');
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
       assert.ok(lines.some((line) => line.includes('node --check payment_handler.cjs')), lines.join('\n'));
       assert.ok(!lines.some((line) => line.includes('Verified: nothing')));
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -1959,18 +1961,19 @@ describe('runFailoverTurn()', () => {
     assert.equal(failures[0].provider, 'kilo');
   });
 
-  it('verbose shows the failed route and the winner as they happen', async () => {
+  it('verbose shows the failed route safely and the winner as they happen', async () => {
     const chosen = M('a', 'kilo');
     const models = [chosen, M('b', 'llm7')];
     const { out, lines } = await captureLog(() =>
       runFailoverTurn(chosen, models, messages, new FailureTracker(), async (m) => {
-        if (m.id === 'a') throw new Error('kilo down');
+        if (m.id === 'a') throw new Error('HTTP 403: echoed credential EXAMPLE-PRIVATE-VALUE');
         return replyFor(m);
       }, new Set(), { verbose: true }));
     assert.equal(out.text, 'from b');
     const chain = lines.filter((l) => l.includes('[chain]'));
     assert.equal(chain.length, 2);
-    assert.match(chain[0], /kilo\/a failed .*kilo down.*trying the next route/);
+    assert.match(chain[0], /kilo: auth\/access \(HTTP 403\).*trying the next route/);
+    assert.doesNotMatch(lines.join('\n'), /EXAMPLE-PRIVATE-VALUE|echoed credential/);
     assert.match(chain[1], /answered by llm7\/b/);
   });
 
@@ -2130,7 +2133,7 @@ describe('screen narration shows work, not provider plumbing', () => {
     onProviderEvent({ type: 'gateway-fallback', message: 'connection unavailable', summary: 'timeout: 3' });
     onProviderEvent({ type: 'catalogue-refresh' });
   };
-  const runScripted = async (verbose) => {
+  const runScripted = async (verbose, churnFn = churn, extraTurnOpts = {}) => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-narration-work-'));
     const shown = [];
     try {
@@ -2152,8 +2155,8 @@ describe('screen narration shows work, not provider plumbing', () => {
         { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' },
         [{ role: 'user', content: 'Write note.txt with hello, then check it exists.' }],
         null, root,
-        async ({ onProviderEvent }) => { churn(onProviderEvent); return replies.shift(); },
-        {}, { maxSteps: 6, autoContinue: false, verify: { enabled: false }, narrationController, verbose },
+        async ({ onProviderEvent }) => { churnFn(onProviderEvent); return replies.shift(); },
+        {}, { maxSteps: 6, autoContinue: false, verify: { enabled: false }, narrationController, verbose, ...extraTurnOpts },
       ));
       return { out, screen: shown.join('') + '\n' + lines.join('\n') };
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -2166,6 +2169,7 @@ describe('screen narration shows work, not provider plumbing', () => {
     assert.match(screen, /Plan: 0 of 2 done · now: writing the note/);
     assert.match(screen, /\[work\] Writing note\.txt/);
     assert.match(screen, /\[work\] Changed: note\.txt/);
+    assert.equal((screen.match(/\[switch\] Previous model failed; switching to the next model and continuing from the saved checkpoint\./g) || []).length, 4, 'one plain line per route switch');
     assert.doesNotMatch(screen,
       /Trying |Skipping|skipped|parked|queue|Horde|gateway|route \d|route limit|total wait limit|retrying|re-walk|model-a|model-b|model-c|Using llm7|\[chain\]|\[quota\]|\[provider\]|\[proxy\]|Refreshing the model list|Worker is generating|Waiting in Horde|eta about|budget/i,
       screen);
@@ -2180,6 +2184,26 @@ describe('screen narration shows work, not provider plumbing', () => {
     assert.match(screen, /Skipping quota-blocked routes/);
     assert.match(screen, /Queued on Horde for horde\/model-a; queue budget/);
     assert.match(screen, /Using llm7\/fallback/);
+  });
+
+  it('default: work status says plainly when a model is skipped because its queue is too long', async () => {
+    const workStatus = createWorkStatus({ goal: 'Write note.txt with hello, then check it exists.' });
+    const seenStatus = [];
+    const waiting = workStatus.waiting.bind(workStatus);
+    workStatus.waiting = (reason, opts) => {
+      const out = waiting(reason, opts);
+      if (/queue is too long/i.test(reason)) seenStatus.push(workStatus.lines().join('\n'));
+      return out;
+    };
+    const { out } = await runScripted(false, (onProviderEvent) => {
+      onProviderEvent({
+        type: 'route-skipped', provider: 'horde', modelId: 'busy-heretic-31B',
+        reason: 'horde-queue-too-long', reasonText: 'queue too long: 900 queued jobs (limit 100)',
+      });
+    }, { workStatus });
+    assert.equal(out, 'Note written.');
+    assert.ok(seenStatus.length > 0, 'work status was updated for the long-queue skip');
+    assert.match(seenStatus[0], /skipping horde\/busy-heretic-31B because its queue is too long/);
   });
 });
 
@@ -2272,7 +2296,7 @@ describe('reliability: never dies silently (2026-12-17)', () => {
       assert.equal(metrics.stopReason, 'provider_error');
       assert.equal(metrics.unverified.check, 'python3 -m py_compile st.py');
       assert.match(metrics.unverified.reason, /every provider route failed/);
-      assert.match(metrics.unverified.nextStep, /continue/);
+      assert.match(metrics.unverified.nextStep, /resume/);
       const saved = await readTaskCheckpoint(root);
       assert.equal(saved?.stopReason, 'provider_error');
       assert.deepEqual(saved?.unverified, metrics.unverified);

@@ -74,8 +74,9 @@ describe('explainError — one plain line for every mapped code', () => {
   it('an unknown error never prints a stack and still suggests a next step', () => {
     const err = new Error('boom while doing a thing');
     const line = explainError(err);
-    assert.match(line, /Failed: boom while doing a thing/);
-    assert.match(line, /Next: .*say continue.*checkpoint/); assert.doesNotMatch(line, /--debug/);
+    assert.match(line, /The request failed/);
+    assert.doesNotMatch(line, /boom while doing a thing/, 'free-form error text is never echoed');
+    assert.match(line, /Next: .*checkpoint/); assert.doesNotMatch(line, /say continue|--debug/i);
     assert.ok(!line.includes(err.stack.split('\n')[1]));
   });
 

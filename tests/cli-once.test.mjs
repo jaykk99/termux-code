@@ -10,6 +10,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -504,6 +505,129 @@ describe('termux-code CLI without a REPL', () => {
     } finally {
       await new Promise((r) => slow.server.close(r));
       await fs.rm(slowCtx.home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('big 102,550-character stdin prompts', () => {
+  function runCliStdin(args, { home, project }, input) {
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [BIN, ...args, '--scripted'], {
+        cwd: project,
+        env: { ...process.env, HOME: home, TERMUX_CODE_NO_UPDATE: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (c) => (stdout += c));
+      child.stderr.on('data', (c) => (stderr += c));
+      const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+      child.stdin.end(input);
+    });
+  }
+
+  it('delivers the exact 102,550-char stdin text to the first model request and keeps it intact on disk', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const head = '# BIG PROMPT FIRST REQUEST CHECK\n\n';
+      const tail = '\nSUCCESS CHECK: reply directly with STUB ANSWER: nothing else.\n';
+      const unit = 'Filler clause for the exact 102,550-character stdin request.\n';
+      const need = 102_550 - head.length - tail.length;
+      let fill = '';
+      while (fill.length < need) fill += unit;
+      const prompt = head + fill.slice(0, need) + tail;
+      assert.equal([...prompt].length, 102_550);
+
+      const out = await runCliStdin(['--json'], ctx, prompt);
+      assert.equal(out.code, 0, out.stderr);
+      const payload = JSON.parse(out.stdout.trim());
+      assert.equal(payload.ok, true);
+      assert.equal(payload.answer, FINAL.text);
+      assert.equal(payload.execution.completionCalls, 1);
+      assert.equal(stub.seen.length, 1, 'first model request only');
+      const sent = stub.seen[0].messages.at(-1);
+      assert.equal(sent.role, 'user');
+      assert.equal(sent.content, prompt, 'the first model request must receive every character, uncut');
+
+      assert.equal(payload.input.source, 'stdin');
+      assert.equal(payload.input.receivedChars, 102_550);
+      assert.equal(payload.input.promptChars, 102_550);
+      assert.equal(payload.input.stagedExact, true);
+      assert.equal(payload.input.fullPromptOnDisk, true);
+      assert.equal(payload.input.originalPromptPreserved, true);
+      assert.match(payload.input.stagedPath, /^\.termux-code\/prompts\/[0-9a-f]{64}\.txt$/);
+      assert.match(payload.input.limitWarning, /102550/);
+      assert.equal(payload.input.sha256, crypto.createHash('sha256').update(prompt).digest('hex'));
+      const disk = await fs.readFile(path.join(ctx.project, payload.input.stagedPath), 'utf8');
+      assert.equal(disk, prompt);
+      const outline = await fs.readFile(path.join(ctx.project, payload.input.stagedOutline), 'utf8');
+      assert.ok(outline.includes(payload.input.stagedPath));
+      assert.ok(outline.includes('SUCCESS CHECK:'));
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('sends only a compact continuation from step two after a 100k prompt reaches several tool calls', async () => {
+    const call = (name, args) => ({ text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' } });
+    const stub = await stubGateway([
+      call('write_file', { path: 'hookwatch/notes.txt', content: 'marker one\n' }),
+      call('append_file', { path: 'hookwatch/notes.txt', content: 'marker two\n' }),
+      { text: FINAL.text, toolCalls: [], assistantMessage: { role: 'assistant', content: FINAL.text } },
+    ]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const head = '# HUGE NOTES TASK\n\nSTART-HUGE-UNIQUE\n\n';
+      const tail = '\nEND-HUGE-UNIQUE Write notes in the hookwatch folder with two marker lines.\n';
+      const unit = '# Filler clause for the 100,000-character no-replay route test.\n';
+      const need = 100_000 - head.length - tail.length;
+      let fill = '';
+      while (fill.length < need) fill += unit;
+      const mid = fill.indexOf('\n', Math.floor(need / 2));
+      fill = (fill.slice(0, mid + 1) + '# MID-HUGE-UNIQUE\n' + fill.slice(mid + 1)).slice(0, need);
+      const prompt = head + fill.slice(0, need) + tail;
+      assert.ok(prompt.length >= 100_000);
+      const out = await runCliStdin(['--json', '--yes', '--allowed-tools', 'write_file,append_file'], ctx, prompt);
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(stub.seen.length, 3, 'three model calls after two tool calls');
+      const first = JSON.stringify(stub.seen[0].messages);
+      const later = [JSON.stringify(stub.seen[1].messages), JSON.stringify(stub.seen[2].messages)];
+      assert.ok(first.includes('MID-HUGE-UNIQUE') || JSON.stringify(stub.seen[0]).includes('MID-HUGE-UNIQUE'), 'first request carries the task');
+      for (const [i, text] of later.entries()) {
+        assert.ok(!text.includes('MID-HUGE-UNIQUE'), `request ${i + 2} does not resend the 100k prompt`);
+        assert.ok(text.length < 30_000, `request ${i + 2} stays compact (${text.length})`);
+        assert.match(text, /Staged request already ingested|\[CONTINUATION\]|Staged request/);
+        assert.match(text, /\.termux-code\/prompts\/[0-9a-f]{64}\.txt/);
+      }
+      assert.equal(await fs.readFile(path.join(ctx.project, 'hookwatch/notes.txt'), 'utf8'), 'marker one\nmarker two\n');
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves leading and trailing whitespace from piped stdin exactly', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const prompt = '  keep leading and trailing spaces  \n\n';
+      const out = await runCliStdin(['--json'], ctx, prompt);
+      assert.equal(out.code, 0, out.stderr);
+      const payload = JSON.parse(out.stdout.trim());
+      assert.equal(stub.seen.length, 1);
+      assert.equal(stub.seen[0].messages.at(-1).content, prompt);
+      assert.equal(payload.input.source, 'stdin');
+      assert.equal(payload.input.receivedChars, prompt.length);
+      assert.equal(payload.input.promptChars, prompt.length);
+    } finally {
+      await new Promise((resolve) => stub.server.close(resolve));
+      await fs.rm(ctx.home, { recursive: true, force: true });
     }
   });
 });
@@ -1339,7 +1463,7 @@ describe('cost ledger in headless runs', () => {
 });
 
 describe('live narration in one-shot runs', () => {
-  it('narrates the goal, work phases, plan progress and long tools on stderr', async () => {
+  it('narrates real actions and compact waits on stderr', async () => {
     const replies = [
       { toolCalls: [{ id: 'todo-1', name: 'todo_write', args: { items: [
         { content: 'write the note', status: 'in_progress' },
@@ -1364,13 +1488,14 @@ describe('live narration in one-shot runs', () => {
       assert.equal(out.code, 0, out.stderr);
       assert.equal(JSON.parse(out.stdout).answer, 'Note written and checked.', 'stdout stays parseable JSON');
       assert.match(out.stderr, /\[work\] Goal: Write note\.txt, then check it exists\./);
-      assert.match(out.stderr, /\[wait\] \d+s · Working on: Write note\.txt.*waiting on a model reply/);
-      assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue/);
-      assert.match(out.stderr, /\[work\] Plan: 0 of 2 done · now: write the note/);
+      assert.match(out.stderr, /\[waiting\] Waiting for a model|\[working\] Model responding/);
+      assert.doesNotMatch(out.stderr, /last progress \d+s ago:|queued follow-ups|switches route if no progress/);
+      assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);
+      assert.doesNotMatch(out.stderr, /\[work\] Plan: 0 of 2 done|\[step \d+\/\d+\]/);
       assert.match(out.stderr, /\[work\] Writing note\.txt/);
       assert.match(out.stderr, /\[work\] Running check: sleep 2; test -f note\.txt/);
-      assert.match(out.stderr, /\[wait\] [0-2]s · Running check: sleep 2; test -f note\.txt/);
-      assert.match(out.stderr, /\[work\] Plan: 2 of 2 done/);
+      assert.match(out.stderr, /\[checking\] Running check: sleep 2; test -f note\.txt/);
+      assert.doesNotMatch(out.stderr, /\[work\] Plan: 2 of 2 done/);
       assert.match(out.stderr, /summary/i, 'end-of-task summary still closes the run');
       assert.equal(await fs.readFile(path.join(ctx.project, 'note.txt'), 'utf8'), 'hello\n');
     } finally {

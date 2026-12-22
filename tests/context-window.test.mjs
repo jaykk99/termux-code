@@ -58,8 +58,8 @@ describe('token accounting', () => {
   it('computes a warn/compact percentage against that window', () => {
     const model = { ctx: 10_000 };
     const budget = contextBudgetFor(model);
-    assert.equal(budget.maxTokens, 8_000);
-    assert.equal(budget.warnTokens, 6_500);
+    assert.equal(budget.maxTokens, 3_800);
+    assert.equal(budget.warnTokens, 3_000);
     const usage = contextUsage({ model, messages: [u('x'.repeat(32_000))] });
     assert.equal(usage.tokens, 8_000);
     assert.equal(usage.percent, 80);
@@ -70,8 +70,8 @@ describe('token accounting', () => {
   it('triggers at a configured token threshold, not at a fixed char count', () => {
     const model = { ctx: 10_000 };
     const budget = contextBudgetFor(model);
-    assert.equal(needsCompaction([u('x'.repeat(20_000))], budget), false); // 5k tokens
-    assert.equal(needsCompaction([u('x'.repeat(33_000))], budget), true); // 8.25k tokens
+    assert.equal(needsCompaction([u('x'.repeat(10_000))], budget), false); // 2.5k tokens
+    assert.equal(needsCompaction([u('x'.repeat(16_000))], budget), true); // 4k tokens > 38% of 10k
   });
 });
 

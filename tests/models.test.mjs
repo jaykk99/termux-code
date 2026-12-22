@@ -14,6 +14,9 @@ import {
   fetchErrorInboxModels,
   fetchHordeLiveModels,
   hordeParams,
+  hordeQueueSkipReason,
+  HORDE_MAX_QUEUED,
+  HORDE_MAX_QUEUE_ETA_SECONDS,
   listModels,
   setErrorInboxPrefs,
   capabilities,
@@ -37,6 +40,17 @@ describe('directModels()', () => {
     assert.ok(!providers.has('kilo'));
     assert.ok(!providers.has('llm7'));
     assert.ok(!providers.has('pollinations'));
+  });
+
+  it('adds the live-verified keyless Free AI uncensored route with no env key', () => {
+    const free = directModels(EMPTY_ENV).filter((m) => m.provider === 'freeai');
+    assert.equal(free.length, 1);
+    assert.equal(free[0].id, 'free-ai');
+    assert.equal(free[0].auth, 'none');
+    assert.equal(free[0].envKey, null);
+    assert.equal(free[0].url, 'https://api.apillmfree.com/v1/chat/completions');
+    assert.equal(free[0].tools, true);
+    assert.equal(isUncensoredModel(free[0]), true);
   });
 
   it('hands out uncensored-lineage models only, whatever keys are set', () => {
@@ -64,15 +78,25 @@ describe('directModels()', () => {
     assert.ok(!alignedKeyed.includes('anthropic'));
   });
 
-  it('lists Venice guest by default (keyless, default URL set)', () => {
+  it('lists the three live-verified Venice guest models by default (keyless, default URL set)', () => {
     const models = directModels(EMPTY_ENV);
     const guest = models.filter((m) => m.provider === 'venice-guest');
-    assert.equal(guest.length, 1);
-    assert.equal(guest[0].id, 'deepseek-v4-1-flash-uncensored');
-    assert.equal(guest[0].auth, 'venice-guest');
-    assert.equal(guest[0].free, true);
-    assert.equal(guest[0].tools, true);
-    assert.equal(guest[0].url, 'https://venice-guest.jayomer1234.workers.dev');
+    assert.equal(guest.length, 3);
+    assert.deepEqual(guest.map((m) => m.id), [
+      'deepseek-v4-1-flash-uncensored',
+      'olafangensan-glm-4.7-flash-heretic',
+      'venice-uncensored-1-2',
+    ]);
+    assert.equal(guest[0].label, 'DeepSeek V4.1 Flash Uncensored (Venice guest)');
+    assert.equal(guest[1].label, 'GLM 4.7 Flash Heretic (Venice guest)');
+    assert.equal(guest[2].label, 'Venice Uncensored 1.2 (Venice guest)');
+    for (const m of guest) {
+      assert.equal(m.auth, 'venice-guest');
+      assert.equal(m.free, true);
+      assert.equal(m.tools, true);
+      assert.equal(m.url, 'https://venice-guest.jayomer1234.workers.dev');
+      assert.match(m.quota, /~8 prompts\/day shared/);
+    }
   });
 
   it('marks every model with its source', () => {
@@ -83,7 +107,23 @@ describe('directModels()', () => {
   });
 });
 
-describe('capabilities()', () => {
+  describe('hordeQueueSkipReason()', () => {
+    it('waits on ordinary long moving queues and skips only extreme ones', () => {
+      assert.equal(HORDE_MAX_QUEUED, 25000);
+      assert.equal(HORDE_MAX_QUEUE_ETA_SECONDS, 1800);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 5000, workers: 2 }), null, 'moving long queue is waited on');
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 150, queued: 9000, workers: 2 }), null);
+      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 25001, workers: 2 }), /queue too long: 25001 queued/);
+      assert.match(hordeQueueSkipReason({ provider: 'horde', eta: 1801, queued: 0, workers: 2 }), /queue too long: eta 1801s/);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 0, queued: 0, workers: 2 }), null);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 30, queued: 50, workers: 1 }), null);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: 1800, queued: 25000, workers: 25 }), null);
+      assert.equal(hordeQueueSkipReason({ provider: 'horde', eta: null, queued: 0 }), null, 'unknown eta is not skipped');
+      assert.equal(hordeQueueSkipReason({ provider: 'kilo', eta: 300, queued: 900 }), null, 'non-Horde untouched');
+    });
+  });
+
+  describe('capabilities()', () => {
   it('gives bearer/none providers tool support', () => {
     assert.equal(capabilities({ auth: 'bearer' }).tools, true);
     assert.equal(capabilities({ auth: 'none' }).tools, true);
@@ -225,6 +265,17 @@ describe('kilo live discovery', () => {
     assert.ok(!out.some((m) => m.id === 'anthropic/claude-opus-5.5'));
     assert.ok(!out.some((m) => m.id === 'nvidia/nemotron-3-nano:free'));
     assert.ok(!out.some((m) => m.id === 'lab/dolphin-paid'));
+  });
+
+  it('recognises free rows by zero pricing even without a :free suffix', () => {
+    const out = filterKiloFreeModels([
+      { id: 'lab/dolphin-zero', name: 'Dolphin Zero', pricing: { prompt: '0', completion: '0' } },
+      { id: 'lab/dolphin-paid', name: 'Dolphin Paid', pricing: { prompt: '0.2', completion: '0.8' } },
+      { id: 'lab/claude-free', name: 'Aligned Free', pricing: { prompt: '0', completion: '0' } },
+    ]);
+    assert.deepEqual(out.map((m) => m.id), ['lab/dolphin-zero']);
+    assert.equal(out[0].auth, 'none');
+    assert.equal(out[0].free, true);
   });
 
   it('a live list with no uncensored free models yields nothing — stale ids never re-enter', () => {
@@ -477,6 +528,23 @@ describe('live model-list fetchers (mocked fetch)', () => {
       responder = () => jsonRes({ data: [] });
       const list = await listModels({});
       assert.deepEqual(list.filter((m) => m.provider === 'horde').map((m) => m.id), ['any']);
+    });
+
+    it('lists venice guest only when the Worker GET advertises the new build', async () => {
+      responder = (url) => {
+        if (url.includes('aihorde.net')) return jsonRes([]);
+        if (url.includes('venice-guest')) return jsonRes({ ok: true, models: [{ id: 'deepseek-v4-1-flash-uncensored' }] });
+        return jsonRes({ data: [] });
+      };
+      const fresh = await listModels({});
+      assert.deepEqual(fresh.filter((m) => m.provider === 'venice-guest').map((m) => m.id), ['deepseek-v4-1-flash-uncensored']);
+      responder = (url) => {
+        if (url.includes('aihorde.net')) return jsonRes([]);
+        if (url.includes('venice-guest')) return jsonRes({ ok: true, service: 'venice-guest', model: 'deepseek-v4-1-flash-uncensored' });
+        return jsonRes({ data: [] });
+      };
+      const old = await listModels({});
+      assert.equal(old.filter((m) => m.provider === 'venice-guest').length, 0, 'dead old-build guest rows are replaced');
     });
 
     it('resolves a pinned worker only while it is online', async () => {

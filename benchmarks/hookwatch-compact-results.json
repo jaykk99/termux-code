@@ -1,0 +1,91 @@
+{
+  "date": "2026-12-21",
+  "full100k": {
+    "result": "FAIL",
+    "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
+    "promptChars": 101025,
+    "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
+    "command": "VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 node benchmarks/run-hookwatch-live.mjs --only Qwen/Qwen3.8-Flash-Next",
+    "route": "horde/Qwen/Qwen3.8-Flash-Next",
+    "routeSeconds": 21.2,
+    "processSeconds": 23.6,
+    "exitCode": 1,
+    "toolCalls": 0,
+    "files": [],
+    "jobs": [
+      "c7512262-1acc-430b-a5dd-eddfb9cdf853",
+      "26233b04-5096-4919-9afb-e87bc3f62e9d"
+    ],
+    "error": "horde/Qwen/Qwen3.8-Flash-Next failed (21.2s): Horde: job finished with an empty generation. — trying the next route",
+    "workspace": "/tmp/hookwatch-live-1797866965580/horde__Qwen_Qwen3.8-Flash-Next",
+    "recordedIn": ["benchmarks/hookwatch-model-report.md", "benchmarks/hookwatch-live-results.json"]
+  },
+  "compact": {
+    "result": "PARTIAL",
+    "promptFile": "benchmarks/hookwatch-prompt-compact.txt",
+    "promptChars": 2845,
+    "promptBytes": 2857,
+    "promptSha256": "ce71e927f579bb2d7ec573426501b1cd57c49ad14661f651ab2e47eebbea0815",
+    "route": "horde/any",
+    "workspace": "/tmp/hookwatch-compact-1797867513/project",
+    "home": "/tmp/hookwatch-compact-1797867513/home",
+    "veniceGuard": "VENICE_GUEST_ENDPOINT=http://127.0.0.1:9",
+    "firstRun": {
+      "exitCode": 1,
+      "seconds": 262,
+      "modelCalls": 5,
+      "toolCalls": 2,
+      "switchLines": 3,
+      "switchLine": "[switch] Previous model failed; switching to the next model and continuing from the saved checkpoint.",
+      "filesAtEnd": {
+        "hookwatch/server.mjs": 85,
+        "hookwatch/index.html": 111
+      },
+      "planFile": ".termux-code/build-plan.md (5 files, written before first model reply)",
+      "checksRun": 0
+    },
+    "resumeAfterPlanStatusFix": {
+      "exitCode": 1,
+      "logLines": [
+        "[task] Same prompt recognized; continuing the existing task (0/8 plan items done), not restarting from zero.",
+        "[build-state] Resuming from durable build state: 2/5 module(s) landed (259 lines) · next: hookwatch/test.mjs · phase: planned.",
+        "[work] Plan: 2 of 8 done · now: Write hookwatch/test.mjs: real content in the workspace root; keep earlier land…",
+        "[waiting] step 1/24 · plan step 3 of 8: Write hookwatch/test.mjs: real content in the workspace root; keep ea…",
+        "Error: write gate blocked hookwatch/test.mjs: Syntax check failed:"
+      ],
+      "switchLines": 2,
+      "rewroteLandedFiles": false,
+      "filesAtEnd": {
+        "hookwatch/server.mjs": 147,
+        "hookwatch/index.html": 111
+      },
+      "buildState": {
+        "plan": ["hookwatch/server.mjs", "hookwatch/index.html", "hookwatch/test.mjs", "hookwatch/RESEARCH.md", "README.md"],
+        "landed": [
+          { "path": "hookwatch/server.mjs", "lines": 147 },
+          { "path": "hookwatch/index.html", "lines": 112 }
+        ],
+        "next": "hookwatch/test.mjs"
+      }
+    },
+    "proofChecks": {
+      "realModelProducedHookwatchFiles": true,
+      "testsRun": false,
+      "curlSmokeSent": false,
+      "allThreeCanaryMarkersFound": false,
+      "canaryMarkerFiles": ["hookwatch/server.mjs (CANARY_REQ_02 comments only)"],
+      "missingFiles": ["hookwatch/test.mjs", "hookwatch/RESEARCH.md", "README.md"],
+      "blocker": "horde/any empty reply after unusable replies; model test.mjs write rejected by syntax check; checks never ran"
+    }
+  },
+  "routeStatus": {
+    "hordeTextModels": 33,
+    "hordeOver100Queued": 21,
+    "hordeShortQueueExample": ["koboldcpp/L3-Super-Nova-RP-8B:0", "koboldcpp/Qwen2.5-0.5B-Instruct:0"],
+    "skipConditionMet": false,
+    "veniceGuestGet": "{\"ok\":true,\"service\":\"venice-guest\",\"model\":\"deepseek-v4-1-flash-uncensored\"}",
+    "veniceGuestNote": "old Worker build (no model list), shared daily cap spent, not deployed",
+    "kiloFreeUncensored": 0,
+    "llm7": "key-gated only"
+  }
+}

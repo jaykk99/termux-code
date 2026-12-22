@@ -87,7 +87,8 @@ test('provider-dead ending with no work still reports where things stand', () =>
   assert.match(text, /Stopped: model provider failed/);
   assert.match(text, /No files changed\./);
   assert.match(text, /Check pending — check: no check ran\. Why: every provider route failed/);
-  assert.match(text, /Next: say "continue" when a provider is available/);
+  assert.match(text, /Next: wait for a provider to answer, then resume/);
+  assert.doesNotMatch(text, /say "continue"/i);
   assert.doesNotMatch(text, /Task is not verified\./);
 });
 
@@ -177,7 +178,7 @@ test('unverified ending names exact check, reason, next step and recorded side w
     unverified: {
       check: 'node --test',
       reason: 'the check passed before the last edit and has not rerun yet',
-      nextStep: 'say continue to rerun node --test against the final state',
+      nextStep: 'rerun node --test against the final state',
     },
     drift: { reanchors: 2, sideWork: [{ what: 'fs_utils.mjs', why: 'not a deliverable' }] },
   });

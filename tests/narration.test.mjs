@@ -13,6 +13,7 @@ import {
   formatElapsed,
   narrationEnabled,
   planProgressText,
+  planSentenceText,
   planStepText,
   safeUrlLabel,
   sanitizeNarrationText,
@@ -314,6 +315,22 @@ describe('work narration helpers', () => {
     assert.equal(planStepText([]), '');
   });
 
+  it('a plan step with no label shows the tool activity, never a bare step', () => {
+    const unlabeled = [{ status: 'in_progress' }, { status: 'pending' }];
+    assert.equal(planStepText(unlabeled, { activity: 'running the tests' }),
+      'step 1 of 2: running the tests');
+    assert.equal(planStepText(unlabeled), 'step 1 of 2: working on this step');
+    assert.doesNotMatch(planStepText(unlabeled, { activity: '' }), /^step \d+ of \d+$/);
+  });
+
+  it('plan sentence reads as one plain-words plan of 3 to 5 steps', () => {
+    assert.equal(planSentenceText([
+      { content: 'reading the project files' },
+      { content: 'building the solution' },
+      { content: 'running the tests' },
+    ]), "I'll start by reading the project files, then building the solution, then running the tests.");
+  });
+
   it('wait line shows work, never a model, queue or countdown', () => {
     const withPlan = workWaitText({
       goal: 'Build the store',
@@ -364,8 +381,10 @@ describe('work narration helpers', () => {
     clock.advance(1_500); clock.fireTimeouts();
     for (let i = 0; i < 10; i++) { clock.advance(15_000); clock.fireIntervals(); }
     const waits = stream.text().split('\n').filter((l) => l.includes('[wait]'));
-    assert.equal(waits.length, 2, waits.join(' | '));
-    assert.match(waits[1], /switches to another one on its own/);
+    // Non-TTY appends are sparse: first line, then at most one a
+    // minute, including the long-wait line past two minutes.
+    assert.equal(waits.length, 3, waits.join(' | '));
+    assert.match(waits[2], /switches to another one on its own/);
     narration.stop();
   });
 

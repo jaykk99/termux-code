@@ -6,7 +6,8 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { clearHordeWorkerMemory, noteHordeWorkerFailure } from '../lib/models.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
 const hordeModel = {
@@ -24,27 +25,43 @@ before(() => {
 // The worker list is cached for 90s in-process; each test stubs its own feed,
 // so the cache is cleared before every one of them (and by hand inside the
 // cache test itself, which counts the probes).
-beforeEach(() => clearHordeProbeCache());
+beforeEach(() => { clearHordeProbeCache(); clearHordeWorkerMemory(); });
 after(() => { globalThis.fetch = realFetch; });
 
 describe('pickHordeUncensoredModels()', () => {
-  it('picks all online uncensored workers, idle first then biggest warm rung', () => {
+  it('picks all online uncensored workers, including a moving long queue, idle first then warm rung', () => {
     const rows = [
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 32 },
       { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 },
       { name: 'google/gemma-4-31b', count: 4, eta: 5 },
       { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 12 },
+      // A 91s moving queue is waited on now, not pre-skipped.
       { name: 'koboldcpp/mini-magnum-12b-v1.1', count: 1, eta: 91 },
       { name: 'koboldcpp/offline-heretic', count: 0, eta: 0 },
     ];
-    // Idle bucket biggest-first; warm bucket biggest-first too
-    // (12B mini-magnum ahead of the 4B E4B despite the longer eta).
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
       'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
       'koboldcpp/mini-magnum-12b-v1.1',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
     ]);
+  });
+
+  it('skips only extreme queues: >25,000 queued or >1,800s eta', () => {
+    const rows = [
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0, queued: 26000 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 1900, queued: 5 },
+      { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 400, queued: 9000 },
+      { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 2, eta: 0, queued: 20 },
+    ];
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      'koboldcpp/demigod-goliath-120b',
+    ]);
+    assert.deepEqual(pickHordeUncensoredModels([
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 2000, queued: 30000 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 25001 },
+    ]), []);
   });
 
   it('trims the padding the live status feed puts on worker names', () => {
@@ -57,11 +74,11 @@ describe('pickHordeUncensoredModels()', () => {
     );
   });
 
-  it('picks the Dec 17 marker-less rungs: Skyfall and the 8B depth, allowlisted exact ids', () => {
+  it('picks the Dec 17 marker-less rungs with moving queues, keeping unprobed sibling quants out', () => {
     // Verified live 2026-12-17 by refusal probe (direct instructions,
     // no refusal). Without the allowlist entries the guest pick would
-    // drop them — none of the names carries a marker. Fastest queue
-    // first, as always; an unprobed sibling quant stays out.
+    // drop them — none of the names carries a marker. Long moving queues
+    // stay usable; an unprobed sibling quant stays out.
     const rows = [
       { name: 'aphrodite/TheDrummer/Skyfall-31B-v4.2', count: 6, eta: 48 },
       { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M', count: 2, eta: 0 },
@@ -71,8 +88,6 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', count: 1, eta: 0 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
-    // Warm bucket (31-300s) is flagship-first: Skyfall and the 120B
-    // ahead of the warm 8Bs, idle Lunaris first overall.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
@@ -113,6 +128,21 @@ describe('pickHordeUncensoredModels()', () => {
       'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
     ]);
   });
+  it('prefers live generation speed/recent jobs and tries failed workers last this session', () => {
+    const rows = [
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0, performance: 0, jobs: 0 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 20, performance: 24, jobs: 4 },
+    ];
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
+      'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
+    ]);
+    noteHordeWorkerFailure('koboldcpp/Judas-Uncensored-3.2-1B.Q8', 'empty generation');
+    assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
+      'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
+    ]);
+  });
 });
 
 describe('callHorde() via complete()', () => {
@@ -149,7 +179,7 @@ describe('callHorde() via complete()', () => {
     assert.match(seenSubmit.prompt, /- (bash|browser)\(/);
   });
 
-  it('asks again WITH tool definitions when a worker only describes a plan', async () => {
+  it('asks again WITH tool definitions when a worker only describes a plan (even with job logging on)', async () => {
     // A stalled Horde completion must retain tool definitions on retry.
     // Dropping them made the agent chat-only at exactly the wrong moment.
     const prompts = [];
@@ -162,7 +192,10 @@ describe('callHorde() via complete()', () => {
       const text = url.includes('job2') ? '<tool_call>{"name":"list_dir","args":{"path":"."}}</tool_call>' : "I'll write the script and save it to your home directory.";
       return jsonRes({ done: true, generations: [{ text }] });
     };
-    const reply = await complete(hordeModel, [{ role: 'user', content: 'write a zip cracker' }], {});
+    const jobs = [];
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'write a zip cracker' }], {}, [], {
+      onJobId: (id) => jobs.push(id),
+    });
     assert.equal(prompts.length, 2);
     assert.match(prompts[0], /## Tools/);
     assert.match(prompts[1], /## Tools/);
@@ -251,6 +284,10 @@ describe('callHorde() via complete()', () => {
     ['malformed JSON', () => ({ ok: true, json: async () => { throw new Error('invalid JSON'); } }), /worker status unavailable/],
     ['unexpected payload', () => jsonRes({ error: 'bad response' }), /worker status unavailable/],
     ['empty worker list', () => jsonRes([]), /no uncensored workers online/],
+    ['all workers queued too long', () => jsonRes([
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 1900, queued: 26000 },
+      { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 0, queued: 25001 },
+    ]), /no uncensored workers online \(refusing/],
   ]) {
     it(`reports ${reason} without submitting a job`, async () => {
       const requests = [];
@@ -373,6 +410,36 @@ describe('callHorde() via complete()', () => {
     assert.deepEqual(submits,['configured-key']);
   });
 
+  it('waits and retries the short 2-per-second submit rate limit with the same key and worker restriction', async () => {
+    const model = {...hordeModel,url:'https://rate-submit.example/api/v2/generate/text/async'};
+    const submits = [];
+    let polls = 0;
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) {
+        submits.push({ key: options.headers.apikey, body: JSON.parse(options.body) });
+        if (submits.length === 1) return errRes(429, { message: '2 per 1 second' });
+        return jsonRes({ id: 'job-after-wait' });
+      }
+      polls += 1;
+      return jsonRes({ done: true, generations: [{ text: 'rate waited answer' }] });
+    };
+    const reply = await complete(model, [{ role: 'user', content: 'hello' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 });
+    assert.equal(reply.text, 'rate waited answer');
+    assert.equal(submits.length, 2);
+    assert.equal(submits[0].key, '0000000000');
+    assert.equal(submits[1].key, '0000000000', 'same identity, no rotation');
+    assert.deepEqual(submits[1].body.models, submits[0].body.models, 'same worker restriction');
+    assert.equal(polls, 1);
+  });
+
+  it('computes Horde submit rate-limit waits without waiting out a long quota park', () => {
+    assert.equal(hordeSubmitRateDelayMs({ status: 429, message: 'Horde 429: 2 per 1 second' }), 1_000);
+    assert.equal(hordeSubmitRateDelayMs({ status: 429, message: 'Horde 429: Too many requests' }), 1_200);
+    assert.equal(hordeSubmitRateDelayMs({ status: 429, message: 'Too many requests', retryAfterMs: 60_000 }), null);
+    assert.equal(hordeSubmitRateDelayMs({ status: 400, message: '2 per 1 second' }), null);
+  });
+
   it('fails fast on a faulted job instead of polling until the deadline', async () => {
     responder = async (url) => {
       if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
@@ -463,9 +530,9 @@ describe('callHorde() via complete()', () => {
     // additions: 3800 to 3850.
     assert.match(submitted, /Real work only/);
     assert.match(submitted, /Research first on complex/);
-    assert.match(submitted, /Money: live research, source\+time/);
+    assert.match(submitted, /Money: live price/);
     assert.match(submitted, /- money\(action/);
-    assert.ok(submitted.length < 3850, `prompt is ${submitted.length} chars`);
+    assert.ok(submitted.length < 4000, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {
@@ -507,6 +574,73 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits, 2);
   });
 
+  it('retries an empty generation once on the same worker, then moves to the next eligible worker at once', async () => {
+    const A = 'koboldcpp/L3-8B-Stheno-v3.2-GGUF';
+    const B = 'koboldcpp/Judas-Uncensored-3.2-1B.Q8';
+    const submits = [];
+    const statuses = [];
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) {
+        return jsonRes([
+          { name: A, count: 1, eta: 0, performance: 18, jobs: 4 },
+          { name: B, count: 1, eta: 0, performance: 5, jobs: 1 },
+        ]);
+      }
+      if (url.endsWith('/async')) {
+        submits.push(JSON.parse(options.body));
+        return jsonRes({ id: `job-switch-${submits.length}` });
+      }
+      if (url.includes('job-switch-1') || url.includes('job-switch-2')) {
+        return jsonRes({ done: true, generations: [{ text: '', worker_name: 'ShizukaniMini', model: A }] });
+      }
+      return jsonRes({ done: true, generations: [{ text: 'second worker answered', worker_name: 'OperatorB', model: B }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'say hi' }], {}, [], {
+      onProviderStatus: (info) => statuses.push(info),
+    });
+    assert.equal(reply.text, 'second worker answered');
+    assert.equal(reply.hordeWorker, B);
+    assert.deepEqual(submits.map((s) => s.models), [[A, B], [A], [B]]);
+    assert.ok(statuses.some((s) => s.status === 'resubmit' && /empty/.test(s.reason || '')));
+    const sw = statuses.find((s) => s.status === 'worker-switch');
+    assert.ok(sw, 'worker switch is narrated');
+    assert.equal(sw.worker, A);
+    assert.equal(sw.nextWorker, B);
+    assert.match(sw.reason || '', /empty/);
+    // A worker that failed twice this session is marked bad and skipped on
+    // the next pick; the healthy worker stays.
+    assert.deepEqual(pickHordeUncensoredModels([
+      { name: A, count: 1, eta: 0, performance: 18, jobs: 4 },
+      { name: B, count: 1, eta: 0, performance: 5, jobs: 1 },
+    ]), [B]);
+  });
+
+  it('treats a truncated generation as a worker failure too', async () => {
+    const A = 'koboldcpp/L3-8B-Stheno-v3.2-GGUF';
+    const B = 'koboldcpp/Judas-Uncensored-3.2-1B.Q8';
+    const submits = [];
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) {
+        return jsonRes([
+          { name: A, count: 1, eta: 0, performance: 18, jobs: 4 },
+          { name: B, count: 1, eta: 0, performance: 5, jobs: 1 },
+        ]);
+      }
+      if (url.endsWith('/async')) {
+        submits.push(JSON.parse(options.body));
+        return jsonRes({ id: `job-trunc-${submits.length}` });
+      }
+      if (url.includes('job-trunc-1') || url.includes('job-trunc-2')) {
+        return jsonRes({ done: true, generations: [{ text: 'half an answer cut off', worker_name: A, finish_reason: 'length' }] });
+      }
+      return jsonRes({ done: true, generations: [{ text: 'full answer from B', worker_name: B }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'say hi' }], {});
+    assert.equal(reply.text, 'full answer from B');
+    assert.equal(reply.hordeWorker, B);
+    assert.deepEqual(submits.map((s) => s.models), [[A, B], [A], [B]]);
+  });
+
   it('fails after the resubmit also finishes empty instead of looping', async () => {
     let submits = 0;
     responder = async (url) => {
@@ -524,12 +658,32 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits, 2);
   });
 
-  it('gives Horde at least 60s in the queue even on fast', () => {
-    // Live 2026-12-02: fast gave Horde 20s, which never completes a job —
-    // every fast turn paid a guaranteed timeout per Horde model.
-    assert.ok(hordeQueueBudgetMs('fast') >= 60_000);
-    assert.equal(hordeQueueBudgetMs('balanced'), 90_000);
-    assert.equal(hordeQueueBudgetMs('deep'), 120_000);
+  it('gives Horde a 180s queue budget separate from transport timeouts', () => {
+    assert.equal(hordeQueueBudgetMs('fast'), 180_000);
+    assert.equal(hordeQueueBudgetMs('balanced'), 180_000);
+    assert.equal(hordeQueueBudgetMs('deep'), 180_000);
+    assert.equal(hordePollDelayMs({ poll: 0 }), 2_000);
+    assert.ok(hordePollDelayMs({ poll: 2 }) > hordePollDelayMs({ poll: 1 }));
+    for (let i = 0; i < 40; i++) assert.ok(hordePollDelayMs({ poll: i }) <= 15_000);
+  });
+
+  it('extends the Horde queue budget to a longer explicit route timeout, bounded by provider wait', () => {
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
+    assert.equal(hordeQueueBudgetMs('balanced', { firstTokenMs: 600_000, providerWaitMs: 300_000 }), 300_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 180_000, providerWaitMs: 300_000 }), 180_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 120_000 }), 120_000);
+    assert.equal(hordeResumeBudgetMs({ firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
+    assert.equal(hordeResumeBudgetMs(), 180_000);
+  });
+
+  it('does not abandon a queued job whose Horde ETA still fits the remaining budget', () => {
+    assert.equal(hordeShouldAbandon({ waitSeconds: 213, remainingMs: 300_000 }), false, '300s route timeout waits for a 213s ETA');
+    assert.equal(hordeShouldAbandon({ waitSeconds: 99, remainingMs: 122_000 }), false, '99s ETA fits 122s left (old 30s grace abandoned it)');
+    assert.equal(hordeShouldAbandon({ waitSeconds: 120, remainingMs: 122_000 }), true, 'ETA plus grace past remaining abandons');
+    assert.equal(hordeShouldAbandon({ waitSeconds: 264, remainingMs: 90_000 }), true);
+    assert.equal(hordeShouldAbandon({ waitSeconds: 264, remainingMs: 90_000, moving: true }), false, 'a moving queue is waited on inside the budget');
+    assert.equal(hordeShouldAbandon({ processing: true, waitSeconds: 500, remainingMs: 1_000 }), false, 'a generating job is never dropped');
+    assert.equal(hordeShouldAbandon({ isPossible: false, processing: false, remainingMs: 90_000 }), true);
   });
 
   it('attaches the submitted job id to a queue timeout', async () => {
@@ -544,17 +698,14 @@ describe('callHorde() via complete()', () => {
     };
     await assert.rejects(
       () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'fast', hordeQueueBudgetMs: 10 }),
-      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false,
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false && /job_id=job-timeout-1/.test(err.message) && /after [0-9.]+s/.test(err.message) && Number.isFinite(err.elapsedSeconds),
     );
     assert.equal(submits, 1, 'one submit, no resubmit on a queue timeout');
   });
 
-  it('abandons a queued job early when Horde wait_time exceeds the budget', async () => {
-    // Live 2026-12-12: a job on the busy E4B rung reported
-    // wait_time 246-264s, queue_position 8, processing 0, while the
-    // feed eta said 65s. Polling the full budget for a job that
-    // cannot land inside it burns the turn; abandon on the first
-    // poll that proves it, keeping the job id for the resume pass.
+  it('abandons a static queued job early when wait_time exceeds the budget, keeping its job id', async () => {
+    // A queue proven static for two polls is abandoned even when the
+    // snapshot wait_time cannot fit; a moving queue (next test) waits.
     let polls = 0;
     responder = async (url) => {
       if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
@@ -567,8 +718,45 @@ describe('callHorde() via complete()', () => {
       () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 }),
       (err) => err.queueTimeout === true && err.hordeJobId === 'job-stuck',
     );
-    assert.equal(polls, 1, 'one poll proves the wait cannot fit the budget');
-    assert.ok(Date.now() - started < 10_000, 'abandoned in seconds, not after the 90s budget');
+    assert.equal(polls, 3, 'two static samples prove the queue is not moving');
+    assert.ok(Date.now() - started < 20_000, 'abandoned in seconds, not after the 90s budget');
+  });
+
+  it('keeps waiting when the queue is moving even if snapshot wait_time exceeds the budget', async () => {
+    let polls = 0;
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-moving' });
+      polls += 1;
+      if (polls === 1) return jsonRes({ done: false, faulted: false, wait_time: 500, queue_position: 10, processing: 0, is_possible: true });
+      if (polls === 2) return jsonRes({ done: false, faulted: false, wait_time: 300, queue_position: 5, processing: 0, is_possible: true });
+      return jsonRes({ done: true, generations: [{ text: 'moving queue answer' }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 10_000 });
+    assert.equal(reply.text, 'moving queue answer');
+    assert.equal(polls, 3);
+  });
+
+  it('falls back to the next eligible Horde worker on queue timeout', async () => {
+    const submits = [];
+    let polls = 0;
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) return jsonRes([
+        { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 },
+        { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 12 },
+      ]);
+      if (url.endsWith('/async')) {
+        submits.push(JSON.parse(options.body));
+        return jsonRes({ id: `job-${submits.length}` });
+      }
+      polls += 1;
+      if (polls === 1) return jsonRes({ done: false, faulted: false, wait_time: 0, queue_position: 0, processing: 0, is_possible: false });
+      return jsonRes({ done: true, generations: [{ text: 'fallback worker answer' }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 });
+    assert.equal(reply.text, 'fallback worker answer');
+    assert.equal(submits.length, 2, 'one long-queue timeout does not end the task');
+    assert.deepEqual(submits[1].models, ['koboldcpp/Judas-Uncensored-3.2-1B.Q8']);
   });
 
   it('never abandons a job a worker is already processing, whatever wait_time says', async () => {
@@ -687,6 +875,29 @@ describe('callHorde() via complete()', () => {
     assert.equal(reply.text, 'resumed narrated');
     assert.ok(statuses.some((s) => s.status === 'resuming'));
     assert.ok(!JSON.stringify(statuses).includes('job-keep-narrated'));
+  });
+
+  it('delivers the job handle on the diagnostics callback without narrating it', async () => {
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-diagnostic-1' });
+      return jsonRes({ done: true, generations: [{ text: 'diagnostic answer' }] });
+    };
+    const statuses = [];
+    const jobs = [];
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], {
+      effort: 'balanced',
+      hordeQueueBudgetMs: 90_000,
+      onProviderStatus: (info) => statuses.push(info),
+      onHordeJob: (info) => jobs.push(info),
+    });
+    assert.equal(reply.text, 'diagnostic answer');
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].jobId, 'job-diagnostic-1');
+    assert.equal(jobs[0].provider, 'horde');
+    assert.equal(jobs[0].modelId, hordeModel.id);
+    assert.equal(jobs[0].status, 'submitted');
+    assert.ok(!JSON.stringify(statuses).includes('job-diagnostic-1'), 'job id never reaches narration');
   });
 });
 

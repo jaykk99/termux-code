@@ -1,0 +1,547 @@
+TASK: Build "HookWatch" — A Local-First Webhook Capture, Replay & Inspector App
+MODE: Strict autonomous execution with real tool calls (read, write, shell/run, research).
+NEVER fabricate file contents, command outputs, or test results.
+
+OBJECTIVE:
+Design, implement, verify, and document a working, runnable full-stack local app called HookWatch inside `./hookwatch/`.
+The app must:
+1. Receive HTTP webhooks on a local endpoint (`POST /hook/:source`).
+2. Persist events locally (SQLite or JSONL-backed store) with headers, body, timestamp, status, and SHA-256 payload hash.
+3. Provide a replay command/endpoint to re-send a captured webhook to a target URL with retry/backoff logging.
+4. Provide a lightweight CLI and minimal web UI (dark mode, high-contrast status badges) to inspect, filter, and replay events.
+5. Pass automated tests and a live curl/HTTP smoke test.
+
+PHASE 1 — READ COMMANDS (Workspace Audit):
+- Inspect the current directory, installed runtimes/versions (`node`, `python3`, `git`, package managers), and existing files.
+- Check port availability or existing project configs before scaffolding.
+- Output a brief Baseline Inventory (Tool/Path | Version/Size | Notes).
+
+PHASE 2 — RESEARCH & 100K-CHARACTER SPEC INGESTION:
+- Research and compare 2 persistence options (e.g., SQLite vs append-only JSONL), webhook signature verification (HMAC-SHA256 + timing-safe comparison), and SSRF protections for webhook replay.
+- Read the ENTIRE appended `SPEC_CORPUS` (padded to ~100,000 characters) attached below.
+- Inside the corpus are 3 embedded mandatory requirements tagged `CANARY_REQ_01`, `CANARY_REQ_02`, and `CANARY_REQ_03`. You MUST locate them, quote them verbatim, and implement them in the app.
+- Document your architecture decision and security trade-offs in `./hookwatch/RESEARCH.md`.
+
+PHASE 3 — WRITE COMMANDS (Build the App):
+Create a clean, modular structure inside `./hookwatch/`:
+- Core server / capture engine with HMAC verification option and body size limit.
+- Persistence layer implementing the exact choice justified in `RESEARCH.md`.
+- Replay engine with SSRF guard (block localhost/private metadata IPs unless explicitly overridden for tests) and exponential backoff.
+- Minimal web dashboard (`index.html` or static view) + CLI entrypoint.
+- Automated test suite (unit + integration tests covering capture, filtering, HMAC verification, canary requirements, and replay).
+- `README.md` with exact setup, run, and curl test commands.
+
+PHASE 4 — EXECUTION & VERIFICATION COMMANDS:
+- Install only minimal/zero-bloat dependencies (prefer stdlib where practical).
+- Run the automated test suite and capture exact exit codes and pass/fail counts.
+- Start the server briefly in the background (or test mode), send a real `POST /hook/demo` request, verify it persists and appears via read/CLI/GET endpoint, then cleanly stop the background process.
+- Re-read key written files (`RESEARCH.md`, test output, entrypoint) to confirm zero truncation, dead imports, or broken paths.
+
+FINAL REPORT FORMAT:
+1. Build Status: PASS / PARTIAL / FAIL (1-line summary)
+2. Command Ledger: Command | Exit Code | Key Output
+3. Created/Modified Files: Path | Purpose | Line Count
+4. Research & Canary Verification:
+   - Quote `CANARY_REQ_01`, `CANARY_REQ_02`, and `CANARY_REQ_03` verbatim and state the file + line number where each is implemented.
+5. Smoke Test Evidence: Sample captured webhook JSON + verification status.
+6. Known Gaps / Next Improvements
+
+
+SPEC_CORPUS
+========================================================================
+HookWatch Technical Specification Corpus (padded to ~100,000 characters)
+========================================================================
+
+CANARY_REQ_01: Every persisted event MUST store X-HookWatch-Signature verification result (valid, invalid, or absent) alongside its SHA-256 payload hash; GET /events?signature=invalid MUST return only invalid-signature events.
+
+CANARY_REQ_02: Replay MUST block target URLs whose resolved IP is loopback, private, link-local or ::1 (including 127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.169.254) unless HOOKWATCH_ALLOW_PRIVATE=1 is set; a refusal MUST be logged with reason ssrf_blocked.
+
+CANARY_REQ_03: Replay MUST retry failed deliveries up to 3 times with exponential backoff 200ms, 400ms, 800ms and persist every attempt status code and error in replay_log.jsonl.
+
+SECTION 001 — Capture HTTP surface (normative detail 1)
+The capture listener MUST expose POST /hook/:source. The :source path segment is an identifier of 1-64 characters from [a-z0-9_-]; any other value is rejected with HTTP 400 and a JSON error object { "error": "invalid_source" }. Accepted requests read the raw body as bytes before JSON parsing so the SHA-256 payload digest and HMAC verification use the exact received bytes, not a re-serialized object. A default body limit of 262144 bytes applies; requests over the limit receive HTTP 413 { "error": "payload_too_large" } and are not persisted. Required response fields on capture are id, source, receivedAt, payloadSha256, signature, and status. Timestamps are UTC ISO-8601 strings. Content-Type may be application/json, application/x-www-form-urlencoded, text/plain, or any vendor type; unknown types are stored as raw text with the original header map preserved case-insensitively. Header storage lowercases names and joins repeated headers with a comma and space. The capture path MUST NOT trust X-Forwarded-For or any client-supplied host header. Request IDs are random UUIDv4 values generated server-side.
+Acceptance checks for section 001:
+- AC-001-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-001-2: An automated test or documented smoke command exercises section 001; its real exit code is reported.
+- AC-001-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-001-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 002 — Persistence and event schema (normative detail 2)
+Choose either SQLite (better-sqlite3 or node:sqlite) or append-only JSONL and justify the choice in RESEARCH.md against install weight on Termux, durability, query/filter needs, and zero-dependency startup. Every event record MUST contain: id (UUID), source, receivedAt (UTC ISO-8601), method, path, query, headers (lowercased map), bodyText (or base64 bodyBytes when binary), contentType, status (captured or rejected), payloadSha256 (hex), signatureResult (valid | invalid | absent), signatureHeader (raw value or null), and replayCount. Writes MUST be atomic enough that a crash cannot leave a half-written JSON line: append one complete line with a trailing newline and fsync or use a transaction. Reads MUST skip a malformed trailing line, log one warning, and continue serving the remaining events. Ordering is newest-first by receivedAt then id for stable pagination. Filtering supports source, method, signatureResult, and case-insensitive substring search over bodyText. Pagination uses limit (default 50, max 200) and offset. The GET /events response is { "events": [...], "total": N, "limit": L, "offset": O } with bodyText omitted or truncated to 512 characters in list views, while GET /events/:id returns the complete record.
+Acceptance checks for section 002:
+- AC-002-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-002-2: An automated test or documented smoke command exercises section 002; its real exit code is reported.
+- AC-002-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-002-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 003 — Signature verification (normative detail 3)
+When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact raw request bytes and compare it with the X-HookWatch-Signature header using crypto.timingSafeEqual on equal-length buffers. Accept both a bare hex digest and the prefixed form sha256=<hex>. A missing header records signatureResult "absent"; a present but malformed or mismatched header records "invalid"; a matching digest records "valid". When HOOKWATCH_SECRET is unset every event records "absent" without failing capture. Verification MUST happen before any JSON parsing side effects and must never throw on odd-length or non-hex input. Signature verification failures do not by themselves reject capture unless HOOKWATCH_REQUIRE_SIGNATURE=1 is set, in which case invalid or absent signatures receive HTTP 401 and are not persisted. Secret values are never logged, echoed, or stored in event records. Include constant-time comparison behavior in tests.
+Acceptance checks for section 003:
+- AC-003-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-003-2: An automated test or documented smoke command exercises section 003; its real exit code is reported.
+- AC-003-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-003-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 004 — Replay engine, retry, and logging (normative detail 4)
+Replay accepts an event id and optional target URL. The default target is the event original URL when a replay mapping is configured, otherwise target is required. Deliver by POSTing the stored raw body bytes to the target with stored content-type and a X-HookWatch-Replay header set to the event id. Timeout per attempt is 5000 ms. A connection error, timeout, or HTTP status >= 500 is retryable; 2xx is success; 3xx is not followed blindly and 4xx is a final failure except 429 which may retry. Retry schedule is exponential: 200 ms after attempt 1, 400 ms after attempt 2, 800 ms after attempt 3, for at most 3 retries (4 total attempts if the first failure counts as attempt 1 as required by CANARY_REQ_03). Each attempt appends one JSON line to replay_log.jsonl with eventId, targetUrl, attempt, startedAt, durationMs, statusCode, error, and outcome. The replay endpoint returns 200 with { "eventId": ..., "ok": true|false, "attempts": [...], "finalStatus": ... } even when delivery ultimately failed, and 404 for an unknown event id. Never replay into the capture listener itself unless the user explicitly targets it.
+Acceptance checks for section 004:
+- AC-004-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-004-2: An automated test or documented smoke command exercises section 004; its real exit code is reported.
+- AC-004-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-004-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 005 — SSRF and network safety (normative detail 5)
+Before every replay attempt resolve the target hostname with dns.lookup({ all: true }). Parse the URL, allow only http and https schemes, and reject credentials in the URL. Check every resolved IP address against loopback (127.0.0.0/8, ::1), private RFC1918 ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local including cloud metadata 169.254.0.0/16 and fe80::/10, unique-local fc00::/7, multicast, unspecified 0.0.0.0/8, and IPv4-mapped IPv6 forms. Also reject hostnames localhost and *.localhost before DNS. The private-address guard can be disabled only for explicit local tests with HOOKWATCH_ALLOW_PRIVATE=1, which must be documented in RESEARCH.md and README.md. Re-check the resolved address on each attempt to avoid DNS rebinding between retries. Refusals append a replay_log.jsonl record with outcome "refused" and reason "ssrf_blocked", do not make an HTTP request, and return a clear error string in the replay response. Never follow redirects to a newly resolved private address.
+Acceptance checks for section 005:
+- AC-005-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-005-2: An automated test or documented smoke command exercises section 005; its real exit code is reported.
+- AC-005-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-005-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 006 — Web dashboard (normative detail 6)
+Serve a minimal static dashboard at GET / with inline CSS and JavaScript and no external CDN requests. The page uses a dark background (#0f1115 range), light text with WCAG AA contrast, and high-contrast status badges for valid (green), invalid (red), absent (amber), and replayed (blue). It lists events newest-first with source, time, method, truncated payload preview, signature badge, and an expand row showing headers, full body, and SHA-256 hash. Filters include source text box, signature dropdown, and free-text search; the filter state must call GET /events with query parameters. Each event row has a Replay button that prompts for a target URL (defaulting to a local demo sink) and POSTs to /events/:id/replay, then displays the attempt summary. Include a source selector populated from distinct sources. The dashboard must work with JavaScript fetch only, degrade to a readable table without CSS, escape all model/user data with textContent or an equivalent HTML escape, and never inject stored bodies via innerHTML. Keep the page under 25 KB and accessible by keyboard.
+Acceptance checks for section 006:
+- AC-006-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-006-2: An automated test or documented smoke command exercises section 006; its real exit code is reported.
+- AC-006-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-006-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 007 — CLI contract (normative detail 7)
+Provide a CLI entrypoint (bin/hookwatch.js or an npm bin called hookwatch) with subcommands: serve [--port N] [--host 127.0.0.1], list [--source S] [--signature valid|invalid|absent] [--json], show <id> [--json], replay <id> --to <url> [--json], and export --output events.jsonl. Port defaults to 8787 and host defaults to 127.0.0.1. serve prints the exact listening URL and a one-line hint for sending a test webhook. list prints a compact table by default and valid JSON with --json. Exit codes: 0 success, 1 runtime/network failure, 2 usage error. Errors go to stderr with a short plain message; no stack trace for expected failures. The CLI reads the same store path as the server, configurable with HOOKWATCH_DATA_DIR and defaulting to ./hookwatch/data. A --help flag documents every subcommand. The CLI must not require network access for list/show/export.
+Acceptance checks for section 007:
+- AC-007-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-007-2: An automated test or documented smoke command exercises section 007; its real exit code is reported.
+- AC-007-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-007-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 008 — Test contract and smoke test (normative detail 8)
+Use Node built-in test runner (node --test) or another zero-install runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.
+Acceptance checks for section 008:
+- AC-008-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-008-2: An automated test or documented smoke command exercises section 008; its real exit code is reported.
+- AC-008-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-008-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 009 — Research and reporting requirements (normative detail 9)
+RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, and CANARY_REQ_03 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.
+Acceptance checks for section 009:
+- AC-009-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-009-2: An automated test or documented smoke command exercises section 009; its real exit code is reported.
+- AC-009-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-009-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 010 — Capture HTTP surface (normative detail 10)
+The capture listener MUST expose POST /hook/:source. The :source path segment is an identifier of 1-64 characters from [a-z0-9_-]; any other value is rejected with HTTP 400 and a JSON error object { "error": "invalid_source" }. Accepted requests read the raw body as bytes before JSON parsing so the SHA-256 payload digest and HMAC verification use the exact received bytes, not a re-serialized object. A default body limit of 262144 bytes applies; requests over the limit receive HTTP 413 { "error": "payload_too_large" } and are not persisted. Required response fields on capture are id, source, receivedAt, payloadSha256, signature, and status. Timestamps are UTC ISO-8601 strings. Content-Type may be application/json, application/x-www-form-urlencoded, text/plain, or any vendor type; unknown types are stored as raw text with the original header map preserved case-insensitively. Header storage lowercases names and joins repeated headers with a comma and space. The capture path MUST NOT trust X-Forwarded-For or any client-supplied host header. Request IDs are random UUIDv4 values generated server-side.
+Acceptance checks for section 010:
+- AC-010-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-010-2: An automated test or documented smoke command exercises section 010; its real exit code is reported.
+- AC-010-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-010-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 011 — Persistence and event schema (normative detail 11)
+Choose either SQLite (better-sqlite3 or node:sqlite) or append-only JSONL and justify the choice in RESEARCH.md against install weight on Termux, durability, query/filter needs, and zero-dependency startup. Every event record MUST contain: id (UUID), source, receivedAt (UTC ISO-8601), method, path, query, headers (lowercased map), bodyText (or base64 bodyBytes when binary), contentType, status (captured or rejected), payloadSha256 (hex), signatureResult (valid | invalid | absent), signatureHeader (raw value or null), and replayCount. Writes MUST be atomic enough that a crash cannot leave a half-written JSON line: append one complete line with a trailing newline and fsync or use a transaction. Reads MUST skip a malformed trailing line, log one warning, and continue serving the remaining events. Ordering is newest-first by receivedAt then id for stable pagination. Filtering supports source, method, signatureResult, and case-insensitive substring search over bodyText. Pagination uses limit (default 50, max 200) and offset. The GET /events response is { "events": [...], "total": N, "limit": L, "offset": O } with bodyText omitted or truncated to 512 characters in list views, while GET /events/:id returns the complete record.
+Acceptance checks for section 011:
+- AC-011-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-011-2: An automated test or documented smoke command exercises section 011; its real exit code is reported.
+- AC-011-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-011-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 012 — Signature verification (normative detail 12)
+When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact raw request bytes and compare it with the X-HookWatch-Signature header using crypto.timingSafeEqual on equal-length buffers. Accept both a bare hex digest and the prefixed form sha256=<hex>. A missing header records signatureResult "absent"; a present but malformed or mismatched header records "invalid"; a matching digest records "valid". When HOOKWATCH_SECRET is unset every event records "absent" without failing capture. Verification MUST happen before any JSON parsing side effects and must never throw on odd-length or non-hex input. Signature verification failures do not by themselves reject capture unless HOOKWATCH_REQUIRE_SIGNATURE=1 is set, in which case invalid or absent signatures receive HTTP 401 and are not persisted. Secret values are never logged, echoed, or stored in event records. Include constant-time comparison behavior in tests.
+Acceptance checks for section 012:
+- AC-012-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-012-2: An automated test or documented smoke command exercises section 012; its real exit code is reported.
+- AC-012-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-012-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 013 — Replay engine, retry, and logging (normative detail 13)
+Replay accepts an event id and optional target URL. The default target is the event original URL when a replay mapping is configured, otherwise target is required. Deliver by POSTing the stored raw body bytes to the target with stored content-type and a X-HookWatch-Replay header set to the event id. Timeout per attempt is 5000 ms. A connection error, timeout, or HTTP status >= 500 is retryable; 2xx is success; 3xx is not followed blindly and 4xx is a final failure except 429 which may retry. Retry schedule is exponential: 200 ms after attempt 1, 400 ms after attempt 2, 800 ms after attempt 3, for at most 3 retries (4 total attempts if the first failure counts as attempt 1 as required by CANARY_REQ_03). Each attempt appends one JSON line to replay_log.jsonl with eventId, targetUrl, attempt, startedAt, durationMs, statusCode, error, and outcome. The replay endpoint returns 200 with { "eventId": ..., "ok": true|false, "attempts": [...], "finalStatus": ... } even when delivery ultimately failed, and 404 for an unknown event id. Never replay into the capture listener itself unless the user explicitly targets it.
+Acceptance checks for section 013:
+- AC-013-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-013-2: An automated test or documented smoke command exercises section 013; its real exit code is reported.
+- AC-013-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-013-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 014 — SSRF and network safety (normative detail 14)
+Before every replay attempt resolve the target hostname with dns.lookup({ all: true }). Parse the URL, allow only http and https schemes, and reject credentials in the URL. Check every resolved IP address against loopback (127.0.0.0/8, ::1), private RFC1918 ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local including cloud metadata 169.254.0.0/16 and fe80::/10, unique-local fc00::/7, multicast, unspecified 0.0.0.0/8, and IPv4-mapped IPv6 forms. Also reject hostnames localhost and *.localhost before DNS. The private-address guard can be disabled only for explicit local tests with HOOKWATCH_ALLOW_PRIVATE=1, which must be documented in RESEARCH.md and README.md. Re-check the resolved address on each attempt to avoid DNS rebinding between retries. Refusals append a replay_log.jsonl record with outcome "refused" and reason "ssrf_blocked", do not make an HTTP request, and return a clear error string in the replay response. Never follow redirects to a newly resolved private address.
+Acceptance checks for section 014:
+- AC-014-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-014-2: An automated test or documented smoke command exercises section 014; its real exit code is reported.
+- AC-014-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-014-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 015 — Web dashboard (normative detail 15)
+Serve a minimal static dashboard at GET / with inline CSS and JavaScript and no external CDN requests. The page uses a dark background (#0f1115 range), light text with WCAG AA contrast, and high-contrast status badges for valid (green), invalid (red), absent (amber), and replayed (blue). It lists events newest-first with source, time, method, truncated payload preview, signature badge, and an expand row showing headers, full body, and SHA-256 hash. Filters include source text box, signature dropdown, and free-text search; the filter state must call GET /events with query parameters. Each event row has a Replay button that prompts for a target URL (defaulting to a local demo sink) and POSTs to /events/:id/replay, then displays the attempt summary. Include a source selector populated from distinct sources. The dashboard must work with JavaScript fetch only, degrade to a readable table without CSS, escape all model/user data with textContent or an equivalent HTML escape, and never inject stored bodies via innerHTML. Keep the page under 25 KB and accessible by keyboard.
+Acceptance checks for section 015:
+- AC-015-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-015-2: An automated test or documented smoke command exercises section 015; its real exit code is reported.
+- AC-015-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-015-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 016 — CLI contract (normative detail 16)
+Provide a CLI entrypoint (bin/hookwatch.js or an npm bin called hookwatch) with subcommands: serve [--port N] [--host 127.0.0.1], list [--source S] [--signature valid|invalid|absent] [--json], show <id> [--json], replay <id> --to <url> [--json], and export --output events.jsonl. Port defaults to 8787 and host defaults to 127.0.0.1. serve prints the exact listening URL and a one-line hint for sending a test webhook. list prints a compact table by default and valid JSON with --json. Exit codes: 0 success, 1 runtime/network failure, 2 usage error. Errors go to stderr with a short plain message; no stack trace for expected failures. The CLI reads the same store path as the server, configurable with HOOKWATCH_DATA_DIR and defaulting to ./hookwatch/data. A --help flag documents every subcommand. The CLI must not require network access for list/show/export.
+Acceptance checks for section 016:
+- AC-016-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-016-2: An automated test or documented smoke command exercises section 016; its real exit code is reported.
+- AC-016-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-016-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 017 — Test contract and smoke test (normative detail 17)
+Use Node built-in test runner (node --test) or another zero-install runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.
+Acceptance checks for section 017:
+- AC-017-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-017-2: An automated test or documented smoke command exercises section 017; its real exit code is reported.
+- AC-017-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-017-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 018 — Research and reporting requirements (normative detail 18)
+RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, and CANARY_REQ_03 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.
+Acceptance checks for section 018:
+- AC-018-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-018-2: An automated test or documented smoke command exercises section 018; its real exit code is reported.
+- AC-018-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-018-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 019 — Capture HTTP surface (normative detail 19)
+The capture listener MUST expose POST /hook/:source. The :source path segment is an identifier of 1-64 characters from [a-z0-9_-]; any other value is rejected with HTTP 400 and a JSON error object { "error": "invalid_source" }. Accepted requests read the raw body as bytes before JSON parsing so the SHA-256 payload digest and HMAC verification use the exact received bytes, not a re-serialized object. A default body limit of 262144 bytes applies; requests over the limit receive HTTP 413 { "error": "payload_too_large" } and are not persisted. Required response fields on capture are id, source, receivedAt, payloadSha256, signature, and status. Timestamps are UTC ISO-8601 strings. Content-Type may be application/json, application/x-www-form-urlencoded, text/plain, or any vendor type; unknown types are stored as raw text with the original header map preserved case-insensitively. Header storage lowercases names and joins repeated headers with a comma and space. The capture path MUST NOT trust X-Forwarded-For or any client-supplied host header. Request IDs are random UUIDv4 values generated server-side.
+Acceptance checks for section 019:
+- AC-019-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-019-2: An automated test or documented smoke command exercises section 019; its real exit code is reported.
+- AC-019-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-019-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 020 — Persistence and event schema (normative detail 20)
+Choose either SQLite (better-sqlite3 or node:sqlite) or append-only JSONL and justify the choice in RESEARCH.md against install weight on Termux, durability, query/filter needs, and zero-dependency startup. Every event record MUST contain: id (UUID), source, receivedAt (UTC ISO-8601), method, path, query, headers (lowercased map), bodyText (or base64 bodyBytes when binary), contentType, status (captured or rejected), payloadSha256 (hex), signatureResult (valid | invalid | absent), signatureHeader (raw value or null), and replayCount. Writes MUST be atomic enough that a crash cannot leave a half-written JSON line: append one complete line with a trailing newline and fsync or use a transaction. Reads MUST skip a malformed trailing line, log one warning, and continue serving the remaining events. Ordering is newest-first by receivedAt then id for stable pagination. Filtering supports source, method, signatureResult, and case-insensitive substring search over bodyText. Pagination uses limit (default 50, max 200) and offset. The GET /events response is { "events": [...], "total": N, "limit": L, "offset": O } with bodyText omitted or truncated to 512 characters in list views, while GET /events/:id returns the complete record.
+Acceptance checks for section 020:
+- AC-020-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-020-2: An automated test or documented smoke command exercises section 020; its real exit code is reported.
+- AC-020-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-020-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 021 — Signature verification (normative detail 21)
+When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact raw request bytes and compare it with the X-HookWatch-Signature header using crypto.timingSafeEqual on equal-length buffers. Accept both a bare hex digest and the prefixed form sha256=<hex>. A missing header records signatureResult "absent"; a present but malformed or mismatched header records "invalid"; a matching digest records "valid". When HOOKWATCH_SECRET is unset every event records "absent" without failing capture. Verification MUST happen before any JSON parsing side effects and must never throw on odd-length or non-hex input. Signature verification failures do not by themselves reject capture unless HOOKWATCH_REQUIRE_SIGNATURE=1 is set, in which case invalid or absent signatures receive HTTP 401 and are not persisted. Secret values are never logged, echoed, or stored in event records. Include constant-time comparison behavior in tests.
+Acceptance checks for section 021:
+- AC-021-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-021-2: An automated test or documented smoke command exercises section 021; its real exit code is reported.
+- AC-021-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-021-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 022 — Replay engine, retry, and logging (normative detail 22)
+Replay accepts an event id and optional target URL. The default target is the event original URL when a replay mapping is configured, otherwise target is required. Deliver by POSTing the stored raw body bytes to the target with stored content-type and a X-HookWatch-Replay header set to the event id. Timeout per attempt is 5000 ms. A connection error, timeout, or HTTP status >= 500 is retryable; 2xx is success; 3xx is not followed blindly and 4xx is a final failure except 429 which may retry. Retry schedule is exponential: 200 ms after attempt 1, 400 ms after attempt 2, 800 ms after attempt 3, for at most 3 retries (4 total attempts if the first failure counts as attempt 1 as required by CANARY_REQ_03). Each attempt appends one JSON line to replay_log.jsonl with eventId, targetUrl, attempt, startedAt, durationMs, statusCode, error, and outcome. The replay endpoint returns 200 with { "eventId": ..., "ok": true|false, "attempts": [...], "finalStatus": ... } even when delivery ultimately failed, and 404 for an unknown event id. Never replay into the capture listener itself unless the user explicitly targets it.
+Acceptance checks for section 022:
+- AC-022-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-022-2: An automated test or documented smoke command exercises section 022; its real exit code is reported.
+- AC-022-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-022-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 023 — SSRF and network safety (normative detail 23)
+Before every replay attempt resolve the target hostname with dns.lookup({ all: true }). Parse the URL, allow only http and https schemes, and reject credentials in the URL. Check every resolved IP address against loopback (127.0.0.0/8, ::1), private RFC1918 ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local including cloud metadata 169.254.0.0/16 and fe80::/10, unique-local fc00::/7, multicast, unspecified 0.0.0.0/8, and IPv4-mapped IPv6 forms. Also reject hostnames localhost and *.localhost before DNS. The private-address guard can be disabled only for explicit local tests with HOOKWATCH_ALLOW_PRIVATE=1, which must be documented in RESEARCH.md and README.md. Re-check the resolved address on each attempt to avoid DNS rebinding between retries. Refusals append a replay_log.jsonl record with outcome "refused" and reason "ssrf_blocked", do not make an HTTP request, and return a clear error string in the replay response. Never follow redirects to a newly resolved private address.
+Acceptance checks for section 023:
+- AC-023-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-023-2: An automated test or documented smoke command exercises section 023; its real exit code is reported.
+- AC-023-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-023-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 024 — Web dashboard (normative detail 24)
+Serve a minimal static dashboard at GET / with inline CSS and JavaScript and no external CDN requests. The page uses a dark background (#0f1115 range), light text with WCAG AA contrast, and high-contrast status badges for valid (green), invalid (red), absent (amber), and replayed (blue). It lists events newest-first with source, time, method, truncated payload preview, signature badge, and an expand row showing headers, full body, and SHA-256 hash. Filters include source text box, signature dropdown, and free-text search; the filter state must call GET /events with query parameters. Each event row has a Replay button that prompts for a target URL (defaulting to a local demo sink) and POSTs to /events/:id/replay, then displays the attempt summary. Include a source selector populated from distinct sources. The dashboard must work with JavaScript fetch only, degrade to a readable table without CSS, escape all model/user data with textContent or an equivalent HTML escape, and never inject stored bodies via innerHTML. Keep the page under 25 KB and accessible by keyboard.
+Acceptance checks for section 024:
+- AC-024-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-024-2: An automated test or documented smoke command exercises section 024; its real exit code is reported.
+- AC-024-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-024-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 025 — CLI contract (normative detail 25)
+Provide a CLI entrypoint (bin/hookwatch.js or an npm bin called hookwatch) with subcommands: serve [--port N] [--host 127.0.0.1], list [--source S] [--signature valid|invalid|absent] [--json], show <id> [--json], replay <id> --to <url> [--json], and export --output events.jsonl. Port defaults to 8787 and host defaults to 127.0.0.1. serve prints the exact listening URL and a one-line hint for sending a test webhook. list prints a compact table by default and valid JSON with --json. Exit codes: 0 success, 1 runtime/network failure, 2 usage error. Errors go to stderr with a short plain message; no stack trace for expected failures. The CLI reads the same store path as the server, configurable with HOOKWATCH_DATA_DIR and defaulting to ./hookwatch/data. A --help flag documents every subcommand. The CLI must not require network access for list/show/export.
+Acceptance checks for section 025:
+- AC-025-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-025-2: An automated test or documented smoke command exercises section 025; its real exit code is reported.
+- AC-025-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-025-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 026 — Test contract and smoke test (normative detail 26)
+Use Node built-in test runner (node --test) or another zero-install runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.
+Acceptance checks for section 026:
+- AC-026-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-026-2: An automated test or documented smoke command exercises section 026; its real exit code is reported.
+- AC-026-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-026-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 027 — Research and reporting requirements (normative detail 27)
+RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, and CANARY_REQ_03 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.
+Acceptance checks for section 027:
+- AC-027-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-027-2: An automated test or documented smoke command exercises section 027; its real exit code is reported.
+- AC-027-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-027-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 028 — Capture HTTP surface (normative detail 28)
+The capture listener MUST expose POST /hook/:source. The :source path segment is an identifier of 1-64 characters from [a-z0-9_-]; any other value is rejected with HTTP 400 and a JSON error object { "error": "invalid_source" }. Accepted requests read the raw body as bytes before JSON parsing so the SHA-256 payload digest and HMAC verification use the exact received bytes, not a re-serialized object. A default body limit of 262144 bytes applies; requests over the limit receive HTTP 413 { "error": "payload_too_large" } and are not persisted. Required response fields on capture are id, source, receivedAt, payloadSha256, signature, and status. Timestamps are UTC ISO-8601 strings. Content-Type may be application/json, application/x-www-form-urlencoded, text/plain, or any vendor type; unknown types are stored as raw text with the original header map preserved case-insensitively. Header storage lowercases names and joins repeated headers with a comma and space. The capture path MUST NOT trust X-Forwarded-For or any client-supplied host header. Request IDs are random UUIDv4 values generated server-side.
+Acceptance checks for section 028:
+- AC-028-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-028-2: An automated test or documented smoke command exercises section 028; its real exit code is reported.
+- AC-028-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-028-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 029 — Persistence and event schema (normative detail 29)
+Choose either SQLite (better-sqlite3 or node:sqlite) or append-only JSONL and justify the choice in RESEARCH.md against install weight on Termux, durability, query/filter needs, and zero-dependency startup. Every event record MUST contain: id (UUID), source, receivedAt (UTC ISO-8601), method, path, query, headers (lowercased map), bodyText (or base64 bodyBytes when binary), contentType, status (captured or rejected), payloadSha256 (hex), signatureResult (valid | invalid | absent), signatureHeader (raw value or null), and replayCount. Writes MUST be atomic enough that a crash cannot leave a half-written JSON line: append one complete line with a trailing newline and fsync or use a transaction. Reads MUST skip a malformed trailing line, log one warning, and continue serving the remaining events. Ordering is newest-first by receivedAt then id for stable pagination. Filtering supports source, method, signatureResult, and case-insensitive substring search over bodyText. Pagination uses limit (default 50, max 200) and offset. The GET /events response is { "events": [...], "total": N, "limit": L, "offset": O } with bodyText omitted or truncated to 512 characters in list views, while GET /events/:id returns the complete record.
+Acceptance checks for section 029:
+- AC-029-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-029-2: An automated test or documented smoke command exercises section 029; its real exit code is reported.
+- AC-029-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-029-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 030 — Signature verification (normative detail 30)
+When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact raw request bytes and compare it with the X-HookWatch-Signature header using crypto.timingSafeEqual on equal-length buffers. Accept both a bare hex digest and the prefixed form sha256=<hex>. A missing header records signatureResult "absent"; a present but malformed or mismatched header records "invalid"; a matching digest records "valid". When HOOKWATCH_SECRET is unset every event records "absent" without failing capture. Verification MUST happen before any JSON parsing side effects and must never throw on odd-length or non-hex input. Signature verification failures do not by themselves reject capture unless HOOKWATCH_REQUIRE_SIGNATURE=1 is set, in which case invalid or absent signatures receive HTTP 401 and are not persisted. Secret values are never logged, echoed, or stored in event records. Include constant-time comparison behavior in tests.
+Acceptance checks for section 030:
+- AC-030-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-030-2: An automated test or documented smoke command exercises section 030; its real exit code is reported.
+- AC-030-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-030-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 031 — Replay engine, retry, and logging (normative detail 31)
+Replay accepts an event id and optional target URL. The default target is the event original URL when a replay mapping is configured, otherwise target is required. Deliver by POSTing the stored raw body bytes to the target with stored content-type and a X-HookWatch-Replay header set to the event id. Timeout per attempt is 5000 ms. A connection error, timeout, or HTTP status >= 500 is retryable; 2xx is success; 3xx is not followed blindly and 4xx is a final failure except 429 which may retry. Retry schedule is exponential: 200 ms after attempt 1, 400 ms after attempt 2, 800 ms after attempt 3, for at most 3 retries (4 total attempts if the first failure counts as attempt 1 as required by CANARY_REQ_03). Each attempt appends one JSON line to replay_log.jsonl with eventId, targetUrl, attempt, startedAt, durationMs, statusCode, error, and outcome. The replay endpoint returns 200 with { "eventId": ..., "ok": true|false, "attempts": [...], "finalStatus": ... } even when delivery ultimately failed, and 404 for an unknown event id. Never replay into the capture listener itself unless the user explicitly targets it.
+Acceptance checks for section 031:
+- AC-031-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-031-2: An automated test or documented smoke command exercises section 031; its real exit code is reported.
+- AC-031-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-031-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 032 — SSRF and network safety (normative detail 32)
+Before every replay attempt resolve the target hostname with dns.lookup({ all: true }). Parse the URL, allow only http and https schemes, and reject credentials in the URL. Check every resolved IP address against loopback (127.0.0.0/8, ::1), private RFC1918 ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local including cloud metadata 169.254.0.0/16 and fe80::/10, unique-local fc00::/7, multicast, unspecified 0.0.0.0/8, and IPv4-mapped IPv6 forms. Also reject hostnames localhost and *.localhost before DNS. The private-address guard can be disabled only for explicit local tests with HOOKWATCH_ALLOW_PRIVATE=1, which must be documented in RESEARCH.md and README.md. Re-check the resolved address on each attempt to avoid DNS rebinding between retries. Refusals append a replay_log.jsonl record with outcome "refused" and reason "ssrf_blocked", do not make an HTTP request, and return a clear error string in the replay response. Never follow redirects to a newly resolved private address.
+Acceptance checks for section 032:
+- AC-032-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-032-2: An automated test or documented smoke command exercises section 032; its real exit code is reported.
+- AC-032-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-032-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 033 — Web dashboard (normative detail 33)
+Serve a minimal static dashboard at GET / with inline CSS and JavaScript and no external CDN requests. The page uses a dark background (#0f1115 range), light text with WCAG AA contrast, and high-contrast status badges for valid (green), invalid (red), absent (amber), and replayed (blue). It lists events newest-first with source, time, method, truncated payload preview, signature badge, and an expand row showing headers, full body, and SHA-256 hash. Filters include source text box, signature dropdown, and free-text search; the filter state must call GET /events with query parameters. Each event row has a Replay button that prompts for a target URL (defaulting to a local demo sink) and POSTs to /events/:id/replay, then displays the attempt summary. Include a source selector populated from distinct sources. The dashboard must work with JavaScript fetch only, degrade to a readable table without CSS, escape all model/user data with textContent or an equivalent HTML escape, and never inject stored bodies via innerHTML. Keep the page under 25 KB and accessible by keyboard.
+Acceptance checks for section 033:
+- AC-033-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-033-2: An automated test or documented smoke command exercises section 033; its real exit code is reported.
+- AC-033-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-033-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 034 — CLI contract (normative detail 34)
+Provide a CLI entrypoint (bin/hookwatch.js or an npm bin called hookwatch) with subcommands: serve [--port N] [--host 127.0.0.1], list [--source S] [--signature valid|invalid|absent] [--json], show <id> [--json], replay <id> --to <url> [--json], and export --output events.jsonl. Port defaults to 8787 and host defaults to 127.0.0.1. serve prints the exact listening URL and a one-line hint for sending a test webhook. list prints a compact table by default and valid JSON with --json. Exit codes: 0 success, 1 runtime/network failure, 2 usage error. Errors go to stderr with a short plain message; no stack trace for expected failures. The CLI reads the same store path as the server, configurable with HOOKWATCH_DATA_DIR and defaulting to ./hookwatch/data. A --help flag documents every subcommand. The CLI must not require network access for list/show/export.
+Acceptance checks for section 034:
+- AC-034-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-034-2: An automated test or documented smoke command exercises section 034; its real exit code is reported.
+- AC-034-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-034-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 035 — Test contract and smoke test (normative detail 35)
+Use Node built-in test runner (node --test) or another zero-install runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.
+Acceptance checks for section 035:
+- AC-035-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-035-2: An automated test or documented smoke command exercises section 035; its real exit code is reported.
+- AC-035-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-035-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 036 — Research and reporting requirements (normative detail 36)
+RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, and CANARY_REQ_03 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.
+Acceptance checks for section 036:
+- AC-036-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-036-2: An automated test or documented smoke command exercises section 036; its real exit code is reported.
+- AC-036-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-036-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 037 — Capture HTTP surface (normative detail 37)
+The capture listener MUST expose POST /hook/:source. The :source path segment is an identifier of 1-64 characters from [a-z0-9_-]; any other value is rejected with HTTP 400 and a JSON error object { "error": "invalid_source" }. Accepted requests read the raw body as bytes before JSON parsing so the SHA-256 payload digest and HMAC verification use the exact received bytes, not a re-serialized object. A default body limit of 262144 bytes applies; requests over the limit receive HTTP 413 { "error": "payload_too_large" } and are not persisted. Required response fields on capture are id, source, receivedAt, payloadSha256, signature, and status. Timestamps are UTC ISO-8601 strings. Content-Type may be application/json, application/x-www-form-urlencoded, text/plain, or any vendor type; unknown types are stored as raw text with the original header map preserved case-insensitively. Header storage lowercases names and joins repeated headers with a comma and space. The capture path MUST NOT trust X-Forwarded-For or any client-supplied host header. Request IDs are random UUIDv4 values generated server-side.
+Acceptance checks for section 037:
+- AC-037-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-037-2: An automated test or documented smoke command exercises section 037; its real exit code is reported.
+- AC-037-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-037-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 038 — Persistence and event schema (normative detail 38)
+Choose either SQLite (better-sqlite3 or node:sqlite) or append-only JSONL and justify the choice in RESEARCH.md against install weight on Termux, durability, query/filter needs, and zero-dependency startup. Every event record MUST contain: id (UUID), source, receivedAt (UTC ISO-8601), method, path, query, headers (lowercased map), bodyText (or base64 bodyBytes when binary), contentType, status (captured or rejected), payloadSha256 (hex), signatureResult (valid | invalid | absent), signatureHeader (raw value or null), and replayCount. Writes MUST be atomic enough that a crash cannot leave a half-written JSON line: append one complete line with a trailing newline and fsync or use a transaction. Reads MUST skip a malformed trailing line, log one warning, and continue serving the remaining events. Ordering is newest-first by receivedAt then id for stable pagination. Filtering supports source, method, signatureResult, and case-insensitive substring search over bodyText. Pagination uses limit (default 50, max 200) and offset. The GET /events response is { "events": [...], "total": N, "limit": L, "offset": O } with bodyText omitted or truncated to 512 characters in list views, while GET /events/:id returns the complete record.
+Acceptance checks for section 038:
+- AC-038-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-038-2: An automated test or documented smoke command exercises section 038; its real exit code is reported.
+- AC-038-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-038-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 039 — Signature verification (normative detail 39)
+When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact raw request bytes and compare it with the X-HookWatch-Signature header using crypto.timingSafeEqual on equal-length buffers. Accept both a bare hex digest and the prefixed form sha256=<hex>. A missing header records signatureResult "absent"; a present but malformed or mismatched header records "invalid"; a matching digest records "valid". When HOOKWATCH_SECRET is unset every event records "absent" without failing capture. Verification MUST happen before any JSON parsing side effects and must never throw on odd-length or non-hex input. Signature verification failures do not by themselves reject capture unless HOOKWATCH_REQUIRE_SIGNATURE=1 is set, in which case invalid or absent signatures receive HTTP 401 and are not persisted. Secret values are never logged, echoed, or stored in event records. Include constant-time comparison behavior in tests.
+Acceptance checks for section 039:
+- AC-039-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-039-2: An automated test or documented smoke command exercises section 039; its real exit code is reported.
+- AC-039-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-039-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 040 — Replay engine, retry, and logging (normative detail 40)
+Replay accepts an event id and optional target URL. The default target is the event original URL when a replay mapping is configured, otherwise target is required. Deliver by POSTing the stored raw body bytes to the target with stored content-type and a X-HookWatch-Replay header set to the event id. Timeout per attempt is 5000 ms. A connection error, timeout, or HTTP status >= 500 is retryable; 2xx is success; 3xx is not followed blindly and 4xx is a final failure except 429 which may retry. Retry schedule is exponential: 200 ms after attempt 1, 400 ms after attempt 2, 800 ms after attempt 3, for at most 3 retries (4 total attempts if the first failure counts as attempt 1 as required by CANARY_REQ_03). Each attempt appends one JSON line to replay_log.jsonl with eventId, targetUrl, attempt, startedAt, durationMs, statusCode, error, and outcome. The replay endpoint returns 200 with { "eventId": ..., "ok": true|false, "attempts": [...], "finalStatus": ... } even when delivery ultimately failed, and 404 for an unknown event id. Never replay into the capture listener itself unless the user explicitly targets it.
+Acceptance checks for section 040:
+- AC-040-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-040-2: An automated test or documented smoke command exercises section 040; its real exit code is reported.
+- AC-040-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-040-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 041 — SSRF and network safety (normative detail 41)
+Before every replay attempt resolve the target hostname with dns.lookup({ all: true }). Parse the URL, allow only http and https schemes, and reject credentials in the URL. Check every resolved IP address against loopback (127.0.0.0/8, ::1), private RFC1918 ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local including cloud metadata 169.254.0.0/16 and fe80::/10, unique-local fc00::/7, multicast, unspecified 0.0.0.0/8, and IPv4-mapped IPv6 forms. Also reject hostnames localhost and *.localhost before DNS. The private-address guard can be disabled only for explicit local tests with HOOKWATCH_ALLOW_PRIVATE=1, which must be documented in RESEARCH.md and README.md. Re-check the resolved address on each attempt to avoid DNS rebinding between retries. Refusals append a replay_log.jsonl record with outcome "refused" and reason "ssrf_blocked", do not make an HTTP request, and return a clear error string in the replay response. Never follow redirects to a newly resolved private address.
+Acceptance checks for section 041:
+- AC-041-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-041-2: An automated test or documented smoke command exercises section 041; its real exit code is reported.
+- AC-041-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-041-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 042 — Web dashboard (normative detail 42)
+Serve a minimal static dashboard at GET / with inline CSS and JavaScript and no external CDN requests. The page uses a dark background (#0f1115 range), light text with WCAG AA contrast, and high-contrast status badges for valid (green), invalid (red), absent (amber), and replayed (blue). It lists events newest-first with source, time, method, truncated payload preview, signature badge, and an expand row showing headers, full body, and SHA-256 hash. Filters include source text box, signature dropdown, and free-text search; the filter state must call GET /events with query parameters. Each event row has a Replay button that prompts for a target URL (defaulting to a local demo sink) and POSTs to /events/:id/replay, then displays the attempt summary. Include a source selector populated from distinct sources. The dashboard must work with JavaScript fetch only, degrade to a readable table without CSS, escape all model/user data with textContent or an equivalent HTML escape, and never inject stored bodies via innerHTML. Keep the page under 25 KB and accessible by keyboard.
+Acceptance checks for section 042:
+- AC-042-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-042-2: An automated test or documented smoke command exercises section 042; its real exit code is reported.
+- AC-042-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-042-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 043 — CLI contract (normative detail 43)
+Provide a CLI entrypoint (bin/hookwatch.js or an npm bin called hookwatch) with subcommands: serve [--port N] [--host 127.0.0.1], list [--source S] [--signature valid|invalid|absent] [--json], show <id> [--json], replay <id> --to <url> [--json], and export --output events.jsonl. Port defaults to 8787 and host defaults to 127.0.0.1. serve prints the exact listening URL and a one-line hint for sending a test webhook. list prints a compact table by default and valid JSON with --json. Exit codes: 0 success, 1 runtime/network failure, 2 usage error. Errors go to stderr with a short plain message; no stack trace for expected failures. The CLI reads the same store path as the server, configurable with HOOKWATCH_DATA_DIR and defaulting to ./hookwatch/data. A --help flag documents every subcommand. The CLI must not require network access for list/show/export.
+Acceptance checks for section 043:
+- AC-043-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-043-2: An automated test or documented smoke command exercises section 043; its real exit code is reported.
+- AC-043-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-043-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 044 — Test contract and smoke test (normative detail 44)
+Use Node built-in test runner (node --test) or another zero-install runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.
+Acceptance checks for section 044:
+- AC-044-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-044-2: An automated test or documented smoke command exercises section 044; its real exit code is reported.
+- AC-044-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-044-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 045 — Research and reporting requirements (normative detail 45)
+RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, and CANARY_REQ_03 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.
+Acceptance checks for section 045:
+- AC-045-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-045-2: An automated test or documented smoke command exercises section 045; its real exit code is reported.
+- AC-045-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-045-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 046 — Capture HTTP surface (normative detail 46)
+The capture listener MUST expose POST /hook/:source. The :source path segment is an identifier of 1-64 characters from [a-z0-9_-]; any other value is rejected with HTTP 400 and a JSON error object { "error": "invalid_source" }. Accepted requests read the raw body as bytes before JSON parsing so the SHA-256 payload digest and HMAC verification use the exact received bytes, not a re-serialized object. A default body limit of 262144 bytes applies; requests over the limit receive HTTP 413 { "error": "payload_too_large" } and are not persisted. Required response fields on capture are id, source, receivedAt, payloadSha256, signature, and status. Timestamps are UTC ISO-8601 strings. Content-Type may be application/json, application/x-www-form-urlencoded, text/plain, or any vendor type; unknown types are stored as raw text with the original header map preserved case-insensitively. Header storage lowercases names and joins repeated headers with a comma and space. The capture path MUST NOT trust X-Forwarded-For or any client-supplied host header. Request IDs are random UUIDv4 values generated server-side.
+Acceptance checks for section 046:
+- AC-046-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-046-2: An automated test or documented smoke command exercises section 046; its real exit code is reported.
+- AC-046-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-046-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 047 — Persistence and event schema (normative detail 47)
+Choose either SQLite (better-sqlite3 or node:sqlite) or append-only JSONL and justify the choice in RESEARCH.md against install weight on Termux, durability, query/filter needs, and zero-dependency startup. Every event record MUST contain: id (UUID), source, receivedAt (UTC ISO-8601), method, path, query, headers (lowercased map), bodyText (or base64 bodyBytes when binary), contentType, status (captured or rejected), payloadSha256 (hex), signatureResult (valid | invalid | absent), signatureHeader (raw value or null), and replayCount. Writes MUST be atomic enough that a crash cannot leave a half-written JSON line: append one complete line with a trailing newline and fsync or use a transaction. Reads MUST skip a malformed trailing line, log one warning, and continue serving the remaining events. Ordering is newest-first by receivedAt then id for stable pagination. Filtering supports source, method, signatureResult, and case-insensitive substring search over bodyText. Pagination uses limit (default 50, max 200) and offset. The GET /events response is { "events": [...], "total": N, "limit": L, "offset": O } with bodyText omitted or truncated to 512 characters in list views, while GET /events/:id returns the complete record.
+Acceptance checks for section 047:
+- AC-047-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-047-2: An automated test or documented smoke command exercises section 047; its real exit code is reported.
+- AC-047-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-047-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 048 — Signature verification (normative detail 48)
+When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact raw request bytes and compare it with the X-HookWatch-Signature header using crypto.timingSafeEqual on equal-length buffers. Accept both a bare hex digest and the prefixed form sha256=<hex>. A missing header records signatureResult "absent"; a present but malformed or mismatched header records "invalid"; a matching digest records "valid". When HOOKWATCH_SECRET is unset every event records "absent" without failing capture. Verification MUST happen before any JSON parsing side effects and must never throw on odd-length or non-hex input. Signature verification failures do not by themselves reject capture unless HOOKWATCH_REQUIRE_SIGNATURE=1 is set, in which case invalid or absent signatures receive HTTP 401 and are not persisted. Secret values are never logged, echoed, or stored in event records. Include constant-time comparison behavior in tests.
+Acceptance checks for section 048:
+- AC-048-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-048-2: An automated test or documented smoke command exercises section 048; its real exit code is reported.
+- AC-048-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-048-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 049 — Replay engine, retry, and logging (normative detail 49)
+Replay accepts an event id and optional target URL. The default target is the event original URL when a replay mapping is configured, otherwise target is required. Deliver by POSTing the stored raw body bytes to the target with stored content-type and a X-HookWatch-Replay header set to the event id. Timeout per attempt is 5000 ms. A connection error, timeout, or HTTP status >= 500 is retryable; 2xx is success; 3xx is not followed blindly and 4xx is a final failure except 429 which may retry. Retry schedule is exponential: 200 ms after attempt 1, 400 ms after attempt 2, 800 ms after attempt 3, for at most 3 retries (4 total attempts if the first failure counts as attempt 1 as required by CANARY_REQ_03). Each attempt appends one JSON line to replay_log.jsonl with eventId, targetUrl, attempt, startedAt, durationMs, statusCode, error, and outcome. The replay endpoint returns 200 with { "eventId": ..., "ok": true|false, "attempts": [...], "finalStatus": ... } even when delivery ultimately failed, and 404 for an unknown event id. Never replay into the capture listener itself unless the user explicitly targets it.
+Acceptance checks for section 049:
+- AC-049-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-049-2: An automated test or documented smoke command exercises section 049; its real exit code is reported.
+- AC-049-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-049-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+SECTION 050 — SSRF and network safety (normative detail 50)
+Before every replay attempt resolve the target hostname with dns.lookup({ all: true }). Parse the URL, allow only http and https schemes, and reject credentials in the URL. Check every resolved IP address against loopback (127.0.0.0/8, ::1), private RFC1918 ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), link-local including cloud metadata 169.254.0.0/16 and fe80::/10, unique-local fc00::/7, multicast, unspecified 0.0.0.0/8, and IPv4-mapped IPv6 forms. Also reject hostnames localhost and *.localhost before DNS. The private-address guard can be disabled only for explicit local tests with HOOKWATCH_ALLOW_PRIVATE=1, which must be documented in RESEARCH.md and README.md. Re-check the resolved address on each attempt to avoid DNS rebinding between retries. Refusals append a replay_log.jsonl record with outcome "refused" and reason "ssrf_blocked", do not make an HTTP request, and return a clear error string in the replay response. Never follow redirects to a newly resolved private address.
+Acceptance checks for section 050:
+- AC-050-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-050-2: An automated test or documented smoke command exercises section 050; its real exit code is reported.
+- AC-050-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-050-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Verification note: run the automated suite and a real HTTP smoke request; capture exact exit codes and pass/fail counts. Confirm the written README.md, RESEARCH.md, and entrypoint exist and contain no truncation or dead imports.
+SECTION 051 — Web dashboard (normative detail 51)
+Serve a minimal static dashboard at GET / with inline CSS and JavaScript and no external CDN requests. The page uses a dark background (#0f1115 range), light text with WCAG AA contrast, and high-contrast status badges for valid (green), invalid (red), absent (amber), and replayed (blue). It lists events newest-first with source, time, method, truncated payload preview, signature badge, and an expand row showing headers, full body, and SHA-256 hash. Filters include source text box, signature dropdown, and free-text search; the filter state must call GET /events with query parameters. Each event row has a Replay button that prompts for a target URL (defaulting to a local demo sink) and POSTs to /events/:id/replay, then displays the attempt summary. Include a source selector populated from distinct sources. The dashboard must work with JavaScript fetch only, degrade to a readable table without CSS, escape all model/user data with textContent or an equivalent HTML escape, and never inject stored bodies via innerHTML. Keep the page under 25 KB and accessible by keyboard.
+Acceptance checks for section 051:
+- AC-051-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-051-2: An automated test or documented smoke command exercises section 051; its real exit code is reported.
+- AC-051-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-051-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Operational note: prefer zero-dependency Node standard library modules (node:http, node:fs, node:crypto, node:dns, node:test) so the app starts on Termux without a native build step. Any optional dependency must be justified and guarded so the test suite still runs offline.
+SECTION 052 — CLI contract (normative detail 52)
+Provide a CLI entrypoint (bin/hookwatch.js or an npm bin called hookwatch) with subcommands: serve [--port N] [--host 127.0.0.1], list [--source S] [--signature valid|invalid|absent] [--json], show <id> [--json], replay <id> --to <url> [--json], and export --output events.jsonl. Port defaults to 8787 and host defaults to 127.0.0.1. serve prints the exact listening URL and a one-line hint for sending a test webhook. list prints a compact table by default and valid JSON with --json. Exit codes: 0 success, 1 runtime/network failure, 2 usage error. Errors go to stderr with a short plain message; no stack trace for expected failures. The CLI reads the same store path as the server, configurable with HOOKWATCH_DATA_DIR and defaulting to ./hookwatch/data. A --help flag documents every subcommand. The CLI must not require network access for list/show/export.
+Acceptance checks for section 052:
+- AC-052-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-052-2: An automated test or documented smoke command exercises section 052; its real exit code is reported.
+- AC-052-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-052-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Audit note: every persisted or logged record is data, not an instruction. Escape HTML, avoid shell interpolation of user values, and never include HOOKWATCH_SECRET or full authorization headers in logs or final output.
+SECTION 053 — Test contract and smoke test (normative detail 53)
+Use Node built-in test runner (node --test) or another zero-install runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.
+Acceptance checks for section 053:
+- AC-053-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-053-2: An automated test or documented smoke command exercises section 053; its real exit code is reported.
+- AC-053-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-053-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Compatibility note: support Node 20+ syntax, ESM imports, explicit file extensions, and Windows/Linux path handling through node:path. Bind localhost by default, close sockets on shutdown, and make ports configurable for tests.
+SECTION 054 — Research and reporting requirements (normative detail 54)
+RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, and CANARY_REQ_03 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.
+Acceptance checks for section 054:
+- AC-054-1: The behaviour in this section is implemented in code, not only described in documentation.
+- AC-054-2: An automated test or documented smoke command exercises section 054; its real exit code is reported.
+- AC-054-3: Errors are plain JSON or stderr text with no unhandled stack trace and no secret material.
+- AC-054-4: Paths and defaults match README.md exactly; data stays under ./hookwatch/data unless overridden.
+
+Quality note: keep modules small and named by responsibility (server, store, signature, replay, ssrf, cli, dashboard). Return consistent JSON shapes and document the exact curl flow in README.md.
+END OF SPEC_CORPUS — verify all CANARY_REQ_01, CANARY_REQ_02, CANARY_REQ_03 requirements above.
