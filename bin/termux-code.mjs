@@ -128,6 +128,7 @@ import { RESEARCH_KIT_MODULE_EXPORTS, RESEARCH_KIT_SMOKE_JS } from '../lib/resea
 import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
+import { localMoneyAnswer } from '../lib/local-money.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
 import { redactAllSecrets, redactDeep } from '../lib/secret-guard.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
@@ -1683,6 +1684,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       toolRules, name, args, isTTY,
     }).decision === 'deny';
   };
+  if (!resumedContinuation && !resumedResearch && !agent.isSubagent && !laneBlocked('money')) {
+    const answer = localMoneyAnswer(currentRequest);
+    if (answer) {
+      metrics.stopReason = 'local_money';
+      messages.push({ role: 'assistant', content: answer });
+      printAnswer(answer);
+      return answer;
+    }
+  }
   // CC-to-crypto fast lane: a plain buy ask runs the deterministic
   // own script locally (~1s live quote), zero model steps, so a
   // Horde outage can never eat the money task. Build/code asks parse
@@ -1695,7 +1705,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const out = await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
         const answer = out.ok
           ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.plan.elapsedMs}ms · ${out.plan.dryRun ? 'DRY RUN — live needs the owner confirmation token (TERMUX_CODE_CC_LIVE_CONFIRM), not a prompt word' : 'LIVE — stopped at owner-tap; owner action required'}`
-          : `CC script could not quote live: ${out.error}. No numbers guessed; retry in a minute.`;
+          : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
         metrics.stopReason = 'model_answer';
         metrics.verification = 'not_run';
         messages.push({ role: 'assistant', content: answer });
@@ -8560,7 +8570,7 @@ export const HELP = [
   ['/memory status', 'show which startup memory files loaded without opening the editor'],
   ['/memory', 'show loaded memory files and open the nearest TERMUX.md for editing'],
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
-  ['/rewind [turn]', 'restore files and conversation to a recent turn'],
+  ['/rewind [code|chat|both] [number]', 'restore a numbered checkpoint'],
   ['/checkpoints [prune [n]]', 'list rewind checkpoints, or prune old ones'],
   ['/permissions', 'auto-approve status (only mode) and your explicit deny rules'],
   ['/todos', 'show the session todo list'],
@@ -12178,6 +12188,8 @@ async function main(workspaceOverride = null) {
       const lines = turns.map((t, i) => `${i + 1}. turn ${t.turn} · ${t.at?.slice(11, 19) || '?'} · ${t.label || '(no prompt)'} · ${t.files.slice(0, 4).join(', ')}${t.files.length > 4 ? ` (+${t.files.length - 4})` : ''}`);
       console.log('\n' + box(lines, { title: 'rewind' }) + '\n');
       let picked = input.slice('/rewind'.length).trim();
+      const mode = /^(code|chat|both)(?:\s|$)/.exec(picked)?.[1] || 'both';
+      picked = picked.replace(/^(code|chat|both)(?:\s+|$)/, '');
       if (!picked) {
         if (!process.stdin.isTTY) {
           console.log(C.dim('  Pick one with /rewind <turn>; stdin is not a TTY.\n'));
@@ -12192,7 +12204,7 @@ async function main(workspaceOverride = null) {
         console.log(C.amber('  No such rewind turn.\n'));
         continue;
       }
-      const restored = await rewindTo(sessionId, choice.turn, { root });
+      const restored = await rewindTo(sessionId, choice.turn, { root, mode });
       if (!restored.ok) {
         console.log(C.red(`  Rewind failed: ${restored.error || restored.summary}\n`));
         continue;
@@ -12206,7 +12218,7 @@ async function main(workspaceOverride = null) {
         todos = restoreTodos(restored.todos);
         if (session.meta) session.meta.todos = todos;
       }
-      if (session.meta?.id) await store.save(session.meta.id, messages, { todos }).catch(() => null);
+      if (mode !== 'code' && session.meta?.id) await store.save(session.meta.id, messages, { todos });
       console.log('\n' + box([
         C.bold(`rewound to turn ${choice.turn}`),
         restored.summary,
