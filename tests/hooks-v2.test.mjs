@@ -248,7 +248,11 @@ test('a missing hook command is a warning, never a throw, and malformed settings
     await writeSettings(root, '{broken');
     const report = await loadHooksReport(root, { home: path.join(root, 'h'), policy });
     assert.equal(report.meta.errors.length, 1);
-    assert.deepEqual(report.hooks, { PreToolUse: [], PostToolUse: [], Stop: [] });
+    assert.deepEqual(report.hooks, {
+      PreToolUse: [], PostToolUse: [], PostToolUseFailure: [], Stop: [], StopFailure: [],
+      SessionStart: [], SessionEnd: [], UserPromptSubmit: [], PreCompact: [], PostCompact: [],
+      SubagentStart: [], SubagentStop: [], Notification: [], ConfigChange: [], InstructionsLoaded: [],
+    });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

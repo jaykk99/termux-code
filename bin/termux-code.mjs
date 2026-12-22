@@ -112,12 +112,16 @@ import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAu
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
-import { loadHooks, runPreHooks, runPostHooksResult, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS } from '../lib/hooks.mjs';
+import { loadHooks, runPreHooks, runPostHooksResult, runStopHooks, loadHooksReport, summarizeHooks, runHook, buildHookPayload, matchTool, HOOK_EVENTS, runEventHooks, flushAsyncHooks } from '../lib/hooks.mjs';
 import { ProxyRuntime, setProxyRuntime, proxyFetch, spawnLocalProxy, stopLocalProxy, localProxyStatus, ensureLocalProxy, maskProxyUrl, parseProxyUrl, proxyEnvError, PROXY_SETUP_LINE } from '../lib/proxy.mjs';
 import { isUntrackable, setUntrackable, untrackableFromEnv, untrackableStatusLines, scrubAppIdentifiers, TOR_SETUP } from '../lib/untrackable.mjs';
 import { loadCommands, expandCommand } from '../lib/commands.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
+import { runSubagentBatch, createTaskManager, formatBatchSummaries, formatTaskList, DEFAULT_SUBAGENT_CONCURRENCY } from '../lib/subagent-runner.mjs';
+import { eventPayload } from '../lib/hooks-events.mjs';
+import { loadMemoryV2, appendAutoMemory, setAutoMemoryEnabled, readMemoryTopic, listMemoryTopics, autoMemoryStatusLines, autoMemoryDir, autoMemoryFile } from '../lib/auto-memory.mjs';
+import { createPlanFile, planPinNote, parsePlanChecklist, readPlanFile, updatePlanStep, listPlanFiles } from '../lib/plan-file.mjs';
 import { needsPlanFirst, retryDifferentApproach, toolFailureGuidance, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines, adaptiveChunk } from '../lib/large-write.mjs';
 import { writePhaseCheckpoint, readPhaseCheckpoint, phaseCheckpointPath, nextPhaseFor, verifyPhase } from '../lib/phase-checkpoint.mjs';
@@ -1703,7 +1707,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // same call. Auto-approve is untouched: with no deny rule nothing is
   // skipped, and every tool still runs unattended.
   const laneBlocked = (name, args = {}) => {
-    if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, name)) {
+    if ((agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, name)) ||
+        (Array.isArray(agent.disallowedTools) && agent.disallowedTools.includes(name))) {
       return true;
     }
     return evaluatePermission({
@@ -3116,6 +3121,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     })();
   // The user's own hook commands (.termux-code/hooks.json); {} when there are none.
   const hooks = agent.hooks ?? (await loadHooks(root));
+  const hookPromptRunner = typeof agent.promptRunner === 'function' ? agent.promptRunner : null;
+  const hookWarn = (msg) => { if (msg) console.log(C.amber('  [hook] ' + msg)); };
   let emptyRetries = 0;
   let truncations = 0;
   // Adaptive write chunk per route: clean landings grow x1.3 toward 3200,
@@ -3139,6 +3146,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Stop hooks may veto finishing; two vetoes is the cap so a broken hook
   // cannot keep the turn alive forever.
   let stopHookBlocks = 0;
+  const stopHookLimit = Math.max(1, Number.isFinite(Number(agent.stopHookMaxBlocks)) ? Number(agent.stopHookMaxBlocks) : 2);
   // Quality controls for real multi-step work. Only active when the caller
   // (the CLI/bench, not the scripted benchmark harnesses) asks for them.
   let planGateUsed = false;
@@ -3936,23 +3944,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     const stagedFirstCallPending = Boolean(agent.promptContext?.reference) && !isBigPromptIngested(messages, agent.promptContext);
     if (!stagedFirstCallPending && needsCompaction(messages, contextBudget)) {
-      await archiveOnce();
-      narration.start('Compacting context', 'summarizing older messages');
-      const res = await compactInPlace(messages, {
-        summarize: agent.summarize,
-        ...contextBudget,
-        keepChars: contextBudget.keepChars,
-        keepTurns: contextBudget.keepTurns,
-        todos: agent.todos || [],
-        pinnedPrompt: agent.promptContext || null,
-      }).catch(() => null).finally(() => narration.stop());
-      if (res) {
-        if (agent.verbose) console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'}${res.pinnedPrompt ? (res.originalPromptPreserved ? ', original prompt pinned' : ', original prompt pin failed') : ''})`));
-        if (agent.metrics && agent.promptContext) {
-          agent.metrics.contextCompactions = Number(agent.metrics.contextCompactions || 0) + 1;
-          agent.metrics.originalPromptPreserved = hasPinnedPromptReference(messages, agent.promptContext);
+      const compactSessionId = agent.sessionId ?? null;
+      const compactPayload = eventPayload({ event: 'PreCompact', sessionId: compactSessionId, cwd: root, reason: 'context_budget', extra: { message_count: messages.length, chars: contextChars(messages) } });
+      const preCompact = await runEventHooks(hooks, 'PreCompact', { root, sessionId: compactSessionId, payload: compactPayload, promptRunner: hookPromptRunner, onWarning: hookWarn });
+      if (preCompact.blocked) {
+        console.log(C.amber(`  [hook] PreCompact blocked: ${preCompact.reason}`));
+      } else {
+        await archiveOnce();
+        narration.start('Compacting context', 'summarizing older messages');
+        const res = await compactInPlace(messages, {
+          summarize: agent.summarize,
+          ...contextBudget,
+          keepChars: contextBudget.keepChars,
+          keepTurns: contextBudget.keepTurns,
+          todos: agent.todos || [],
+          pinnedPrompt: agent.promptContext || null,
+        }).catch(() => null).finally(() => narration.stop());
+        if (res) {
+          if (agent.verbose) console.log(C.dim(`  [context] compacted ${res.dropped} older messages (${Math.round(res.before / 1000)}k → ${Math.round(res.after / 1000)}k chars${res.usedModel ? ', model summary' : ', digest only'}${res.pinnedPrompt ? (res.originalPromptPreserved ? ', original prompt pinned' : ', original prompt pin failed') : ''})`));
+          if (agent.metrics && agent.promptContext) {
+            agent.metrics.contextCompactions = Number(agent.metrics.contextCompactions || 0) + 1;
+            agent.metrics.originalPromptPreserved = hasPinnedPromptReference(messages, agent.promptContext);
+          }
+          await agent.onContextCompacted?.(res);
+          await runEventHooks(hooks, 'PostCompact', {
+            root, sessionId: compactSessionId,
+            payload: eventPayload({ event: 'PostCompact', sessionId: compactSessionId, cwd: root, reason: 'context_budget', extra: { dropped: res.dropped, before: res.before, after: res.after } }),
+            promptRunner: hookPromptRunner, onWarning: hookWarn,
+          });
         }
-        await agent.onContextCompacted?.(res);
       }
     }
 
@@ -4559,20 +4579,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Stop hooks are the user's last word on a finished answer. Exit 2
       // sends stderr back as the model's next instruction; any other
       // failure is a warning only. Bounded so a veto loop still ends.
-      if (reply.text?.trim() && stopHookBlocks < 2 && summarizeHooks(hooks).length) {
+      if (reply.text?.trim() && stopHookBlocks < stopHookLimit && summarizeHooks(hooks).length) {
         const stop = await runStopHooks(hooks, {
           root,
           sessionId: agent.sessionId,
           policy: agent.timeouts,
           lastMessage: reply.text,
+          promptRunner: hookPromptRunner,
+          onWarning: hookWarn,
         });
         for (const note of stop.notes || []) console.log(C.amber('  [hook] ' + note));
         if (stop.blocked) {
           stopHookBlocks += 1;
           console.log(C.amber('  [hook] Stop blocked; handing the reason back to the model.'));
+          await runEventHooks(hooks, 'Notification', {
+            root, sessionId: agent.sessionId,
+            payload: eventPayload({ event: 'Notification', sessionId: agent.sessionId, cwd: root, message: `Stop hook blocked the answer (${stopHookBlocks}/${stopHookLimit}): ${String(stop.reason || '').slice(0, 200)}` }),
+            promptRunner: hookPromptRunner, onWarning: hookWarn,
+          });
           messages.push({ role: 'user', content: `[Stop hook] ${stop.reason}\nAddress this before finishing, then give the final answer again.` });
           stillWorking = true;
           continue;
+        }
+        if (stop.notes?.length || stop.warnings?.length) {
+          await runEventHooks(hooks, 'StopFailure', {
+            root, sessionId: agent.sessionId,
+            payload: eventPayload({ event: 'StopFailure', sessionId: agent.sessionId, cwd: root, error: (stop.notes?.[0] || stop.warnings?.[0] || '').slice(0, 1000) }),
+            promptRunner: hookPromptRunner, onWarning: hookWarn,
+          });
         }
       }
       // A design question is a popup, and popups are gone (owner:
@@ -6627,11 +6661,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         })
         : { blocked: false, message: '' };
       try {
-        if (agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name)) {
+        if ((agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name)) ||
+            (Array.isArray(agent.disallowedTools) && agent.disallowedTools.includes(call.name))) {
           // The allowlist is enforced here, before hooks, approvals or the
           // dispatcher: a named sub-agent or an --allowed-tools run cannot
           // reach a tool it was not given.
-          result = deniedToolMessage({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name);
+          result = deniedToolMessage({ name: agent.agentName || 'this run', tools: agent.allowedTools, disallowedTools: agent.disallowedTools || null }, call.name);
           ok = false;
           policyRefusal = true;
         } else if (agent.qualityGates && (call.name === 'write_file' || call.name === 'append_file') && String(call.args?.content ?? '').length > MAX_SINGLE_WRITE_CHARS) {
@@ -6661,7 +6696,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = benchWriteGate.message;
           ok = false;
         } else if (
-          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts })).blocked
+          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn })).blocked
         ) {
           // PreToolUse gates every outbound action, not just local tools:
           // MCP and Composio calls used to run before this check, so a hook
@@ -6790,6 +6825,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // main() and handed in through the agent context — turn() cannot
             // see that local binding itself).
             spawn: agent.spawn,
+            spawnBatch: agent.spawnBatch,
             // Only the browser tool reads these: its no-Chromium read
             // fallback goes through the gateway, like Composio does.
             gateway: gateway.gateway,
@@ -6827,7 +6863,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
+          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn });
           result = hookPost.result + hookNotes;
         }
         // PostToolUse runs after remote calls too, with the same notes the
@@ -6836,8 +6872,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // post-hook fires for it.)
         if (!hookPre.blocked && (isGatewayTool(call.name) || parseQualified(call.name))) {
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts });
+          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn });
           result = hookPost.result + hookNotes;
+        }
+        if (!hookPre.blocked && !ok) {
+          await runEventHooks(hooks, 'PostToolUseFailure', {
+            root, sessionId: agent.sessionId,
+            payload: eventPayload({
+              event: 'PostToolUseFailure', sessionId: agent.sessionId, cwd: root,
+              error: String(result ?? '').slice(0, 4000),
+              extra: { tool_name: call.name, tool_input: call.args ?? null, tool_response: String(result ?? '').slice(0, 4000) },
+            }),
+            promptRunner: hookPromptRunner, onWarning: hookWarn,
+          });
         }
         // Redact known vault values from every tool result before model context.
         if (activeVault?.unlocked) result = activeVault.redact(result);
@@ -8782,7 +8829,8 @@ export const HELP = [
   ['/update', 'update termux-code in place; this session switches to the new build and resumes'],
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
-  ['/plan [go|off]', 'plan first, read-only; /plan go approves it and builds'],
+  ['/plan <task>', 'write .termux-code/plans/<id>.md, pin the checklist and keep working in auto-approve mode'],
+  ['/tasks [wait <id>]', 'list subagent tasks and background results, or wait for one'],
   ['/verbose [on|off|last]', 'show provider plumbing live, or the last turn’s provider failures'],
   ['/history [n]', 'reprint the last n chat messages (default 20)'],
   ['/gateway <url>', 'point at a different deployment'],
@@ -8830,7 +8878,8 @@ export const HELP = [
   ['/clear', 'forget this conversation'],
   ['/map', 'summarize this project: stack, files, entry points, scripts'],
   ['/init [--force]', 'write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
-  ['/memory status', 'show which startup memory files loaded without opening the editor'],
+  ['/memory status', 'show startup memory, auto memory, rules and topics'],
+  ['/memory remember <text>', 'append a preference to auto memory; on/off toggles auto memory'],
   ['/memory', 'show loaded memory files and open the nearest TERMUX.md for editing'],
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
   ['/rewind [code|chat|both] [number]', 'restore a numbered checkpoint'],
@@ -9509,15 +9558,21 @@ async function main(workspaceOverride = null) {
   const { agents: namedAgents, rejected: rejectedAgents } = await loadAgents(root);
   const hooksReport = await loadHooksReport(root);
   let memory = await loadMemoryHierarchy(root);
+  let memoryV2 = await loadMemoryV2(root);
   const memoryState = createMemoryState(root, memory.files.map((f) => f.path));
   // The task tool's description enumerates the agents, so the main model can
   // choose one itself instead of the user having to name it every time.
   const taskSchema = TOOL_SCHEMA.find((t) => t.name === 'task');
   if (taskSchema) taskSchema.description = agentTaskDescription(namedAgents);
-  const spawnAgent = (prompt, context = '', agentName = null) => {
+  let taskManager = null;
+  const spawnAgent = async (prompt, context = '', agentName = null, opts = {}) => {
     const resolved = resolveSpawnAgent(namedAgents, agentName);
     if (resolved.error) return resolved.error;
-    return runSubagent(prompt, context, resolved.def);
+    if ((opts.background === true || resolved.def?.background === true) && taskManager) {
+      const started = taskManager.start({ prompt, context, agent: resolved.def?.name || null });
+      return `Started background sub-agent task ${started.id}${started.agent ? ` (${started.agent})` : ''}. Result arrives later; /tasks lists it.`;
+    }
+    return runSubagent(prompt, context, resolved.def, opts.worktreePath ? { worktreePath: opts.worktreePath } : {});
   };
 
   narration.start(args.verbose ? 'Loading models' : 'Getting ready', args.verbose ? 'checking provider catalogues' : '');
@@ -9921,7 +9976,18 @@ async function main(workspaceOverride = null) {
     if (!session.meta.id) return null;
     return store.archive(session.meta.id, messages, { label: 'precompact', meta: session.meta });
   };
-  const onContextCompacted = async () => { await persist(); };
+  const onContextCompacted = async () => {
+    await persist();
+    try {
+      memory = await loadMemoryHierarchy(root);
+      memoryV2 = await loadMemoryV2(root);
+      projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
+      refreshProjectContext();
+      await runHookEventWithLog('InstructionsLoaded', { payload: eventPayload({ event: 'InstructionsLoaded', sessionId: session.meta.id ?? null, cwd: root, reason: 'post_compaction' }) });
+    } catch (err) {
+      logFailureDetail(root, 'post-compact-context', err);
+    }
+  };
 
   const setTodos = (next) => {
     todos = restoreTodos(next);
@@ -9982,6 +10048,7 @@ async function main(workspaceOverride = null) {
       }).catch(() => null);
       if (!res) return { compacted: false, note: 'nothing old enough to compact yet' };
       await persist();
+      await onContextCompacted?.(res);
       return { compacted: true, dropped: res.dropped, beforeChars: res.before, afterChars: res.after };
     },
     // Saving first is load-bearing: a fresh session has no id until persist()
@@ -10559,6 +10626,40 @@ async function main(workspaceOverride = null) {
     return reply.toolCalls?.length ? '' : reply.text;
   };
 
+  /** Prompt hook handler on the session's real provider pool. */
+  const promptHookRunner = async (prompt) => {
+    const msgs = [
+      { role: 'system', content: 'You are a hook evaluator. Follow the hook prompt exactly. Reply OK to allow, or reply with JSON {"block":true,"reason":"..."} to block.' },
+      { role: 'user', content: String(prompt ?? '') },
+    ];
+    const reply = await completeFor(msgs, null, inToolScope([]), { internal: true });
+    return reply?.toolCalls?.length ? '' : String(reply?.text ?? '');
+  };
+  const hookSay = (msg) => { if (msg) console.log(C.amber('  [hook] ' + msg)); };
+  const runHookEventWithLog = async (event, opts = {}) => {
+    try {
+      const res = await runEventHooks(hooksReport.hooks, event, {
+        root, sessionId: session.meta.id ?? null, promptRunner: promptHookRunner,
+        onWarning: hookSay, ...opts,
+      });
+      for (const note of res.notes || []) console.log(C.amber('  [hook] ' + note));
+      for (const status of res.statuses || []) console.log(C.dim('  [hook] ' + status));
+      return res;
+    } catch {
+      return { event, blocked: false, reason: '', notes: [], statuses: [], context: '', warnings: [], results: [] };
+    }
+  };
+  const startHook = await runHookEventWithLog('SessionStart', {
+    payload: eventPayload({ event: 'SessionStart', sessionId: session.meta.id ?? null, cwd: root, extra: { source: 'startup' } }),
+  });
+  if (startHook.context) {
+    projectNote += '\n\n' + startHook.context;
+    refreshProjectContext();
+  }
+  await runHookEventWithLog('InstructionsLoaded', {
+    payload: eventPayload({ event: 'InstructionsLoaded', sessionId: session.meta.id ?? null, cwd: root, reason: 'startup' }),
+  });
+
   /** Verify-step state for this session (lib/verify.mjs). cfg.verify is
    *  'auto' (default: detect from the project), 'off', or a command. */
   const verifyState = {
@@ -10602,11 +10703,12 @@ async function main(workspaceOverride = null) {
    * fill the main conversation with its transcript. It reports back in text;
    * the main session decides what to do with that.
    */
-  const runSubagent = async (taskPrompt, extraContext = '', agentDef = null) => {
+  const runSubagent = async (taskPrompt, extraContext = '', agentDef = null, { worktreePath = null } = {}) => {
     // A named agent gets its own instructions, tool allowlist and model; an
     // unnamed task keeps the generic sub-agent contract. buildSubagentRun is
     // pure and tested: the sub-agent's message list starts empty apart from
     // its system prompt and this one job — never the parent's history.
+    const runRoot = worktreePath || root;
     const run = buildSubagentRun({
       baseSystem: SYSTEM_PROMPT + chatFilesNote(chatFiles),
       agentDef,
@@ -10616,15 +10718,29 @@ async function main(workspaceOverride = null) {
       parentModel: model,
     });
     const sub = run.messages;
+    if (agentDef?.skills?.length) sub[0].content += `\n\n## Assigned skills\nUse these skills when relevant: ${agentDef.skills.join(', ')}.`;
+    if (agentDef?.mcpServers?.length) sub[0].content += `\n\n## Assigned MCP servers\nOnly use these MCP servers: ${agentDef.mcpServers.join(', ')}.`;
+    if (agentDef?.memory !== 'off') {
+      try {
+        const subMem = await loadMemoryV2(runRoot);
+        if (subMem.enabled && subMem.text) sub[0].content += subMem.text;
+      } catch { /* memory is optional context */ }
+    }
     const subModel = run.model || model;
     const allowedTools = allowedToolsRun
       ? (run.allowedTools ? run.allowedTools.filter((t) => allowedToolsRun.includes(t)) : allowedToolsRun)
       : run.allowedTools;
+    const subMcpServers = agentDef?.mcpServers?.length
+      ? (mcpServers || []).filter((s) => agentDef.mcpServers.includes(s.name))
+      : mcpServers;
+    const subHooks = agentDef?.hooks === false
+      ? Object.fromEntries(HOOK_EVENTS.map((e) => [e, []]))
+      : agentDef?.hooks && typeof agentDef.hooks === 'object' ? agentDef.hooks : undefined;
     const out = await turn(
       subModel,
       sub,
       rl,
-      root,
+      runRoot,
       (opts) => completeFor(sub, run.model, inToolScope(allowedTools), opts),
       { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken },
       // No spawn: a sub-agent must not start another one, or a misbehaving
@@ -10636,7 +10752,9 @@ async function main(workspaceOverride = null) {
         summarize,
         verbose: false,
         trace: state.trace,
-        mcpServers,
+        mcpServers: subMcpServers,
+        hooks: subHooks,
+        promptRunner: promptHookRunner,
         reconSettings: currentRecon,
         isReconActive: reconActiveNow,
         reconState: reconSession,
@@ -10652,7 +10770,9 @@ async function main(workspaceOverride = null) {
         // restriction is inherited: a sub-agent can narrow it further but
         // never escape it.
         allowedTools,
+        disallowedTools: Array.isArray(agentDef?.disallowedTools) ? agentDef.disallowedTools : null,
         agentName: run.agentName,
+        effort: agentDef?.effort ?? null,
         permissionMode, permissionAllow, permissionDeny,
         // A sub-agent never prompts: a call outside its mode/allow rules is
         // denied and reported, so it can finish its report without a TTY.
@@ -10662,11 +10782,59 @@ async function main(workspaceOverride = null) {
         usageLedger,
         sessionId: session.meta.id ?? null,
         onChanged: noteChanged,
-        maxTurns: args.maxTurns ?? null,
+        maxTurns: agentDef?.maxTurns ?? args.maxTurns ?? null,
+        stopHookMaxBlocks: Math.max(1, Math.min(Number(agentDef?.maxTurns) || 4, 8)),
       }
     );
     const report = typeof out === 'string' ? out : String(out?.text ?? '');
     return report.trim().slice(0, 4000) || 'The sub-agent returned nothing.';
+  };
+
+  const subagentRunner = async (job, meta = {}) => {
+    const resolved = resolveSpawnAgent(namedAgents, job.agent);
+    if (resolved.error) throw new Error(resolved.error);
+    const wtPath = meta?.worktree?.ok && meta.worktree.isolated ? meta.worktree.path : null;
+    return runSubagent(job.prompt, job.context || '', resolved.def, { worktreePath: wtPath });
+  };
+  const onSubagentEvent = async (ev) => {
+    const payload = ev.type === 'start'
+      ? eventPayload({ event: 'SubagentStart', sessionId: session.meta.id ?? null, cwd: root, agent: ev.job.agent || null, task: ev.id, extra: { prompt: String(ev.job.prompt || '').slice(0, 1000) } })
+      : eventPayload({ event: 'SubagentStop', sessionId: session.meta.id ?? null, cwd: root, agent: ev.job.agent || null, task: ev.id, error: ev.ok ? '' : String(ev.error || ''), extra: { summary: String(ev.summary || '').slice(0, 4000), ok: ev.ok !== false } });
+    await runHookEventWithLog(ev.type === 'start' ? 'SubagentStart' : 'SubagentStop', { payload });
+  };
+  const backgroundResults = [];
+  taskManager = createTaskManager({
+    runOne: subagentRunner,
+    root,
+    concurrency: DEFAULT_SUBAGENT_CONCURRENCY,
+    worktrees: true,
+    onEvent: onSubagentEvent,
+    onDone: (task) => {
+      backgroundResults.push(task);
+      if (!args.json && !oneShotActive) {
+        console.log(C.dim(`\n  [tasks] ${task.id} ${task.status}${task.agent ? ` (${task.agent})` : ''} — /tasks lists the result`));
+      }
+    },
+  });
+  const spawnBatch = async (jobs, { background = false } = {}) => {
+    const normalized = (Array.isArray(jobs) ? jobs : []).map((j) => ({
+      prompt: String(j?.prompt || '').trim(), context: String(j?.context || '').trim(), agent: j?.agent ? String(j.agent) : null,
+    })).filter((j) => j.prompt);
+    if (!normalized.length) return 'task tasks needs at least one job with a prompt.';
+    for (const j of normalized) {
+      const resolved = resolveSpawnAgent(namedAgents, j.agent);
+      if (resolved.error) return resolved.error;
+    }
+    const atMost = Math.min(DEFAULT_SUBAGENT_CONCURRENCY, normalized.length);
+    if (background) {
+      const started = normalized.map((j) => taskManager.start(j));
+      return `Started ${started.length} background sub-agent task(s): ${started.map((t) => `${t.id}${t.agent ? ` (${t.agent})` : ''}`).join(', ')}. Results arrive later; /tasks lists them.`;
+    }
+    const batch = await runSubagentBatch({
+      jobs: normalized, runOne: subagentRunner, root,
+      concurrency: atMost, worktrees: true, onEvent: onSubagentEvent,
+    });
+    return formatBatchSummaries(batch);
   };
 
   /**
@@ -10743,6 +10911,10 @@ async function main(workspaceOverride = null) {
             reconState: reconSession,
             startBackend: ensureLocalRecon,
             spawn: spawnAgent,
+            spawnBatch,
+            hooks: hooksReport.hooks,
+            promptRunner: promptHookRunner,
+            stopHookMaxBlocks: 6,
             qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute,
             memoryState,
             permissionMode, permissionAllow: withApproveCommands(permissionAllow), permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
@@ -10929,6 +11101,18 @@ async function main(workspaceOverride = null) {
         inputMeta.fullPromptOnDisk = false;
       }
     }
+    const userPromptHook = await runHookEventWithLog('UserPromptSubmit', {
+      payload: eventPayload({ event: 'UserPromptSubmit', sessionId: session.meta.id ?? null, cwd: root, text: String(prompt ?? '').slice(0, 4000) }),
+    });
+    if (userPromptHook.blocked) {
+      console.error(C.amber('  [hook] UserPromptSubmit blocked: ' + userPromptHook.reason));
+      process.exitCode = 1;
+      return;
+    }
+    if (userPromptHook.context) {
+      prompt = appendTextToContent(prompt, '\n\n[UserPromptSubmit hook]\n' + userPromptHook.context);
+      oneShotContent = appendTextToContent(oneShotContent, '\n\n[UserPromptSubmit hook]\n' + userPromptHook.context);
+    }
     const startedAt = Date.now();
     let answer = null;
     let autopilot = null;
@@ -11091,7 +11275,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -11182,6 +11366,8 @@ async function main(workspaceOverride = null) {
       }
     }
     if (!ok && process.exitCode !== 130) process.exitCode = 1;
+    await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
+    await flushAsyncHooks().catch(() => {});
     await stopAllSessionChildren().catch(() => {});
     if (rl.close) rl.close();
     return;
@@ -11189,6 +11375,12 @@ async function main(workspaceOverride = null) {
 
   let heldQueueNotice = '';
   for (;;) {
+    for (const t of taskManager?.drainCompleted() || []) {
+      if (t.summary) {
+        console.log(C.dim(`  [tasks] ${t.id} ${t.status} result ready`));
+        messages.push({ role: 'user', content: `[Background subagent ${t.id}${t.agent ? ` (${t.agent})` : ''} ${t.status}]\n${t.summary}` });
+      }
+    }
     if (messageQueue.held && !messageQueue.size) messageQueue.held = false;
     if (!args.json && process.stdin.isTTY) {
       const usage = contextUsage({ messages, model });
@@ -11323,14 +11515,29 @@ async function main(workspaceOverride = null) {
       console.log(C.dim(`  Cancelled the pending ${name} set; nothing was saved for this chat.`));
     }
     if (input === '/plan' || input.startsWith('/plan ')) {
-      const action = parsePlanArg(input.slice('/plan'.length));
-      if (action === 'go') {
-        console.log(C.dim('  auto-approve is the only mode: building it now with the full tool set.') + '\n');
-        input = PLAN_APPROVED; // falls through as an ordinary request
-      } else {
-        console.log(C.dim('  auto-approve is the only mode: there is no read-only plan mode. Describe the job and it gets built; ask for a plan in words if you want one first.') + '\n');
+      const rest = input.slice('/plan'.length).trim();
+      if (!rest) {
+        const plans = await listPlanFiles(root);
+        console.log('\n' + box(plans.length
+          ? plans.slice(0, 12).map((p) => `${p.rel}`)
+          : ['No plan files yet. Usage: /plan <task> writes .termux-code/plans/<id>.md and pins the checklist.'], { title: 'plans' }) + '\n');
         continue;
       }
+      if (rest === 'go' || rest === 'off') {
+        console.log(C.dim('  auto-approve is the only mode: /plan <task> writes a plan file and starts work at once; no approval step.') + '\n');
+        continue;
+      }
+      const plan = await createPlanFile(root, rest);
+      if (!plan.ok) {
+        console.log(C.red('  Could not write the plan file: ' + plan.error + '\n'));
+        continue;
+      }
+      const pin = planPinNote(plan);
+      setTodos(plan.steps.map((content) => ({ content, status: 'pending' })));
+      input = rest;
+      if (typeof userContent === 'string') userContent = appendTextToContent(userContent === raw.trim() ? rest : userContent, '\n\n' + pin);
+      console.log(C.green(`  plan ${plan.rel} pinned as a ${plan.steps.length}-step checklist; continuing in auto-approve mode.`) + '\n');
+      // Falls through as an ordinary request: never blocks a tool call or asks yes/no.
     }
     if (!input) continue;
     if (input === '/exit' || input === '/quit') {
@@ -11378,20 +11585,23 @@ async function main(workspaceOverride = null) {
           console.log(C.dim(`  No ${event} hook matches "${tool}".\n`));
           continue;
         }
-        for (const hook of matching) {
-          const payload = buildHookPayload({
-            event,
-            sessionId: session.meta.id ?? null,
-            cwd: root,
-            tool: event === 'Stop' ? null : tool,
-            args: event === 'Stop' ? null : { path: 'README.md', command: 'echo hi' },
-            result: event === 'Stop' ? 'sample final answer' : 'sample tool result',
-          });
-          const r = await runHook(hook, payload, { cwd: root, policy: timeouts });
-          console.log(C.dim(`  ${event}: ${hook.command} → exit ${r.code}${r.timedOut ? ' (timed out)' : ''}`));
+        const payload = event === 'Stop'
+          ? buildHookPayload({ event, sessionId: session.meta.id ?? null, cwd: root, result: 'sample final answer' })
+          : eventPayload({ event, sessionId: session.meta.id ?? null, cwd: root, text: 'sample prompt', extra: { tool_name: tool, tool_input: { path: 'README.md', command: 'echo hi' }, tool_response: 'sample tool result' } });
+        const testHooks = { [event]: matching };
+        const res = await runEventHooks(testHooks, event, {
+          root, sessionId: session.meta.id ?? null, payload, tool: event === 'Stop' ? 'Stop' : tool,
+          matchValue: event === 'Stop' ? 'Stop' : tool, policy: timeouts,
+          promptRunner: promptHookRunner, onWarning: (m) => console.log(C.amber('  ' + m)),
+        });
+        for (const { hook, result: r } of res.results || []) {
+          const label = hook.handler === 'http' ? hook.url : hook.handler === 'prompt' ? `prompt:${String(hook.prompt || '').slice(0, 40)}` : hook.command;
+          console.log(C.dim(`  ${event}: ${label} → exit ${r.code}${r.timedOut ? ' (timed out)' : ''}${r.stderr ? ' · ' + oneLine(r.stderr, 200) : ''}`));
           if (r.stdout) console.log(C.dim('    stdout: ' + oneLine(r.stdout, 300)));
-          if (r.stderr) console.log(C.dim('    stderr: ' + oneLine(r.stderr, 300)));
         }
+        if (res.blocked) console.log(C.amber(`  ${event} would block: ${oneLine(res.reason, 200)}`));
+        if (res.context) console.log(C.dim('  context: ' + oneLine(res.context, 300)));
+        for (const note of res.notes || []) console.log(C.amber('  ' + note));
         console.log('');
         continue;
       }
@@ -11402,7 +11612,27 @@ async function main(workspaceOverride = null) {
       console.log(C.dim(`  project: ${meta.projectFile}${meta.projectFile && existsSync(meta.projectFile) ? '' : ' (none)'}${meta.legacy ? ' · legacy hooks.json in use' : ''}`));
       if (meta.errors?.length) for (const e of meta.errors) console.log(C.amber('  ' + e));
       if (rejectedCommands.length) console.log(C.amber(`  ${rejectedCommands.length} command file(s) rejected; /doctor for reasons.`));
-      console.log(C.dim('  Test one: /hooks test <PreToolUse|PostToolUse|Stop> [tool-name]\n'));
+      console.log(C.dim('  Test one: /hooks test <event> [tool-name]\n'));
+      continue;
+    }
+
+    if (input === '/tasks' || input.startsWith('/tasks ')) {
+      const rest = input.slice('/tasks'.length).trim();
+      if (rest === 'wait' || rest.startsWith('wait ')) {
+        const id = rest.split(/\s+/)[1];
+        const task = id ? await taskManager?.wait(id) : null;
+        if (!task) { console.log(C.dim('  Usage: /tasks wait <id>\n')); continue; }
+        console.log('\n' + box(wrap(task.summary || task.error || '(no summary)', width() - 4), { title: `task ${task.id} · ${task.status}` }) + '\n');
+        continue;
+      }
+      const tasks = taskManager?.list() || [];
+      const lines = tasks.length
+        ? tasks.map((t) => {
+            const summary = t.summary ? ' — ' + oneLine(t.summary, 120) : '';
+            return `${t.id} ${t.status} ${t.agent || 'subagent'}${t.error ? ` · ${oneLine(t.error, 100)}` : ''}${summary}`;
+          })
+        : ['No subagent tasks yet. A batch task call or background task appears here.'];
+      console.log('\n' + box(lines, { title: 'tasks' }) + '\n');
       continue;
     }
 
@@ -11487,6 +11717,9 @@ async function main(workspaceOverride = null) {
         model = next;
         Object.assign(cfg, { modelId: model.id, modelSource: model.source, modelProvider: model.provider });
         await saveConfig(cfg);
+        await runHookEventWithLog('ConfigChange', {
+          payload: eventPayload({ event: 'ConfigChange', sessionId: session.meta.id ?? null, cwd: root, message: `model changed to ${model.id}` }),
+        });
       }
       const note = NO_TOOLS.has(model.provider)
         ? C.dim(' — tools via text protocol (experimental; model may ignore calls)')
@@ -12087,6 +12320,8 @@ async function main(workspaceOverride = null) {
       rows.push(`${memory.files.length ? C.green('✓') : C.dim('○')} memory: ${memory.totalChars} chars loaded from ${memory.files.length} file(s) (${memory.limit} cap)`);
       for (const f of memory.files) rows.push(C.dim(`    ${f.chars} chars · ${f.path}${f.truncated ? ' · truncated' : ''}`));
       for (const n of memory.notes) rows.push(C.amber('    ' + n));
+      memoryV2 = await loadMemoryV2(root);
+      for (const line of autoMemoryStatusLines(memoryV2)) rows.push(C.dim('    ' + line));
       rows.push(`${mcpServers.length ? C.green('✓') : C.dim('○')} mcp: ${mcpServers.length} server(s)` +
         (mcpServers.length ? C.dim(' · ' + mcpServers.map((s) => `${s.name}:${s.disabled ? 'disabled' : s.ready ? 'ready' : 'error'}`).join(', ')) : ''));
       rows.push(C.dim(`    user ${mcpMeta.userFile || '(none)'} · project ${mcpMeta.projectFile || '(none)'}`));
@@ -12196,16 +12431,65 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/memory status') {
-      console.log('\n' + memoryStatusLines(memory).map((line) => `  ${line}`).join('\n') + '\n');
+    if (input === '/memory status' || input === '/memory show') {
+      memoryV2 = await loadMemoryV2(root);
+      const lines = [
+        ...memoryStatusLines(memory),
+        ...autoMemoryStatusLines(memoryV2),
+        ...(memoryV2.notes || []).map((n) => 'note: ' + n),
+      ];
+      if (input === '/memory show' && memoryV2.auto?.text) lines.push('', ...memoryV2.auto.text.split('\n').slice(0, 80));
+      console.log('\n' + lines.map((line) => `  ${line}`).join('\n') + '\n');
       continue;
     }
 
-    if (input === '/memory') {
+    if (input === '/memory on' || input === '/memory off') {
+      const enabled = input === '/memory on';
+      await setAutoMemoryEnabled(root, enabled);
+      memoryV2 = await loadMemoryV2(root);
+      projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
+      refreshProjectContext();
+      console.log(C.dim(`  Auto memory ${enabled ? 'on' : 'off'} for ${autoMemoryFile(root)}${enabled ? '' : ' (existing file kept)'}\n`));
+      continue;
+    }
+
+    if (input === '/memory topics') {
+      const topics = await listMemoryTopics(root);
+      console.log(C.dim(topics.length ? `  Memory topics: ${topics.join(', ')} (read one with /memory topic <name>)\n` : '  No memory topic files yet.\n'));
+      continue;
+    }
+
+    if (input.startsWith('/memory topic ')) {
+      const name = input.slice('/memory topic '.length).trim();
+      const topic = await readMemoryTopic(root, name);
+      if (!topic.ok) { console.log(C.amber('  ' + topic.error + '\n')); continue; }
+      console.log('\n' + box(wrap(topic.text, width() - 4), { title: `memory topic ${topic.topic}`, colour: C.sky }) + '\n');
+      continue;
+    }
+
+    if (input.startsWith('/memory remember ') || input.startsWith('/memory add ')) {
+      const entry = input.replace(/^\/memory (?:remember|add)\s+/, '').trim();
+      const res = await appendAutoMemory(root, entry);
+      if (!res.ok) { console.log(C.amber('  ' + res.error + '\n')); continue; }
+      memoryV2 = await loadMemoryV2(root);
+      projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
+      refreshProjectContext();
+      console.log(C.green(`  remembered: ${res.line}`) + '\n' + C.dim(`  saved to ${res.path}\n`));
+      continue;
+    }
+
+    if (input === '/memory' || input.startsWith('/memory ')) {
+      if (input.startsWith('/memory ')) {
+        console.log(C.dim('  Usage: /memory [status|show|on|off|remember <text>|topics|topic <name>]\n'));
+        continue;
+      }
       const nearest = await nearestMemoryFile(root, root);
+      memoryV2 = await loadMemoryV2(root);
       const lines = memory.files.length
         ? memory.files.map((f) => `${f.skipped ? C.dim('○') : C.green('✓')} ${f.path}\n    ${C.dim(`${f.chars} chars of ${f.size} bytes${f.truncated ? ' · truncated' : ''} [${f.scope}]`)}`)
         : [C.dim('No TERMUX.md, AGENTS.md or CLAUDE.md memory file is loaded. /init writes one.')];
+      for (const line of autoMemoryStatusLines(memoryV2)) lines.push(C.dim(line));
+      if (memoryV2.rules?.files?.length) lines.push(C.dim(`rules: ${memoryV2.rules.files.map((f) => f.name).join(', ')}`));
       console.log('\n' + box(lines, { title: 'memory' }) + '\n');
       if (nearest) {
         if (!process.stdin.isTTY || args.json) {
@@ -12214,7 +12498,12 @@ async function main(workspaceOverride = null) {
           const editor = process.env.EDITOR || process.env.VISUAL || 'nano';
           const opened = spawnSync(editor, [nearest], { stdio: 'inherit' });
           if (opened.error) console.log(C.amber(`  Could not start ${editor}; edit ${nearest} by hand.\n`));
-          else memory = await loadMemoryHierarchy(root);
+          else {
+            memory = await loadMemoryHierarchy(root);
+            memoryV2 = await loadMemoryV2(root);
+            projectNote = (await projectInstructions(root)) + await skillsNoteForPrompt(root, args.prompt || '');
+            refreshProjectContext();
+          }
         }
       } else {
         console.log(C.dim('  No TERMUX.md in this workspace yet. /init writes one from the repo.\n'));
@@ -13022,6 +13311,15 @@ async function main(workspaceOverride = null) {
       if (typeof userContent === 'string') userContent = input;
     }
 
+    const promptHook = await runHookEventWithLog('UserPromptSubmit', {
+      payload: eventPayload({ event: 'UserPromptSubmit', sessionId: session.meta.id ?? null, cwd: root, text: String(input ?? '').slice(0, 4000) }),
+    });
+    if (promptHook.blocked) {
+      console.log(C.amber('  [hook] UserPromptSubmit blocked: ' + promptHook.reason + '\n'));
+      continue;
+    }
+    if (promptHook.context) userContent = appendTextToContent(userContent, '\n\n[UserPromptSubmit hook]\n' + promptHook.context);
+
     const interview = brandInterview(input);
     if (interview) {
       messages.push({ role: 'user', content: input });
@@ -13109,6 +13407,10 @@ async function main(workspaceOverride = null) {
       compactProgress: true,
       trace: state.trace,
       spawn: spawnAgent,
+      spawnBatch,
+      hooks: hooksReport.hooks,
+      promptRunner: promptHookRunner,
+      stopHookMaxBlocks: 6,
       mcpServers,
       reconSettings: currentRecon,
       isReconActive: reconActiveNow,
@@ -13172,6 +13474,8 @@ async function main(workspaceOverride = null) {
   }
 
   activeVault?.lock();
+  await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'exit' }) }).catch(() => {});
+  await flushAsyncHooks().catch(() => {});
   await persist();
   await saveHistory(rl);
   await stopAllSessionChildren().catch(() => {});
