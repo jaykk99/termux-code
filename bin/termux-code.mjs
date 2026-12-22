@@ -10425,6 +10425,7 @@ async function main(workspaceOverride = null) {
         inputMeta.fullPromptOnDisk = true;
         inputMeta.reusedStagedPrompt = activeBigPrompt.reused === true;
         inputMeta.sections = activeBigPrompt.sections.length;
+        inputMeta.lineReadsMayClip = activeBigPrompt.lineReadsMayClip;
         inputMeta.limitWarning = `prompt is ${activeBigPrompt.chars} chars (limit ${BIG_PROMPT_THRESHOLD}); exact text kept at ${activeBigPrompt.path} and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand`;
         if (activeBigPrompt.reused && activeBigPrompt.ingested) {
           console.error(C.dim(`  [input] staged prompt already ingested on disk at ${activeBigPrompt.path}; continuing from the checkpoint without re-staging`));
@@ -10432,6 +10433,9 @@ async function main(workspaceOverride = null) {
           console.error(C.dim(`  [input] full prompt staged at ${activeBigPrompt.path} (${activeBigPrompt.chars} chars, ${activeBigPrompt.sections.length} sections)${activeBigPrompt.reused ? ' (reused exact copy)' : ''}`));
         }
         console.error(C.dim(`  [input] warning: ${inputMeta.limitWarning}`));
+        if (inputMeta.lineReadsMayClip) {
+          console.error(C.amber('  [input] Long lines are saved intact, but a line-based read can clip them. Exact staging does not mean the model read the entire prompt.'));
+        }
         if (promptSource === 'argv') {
           console.error(C.dim('  [input] warning: large prompt came through argv; argv limits vary by shell/OS. Pipe it through stdin instead.'));
         }
