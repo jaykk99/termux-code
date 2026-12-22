@@ -2225,7 +2225,7 @@ describe('reliability: never dies silently (2026-12-17)', () => {
         [{ role: 'system', content: 'sys' }, { role: 'user', content: 'fix the python script st.py and run its check' }],
         null, root, async () => { const r = replies.shift(); if (r instanceof Error) throw r; return r; },
         {}, { maxSteps: 6, autoContinue: false, metrics, qualityGates: true,
-          verify: { enabled: true, command: 'python3 -m py_compile st.py', approved: true } }));
+          verify: { enabled: true, command: 'python3 st.py', approved: true } }));
       assert.match(out ?? '', /Done\. A project check passed/);
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.equal(metrics.verification, 'passed');
@@ -2261,7 +2261,7 @@ describe('reliability: never dies silently (2026-12-17)', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a paygate-style Python project (config.py + st.py) ends verified', async () => {
+  it('a paygate-style Python project with only py_compile ends unverified, not falsely verified', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-paygate-'));
     const metrics = {};
     const replies = [
@@ -2276,9 +2276,9 @@ describe('reliability: never dies silently (2026-12-17)', () => {
         null, root, async () => replies.shift() ?? prose('Done.'),
         {}, { maxSteps: 8, autoContinue: false, metrics, qualityGates: true,
           verify: { enabled: true, command: null, approved: false } }));
-      assert.equal(metrics.stopReason, 'verified_answer', lines.join('\n'));
-      assert.equal(metrics.verification, 'passed');
-      assert.ok(!lines.some((l) => /not verified|unverified/i.test(l)), lines.join('\n'));
+      assert.notEqual(metrics.stopReason, 'verified_answer', lines.join('\n'));
+      assert.notEqual(metrics.verification, 'passed');
+      assert.ok(lines.some((l) => /only a syntax check|Check pending/i.test(l)), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

@@ -13,6 +13,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { stageBigPrompt, buildWorkOrder } from '../lib/prompt-input.mjs';
+import { outlineFirstStepPlan } from '../lib/big-prompt-contract.mjs';
+import { bigBuildPlan } from '../lib/big-build.mjs';
+import { turn } from '../bin/termux-code.mjs';
+import { runTool } from '../lib/tools.mjs';
 import { verifyPhase, writePhaseCheckpoint, readPhaseCheckpoint } from '../lib/phase-checkpoint.mjs';
 import {
   hordePrompt, TEXT_SYSTEM_PROMPT, textBrief,
@@ -403,6 +407,56 @@ test('later native and Horde calls carry the updated phase work order and gate w
     assert.ok(!horde.includes(text));
     assert.ok(horde.length < 12_000, `later Horde prompt fits 12k (${horde.length})`);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('HookWatch plan and durable build state keep test, smoke and report phases in order', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-lite-plan-'));
+  try {
+    const text = await fs.readFile(PROMPT, 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    const steps = outlineFirstStepPlan(text, ctx.sections, text.split('\n'), ctx.deliverables);
+    assert.equal(steps.length, 8, 'exactly the 8 HookWatch phases');
+    assert.match(steps[0], /^Step 1\/8 hookwatch\/package\.json:/);
+    assert.match(steps[4], /^Step 5\/8 hookwatch\/test\/hookwatch\.test\.mjs:/);
+    assert.match(steps[5], /^Step 6\/8 hookwatch\/README\.md:/);
+    assert.match(steps[6], /^Step 7\/8 Smoke check/);
+    assert.match(steps[7], /^Step 8\/8 hookwatch\/RESEARCH\.md:/);
+    assert.ok(!steps.some((s) => /Run bash node hookwatch\/server\.mjs/.test(s)), 'no bogus server-as-script step');
+    const plan = bigBuildPlan(text, { deliverables: ctx.deliverables });
+    assert.deepEqual(plan.order, [
+      'hookwatch/package.json', 'hookwatch/server.mjs', 'hookwatch/bin/hookwatch.js',
+      'hookwatch/index.html', 'hookwatch/test/hookwatch.test.mjs', 'hookwatch/README.md',
+      'hookwatch/RESEARCH.md',
+    ]);
+    assert.deepEqual(plan.tests, ['hookwatch/test/hookwatch.test.mjs']);
+    assert.ok(plan.modules.every((m) => m.test === null), 'test phase is not paired onto a source module');
+
+    const metrics = {};
+    let seenPlan = null;
+    let calls = 0;
+    const model = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
+    const replies = [
+      { text: '', toolCalls: [{ name: 'write_file', args: { path: 'hookwatch/package.json', content: '{"type":"module","scripts":{"test":"node --test"}}\n' } }], assistantMessage: { role: 'assistant', content: '' } },
+      reply('Done.'),
+    ];
+    await turn(model,
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: text }],
+      null, root,
+      async () => {
+        calls += 1;
+        if (calls === 2) seenPlan = JSON.parse(JSON.stringify(metrics.summaryPlan || []));
+        return replies.shift() || reply('Done.');
+      }, {}, {
+        metrics, qualityGates: false, verify: { enabled: false }, maxSteps: 2, promptContext: ctx,
+        toolRunner: (name, args, c) => runTool(name, args, { ...c, approve: async () => true }),
+      });
+    assert.ok(Array.isArray(seenPlan) && seenPlan.length === 8, JSON.stringify(seenPlan));
+    assert.equal(seenPlan[0].done, true, 'package step marked done after its file lands');
+    assert.equal(seenPlan[1].done, false);
+    assert.match(seenPlan[1].text, /^Step 2\/8 hookwatch\/server\.mjs:/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test('final report phase only allows reading/writing the report, not rerunning tests or smoke', () => {

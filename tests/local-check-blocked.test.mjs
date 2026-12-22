@@ -68,12 +68,12 @@ describe('observed local checks count as verification', () => {
     assert.equal(observedCheckStatus('python st.py', 'exit 1\nTraceback (most recent call last)'), 'failed');
     assert.equal(observedCheckStatus('python -m unittest', 'exit 0\nRan 3 tests\nOK'), 'passed');
     assert.equal(observedCheckStatus('python -m unittest discover -v', 'exit 0\nRan 0 tests\nOK'), null);
-    assert.equal(observedCheckStatus('python -m py_compile config.py st.py', 'exit 0\n(no output)'), 'passed');
+          assert.equal(observedCheckStatus('python -m py_compile config.py st.py', 'exit 0\n(no output)'), 'syntax_only');
     assert.equal(observedCheckStatus('curl -sf http://127.0.0.1:8123/health', 'exit 0\n{"ok":true}'), 'passed');
     assert.equal(observedCheckStatus('curl -sf http://localhost:8123/health', 'exit 22\n'), 'failed');
     assert.equal(observedCheckStatus('curl -s https://example.com/health', 'exit 0\nok'), null, 'public URL is not a local check');
-    assert.equal(observedCheckStatus('node --check app.js', 'exit 0\n(no output)'), 'passed');
-    assert.equal(observedCheckStatus('sh -n run.sh', 'exit 0\n(no output)'), 'passed');
+          assert.equal(observedCheckStatus('node --check app.js', 'exit 0\n(no output)'), 'syntax_only');
+      assert.equal(observedCheckStatus('sh -n run.sh', 'exit 0\n(no output)'), 'syntax_only');
   });
 
   it('syntax-checks changed Python and shell files without executing them', async () => {
@@ -163,7 +163,7 @@ describe('turn finish with local checks', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('auto-verifies a Python project the model never checked, with no prompt', async () => {
+  it('a Python project with only a detected py_compile ends unverified, not falsely verified', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'tc-py-auto-'));
     const metrics = {};
     const actions = [
@@ -180,8 +180,10 @@ describe('turn finish with local checks', () => {
         { maxSteps: 8, autoContinue: false, metrics, qualityGates: true, verify: { enabled: true, command: null, approved: false }, toolRunner },
       ));
       assert.equal(out, 'Done.', lines.join('\n'));
-      assert.equal(metrics.verification, 'passed');
-      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.stopReason, 'unverified_changes');
+      assert.ok(lines.some((l) => /Syntax checked, not run|only a syntax check/i.test(l)), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -266,7 +268,8 @@ describe('turn finish with local checks', () => {
         { content: 'Check the server', status: 'pending' },
       ] } }]),
       reply([{ name: 'write_file', args: { path: 'server.js', content: 'module.exports = { ok: true };\n' } }]),
-      reply([{ name: 'bash', args: { command: 'node --check server.js' } }]),
+      reply([{ name: 'write_file', args: { path: 'server.test.mjs', content: "import test from 'node:test'; import assert from 'node:assert/strict'; import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); const s = require('./server.js'); test('server ok', () => assert.equal(s.ok, true));\n" } }]),
+      reply([{ name: 'bash', args: { command: 'node --test server.test.mjs' } }]),
       ...Array.from({ length: 10 }, () => reply([{ name: 'read_file', args: { path: 'server.js' } }])),
     ];
     try {

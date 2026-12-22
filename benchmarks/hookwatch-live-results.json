@@ -1,7 +1,7 @@
 {
   "startedAt": "2026-12-22T02:32:22.902Z",
-  "finishedAt": "2026-12-22T20:31:32.763Z",
-  "rerunAt": "2026-12-22T20:31:32.763Z",
+  "finishedAt": "2026-12-22T22:51:50.840Z",
+  "rerunAt": "2026-12-22T22:51:50.840Z",
   "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
   "promptChars": 101025,
   "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
@@ -96,8 +96,8 @@
       "id": "Qwen/Qwen4-35B-A3B",
       "label": "Qwen4-35B-A3B (35B)",
       "result": "PARTIAL",
-      "durationMs": 1800125,
-      "error": "runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 58.7s — trying the next route\u001b[0m | [work] Provider walk failed (other: 2); retrying the chain in 5s (re-walk 1/2) | \u001b[2m [chain] horde: unclassified error · 44.0s — trying the next route\u001b[0m"
+      "durationMs": 1800168,
+      "error": "runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 88.3s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1\u001b[0m | \u001b[2m [chain] horde: unclassified error · 26.4s — trying the next route\u001b[0m"
     },
     {
       "provider": "horde",
@@ -4304,18 +4304,18 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 1,
+        "hit": 5,
         "total": 14,
-        "coreHit": 1,
+        "coreHit": 5,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false,
+        "testsOk": true,
         "quotesOk": false,
         "smokeOk": false
       },
       "exitCode": 143,
       "timedOut": true,
-      "durationMs": 1800125,
+      "durationMs": 1800168,
       "ok": null,
       "outcome": null,
       "stopReason": null,
@@ -4324,25 +4324,42 @@
       "execution": null,
       "deliverables": {
         "hookwatch/ folder": true,
-        "RESEARCH.md": false,
-        "README.md": false,
+        "RESEARCH.md": true,
+        "README.md": true,
         "server / POST /hook/:source": false,
         "local persistence": false,
         "HMAC verification": false,
         "replay + retry/backoff": false,
         "SSRF guard / ssrf_blocked": false,
         "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
+        "CLI entrypoint": true,
+        "test file": true,
         "CANARY_REQ_01 present": false,
         "CANARY_REQ_02 present": false,
         "CANARY_REQ_03 present": false
       },
       "files": [
+        "README.md",
+        "RESEARCH.md",
+        "bin/hookwatch.js",
         "package.json",
-        "server.mjs"
+        "server.mjs",
+        "test/hookwatch.test.mjs"
       ],
-      "testRun": null,
+      "testRun": {
+        "command": "npm test",
+        "code": 0,
+        "timedOut": false,
+        "counts": {
+          "testCount": 1,
+          "pass": 1,
+          "fail": 0,
+          "skipped": 0,
+          "todo": 0,
+          "ok": true
+        },
+        "tail": "> hookwatch@1.0.0 test > node --test Test 100×2 → 196 (PASS) Test 5×3 → 15 (FAIL) Test 8000×1.2 → 9408 (FAIL) ✔ test/hookwatch.test.mjs (25.990179ms) ℹ tests 1 ℹ suites 0 ℹ pass 1 ℹ fail 0 ℹ cancelled 0 ℹ skipped 0 ℹ todo 0 ℹ duration_ms 41.378075"
+      },
       "quotes": {
         "expected": 3,
         "found": 0,
@@ -4350,9 +4367,9 @@
       },
       "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 58.7s — trying the next route\u001b[0m | [work] Provider walk failed (other: 2); retrying the chain in 5s (re-walk 1/2) | \u001b[2m [chain] horde: unclassified error · 44.0s — trying the next route\u001b[0m",
-      "stderrTail": " pinned reference>; If more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\n\nSaved to /tmp/hookwatch-live-1797969691796/horde__Qwen_Qwen4-35B-A3B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\u001b[0m\n",
-      "workspace": "/tmp/hookwatch-live-1797969691796/horde__Qwen_Qwen4-35B-A3B"
+      "error": "runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 88.3s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1\u001b[0m | \u001b[2m [chain] horde: unclassified error · 26.4s — trying the next route\u001b[0m",
+      "stderrTail": "is phase before moving to the next; Step 7/8 Smoke check: start the server briefly, send a real curl POST http://127.0.0.1:8787/hook/demo, verify GET /events, replay with HOOKWATCH_ALLOW_PRIVATE=1.\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 4/8 hookwatch/index.html: minimal dark (#0f1115) high-contrast dashboard wi, Step 7/8 Smoke check: start the server briefly, send a real curl POST http://127 and 14 more\n\nSaved to /tmp/hookwatch-live-1797978110091/horde__Qwen_Qwen4-35B-A3B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 4/8 hookwatch/index.html: minimal dark (#0f1115) high-contrast dashboard wi, Step 7/8 Smoke check: start the server briefly, send a real curl POST http://127 and 14 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797978110091/horde__Qwen_Qwen4-35B-A3B"
     },
     {
       "provider": "horde",

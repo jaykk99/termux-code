@@ -22,15 +22,14 @@ async function captureLog(fn) {
 }
 
 describe('whole task in one run', () => {
-  it('finish_check_failed after one repair auto-continues and repairs in the same run', async () => {
+  it('finish check repair lands in the same run and concludes verified', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-finish-auto-'));
     const prompt = 'DELIVERABLE: Write result.json with unique record ids.\nSUCCESS CHECK: result.json parses as JSON and each record id is unique.';
     const replies = [
       call('write_file', { path: 'result.json', content: '{"items":[{"id":"A1"},{"id":"A1"}]}' }),
       plain('Done.'),
-      plain('Done.'), // second finish-check failure ends runTurn with finish_check_failed
-      call('write_file', { path: 'result.json', content: '{"items":[{"id":"A1"},{"id":"A2"}]}' }),
       plain('Done.'),
+      call('write_file', { path: 'result.json', content: '{"items":[{"id":"A1"},{"id":"A2"}]}' }),
     ];
     const metrics = {};
     try {
@@ -48,9 +47,9 @@ describe('whole task in one run', () => {
       assert.ok(out, lines.join('\n'));
       assert.equal(replies.length, 0);
       assert.equal(metrics.stopReason, 'verified_answer', lines.join('\n'));
-      assert.ok(metrics.autoContinuations >= 1, `autoContinuations=${metrics.autoContinuations}`);
-      assert.ok(lines.some((l) => /Not done yet — continuing with:/.test(l)), lines.join('\n'));
-      assert.ok(!lines.some((l) => /say ["']?continue/i.test(l)), lines.join('\n'));
+      assert.equal(metrics.verification, 'passed');
+      assert.ok(lines.some((l) => /giving one repair instruction before finish/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /deterministic finish check/.test(l)), lines.join('\n'));
       const saved = JSON.parse(await readFile(path.join(root, 'result.json'), 'utf8'));
       assert.deepEqual(saved.items.map((r) => r.id), ['A1', 'A2']);
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -121,8 +120,8 @@ describe('whole task in one run', () => {
       buildBudgetMs: 1000,
       oneShot: true,
       qualityGates: true,
-      verify: { enabled: true, command: 'node --check a.mjs && node --check b.mjs' },
-      verifyRunner: async () => 'exit 0\n',
+      verify: { enabled: true, command: 'node --test' },
+      verifyRunner: async () => 'exit 0\n# pass 2\n# fail 0',
       metrics: {},
       toolRunner: async (name, args, ctx) => {
         const result = await runTool(name, args, { ...ctx, approve: async () => true });

@@ -1232,9 +1232,10 @@ it('keeps a local repair moving after reading ordinary error text from disk', as
     assert.ok(stub.seen.length >= 4, result.stderr);
     assert.match(JSON.stringify(stub.seen[2].messages), /no successful file edits|no change|task completion check/i);
     assert.equal(await fs.readFile(path.join(ctx.project, 'parser.mjs'), 'utf8'), 'export const supported = true;\n');
-    // Auto-approve is the only mode (--ask ignored), so the verification
-    // check reruns instead of ending unverified.
-    assert.match(JSON.parse(result.stdout).outcome.reason, /^verified_answer$/);
+    // Auto-approve is the only mode (--ask ignored) and there is no behavior
+    // check in this empty project: a syntax-only parse is not verification,
+    // so the run ends honestly unverified instead of claiming verified.
+    assert.match(JSON.parse(result.stdout).outcome.reason, /^unverified_changes$/);
   } finally {
     await new Promise((resolve) => stub.server.close(resolve));
     await fs.rm(ctx.home, { recursive: true, force: true });

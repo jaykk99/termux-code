@@ -21,7 +21,7 @@ import { compactInPlace, needsCompaction, contextChars, compactionBudget, contex
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
@@ -1347,6 +1347,7 @@ async function checkOutputCitations(root, outputFile, flow) {
 
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   const changed = new Set();
+  const restoredFiles = new Set();
   let initialWorkspaceBaseline = {};
   const turnTools = [];
   let streamedThisReply = '';
@@ -1476,6 +1477,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // a fresh substantive prompt keeps its own classification.
   const resumedContinuation = Boolean(resumedTask?.prompt && isContinuationRequest(currentRequest));
   let originalRequest = resumedResearch || resumedContinuation ? resumedTask.prompt : currentRequest;
+  // Start notes (money brief, anchor, spec) belong with the task prompt, not
+  // as a newer last user message that replaces the task as turnText and
+  // auto-continue text.
+  const appendUserNote = (content) => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') {
+        messages[i] = { ...messages[i], content: `${messages[i].content}\n\n${content}` };
+        return;
+      }
+    }
+    messages.push({ role: 'user', content });
+  };
   // Dedicated money lane: compute the report with exact local decimals,
   // write it and run money-report-check before the model explains it.
   if (root && !agent.isSubagent && isMoneyReportTask(originalRequest)) {
@@ -1483,7 +1496,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const lane = await runMoneyLane({ prompt: originalRequest, root });
       if (lane.ok) {
         (metrics.moneyLane ||= { mode: lane.mode, file: lane.written, check: lane.check });
-        messages.push({ role: 'user', content: moneyLaneExplanationPrompt(lane) });
+        appendUserNote(moneyLaneExplanationPrompt(lane));
         console.log(C.dim(`  [money-lane] ${lane.mode} report written with exact decimals; money-report-check passed.`));
       }
     } catch { /* fall through to the normal model path */ }
@@ -1491,7 +1504,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest)) {
     const brief = moneyBrief(originalRequest, { maxPromptChars: agent.maxPromptChars || 12_000 });
     const table = moneyInputsTable(originalRequest);
-    if (brief || table) messages.push({ role: 'user', content: [brief, table].filter(Boolean).join('\n\n') });
+    if (brief || table) appendUserNote([brief, table].filter(Boolean).join('\n\n'));
   }
   // A checkpoint stores only the first 2000 chars of the prompt. Resuming
   // a huge staged prompt from that truncation drops its DELIVERABLE
@@ -2310,7 +2323,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // The full report prints the user's own prompt verbatim: the request
   // text with only the CLI-appended mode/skill notes stripped, or the
   // stored original task on a resumed continuation.
-  metrics.reportPrompt = resumedContinuation || resumedResearch ? originalRequest : requestText;
+  metrics.reportPrompt = resumedContinuation || resumedResearch ? originalRequest
+    : String(originalRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
   const multiStepRequest = requestNeedsTodos(resumedContinuation ? originalRequest : requestText);
   const referencePlan = agent.qualityGates && !chatIntent.chat && !progress.recon && !agent.isReconActive?.() && !agent.isSubagent && !recoveredCoding && !resumedContinuation
     ? designReferencePlan(requestText) : null;
@@ -2362,7 +2376,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Ordered module plan (case 11): code + its tests module by
   // module, README last. The order gate and per-module checkpoint
   // below enforce it; narration reports module/lines progress.
-  let bigPlan = bigBuild.needed ? bigBuildPlan(originalRequest) : null;
+  const stagedDeliverables = activeBigPrompt?.deliverables || agent.promptContext?.deliverables || [];
+  let bigPlan = bigBuild.needed ? bigBuildPlan(originalRequest, { deliverables: stagedDeliverables }) : null;
   const bigSalvaged = new Set();
   let bigModuleSteps = { path: null, count: 0, ceilings: 0 };
   const bigState = () => bigPlan && root ? moduleCheckpointState(bigPlan, {
@@ -2553,9 +2568,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
   const layered = [money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
-  else if (integrationNote) messages.push({ role: 'user', content: layered ? `${integrationNote}\n${layered}` : integrationNote });
-  else if (searchFirst) messages.push({ role: 'user', content: '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '') });
-  else if (layered) messages.push({ role: 'user', content: layered });
+  else {
+    const startNote = integrationNote ? (layered ? `${integrationNote}\n${layered}` : integrationNote)
+      : searchFirst ? '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '')
+        : layered;
+    if (startNote) {
+      // On a fresh turn the start notes belong with the task prompt, not as
+      // a separate newer user message. On an auto-continue slice the task is
+      // carried in resumedTask, and the note stays a new last message so the
+      // model sees the updated durable next file after the slice target lands.
+      if (resumedContinuation) messages.push({ role: 'user', content: startNote });
+      else appendUserNote(startNote);
+    }
+  }
   let todoNudges = 0;
   // Nudge for the output-artifact gate below. Capped at 2 per turn, like the
   // todo gate; past that the turn stops as incomplete instead of looping.
@@ -2920,7 +2945,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     try {
       const doc = await writeRepoDocumentation(root, originalRequest);
       if (!doc.handled) return null;
-      for (const rel of doc.written) changed.add(rel);
+      for (const rel of doc.written) {
+        const existed = changed.has(rel);
+        changed.add(rel);
+        try {
+          const lines = countLines(await fs.readFile(path.join(root, rel), 'utf8'));
+          recordSummaryFile(metrics.summaryFiles, rel, existed ? 'updated' : 'created', `${lines} lines`);
+        } catch { /* report detail is best effort */ }
+      }
       if (doc.written.length) progress.changed = true;
       return doc;
     } catch { return null; }
@@ -3056,7 +3088,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let touched = false;
     const next = planSteps.map((step) => {
       if (step.done || step.blocked) return step;
-      const match = /^Write\s+([^\s:]+)/i.exec(String(step.text ?? ''));
+      const match = /^(?:Write|Step\s+\d+\/\d+)\s+([^\s:]+)/i.exec(String(step.text ?? ''));
       const file = match?.[1]?.replace(/^\.\//, '');
       if (file && landed.has(file)) { touched = true; return { ...step, done: true }; }
       return step;
@@ -3483,6 +3515,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       sourceFiles,
       auditFiles,
       readContents: Object.fromEntries(readContents),
+      restoredFiles: [...restoredFiles],
       exists: (f) => { try { return Boolean(root && existsSync(path.join(root, f))); } catch { return false; } },
       outputFile: progress.outputFile || null,
       outputWritten: progress.outputWritten === true,
@@ -3616,6 +3649,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (gate.ok && requirementsTaskRequested(originalRequest)) {
         recordSummaryCheck(metrics.summaryChecks, 'requirements finish check (DELIVERABLES.md, STATUS.md)', 'passed');
+      }
+      // The deterministic check that decided the pass is the one recorded.
+      const provesNow = gate.ok && gate.checkedFiles.length > 0 && (
+        gate.deterministicProves === true ||
+        (gate.scriptRuns || []).some((r) => r && r.ok !== false) ||
+        /SUCCESS CHECK:/i.test(originalRequest));
+      if (provesNow) {
+        if (observedCheck !== 'passed' && metrics.verification !== 'passed') {
+          observedCheck = 'passed';
+          observedCheckCommand = 'deterministic finish check';
+          metrics.observedCheck = 'passed';
+          metrics.verification = 'passed';
+          delete metrics.unverified;
+        }
+        recordSummaryCheck(metrics.summaryChecks, 'deterministic finish check', 'passed');
       }
       finishGate = gate;
     }
@@ -3767,7 +3815,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.verbose) console.log(C.dim(`  [verify] \`${command}\` could not run here; trying fallback \`${fallback}\`.`));
       const fb = await (agent.verifyRunner ?? runCommand)(fallback, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
       if (exitCodeOf(fb) === 0 && !/Ran 0 tests/.test(fb)) {
-        recordSummaryCheck(metrics.summaryChecks, fallback, 'passed');
+        recordSummaryCheck(metrics.summaryChecks, fallback, isSyntaxOnlyCommand(fallback) ? 'syntax_only' : 'passed');
         return { command: fallback, output: fb, passed: true };
       }
     }
@@ -3843,6 +3891,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (command && checkRerunAllowed(command)) {
               if (agent.verbose) console.log(C.dim(`  [verify] Running ${command} to check the final state.`));
       const run = await runCheckWithFallback(command);
+      if (run.passed && isSyntaxOnlyCommand(run.command)) {
+        recordSummaryCheck(metrics.summaryChecks, run.command, 'syntax_only');
+        observedCheck = 'syntax_only';
+        observedCheckCommand = run.command;
+        metrics.observedCheck = 'syntax_only';
+        metrics.verification = 'syntax_only';
+        console.log(C.dim(`  [verify] Syntax checked, not run: ${run.command}. Run the tests or smoke check to verify behavior.`));
+        return 'syntax_only';
+      }
       recordSummaryCheck(metrics.summaryChecks, run.command, run.passed ? 'passed' : 'failed');
       if (run.passed) {
         observedCheck = 'passed';
@@ -3876,7 +3933,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // gates judge the focused pass. A syntax-only check alone is never
         // verified.
         if (metrics.focusedCheckPassed) return null;
-        recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'passed');
+        recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'syntax_only');
         observedCheck = 'syntax_only';
         metrics.observedCheck = 'syntax_only';
         metrics.verification = 'syntax_only';
@@ -5222,7 +5279,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               continue;
             }
             if (syntax.checked.length > 0) {
-              recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'passed');
+              recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'syntax_only');
               for (const check of syntax.checked) {
                 recordStageEvidence(flow, { kind: 'checked', value: { command: check.command, status: 'passed' } });
               }
@@ -5914,7 +5971,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // for .cjs/.mjs/.js, py_compile, sh -n, json parse.
           const syntax = await syntaxCheckChangedFiles(root, [...changed]).catch(() => null);
           if (syntax?.checked.length && !syntax.failures.length) {
-            for (const check of syntax.checked) recordSummaryCheck(metrics.summaryChecks, check.command, 'passed');
+            for (const check of syntax.checked) recordSummaryCheck(metrics.summaryChecks, check.command, 'syntax_only');
             observedCheck = 'syntax_only';
             metrics.observedCheck = 'syntax_only';
             metrics.verification = 'syntax_only';
@@ -6035,13 +6092,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       narration.refresh?.();
       const verifyRun = await runCheckWithFallback(v.command).finally(() => narration.stop());
       const output = verifyRun.output;
-      recordSummaryCheck(metrics.summaryChecks, verifyRun.command,
-        verifyRun.passed ? 'passed'
+      const verifyCmd = verifyRun.command || v.command;
+      const syntaxOnlyPass = verifyRun.passed && isSyntaxOnlyCommand(verifyCmd);
+      recordSummaryCheck(metrics.summaryChecks, verifyCmd,
+        syntaxOnlyPass ? 'syntax_only'
+          : verifyRun.passed ? 'passed'
           : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
           : /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output) ? 'runner_error' : 'failed');
-      narration.note(checkResultText(verifyRun.command || v.command, verifyRun.passed));
-      if (verifyRun.passed) { workStatus.progress(`check passed: ${verifyRun.command || v.command}`); planCap.noteProgress(); }
-      else workStatus.failed(`check failed: ${verifyRun.command || v.command}`);
+      if (syntaxOnlyPass) {
+        observedCheck = 'syntax_only';
+        observedCheckCommand = verifyCmd;
+        metrics.observedCheck = 'syntax_only';
+        metrics.verification = 'syntax_only';
+        console.log(C.dim(`  [verify] Syntax checked, not run: ${verifyCmd}. Run the tests or smoke check to verify behavior.`));
+        console.log(C.amber(`  [verify] Check pending: ${verifyCmd}. Only a syntax check ran; it does not execute the code or prove behavior. Next: run the tests or a behavioral check, then finish.`));
+        noteUnverified(verifyCmd, 'only a syntax check ran (it does not execute the code or prove behavior)',
+          'run the tests or a behavioral check, then finish');
+        metrics.stopReason = 'unverified_changes';
+        await reportTaskCheckpoint('unverified_changes');
+        if (reply.text) printAnswer(reply.text);
+        return reply.text ?? '';
+      }
+      narration.note(checkResultText(verifyCmd, verifyRun.passed));
+      if (verifyRun.passed) { workStatus.progress(`check passed: ${verifyCmd}`); planCap.noteProgress(); }
+      else workStatus.failed(`check failed: ${verifyCmd}`);
       if (verifyRun.passed) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
@@ -7230,7 +7304,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
           narration.note(checkResultText(projectCheck.command, projectCheck.status === 'passed'));
           if (projectCheck.status === 'passed') { workStatus.progress(`check passed: ${projectCheck.command}`); planCap.noteProgress(); }
-          else workStatus.failed(`check failed: ${projectCheck.command}`);
+          else if (projectCheck.status === 'failed') workStatus.failed(`check failed: ${projectCheck.command}`);
         }
         else if (call.name === 'bash' && !sideVerifyNote) { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
         else if (call.name === 'run_tests' && !sideVerifyNote) { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
@@ -7381,6 +7455,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (next) {
             observedCheck = next;
             observedCheckCommand = projectCheck?.command || String(call.args.command ?? '').trim() || null;
+            if (next === 'syntax_only' && metrics.verification !== 'passed') metrics.verification = 'syntax_only';
           }
         }
         // A test file written after the verify nudge re-arms it: live
@@ -7422,6 +7497,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (wroteFiles(call.name, result)) {
         const paths = pathsFromCall(call);
+        if (call.name === 'checkpoint') {
+          const restored = /^Restored \d+ file\(s\) from checkpoint \S+ \(restored: ([^)]+)\)/.exec(String(result ?? ''));
+          if (restored) for (const p of restored[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+            paths.push(p);
+            restoredFiles.add(p);
+          }
+        }
         if (paths.length) providerScope = `file:${paths[0]}`;
         for (const p of paths.length ? paths : ['(project files)']) changed.add(p);
         // Summary facts: classify from the tool's own result verb, so
@@ -8765,7 +8847,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     if (!runErrors || runErrors.written) return metrics?.runErrors || null;
     if (metrics?.plainChat) return null;
     if (metrics?.stopReason === 'verified_answer' && metrics?.verification === 'passed') {
-      runErrors.recover((e) => e.kind === 'provider_error' || e.kind === 'provider_wait_limit');
+      // The independent finish gate already proved the real output. Stray
+      // path misses from exploratory reads are not open work and must not
+      // flip the verified conclusion into open_errors at report time.
+      const gateProved = metrics?.finishCheck?.ok === true;
+      runErrors.recover((e) => e.kind === 'provider_error' || e.kind === 'provider_wait_limit' || gateProved);
     }
     const summary = await runErrors.write(root);
     if (metrics) {
