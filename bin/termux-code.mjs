@@ -129,6 +129,9 @@ import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
+import { createToolCallGuard } from '../lib/tool-call-guard.mjs';
+import { runMoneyLane, moneyLaneExplanationPrompt } from '../lib/money-lane.mjs';
+import { moneyBrief, moneyInputsTable } from '../lib/money-brief.mjs';
 import { redactAllSecrets, redactDeep } from '../lib/secret-guard.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
 import { checkMoneyReport, isMoneyReportTask, isMoneyActionTask, checkMoneyActionReadiness, moneyReportNudge } from '../lib/money-report-check.mjs';
@@ -1451,6 +1454,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // a fresh substantive prompt keeps its own classification.
   const resumedContinuation = Boolean(resumedTask?.prompt && isContinuationRequest(currentRequest));
   let originalRequest = resumedResearch || resumedContinuation ? resumedTask.prompt : currentRequest;
+  // Dedicated money lane: compute the report with exact local decimals,
+  // write it and run money-report-check before the model explains it.
+  if (root && !agent.isSubagent && isMoneyReportTask(originalRequest)) {
+    try {
+      const lane = await runMoneyLane({ prompt: originalRequest, root });
+      if (lane.ok) {
+        (metrics.moneyLane ||= { mode: lane.mode, file: lane.written, check: lane.check });
+        messages.push({ role: 'user', content: moneyLaneExplanationPrompt(lane) });
+        console.log(C.dim(`  [money-lane] ${lane.mode} report written with exact decimals; money-report-check passed.`));
+      }
+    } catch { /* fall through to the normal model path */ }
+  }
+  if (isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest)) {
+    const brief = moneyBrief(originalRequest, { maxPromptChars: agent.maxPromptChars || 12_000 });
+    const table = moneyInputsTable(originalRequest);
+    if (brief || table) messages.push({ role: 'user', content: [brief, table].filter(Boolean).join('\n\n') });
+  }
   // A checkpoint stores only the first 2000 chars of the prompt. Resuming
   // a huge staged prompt from that truncation drops its DELIVERABLE
   // contract and made the finish gate pass on nine missing files (live
@@ -5243,6 +5263,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
+          if (metrics.moneyLane && !metrics.moneyLane.ok) metrics.moneyLane = { ...metrics.moneyLane, ok: false };
           const note = `Turn incomplete: money check failed: ${reportIssues[0].message}`;
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           console.log(C.red('  [money-report] ' + note));
@@ -5798,7 +5819,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // or dead-ending after one correction.
     const heldResults = new Map();
     repeatHeldThisStep = false;
-    if (reply.toolCalls.length) {
+    // A checked money-lane report is final: the model explains it and does
+    // not overwrite it with hand arithmetic or loop on extra tool calls.
+    if (metrics.moneyLane?.ok && reply.toolCalls.length) {
+      for (const call of reply.toolCalls) {
+        heldResults.set(call, `MONEY_LANE_DONE: ${metrics.moneyLane.file} was already written with exact decimals and money-report-check passed. Do not call tools or rewrite it; reply now with a short plain-words explanation of the checked report.`);
+        console.log(C.amber(`  [money-lane] Held ${call.name}; report is already written and checked.`));
+      }
+    }
+    if (reply.toolCalls.length && !metrics.moneyLane?.ok) {
+      const guard = (agent._toolCallGuard ||= createToolCallGuard({ knownTools: TOOL_SCHEMA, scopedTools: agent.allowedTools || null }));
+      guard.beginStep();
       const repairs = (agent.argRepairs ||= new Map());
       for (const call of reply.toolCalls) {
         // A near-miss name that unambiguously means one real tool
@@ -5823,6 +5854,42 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         call.name = repairedCall.call.name;
         if (repairedCall.ok) call.args = repairedCall.call.args;
+        // One pre-dispatch repair attempt then drop-and-continue for invalid
+        // JSON, unknown/out-of-scope tools and missing required arguments.
+        // The edit-repair ladder below keeps its richer recovery sequence.
+        const unknownClass = !repairedCall.ok && repairedCall.class === 'unknown-tool';
+        const unknownSeen = (agent._guardUnknownSeen ||= new Set());
+        // A repeated identical unknown tool is the existing loop breaker
+        // (two repeats stop with a plain report); every other invalid call
+        // gets one repair, then drop-and-continue.
+        const skipGuardForUnknownRepeat = unknownClass && unknownSeen.has(String(call.name || ''));
+        if (!skipGuardForUnknownRepeat &&
+            !String(call.name || '').startsWith('mcp__') &&
+            !['edit_file', 'multi_edit'].includes(call.name) &&
+            (!repairedCall.ok || (Array.isArray(agent.allowedTools) && agent.allowedTools.length && !agent.allowedTools.includes(call.name)))) {
+          const guarded = guard.check(call);
+          if (guarded.action !== 'run') {
+            const instruction = guarded.action === 'repair'
+              ? `${guarded.feedback}${repairedCall.feedback ? `\n${repairedCall.feedback}` : ''}`
+              : guarded.note;
+            heldResults.set(call, instruction);
+            if (guarded.action === 'repair') {
+              if (unknownClass) {
+                unknownSeen.add(String(call.name || ''));
+                unknownToolCalls += 1;
+              }
+              metrics.toolCallRepairs = (metrics.toolCallRepairs || 0) + 1;
+              console.log(C.dim(`  [guard] ${call.name || '(no name)'}: ${guarded.problem.slice(0, 120)} — one repair requested.`));
+              if (!['edit_file', 'multi_edit'].includes(call.name)) {
+                console.log(C.dim(`  ⎿  Fixing that ${call.name} call…`));
+              }
+            } else {
+              metrics.toolCallDrops = (metrics.toolCallDrops || 0) + 1;
+              console.log(C.amber(`  [guard] Dropped malformed ${call.name || '(no name)'} call; turn continues.`));
+            }
+            continue;
+          }
+        }
         if (testsProtected(originalRequest) &&
             ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
             isTestPath(call.args?.path ?? call.args?.file ?? '') &&
@@ -7461,7 +7528,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (allExist || hardIssue || stepWrote || changed.size > changedBefore) {
           finishCheckTries += 1;
           metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
-          if (agent.verbose) console.log(C.amber(`  [finish-check] ${gate.issues[0].message}; giving one repair instruction before finish.`));
+          console.log(C.amber(`  [finish-check] ${gate.issues[0].message}; giving one repair instruction before finish.`));
           messages.push({ role: 'user', content: finishRepairInstruction(gate) });
           stillWorking = true;
           continue;

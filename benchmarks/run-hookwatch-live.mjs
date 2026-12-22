@@ -184,9 +184,15 @@ function runCmd(cmd, args, { cwd, env, input, timeout = 60_000 } = {}) {
     const cap = (s, chunk) => (s + chunk.toString()).slice(-250_000);
     child.stdout.on('data', (d) => { stdout = cap(stdout, d); });
     child.stderr.on('data', (d) => { stderr = cap(stderr, d); });
-    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch {} }, timeout);
-    child.on('error', (err) => { clearTimeout(timer); resolve({ code: 127, stdout, stderr: String(err?.message || err), timedOut }); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? 1, stdout, stderr, timedOut }); });
+    let killTimer = null;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      // Ask the child to print its partial verdict/report before any kill.
+      try { child.kill('SIGTERM'); } catch {}
+      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 10_000);
+    }, timeout);
+    child.on('error', (err) => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve({ code: 127, stdout, stderr: String(err?.message || err), timedOut }); });
+    child.on('close', (code) => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve({ code: code ?? 1, stdout, stderr, timedOut }); });
     if (child.stdin) {
       child.stdin.on('error', () => {});
       child.stdin.end(input ?? '');
@@ -413,8 +419,9 @@ async function main() {
     const promptPreserved = json?.input?.originalPromptPreserved ?? null;
     const inspection = await inspectWorkspace(project, prompt);
     const summary = routeErrorSummary(childRun.stderr, json) || '';
+    const stopLine = String(childRun.stderr || '').split('\n').map((l) => l.trim()).filter((l) => /\[interrupt\]|Stopped:|Task checkpoint saved/.test(l)).slice(-2).join(' | ');
     const error = childRun.timedOut
-      ? `runner timeout after ${CHILD_TIMEOUT_MS}ms (child killed before final JSON)${summary ? ` — last route: ${summary}` : ''}`
+      ? `runner timeout after ${CHILD_TIMEOUT_MS}ms; SIGTERM sent; partial stop line: ${stopLine || summary || (json ? 'final JSON present' : 'no stop line captured')}${summary ? ` — last route: ${summary}` : ''}`
       : summary;
     const gradeInfo = grade({ json, run: childRun, inspection, promptPreserved });
     console.log(`done ${m.provider}/${m.id} -> ${gradeInfo.result} exit=${childRun.code} ${durationMs}ms error=${error.slice(0, 140)}`);

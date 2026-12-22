@@ -1,6 +1,6 @@
 # HookWatch 100,000-character live model report
 
-- Run: 2026-12-22T01:17:27.618Z to 2026-12-22T01:32:30.730Z
+- Run: 2026-12-22T02:32:22.902Z to 2026-12-22T02:47:26.289Z
 - Prompt file: `benchmarks/hookwatch-prompt-100k.txt` — 101025 characters, SHA-256 `e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f`
 - Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02 and CANARY_REQ_03. Every model received the same bytes.
 - Routes: real zero-key routes only (Free AI public endpoint, AI Horde live workers, and the Venice guest Worker when its GET advertises the new build). No stubs or scripted substitutes; all provider API keys were removed from every child process environment. The Venice guest Worker was not deployed.
@@ -15,167 +15,158 @@
 
 | Model | Result | Deliverables | Tests | Prompt kept | Exact ending error / blocker |
 | --- | --- | --- | --- | --- | --- |
-| `freeai/free-ai` | PARTIAL | 5/11 core (5/14 checks) | not run | true | - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on part of the build is not d — provider wait limit reached (outage exhausted) \| blocked: pro |
-| `horde/koboldcpp/mini-magnum-12b-v1.1` | PARTIAL | 4/11 core (4/14 checks) | not run | true | [2m [chain] answered by horde/Qwen/Qwen4-35B-A3B[0m \| [2m [chain] answered by horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m |
-| `horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B` | PARTIAL | 4/11 core (7/14 checks) | not run | true | horde/any failed: invalid tool calls \| horde/any failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with r |
-| `horde/koboldcpp/demigod-goliath-120b` | FAIL | 0/11 core (0/14 checks) | not run | true | horde/koboldcpp/demigod-goliath-120b failed: invalid tool calls — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, h |
-| `horde/koboldcpp/gemma-4-31B-it-heretic` | FAIL | 0/11 core (0/14 checks) | not run | true | horde/koboldcpp/gemma-4-31B-it-heretic failed: invalid tool calls \| horde/any failed: invalid tool calls — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwa |
-| `horde/MiMo-V2.6-Distill-Qwen-9B` | FAIL | 0/11 core (0/14 checks) | not run | true | freeai/free-ai failed: empty reply \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/any failed: invalid tool calls — - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| - loop breaker tripped 1 time(s) this turn; the repeated approach did not finish the task — provider wait limit reached (o |
-| `horde/koboldcpp/debug-mini-magnum-12b-v1.1` | PARTIAL | 6/11 core (9/14 checks) | not run | true | horde/any failed: empty reply \| horde/koboldcpp/debug-mini-magnum-12b-v1.1 failed: auth/access \| freeai/free-ai failed: empty reply \| horde/koboldcpp/gemma-4-31B-it-heretic failed: invalid tool calls — - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on — provider wait limit reached (outage exhausted) \| - loop breaker tripped 1 time(s) this turn; the repeated approach did not finish the task — provider wai |
-| `horde/koboldcpp/Rocinante-X-12B` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
-| `horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M` | PARTIAL | 5/11 core (5/14 checks) | not run | true | horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access \| horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access \| horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access \| horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access — [2m [chain] horde: unclassified error · 20.3s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m \| [2m [chain] horde: auth/access (HTTP 403) · 0.6s — trying the next route[0m |
-| `horde/koboldcpp/L3-Super-Nova-RP-8B` | FAIL | 0/11 core (0/14 checks) | not run | true | horde/koboldcpp/L3-Super-Nova-RP-8B failed: invalid tool calls \| horde/koboldcpp/L3-Super-Nova-RP-8B failed: empty reply \| horde/any failed: invalid tool calls \| horde/koboldcpp/L3-Super-Nova-RP-8B failed: invalid tool calls — [work] horde/koboldcpp/L3-Super-Nova-RP-8B sent invalid tool calls; asking it to resend one valid call \| [2m [chain] horde: auth/access (HTTP 403) · 0.9s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m |
-| `horde/koboldcpp/Qwen3-Coder-Next` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
-| `horde/Qwen/Qwen4-35B-A3B` | PARTIAL | 6/11 core (9/14 checks) | not run | true | horde/Qwen/Qwen4-35B-A3B failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/Qwen/Qwen4-35B-A3B failed: invalid tool calls — - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on — provider wait limit reached (outage exhausted) \| - loop breaker tripped 1 time(s) this turn; the repeated approach did not finish the task — provider wait limit reached (outage exhausted) \| blocked: provider |
+| `freeai/free-ai` | PARTIAL | 9/11 core (9/14 checks) | pass (exit 0) | true | [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m |
+| `horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
+| `horde/koboldcpp/gemma-4-31B-it-heretic` | PARTIAL | 2/11 core (2/14 checks) | not run | true | [2m [chain] answered by horde/any[0m \| [2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m |
+| `horde/koboldcpp/Rocinante-X-12B` | FAIL | 0/11 core (0/14 checks) | not run | true | horde/koboldcpp/Rocinante-X-12B failed: invalid tool calls \| horde/koboldcpp/Rocinante-X-12B failed: empty reply — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md |
+| `horde/koboldcpp/Qwen3-Coder-Next` | PARTIAL | 2/11 core (2/14 checks) | not run | true | horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on part of the build is — provider wait limit rea |
+| `horde/MiMo-V2.6-Distill-Qwen-9B` | PARTIAL | 6/11 core (9/14 checks) | not run | true | horde/any failed: invalid tool calls \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, h |
+| `horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650` | PARTIAL | 2/11 core (2/14 checks) | not run | true | horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650 failed: auth/access \| horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650 failed: auth/access \| horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650 failed: auth/access \| horde/any failed: invalid tool calls — [2m [chain] horde: invalid tool calls · 31.5s — trying the next route[0m \| [work] horde/any sent invalid tool calls after 31s; moving on \| [work] horde/any sent invalid tool calls; asking it to resend one valid call |
+| `horde/koboldcpp/L3-Super-Nova-RP-8B` | PARTIAL | 2/11 core (2/14 checks) | not run | true | horde/any failed: invalid tool calls \| horde/any failed: empty reply — [2m [chain] horde: unclassified error · 41.3s — trying the next route[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m |
+| `horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic` | PARTIAL | 2/11 core (2/14 checks) | not run | true | horde/any failed: empty reply \| horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic failed: auth/access \| freeai/free-ai failed: rate limited \| freeai/free-ai failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwat |
+| `horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1` | PARTIAL | 2/11 core (2/14 checks) | not run | true | horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 failed: invalid tool calls — [2m [chain] horde: invalid tool calls · 43.5s — trying the next route[0m \| [work] horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 sent invalid tool calls after 43s; moving on \| [work] horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 sent invalid tool calls; asking it to resend one valid call |
+| `horde/Qwen/Qwen4-35B-A3B` | PARTIAL | 3/11 core (3/14 checks) | not run | true | horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls — [2m [chain] horde: invalid tool calls · 15.3s — trying the next route[0m \| [work] horde/any sent invalid tool calls after 15s; moving on \| [work] horde/any sent invalid tool calls; asking it to resend one valid call |
 | `horde/Qwen/Qwen3.8-Flash-Next` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
 | `horde/aphrodite/TheDrummer/Skyfall-31B-v4.2` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
-| `horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
-| `horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic` | PARTIAL | 7/11 core (10/14 checks) | not run | true | horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic failed: invalid tool calls \| horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build i |
-| `horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` | PARTIAL | 7/11 core (10/14 checks) | not run | true | horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls \| horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with re |
-| `horde/any` | FAIL | 0/11 core (0/14 checks) | not run | true | horde/any failed: invalid tool calls \| horde/any failed: empty reply \| freeai/free-ai failed: empty reply — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookw |
+| `horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3` | PARTIAL | 2/11 core (2/14 checks) | not run | true | horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls \| horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write ev |
+| `horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic` | FAIL | 0/11 core (0/14 checks) | not run | true | - Outcome: Provider wait limit reached \| Stopped: provider wait limit reached \| blocked: provider wait limit reached (outage exhausted) — first not-done item: Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, using [NEEDED EXCERPTS] and the outline; do not read the prompt first. |
+| `horde/koboldcpp/demigod-goliath-120b` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
+| `horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2` | FAIL | 0/11 core (0/14 checks) | not run | true | [2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route[0m \| [2m [chain] horde: unclassified error · 91.2s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m |
+| `horde/any` | FAIL | 0/11 core (0/14 checks) | not run | true | horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls — [work] horde/any sent invalid tool calls; asking it to resend one valid call \| [2m [chain] answered by horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1[0m \| [2m [chain] answered by freeai/free-ai[0m |
 
 ## Deliverable detail
 
 ### freeai/free-ai — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":25}`, ok=false, exit=1, 610.7s
+- Outcome: `{"status":"interrupted","label":"Time budget reached","reason":"budget","toolResults":45}`, ok=false, exit=1, 903.1s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, server / POST /hook/:source, local persistence, replay + retry/backoff, CLI entrypoint
-- Missing: RESEARCH.md, README.md, HMAC verification, SSRF guard / ssrf_blocked, dark web UI, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Tests: no test file found
+- Deliverables hit: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, replay + retry/backoff, dark web UI, CLI entrypoint, test file
+- Missing: HMAC verification, SSRF guard / ssrf_blocked, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: `npm test` exit 0: > hookwatch@1.0.0 test > node --test ✔ test/hookwatch.test.mjs (54.508905ms) ℹ tests 1 ℹ suites 0 ℹ pass 1 ℹ fail 0 ℹ cancelled 0 ℹ skipped 0 ℹ todo 0 ℹ duration_ms 66.786691
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on part of the build is not d — provider wait limit reached (outage exhausted) \| blocked: pro
-- Route trace: freeai/free-ai=used
-- Files (4): bin/hookwatch.js, package-lock.json, package.json, server.mjs
+- Exact ending error / blocker: [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m
+- Route trace: freeai/free-ai=used; freeai/free-ai=used
+- Files (7): README.md, RESEARCH.md, index.html, package-lock.json, package.json, server.mjs, test/hookwatch.test.mjs
 
-### horde/koboldcpp/mini-magnum-12b-v1.1 — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Time budget reached","reason":"budget","toolResults":6}`, ok=false, exit=1, 902.8s
+### horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B — FAIL
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 135.3s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, RESEARCH.md, replay + retry/backoff, CLI entrypoint
-- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, SSRF guard / ssrf_blocked, dark web UI, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Deliverables hit: none
+- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: [2m [chain] answered by horde/Qwen/Qwen4-35B-A3B[0m \| [2m [chain] answered by horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m
-- Route trace: horde/koboldcpp/mini-magnum-12b-v1.1=used; horde/koboldcpp/mini-magnum-12b-v1.1=used; horde/koboldcpp/mini-magnum-12b-v1.1=used
-- Files (2): RESEARCH.md, package.json
+- Exact ending error / blocker: Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho
 
-### horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":9}`, ok=false, exit=1, 580.6s
+### horde/koboldcpp/gemma-4-31B-it-heretic — PARTIAL
+- Outcome: `{"status":"interrupted","label":"Tool calls kept repeating","reason":"repeated_tool_call","toolResults":19}`, ok=false, exit=1, 245.1s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, RESEARCH.md, replay + retry/backoff, SSRF guard / ssrf_blocked, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, dark web UI, CLI entrypoint, test file
+- Deliverables hit: hookwatch/ folder, RESEARCH.md
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/any failed: invalid tool calls \| horde/any failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with r
-- Route trace: horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B=used
+- Exact ending error / blocker: [2m [chain] answered by horde/any[0m \| [2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m
+- Route trace: horde/any=used
 - Files (1): RESEARCH.md
 
-### horde/koboldcpp/demigod-goliath-120b — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":11}`, ok=false, exit=1, 517.8s
-- Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: none
-- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Tests: no test file found
-- Exact canary quotes: not verified
-- Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/koboldcpp/demigod-goliath-120b failed: invalid tool calls — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, h
-- Route trace: horde/koboldcpp/demigod-goliath-120b=used; horde/koboldcpp/demigod-goliath-120b=used; horde/koboldcpp/demigod-goliath-120b=failed(invalid tool calls)
-
-### horde/koboldcpp/gemma-4-31B-it-heretic — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 753.5s
-- Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: none
-- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Tests: no test file found
-- Exact canary quotes: not verified
-- Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/koboldcpp/gemma-4-31B-it-heretic failed: invalid tool calls \| horde/any failed: invalid tool calls — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwa
-- Route trace: horde/koboldcpp/gemma-4-31B-it-heretic=failed(invalid tool calls); horde/koboldcpp/gemma-4-31B-it-heretic=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/koboldcpp/gemma-4-31B-it-heretic=used; horde/any=used
-
-### horde/MiMo-V2.6-Distill-Qwen-9B — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":7}`, ok=false, exit=1, 464.5s
-- Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: none
-- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Tests: no test file found
-- Exact canary quotes: not verified
-- Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: freeai/free-ai failed: empty reply \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/any failed: invalid tool calls — - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| - loop breaker tripped 1 time(s) this turn; the repeated approach did not finish the task — provider wait limit reached (o
-- Route trace: horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); freeai/free-ai=failed(empty reply); horde/koboldcpp/mini-magnum-12b-v1.1=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=failed(invalid tool calls)
-
-### horde/koboldcpp/debug-mini-magnum-12b-v1.1 — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":20}`, ok=false, exit=1, 664.7s
-- Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, RESEARCH.md, server / POST /hook/:source, replay + retry/backoff, SSRF guard / ssrf_blocked, CLI entrypoint, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Missing: README.md, local persistence, HMAC verification, dark web UI, test file
-- Tests: no test file found
-- Exact canary quotes: verified in RESEARCH.md
-- Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/any failed: empty reply \| horde/koboldcpp/debug-mini-magnum-12b-v1.1 failed: auth/access \| freeai/free-ai failed: empty reply \| horde/koboldcpp/gemma-4-31B-it-heretic failed: invalid tool calls — - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on — provider wait limit reached (outage exhausted) \| - loop breaker tripped 1 time(s) this turn; the repeated approach did not finish the task — provider wai
-- Route trace: horde/koboldcpp/debug-mini-magnum-12b-v1.1=failed(auth/access); horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); horde/koboldcpp/debug-mini-magnum-12b-v1.1=failed(auth/access); freeai/free-ai=failed(empty reply); horde/koboldcpp/gemma-4-31B-it-heretic=failed(invalid tool calls)
-- Files (2): RESEARCH.md, package.json
-
 ### horde/koboldcpp/Rocinante-X-12B — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 413.5s
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 145.5s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
 - Deliverables hit: none
 - Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho
-- Route trace: horde/koboldcpp/Rocinante-X-12B=used
+- Exact ending error / blocker: horde/koboldcpp/Rocinante-X-12B failed: invalid tool calls \| horde/koboldcpp/Rocinante-X-12B failed: empty reply — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md
+- Route trace: horde/koboldcpp/Rocinante-X-12B=failed(invalid tool calls); horde/koboldcpp/Rocinante-X-12B=failed(empty reply)
 
-### horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Time budget reached","reason":"budget","toolResults":36}`, ok=false, exit=1, 902.9s
+### horde/koboldcpp/Qwen3-Coder-Next — PARTIAL
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":29}`, ok=false, exit=1, 812.0s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, RESEARCH.md, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI
-- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Deliverables hit: hookwatch/ folder, RESEARCH.md
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access \| horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access \| horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access \| horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M failed: auth/access — [2m [chain] horde: unclassified error · 20.3s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m \| [2m [chain] horde: auth/access (HTTP 403) · 0.6s — trying the next route[0m
-- Route trace: horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M=failed(invalid tool calls); horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M=failed(auth/access); horde/any=used
+- Exact ending error / blocker: horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on part of the build is — provider wait limit rea
+- Route trace: horde/any=used; horde/any=failed(invalid tool calls); horde/any=used
 - Files (3): RESEARCH.md, index.html, package.json
 
-### horde/koboldcpp/L3-Super-Nova-RP-8B — FAIL
-- Outcome: `{"status":"interrupted","label":"Time budget reached","reason":"budget","toolResults":6}`, ok=false, exit=1, 902.7s
+### horde/MiMo-V2.6-Distill-Qwen-9B — PARTIAL
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":28}`, ok=false, exit=1, 852.5s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: none
-- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Deliverables hit: hookwatch/ folder, RESEARCH.md, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Missing: README.md, server / POST /hook/:source, dark web UI, CLI entrypoint, test file
 - Tests: no test file found
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/koboldcpp/L3-Super-Nova-RP-8B failed: invalid tool calls \| horde/koboldcpp/L3-Super-Nova-RP-8B failed: empty reply \| horde/any failed: invalid tool calls \| horde/koboldcpp/L3-Super-Nova-RP-8B failed: invalid tool calls — [work] horde/koboldcpp/L3-Super-Nova-RP-8B sent invalid tool calls; asking it to resend one valid call \| [2m [chain] horde: auth/access (HTTP 403) · 0.9s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m
-- Route trace: horde/koboldcpp/L3-Super-Nova-RP-8B=used; horde/koboldcpp/L3-Super-Nova-RP-8B=failed(invalid tool calls); horde/koboldcpp/L3-Super-Nova-RP-8B=used; horde/any=failed(invalid tool calls); horde/any=used; horde/koboldcpp/L3-Super-Nova-RP-8B=used; horde/koboldcpp/L3-Super-Nova-RP-8B=failed(invalid tool calls); horde/koboldcpp/L3-Super-Nova-RP-8B=failed(empty reply); horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/koboldcpp/L3-Super-Nova-RP-8B=failed(invalid tool calls); horde/koboldcpp/L3-Super-Nova-RP-8B=used
+- Exact ending error / blocker: horde/any failed: invalid tool calls \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access \| horde/MiMo-V2.6-Distill-Qwen-9B failed: auth/access — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, h
+- Route trace: horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); freeai/free-ai=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=failed(invalid tool calls); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access); horde/any=used; horde/MiMo-V2.6-Distill-Qwen-9B=failed(auth/access)
+- Files (3): RESEARCH.md, index.html, package.json
 
-### horde/koboldcpp/Qwen3-Coder-Next — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 281.0s
+### horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650 — PARTIAL
+- Outcome: `{"status":"interrupted","label":"Time budget reached","reason":"budget","toolResults":26}`, ok=false, exit=1, 903.1s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: none
-- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Deliverables hit: hookwatch/ folder, RESEARCH.md
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho
-- Route trace: horde/koboldcpp/Qwen3-Coder-Next=used
+- Exact ending error / blocker: horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650 failed: auth/access \| horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650 failed: auth/access \| horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650 failed: auth/access \| horde/any failed: invalid tool calls — [2m [chain] horde: invalid tool calls · 31.5s — trying the next route[0m \| [work] horde/any sent invalid tool calls after 31s; moving on \| [work] horde/any sent invalid tool calls; asking it to resend one valid call
+- Route trace: horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); freeai/free-ai=failed(rate limited); freeai/free-ai=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); horde/any=used; horde/koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650=failed(auth/access); horde/any=failed(invalid tool calls)
+- Files (3): RESEARCH.md, index.html, package.json
+
+### horde/koboldcpp/L3-Super-Nova-RP-8B — PARTIAL
+- Outcome: `{"status":"blocked","label":"Finish check failed: a named deliverable is missing or invalid","reason":"finish_check_failed","toolResults":30}`, ok=false, exit=1, 741.7s
+- Prompt kept start to finish: `true`; input prompt chars: 101025
+- Deliverables hit: hookwatch/ folder, RESEARCH.md
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: no test file found
+- Exact canary quotes: not verified
+- Independent HTTP smoke: not run; cannot claim PASS
+- Exact ending error / blocker: horde/any failed: invalid tool calls \| horde/any failed: empty reply — [2m [chain] horde: unclassified error · 41.3s — trying the next route[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m
+- Route trace: horde/any=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); horde/koboldcpp/L3-Super-Nova-RP-8B=used
+- Files (1): RESEARCH.md
+
+### horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic — PARTIAL
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":3}`, ok=false, exit=1, 270.6s
+- Prompt kept start to finish: `true`; input prompt chars: 101025
+- Deliverables hit: hookwatch/ folder, RESEARCH.md
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: no test file found
+- Exact canary quotes: not verified
+- Independent HTTP smoke: not run; cannot claim PASS
+- Exact ending error / blocker: horde/any failed: empty reply \| horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic failed: auth/access \| freeai/free-ai failed: rate limited \| freeai/free-ai failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwat
+- Route trace: horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic=used; horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic=failed(invalid tool calls); horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic=failed(auth/access); horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic=failed(auth/access); freeai/free-ai=failed(rate limited); freeai/free-ai=failed(empty reply)
+- Files (1): RESEARCH.md
+
+### horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 — PARTIAL
+- Outcome: `{"status":"interrupted","label":"Tool calls kept repeating","reason":"repeated_tool_call","toolResults":49}`, ok=false, exit=1, 773.6s
+- Prompt kept start to finish: `true`; input prompt chars: 101025
+- Deliverables hit: hookwatch/ folder, RESEARCH.md
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: no test file found
+- Exact canary quotes: not verified
+- Independent HTTP smoke: not run; cannot claim PASS
+- Exact ending error / blocker: horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 failed: invalid tool calls — [2m [chain] horde: invalid tool calls · 43.5s — trying the next route[0m \| [work] horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 sent invalid tool calls after 43s; moving on \| [work] horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1 sent invalid tool calls; asking it to resend one valid call
+- Route trace: horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1=used; horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1=failed(invalid tool calls); horde/koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1=used
+- Files (4): RESEARCH.md, index.html, package.json, server.mjs
 
 ### horde/Qwen/Qwen4-35B-A3B — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":11}`, ok=false, exit=1, 513.2s
+- Outcome: `{"status":"interrupted","label":"Time budget reached","reason":"budget","toolResults":13}`, ok=false, exit=1, 903.0s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, RESEARCH.md, local persistence, replay + retry/backoff, SSRF guard / ssrf_blocked, CLI entrypoint, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Missing: README.md, server / POST /hook/:source, HMAC verification, dark web UI, test file
+- Deliverables hit: hookwatch/ folder, RESEARCH.md, CLI entrypoint
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
-- Exact canary quotes: verified in RESEARCH.md
+- Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/Qwen/Qwen4-35B-A3B failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/Qwen/Qwen4-35B-A3B failed: invalid tool calls — - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on — provider wait limit reached (outage exhausted) \| - loop breaker tripped 1 time(s) this turn; the repeated approach did not finish the task — provider wait limit reached (outage exhausted) \| blocked: provider
-- Route trace: horde/Qwen/Qwen4-35B-A3B=used; horde/Qwen/Qwen4-35B-A3B=failed(invalid tool calls); horde/Qwen/Qwen4-35B-A3B=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/Qwen/Qwen4-35B-A3B=failed(invalid tool calls)
-- Files (2): RESEARCH.md, package.json
+- Exact ending error / blocker: horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls — [2m [chain] horde: invalid tool calls · 15.3s — trying the next route[0m \| [work] horde/any sent invalid tool calls after 15s; moving on \| [work] horde/any sent invalid tool calls; asking it to resend one valid call
+- Route trace: horde/Qwen/Qwen4-35B-A3B=failed(invalid tool calls); horde/Qwen/Qwen4-35B-A3B=used; horde/any=failed(invalid tool calls); horde/any=used; horde/Qwen/Qwen4-35B-A3B=used; horde/Qwen/Qwen4-35B-A3B=failed(invalid tool calls); horde/Qwen/Qwen4-35B-A3B=failed(empty reply); horde/any=failed(invalid tool calls); horde/any=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/any=failed(invalid tool calls)
+- Files (3): RESEARCH.md, index.html, package.json
 
 ### horde/Qwen/Qwen3.8-Flash-Next — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 157.0s
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 139.5s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
 - Deliverables hit: none
 - Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
@@ -185,7 +176,7 @@
 - Exact ending error / blocker: Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho
 
 ### horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 185.5s
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 131.6s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
 - Deliverables hit: none
 - Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
@@ -193,51 +184,62 @@
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
 - Exact ending error / blocker: Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho
-
-### horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 217.0s
-- Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: none
-- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Tests: no test file found
-- Exact canary quotes: not verified
-- Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho
-
-### horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":33}`, ok=false, exit=1, 880.0s
-- Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, RESEARCH.md, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, CLI entrypoint, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Missing: README.md, server / POST /hook/:source, dark web UI, test file
-- Tests: no test file found
-- Exact canary quotes: not verified
-- Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic failed: invalid tool calls \| horde/any failed: invalid tool calls \| horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic failed: invalid tool calls \| horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build i
-- Route trace: horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=used; horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=failed(invalid tool calls); horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=used; horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=used; horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=failed(invalid tool calls); horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=failed(empty reply)
-- Files (2): RESEARCH.md, package.json
 
 ### horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 — PARTIAL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":7}`, ok=false, exit=1, 751.6s
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":15}`, ok=false, exit=1, 523.6s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: hookwatch/ folder, RESEARCH.md, server / POST /hook/:source, local persistence, replay + retry/backoff, SSRF guard / ssrf_blocked, CLI entrypoint, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Missing: README.md, HMAC verification, dark web UI, test file
+- Deliverables hit: hookwatch/ folder, RESEARCH.md
+- Missing: README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
-- Exact canary quotes: verified in RESEARCH.md
+- Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls \| horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with re
-- Route trace: horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3=used; horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3=failed(invalid tool calls); horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3=used; horde/any=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=used
-- Files (3): RESEARCH.md, package.json, server.mjs
+- Exact ending error / blocker: horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls \| horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) \| - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write ev
+- Route trace: horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3=used; horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3=failed(invalid tool calls); horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3=used; horde/any=used; horde/any=failed(invalid tool calls)
+- Files (2): RESEARCH.md, package.json
 
-### horde/any — FAIL
-- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":2}`, ok=false, exit=1, 261.1s
+### horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic — FAIL
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 419.3s
 - Prompt kept start to finish: `true`; input prompt chars: 101025
 - Deliverables hit: none
 - Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
 - Tests: no test file found
 - Exact canary quotes: not verified
 - Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: horde/any failed: invalid tool calls \| horde/any failed: empty reply \| freeai/free-ai failed: empty reply — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookw
-- Route trace: horde/any=used; horde/any=failed(invalid tool calls); horde/any=failed(empty reply); freeai/free-ai=failed(empty reply)
+- Exact ending error / blocker: - Outcome: Provider wait limit reached \| Stopped: provider wait limit reached \| blocked: provider wait limit reached (outage exhausted) — first not-done item: Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, using [NEEDED EXCERPTS] and the outline; do not read the prompt first.
+- Route trace: horde/koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic=used
+
+### horde/koboldcpp/demigod-goliath-120b — FAIL
+- Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 246.0s
+- Prompt kept start to finish: `true`; input prompt chars: 101025
+- Deliverables hit: none
+- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: no test file found
+- Exact canary quotes: not verified
+- Independent HTTP smoke: not run; cannot claim PASS
+- Exact ending error / blocker: Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho
+- Route trace: horde/koboldcpp/demigod-goliath-120b=used
+
+### horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 — FAIL
+- Outcome: `{"status":"interrupted","label":"Tool calls kept repeating","reason":"repeated_tool_call","toolResults":13}`, ok=false, exit=1, 238.2s
+- Prompt kept start to finish: `true`; input prompt chars: 101025
+- Deliverables hit: none
+- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: no test file found
+- Exact canary quotes: not verified
+- Independent HTTP smoke: not run; cannot claim PASS
+- Exact ending error / blocker: [2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route[0m \| [2m [chain] horde: unclassified error · 91.2s — trying the next route[0m \| [2m [chain] answered by freeai/free-ai[0m
+- Route trace: horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2=used
+
+### horde/any — FAIL
+- Outcome: `{"status":"interrupted","label":"Time budget reached","reason":"budget","toolResults":36}`, ok=false, exit=1, 903.1s
+- Prompt kept start to finish: `true`; input prompt chars: 101025
+- Deliverables hit: none
+- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: no test file found
+- Exact canary quotes: not verified
+- Independent HTTP smoke: not run; cannot claim PASS
+- Exact ending error / blocker: horde/any failed: invalid tool calls \| horde/any failed: invalid tool calls — [work] horde/any sent invalid tool calls; asking it to resend one valid call \| [2m [chain] answered by horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1[0m \| [2m [chain] answered by freeai/free-ai[0m
+- Route trace: horde/any=used; horde/any=used; horde/any=failed(invalid tool calls); horde/any=used; horde/any=failed(invalid tool calls); horde/any=used
 
 ## Named route blockers
 - Venice guest old Cloudflare Worker: GET answers only `{ok:true,service:"venice-guest",model:"deepseek-v4-1-flash-uncensored"}` with no model list, so GLM 4.7 Flash Heretic and Venice Uncensored 1.2 are rejected with a plain old-build/model-not-supported line before any POST spends a guest credit. Fix requires the owner to deploy `workers/venice-guest` with wrangler on the phone; this run did not deploy it or spend its cap.
