@@ -142,6 +142,10 @@ import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestN
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
 import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
+import { SwarmHealth, SharedPromptCache, ProviderTiming } from '../lib/provider-swarm.mjs';
+
+// Live provider-wait ledger for the active turn; replaced per session.
+let activeSwarmTiming = new ProviderTiming();
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf } from '../lib/loop-breaker.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
@@ -1199,6 +1203,8 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     // structural bands (never under the manual pin above, never
     // promoting venice-guest) and every attempt records back.
     routeHealth: opts.routeHealth,
+    swarmHealth: opts.swarmHealth,
+    maxSwarmRepairs: opts.maxSwarmRepairs,
     queueRace: opts.viaGateway ? undefined : opts.queueRace,
     taskKind: opts.taskKind,
     sessionBadModels,
@@ -1223,6 +1229,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     gatewayBadModels: opts.gatewayBadModels,
     viaGateway: opts.viaGateway,
     onAttempt: (a) => {
+      if (!a.skipped) opts.onSwarmAttempt?.(a);
       if (a.ok || a.skipped) return;
       failures.push(a);
       opts.onFailure?.(a);
@@ -1987,10 +1994,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.verbose) {
         console.log(C.dim(`  [stall] route=${key} job_id=${stallRecord.jobId || 'none'} wait=${Math.round((stallRecord.waitMs || 0) / 1000)}s phase=${stallRecord.phase || 'first'}`));
       }
-      if (!stallNotedRoutes.has(key)) {
+              if (!stallNotedRoutes.has(key)) {
         stallNotedRoutes.add(key);
         metrics.stallSwitches = (metrics.stallSwitches || 0) + 1;
-        if (!compactProgress) narration.note(stallNarrationLine({ routeLabel: key, idleMs: event.idleMs, jobId: stallRecord.jobId }));
+        if (!compactProgress) narration.note(stallNarrationLine({
+          routeLabel: key, idleMs: event.idleMs, jobId: stallRecord.jobId,
+          processing: event.processing === true,
+        }));
       }
       workStatus.failed('that route stalled with no progress, switching route');
       startWorkWait();
@@ -6682,6 +6692,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let stepAllNoWork = reply.toolCalls.length > 0;
     promptPathGuard.beginStep();
     for (const call of reply.toolCalls) {
+      activeSwarmTiming.noteFirstAction();
       // The wall-clock budget outranks the remaining calls in this step:
       // a call that starts after the deadline never runs.
       if (budgetSpent()) return stopForBudget();
@@ -8636,7 +8647,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   };
   const printTaskSummary = async () => {
     clearActiveReport?.();
-    const metrics = agent.metrics;
+          const metrics = agent.metrics;
+    if (metrics) {
+      // Non-enumerable: report reads it, strict metrics snapshots stay stable.
+      try { Object.defineProperty(metrics, 'swarmTiming', { value: activeSwarmTiming.summary(), enumerable: false, configurable: true }); } catch { /* report only */ }
+    }
     await flushRunErrors(metrics);
     if (!metrics || metrics.summaryPrinted || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
     try {
@@ -10472,6 +10487,7 @@ async function main(workspaceOverride = null) {
    */
   function interruptActiveTurn() {
     if (!activeTurnAbort && !queueCaptureActive) return false;
+    sessionSwarmTiming.noteInterruption();
     queueInterruptRequested = true;
     if (activeTurnAbort) {
       try { activeTurnAbort.abort(); } catch { /* already aborted */ }
@@ -10528,6 +10544,14 @@ async function main(workspaceOverride = null) {
   const sessionStickyRoutes = new StickyRoutes();
   const sessionPromptCache = new PromptResultCache();
   const sessionTiming = new TimingLedger();
+  // Live provider swarm state shared by planner, main agent, subagents,
+  // internal calls and error repair: usable-now status, recent success
+  // rate, first-token/full-answer timings, processing flag, learned hedge
+  // window, and provider wait counted apart from app time.
+  const sessionSwarmHealth = new SwarmHealth();
+  const sessionSwarmTiming = new ProviderTiming();
+  sessionSwarmTiming.start();
+  activeSwarmTiming = sessionSwarmTiming;
   // Routes the gateway registry does not know, learned from its
   // BAD_MODEL answers; gateway walks skip them, direct walks ignore
   // the set. Session-scoped, like accessBlocks.
@@ -10566,6 +10590,10 @@ async function main(workspaceOverride = null) {
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
       onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: timeouts.firstTokenMs, timeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint,
+      onSwarmAttempt: (a) => sessionSwarmTiming.noteRouteCall({
+        ok: a.ok,
+        cancelled: /^cancelled|sibling won|aborted/i.test(String(a.error ?? '')),
+      }),
     };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
@@ -10581,6 +10609,7 @@ async function main(workspaceOverride = null) {
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
     chainOpts.routeHealth = sessionRouteHealth;
+    chainOpts.swarmHealth = sessionSwarmHealth;
     // Queue-aware phase routing: start on the route with the shortest
     // measured wait (preflight sorts eta + latency EMA) and launch one
     // fallback in parallel at once, with the existing concurrency cap.
@@ -10592,7 +10621,13 @@ async function main(workspaceOverride = null) {
     const pinnedBigPromptMayRace = chainOpts.manualModel && chainOpts.bigPromptFastFallback;
     chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0' ||
       (chainOpts.manualModel && !pinnedHordeMayRace && !pinnedBigPromptMayRace) ? undefined : {
-      hedgeDelayMs: 0,
+      maxConcurrent: 2,
+      // Learned hedge window: if the lead has no first token/tool call in
+      // its window, start a second healthy route while the lead keeps
+      // running and reporting progress.
+      hedgeDelayFor: (m) => sessionSwarmHealth.learnedHedgeMs(m),
+      hedgeHealth: sessionSwarmHealth,
+      swarmHealth: sessionSwarmHealth,
       sticky: sessionStickyRoutes,
       timing: sessionTiming,
       cache: sessionPromptCache,
@@ -10616,7 +10651,11 @@ async function main(workspaceOverride = null) {
     }
     const excerpts = msgs === messages ? chatContinuity : [];
     const compactContext = activeBigPrompt;
+    // One shared prepared prompt per message list: every racer/swarm member
+    // gets the identical array instead of rebuilding or multiplying it.
+    const preparedMessageCache = new WeakMap();
     const prepareMessages = (source) => {
+      if (source && typeof source === 'object' && preparedMessageCache.has(source)) return preparedMessageCache.get(source);
       const bigMode = msgs === messages && !internal && Boolean(compactContext?.reference);
       const compacted = bigMode ? compactBigPromptMessages(source, compactContext) : source;
       const out = compacted.map((msg, i) => {
@@ -10636,6 +10675,7 @@ async function main(workspaceOverride = null) {
         compactContext.firstCallLoggedAt = Date.now();
         console.error(C.dim(`  [input] first call prompt text=${systemChars + messageChars} chars (system=${systemChars}, messages=${messageChars}); full ${compactContext.chars || 0}-char request stays on disk`));
       }
+      if (source && typeof source === 'object') preparedMessageCache.set(source, out);
       return out;
     };
     const gatewayCompletion = (candidate, context, policy = timeouts) => {
@@ -10748,6 +10788,7 @@ async function main(workspaceOverride = null) {
       }
       await refreshCatalogueIfStale();
     }
+    sessionSwarmTiming.beginProviderWait();
     try {
       return await withProviderWaitLimit(
         (signal, outputStarted) => retryChainWalk(
@@ -10795,6 +10836,9 @@ async function main(workspaceOverride = null) {
         err.providerAttemptDetails = safeProviderAttemptLines(completedFailures);
       }
       throw err;
+    } finally {
+      // Provider wait is counted apart from app time for every step.
+      sessionSwarmTiming.endProviderWait();
     }
   };
 
@@ -10873,7 +10917,9 @@ async function main(workspaceOverride = null) {
       sub,
       rl,
       root,
-      (opts) => completeFor(sub, run.model, inToolScope(allowedTools), opts),
+      // Subagents draw from the same live swarm pool as the main agent:
+      // no task type is pinned to one route.
+      (opts) => completeFor(sub, null, inToolScope(allowedTools), opts),
       { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken },
       // No spawn: a sub-agent must not start another one, or a misbehaving
       // model can nest tasks until the step budget is the only limit.

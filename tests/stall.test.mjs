@@ -234,10 +234,28 @@ describe('heartbeat wait line', () => {
       assert.match(out, /\[wait\] 20m/, 'elapsed is turn elapsed, not a reset 1s');
     });
   });
-  it('stuck line says checkpoint saved and same step resumes', () => {
-    assert.match(
-      stallNarrationLine({ routeLabel: 'horde/x', idleMs: 105_000 }),
-      /Stuck on horde\/x — no progress for 105s, checkpoint saved, switching route and resuming the same step/,
-    );
+  it('calm line says checkpoint saved and same step resumes, never Stuck on', () => {
+    const line = stallNarrationLine({ routeLabel: 'horde/x', idleMs: 105_000 });
+    assert.match(line, /No new output from horde\/x after 105s; checkpoint saved, switching route and resuming the same step/);
+    assert.doesNotMatch(line, /Stuck on/i);
+    const busy = stallNarrationLine({ routeLabel: 'horde/x', idleMs: 240_000, processing: true, jobId: 'job-1' });
+    assert.match(busy, /Still waiting on horde\/x job_id=job-1 — the provider reported processing/);
+    assert.doesNotMatch(busy, /Stuck on/i);
+  });
+
+  it('busy route reporting processing gets bounded repeated extensions, then switches', async () => {
+    const budget = startStallBudget({
+      stallMs: 60, generationMs: 60, maxProcessingExtensions: 3, ceilingMs: 5_000, routeLabel: 'horde/busy',
+    });
+    const poll = setInterval(() => budget.noteQueueStatus({ status: 'processing', processing: true }), 20);
+    await sleep(160);
+    clearInterval(poll);
+    assert.equal(budget.state().fired, null, 'busy route is not cancelled inside its extension budget');
+    assert.ok(budget.state().processingExtensions >= 2, 'more than one bounded extension was granted');
+    await sleep(220);
+    assert.ok(budget.state().fired?.stalled, 'bounded extensions end and the route switches');
+    assert.equal(budget.state().fired.processing, true);
+    assert.ok(budget.state().processingExtensions <= 3, 'extensions stay bounded');
+    budget.done();
   });
 });
