@@ -311,16 +311,16 @@ describe('research deliverable cap (live thrash 2026-12-17)', () => {
     }), false);
   });
 
-  it('auto-continue repair budget for research gate failures is bounded', () => {
+  it('research gate failures keep repairing in the same run until the hard ceiling', () => {
     const metrics = {
       stopReason: 'research_unverified',
       remainingDeliverables: ['codename "Zebra" is not in any fetched source'],
       changedFiles: ['research.md'],
     };
     assert.equal(autoContinueDecision(metrics, { continuations: 0 }).action, 'continue');
-    const stop = autoContinueDecision(metrics, { continuations: MAX_RESEARCH_GATE_CONTINUATIONS });
-    assert.equal(stop.action, 'stop');
-    assert.match(stop.reason, /research gate repair budget spent/);
+    const more = autoContinueDecision(metrics, { continuations: MAX_RESEARCH_GATE_CONTINUATIONS });
+    assert.equal(more.action, 'continue');
+    assert.equal(more.escalate, true);
   });
 
   it('research cap does not conclude verified while named deliverables are still missing', async () => {

@@ -42,7 +42,7 @@ async function runTurn(root, prompt, replies, metrics) {
   const { out, lines } = await captureLog(() => turn(
     model, messages, null, root,
     async () => { calls += 1; return replies.shift() ?? plain('Stopped.'); }, {}, {
-      metrics, qualityGates: true, verify: { enabled: true },
+      metrics, qualityGates: true, verify: { enabled: true }, autoContinue: false,
       toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
     },
   ));

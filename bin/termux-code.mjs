@@ -100,6 +100,7 @@ import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/resea
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
 import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
+import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
@@ -143,6 +144,7 @@ import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-dr
 import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf } from '../lib/loop-breaker.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
+import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
 import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
@@ -4206,6 +4208,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       narration.stop();
+      if (reply) agent.runErrors?.recover('provider');
       workStatus.progress(reply?.toolCalls?.length
         ? `model replied with ${reply.toolCalls.length} tool call${reply.toolCalls.length === 1 ? '' : 's'}`
         : 'model replied');
@@ -4277,6 +4280,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // The screen shows only safe categories; the technical cause (status,
       // attempts, upstream detail) goes to .termux-code/logs/errors.log.
       logFailureDetail(root, 'provider', err);
+      agent.runErrors?.observeProvider(err);
       // A passing check after the last edit is done, whatever killed
       // the providers next: wait-limit, failover wipeout, plain
       // transport error. Only the wait-limit path used to conclude
@@ -4965,7 +4969,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           (!agent.verify?.enabled || !agent.verify?.command) && claimFinishNudge('verify')) {
         verifyNudged = true;
         console.log(C.amber('  [quality] Changes have no passing check; asking for verification before finishing.'));
-        messages.push({ role: 'user', content: VERIFY_BEFORE_FINISH_NUDGE });
+        messages.push({ role: 'user', content: VERIFY_BEFORE_FINISH_NUDGE + '\n' + verifyEachItemReminder(anchor.deliverables) });
         stillWorking = true;
         continue;
       }
@@ -7502,6 +7506,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
       }
+      agent.runErrors?.observeToolCall({
+        name: call.name,
+        args: call.args,
+        ok,
+        result: String(result ?? ''),
+        held: heldResults.has(call),
+        policyRefusal,
+      });
       workStatus.setChecklist?.(liveTaskChecklistLines(currentPlanItems(), metrics.summaryChecks || []));
       appendToolResult(messages, model, call, result);
       pendingToolState = null;
@@ -8428,9 +8440,37 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // answer with no tool work prints nothing. Output only — it never
   // changes when or how the run concluded. Sub-agents and autopilot
   // cycles stay quiet; the parent reports.
+  const runErrors = agent.runErrors instanceof Object && typeof agent.runErrors.observeToolCall === 'function'
+    ? agent.runErrors
+    : createRunErrorLog({ root, runId: agent.runId || null });
+  agent.runErrors = runErrors;
+  const flushRunErrors = async (metrics = agent.metrics) => {
+    if (!runErrors || runErrors.written) return metrics?.runErrors || null;
+    if (metrics?.plainChat) return null;
+    if (metrics?.stopReason === 'verified_answer' && metrics?.verification === 'passed') {
+      runErrors.recover((e) => e.kind === 'provider_error' || e.kind === 'provider_wait_limit');
+    }
+    const summary = await runErrors.write(root);
+    if (metrics) {
+      metrics.runId = runErrors.runId;
+      metrics.runErrors = summary;
+      if (summary.unresolved > 0) {
+        if (metrics.stopReason === 'verified_answer') metrics.stopReason = 'open_errors';
+        if (!metrics.unverified) {
+          metrics.unverified = {
+            check: 'run error scan',
+            reason: `${summary.unresolved} open error(s) remain from this run`,
+            nextStep: `inspect .termux-code/runs/${runErrors.runId}/errors.json, fix the open error, then rerun the check`,
+          };
+        }
+      }
+    }
+    return summary;
+  };
   const printTaskSummary = async () => {
     clearActiveReport?.();
     const metrics = agent.metrics;
+    await flushRunErrors(metrics);
     if (!metrics || metrics.summaryPrinted || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
     try {
       if (!hasTaskReport(metrics)) return;
@@ -8542,17 +8582,31 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         // Self-review before ending or continuing: re-read the task,
         // list what is done, list what is still missing or unverified,
         // and keep going in this run when concrete work remains.
+        const currentReply = typeof answer === 'string' ? answer : agent.metrics?.finalReply;
+        if (agent.runErrors && agent.metrics) agent.metrics.runErrors = agent.runErrors.summary();
         const review = buildSelfReview(agent.metrics || {}, {
           originalPrompt,
           verifyCommand: agent.verify?.command || null,
+          finalReply: currentReply,
         });
         console.log(C.dim(review.line));
         if (agent.metrics) agent.metrics.selfReview = review.line;
         const budgetBoundary = agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent === true;
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, hardCap, lastSignature, escalated,
+          continuations, cap, hardCap, lastSignature, escalated, originalPrompt, finalReply: currentReply,
         });
         if (decision.action !== 'continue') {
+          const hardStop = /hard cap reached|hard ceiling/i.test(decision.reason) || decision.reason.includes('auto-continue cap reached');
+          if (hardStop) {
+            if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* checkpoint failure must not hide the ceiling line */ } }
+            const left = Array.isArray(decision.remaining) && decision.remaining.length
+              ? decision.remaining.join('; ')
+              : review.missing.join('; ') || 'the remaining items in the saved report';
+            if (agent.metrics) agent.metrics.autoContinuations = continuations;
+            writeRunLimits({ stop: decision.reason });
+            console.log(C.amber(`Still left: ${left}. Checkpoint saved; type continue to resume the rest.`));
+            break;
+          }
           if (continuations > 0) {
             const doneNow = decision.reason === 'everything done and verified';
             console.log((doneNow ? C.dim : C.amber)(`  [auto-continue] ${doneNow ? `Complete after ${continuations} continuation(s)` : `Stopping after ${continuations} continuation(s)`} (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}): ${decision.reason}.`));
@@ -8576,6 +8630,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           ceilingStop = `hard ceiling on total wall time reached (${formatElapsed(maxTotalWallMs)} = ${maxTotalWallMs} ms)`;
         }
         if (ceilingStop) {
+          if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* checkpoint failure must not hide the ceiling line */ } }
           writeRunLimits({ stop: ceilingStop });
           if (agent.metrics) {
             agent.metrics.autoContinuations = continuations;
@@ -8584,7 +8639,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
               agent.metrics.unverified.nextStep = `inspect the saved report and checkpoint in .termux-code; the run stopped: ${ceilingStop}`;
             }
           }
-          console.log(C.amber(`  [auto-continue] Stopping: ${ceilingStop}; remaining items are in the report (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}).`));
+          const left = review.missing.length ? review.missing.join('; ') : 'the remaining items in the saved report';
+          console.log(C.amber(`Still left: ${left}. Checkpoint saved; type continue to resume the rest.`));
           break;
         }
         // A spent time slice starts a fresh one of the same length, bounded
@@ -8594,6 +8650,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           const sliceMs = Math.min(turnSliceMs, Math.max(0, maxTotalWallMs - elapsedMs));
           if (sliceMs <= 0) {
             ceilingStop = `hard ceiling on total wall time reached (${formatElapsed(maxTotalWallMs)} = ${maxTotalWallMs} ms)`;
+            if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* checkpoint failure must not hide the ceiling line */ } }
             writeRunLimits({ stop: ceilingStop });
             if (agent.metrics) {
               agent.metrics.autoContinuations = continuations;
@@ -8602,7 +8659,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
                 agent.metrics.unverified.nextStep = `inspect the saved report and checkpoint in .termux-code; the run stopped: ${ceilingStop}`;
               }
             }
-            console.log(C.amber(`  [auto-continue] Stopping: ${ceilingStop}; remaining items are in the report (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}).`));
+            const leftSlice = review.missing.length ? review.missing.join('; ') : 'the remaining items in the saved report';
+            console.log(C.amber(`Still left: ${leftSlice}. Checkpoint saved; type continue to resume the rest.`));
             break;
           }
           freshDeadlineMs = turnNow() + sliceMs;
@@ -8670,6 +8728,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           m.toolResults = prior.toolResults + (m.toolResults || 0);
           if (prior.reportStartedAt) m.reportStartedAt = prior.reportStartedAt;
           m.autoContinuations = continuations;
+          if (agent.runErrors) m.runErrors = agent.runErrors.summary();
           writeRunLimits();
         }
       }
@@ -8690,6 +8749,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       throw err;
     }
     console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
+    logFailureDetail(root, 'turn', err);
+    agent.runErrors?.record({
+      kind: 'internal_error', source: 'run',
+      message: explainError(err) || 'Internal error stopped the turn',
+      detail: err?.stack || err?.message || String(err),
+      key: `internal|${Date.now()}`,
+    });
     if (agent.metrics) {
       agent.metrics.stopReason = 'internal_error';
       agent.metrics.reportError = explainError(err);
@@ -8735,6 +8801,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   }
   hotTaskDepth = Math.max(0, hotTaskDepth - 1);
   agent.narrationController?.stop();
+  await flushRunErrors(agent.metrics);
   const reason = agent.metrics?.stopReason;
   if (reason === 'verified_answer' || reason === 'model_answer') delete agent.metrics?.unverified;
   // A verified conclusion that outranked unticked todos syncs the

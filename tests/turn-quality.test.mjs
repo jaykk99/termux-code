@@ -40,6 +40,10 @@ async function drive(root, prompt, replies) {
     answer = await turn(MODEL, messages, RL, root, async () => replies[i++] ?? done('fallback'), {}, {
       verify: { enabled: false },
       qualityGates: true,
+      // These quality tests script a fixed reply list; cap continuation slices
+      // so the new hard-ceiling-only auto-continue rule cannot flood context.
+      maxAutoContinuations: 2,
+      maxAutoContinuationsHard: 2,
     });
   } finally {
     console.log = log;

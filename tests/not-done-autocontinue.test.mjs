@@ -70,18 +70,22 @@ describe('done / not done yet / next', () => {
       .some((l) => l.includes('None. Everything asked for is done and verified.')));
   });
 
-  it('blocked case: exact blocker, no auto-continue', () => {
+  it('provider failure is recoverable: switch route and continue in the same run', () => {
     const metrics = {
       stopReason: 'provider_error',
       remainingDeliverables: ['Create c.txt'],
       summaryFiles: [{ path: 'a.txt', action: 'created', lines: 1 }],
     };
     const decision = autoContinueDecision(metrics, {});
-    assert.equal(decision.action, 'stop');
-    assert.match(decision.reason, /genuine blocker: every provider route failed/);
+    assert.equal(decision.action, 'continue');
+    assert.equal(decision.escalate, true);
+    assert.match(decision.reason, /provider route failed/);
     const { notDone, next } = buildDoneNotDone(metrics);
     assert.equal(notDone[0].item, 'Create c.txt');
-    assert.match(next, /blocked: every provider route failed/);
+    assert.match(next, /^continue with: /);
+    const cancelled = autoContinueDecision({ ...metrics, stopReason: 'cancelled' }, {});
+    assert.equal(cancelled.action, 'stop');
+    assert.match(cancelled.reason, /genuine blocker: you stopped/);
   });
 
   it('stall before the old 45s point is not a blocker: self-review keeps the run going', () => {
@@ -98,11 +102,11 @@ describe('done / not done yet / next', () => {
     assert.ok(notDone.some((e) => /continue the stalled step/.test(e.item) && /Skyfall-31B/.test(e.item)));
     assert.match(next, /^continue with: /);
     assert.doesNotMatch(next, /blocked:/);
-    // A full outage without stall evidence stays a genuine blocker.
-    assert.equal(autoContinueDecision({ stopReason: 'provider_error', lastStall: null }, {}).action, 'stop');
+    // A provider failure without stall evidence now switches route and continues.
+    assert.equal(autoContinueDecision({ stopReason: 'provider_error', lastStall: null }, {}).action, 'continue');
   });
 
-  it('cap + progress: no progress escalates once, then stops honestly', () => {
+  it('cap + progress: no progress escalates route/strategy and keeps going to the hard ceiling', () => {
     const metrics = { stopReason: 'todos_open', remainingDeliverables: ['Create c.txt'], toolResults: 3 };
     const first = autoContinueDecision(metrics, { continuations: 0 });
     assert.equal(first.action, 'continue');
@@ -112,17 +116,18 @@ describe('done / not done yet / next', () => {
     });
     assert.equal(escalate.action, 'continue');
     assert.equal(escalate.escalate, true);
-    const stop = autoContinueDecision(metrics, {
+    const again = autoContinueDecision(metrics, {
       continuations: 2, lastSignature: first.signature, escalated: true,
     });
-    assert.equal(stop.action, 'stop');
-    assert.match(stop.reason, /no measurable progress/);
-    const capStop = autoContinueDecision(metrics, { continuations: 60 });
-    assert.equal(capStop.action, 'stop');
-    assert.match(capStop.reason, /auto-continue cap reached \(60\)/);
+    assert.equal(again.action, 'continue');
+    assert.equal(again.escalate, true);
+    assert.match(again.reason, /keeps continuing|escalating/);
+    const capContinue = autoContinueDecision(metrics, { continuations: 60 });
+    assert.equal(capContinue.action, 'continue');
     const hardStop = autoContinueDecision(metrics, { continuations: 120, lastSignature: first.signature });
     assert.equal(hardStop.action, 'stop');
     assert.match(hardStop.reason, /hard cap reached \(120\)/);
+    assert.deepEqual(hardStop.remaining, ['Create c.txt']);
   });
 });
 

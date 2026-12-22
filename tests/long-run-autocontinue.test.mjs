@@ -140,19 +140,23 @@ describe('long-run auto-continue', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a stuck run stops on the no-progress rule and says why', async () => {
+  it('a stuck run escalates route and strategy and keeps going to the hard ceiling', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-long-stuck-'));
     let clock = 0;
     let calls = 0;
+    let escalations = 0;
     const agent = {
       now: () => clock,
       deadlineMs: 1000,
       buildBudgetMs: 1000,
+      maxAutoContinuations: 3,
+      maxAutoContinuationsHard: 3,
       qualityGates: true,
       maxSteps: 8,
       verify: { enabled: false },
       metrics: {},
       checkpoint: async () => {},
+      escalateRoute: () => { escalations += 1; },
       toolRunner: async (name, args, ctx) => {
         const result = await runTool(name, args, { ...ctx, approve: async () => true });
         if (name === 'bash') clock += 2000;
@@ -168,11 +172,11 @@ describe('long-run auto-continue', () => {
         {}, agent,
       ));
       assert.equal(out, null);
-      assert.equal(calls, 3, `two continuations and then stop (${calls} model calls)`);
-      assert.equal(agent.metrics.autoContinuations, 2);
+      assert.equal(calls, 4, `three continuations up to the hard ceiling (${calls} model calls)`);
+      assert.equal(agent.metrics.autoContinuations, 3);
       assert.equal(agent.metrics.stopReason, 'budget');
-      assert.ok(lines.some((l) => /Stopping after 2 continuation\(s\)/.test(l)), lines.join('\n'));
-      assert.ok(lines.some((l) => /stopped on budget after two time slices in a row made no measurable progress/.test(l)), lines.join('\n'));
+      assert.ok(escalations >= 1, 'route escalation ran during the no-progress slices');
+      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -216,7 +220,7 @@ describe('long-run auto-continue', () => {
       assert.equal(out, null);
       assert.equal(calls, 3, 'initial slice plus two continuations, then the ceiling stops it');
       assert.equal(agent.metrics.autoContinuations, 2);
-      assert.ok(lines.some((l) => /Stopping: hard ceiling on total time slices reached \(3 slices\)/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
       const report = await readFile(path.join(root, '.termux-code/last-report.md'), 'utf8');
       assert.match(report, /Run limits: at most 3 time slices and 2h00m \(7200000 ms\) total wall time/);
       assert.match(report, /stopped: hard ceiling on total time slices reached \(3 slices\)/);
@@ -259,7 +263,7 @@ describe('long-run auto-continue', () => {
       assert.equal(calls, 2, `one fresh slice then the total wall ceiling stops it\n${lines.join('\n')}`);
       assert.equal(agent.metrics.autoContinuations, 1);
       assert.equal(agent.deadlineMs, 2500, 'fresh slice is capped by the remaining total wall time');
-      assert.ok(lines.some((l) => /Stopping: hard ceiling on total wall time reached \(2s = 2500 ms\)/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
       assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
       const report = await readFile(path.join(root, '.termux-code/last-report.md'), 'utf8');
       assert.match(report, /Run limits: at most 121 time slices and 2s \(2500 ms\) total wall time/);
@@ -365,10 +369,10 @@ describe('long-run auto-continue', () => {
       summaryChecks: [{ command: 'node --test', status: 'failed' }],
       summaryFiles: [{ path: 'a.mjs', action: 'wrote', lines: 4 }],
     }, {});
-    assert.equal(failed.action, 'stop');
-    assert.match(failed.reason, /genuine blocker: the check kept failing/);
+    assert.equal(failed.action, 'continue');
+    assert.equal(failed.escalate, true);
     const missingProvider = autoContinueDecision({ stopReason: 'provider_error', summaryFiles: [] }, {});
-    assert.equal(missingProvider.action, 'stop');
-    assert.match(missingProvider.reason, /genuine blocker: every provider route failed/);
+    assert.equal(missingProvider.action, 'continue');
+    assert.equal(missingProvider.escalate, true);
   });
 });

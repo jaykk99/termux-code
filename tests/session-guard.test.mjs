@@ -121,7 +121,10 @@ test('budget and internal-error endings auto-continue, not stop for reprompt', (
     assert.equal(decision.action, 'continue', stopReason);
   }
   const blocked = autoContinueDecision({ ...base, stopReason: 'provider_error' }, { continuations: 0 });
-  assert.equal(blocked.action, 'stop');
+  assert.equal(blocked.action, 'continue');
+  assert.equal(blocked.escalate, true);
+  const cancelled = autoContinueDecision({ ...base, stopReason: 'cancelled' }, { continuations: 0 });
+  assert.equal(cancelled.action, 'stop');
 });
 
 test('pending tool is recorded in checkpoint', async () => {

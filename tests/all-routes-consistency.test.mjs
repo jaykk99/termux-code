@@ -120,11 +120,17 @@ describe('auto-continue never asks the owner to say continue', () => {
     assert.equal(GENUINE_BLOCKERS.budget, undefined);
   });
 
-  it('exhausted outage, owner-only input and explicit cancel remain genuine blockers', () => {
-    for (const stopReason of ['provider_error', 'provider_wait_limit', 'awaiting_design_input', 'awaiting_brand_brief', 'cancelled']) {
+  it('owner-only input and explicit cancel remain genuine blockers; provider failures continue', () => {
+    for (const stopReason of ['awaiting_design_input', 'awaiting_brand_brief', 'cancelled']) {
       const d = autoContinueDecision({ stopReason, unverified: { check: 'x', reason: 'y', nextStep: 'z' } }, {});
       assert.equal(d.action, 'stop', stopReason);
       assert.match(d.reason, /genuine blocker/, stopReason);
+    }
+    for (const stopReason of ['provider_error', 'provider_wait_limit', 'task_blocked', 'verification_failed']) {
+      const m = { stopReason, remainingDeliverables: ['part two'], unverified: { check: 'x', reason: 'y', nextStep: 'z' } };
+      const d = autoContinueDecision(m, {});
+      assert.equal(d.action, 'continue', stopReason);
+      assert.equal(d.escalate, true, stopReason);
     }
   });
 });
