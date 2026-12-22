@@ -8615,6 +8615,16 @@ async function main(workspaceOverride = null) {
     process.exitCode = await runBenchCommand(process.argv.slice(3));
     return;
   }
+  if (process.argv[2] === '--verify-local') {
+    if (process.argv.length !== 3) {
+      console.error('Usage: termux-code --verify-local (from the project directory)');
+      process.exitCode = 2;
+    } else {
+      const { runLocalVerificationCli } = await import('../lib/local-verification.mjs');
+      process.exitCode = await runLocalVerificationCli(process.cwd());
+    }
+    return;
+  }
   // A stray rejection or uncaught throw must not dump a stack or end the
   // session. Report it in the same plain language as every other failure and
   // keep the REPL alive; --debug adds the stack for a report.
@@ -10549,6 +10559,7 @@ async function main(workspaceOverride = null) {
             }, activeBigPrompt.baseDir || '');
           }
         } catch { /* phase checkpoint is best-effort recovery state */ }
+        inputMeta.lineReadsMayClip = activeBigPrompt.lineReadsMayClip;
         inputMeta.limitWarning = `prompt is ${activeBigPrompt.chars} chars (limit ${BIG_PROMPT_THRESHOLD}); exact text kept at ${activeBigPrompt.path} and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand`;
         if (activeBigPrompt.reused && activeBigPrompt.ingested) {
           console.error(C.dim(`  [input] staged prompt already ingested on disk at ${activeBigPrompt.path}; continuing from the checkpoint without re-staging`));
@@ -10556,6 +10567,9 @@ async function main(workspaceOverride = null) {
           console.error(C.dim(`  [input] full prompt staged at ${activeBigPrompt.path} (${activeBigPrompt.chars} chars, ${activeBigPrompt.sections.length} sections)${activeBigPrompt.reused ? ' (reused exact copy)' : ''}`));
         }
         console.error(C.dim(`  [input] warning: ${inputMeta.limitWarning}`));
+        if (inputMeta.lineReadsMayClip) {
+          console.error(C.amber('  [input] Long lines are saved intact, but a line-based read can clip them. Exact staging does not mean the model read the entire prompt.'));
+        }
         if (promptSource === 'argv') {
           console.error(C.dim('  [input] warning: large prompt came through argv; argv limits vary by shell/OS. Pipe it through stdin instead.'));
         }

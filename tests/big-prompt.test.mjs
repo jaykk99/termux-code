@@ -376,3 +376,24 @@ test('a 100,000-character prompt reaches several tool calls without replaying th
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('a 100,000-character single line is stored exactly but the outline and read flag clipping', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-single-line-'));
+  try {
+    const start = 'Inventory start. ';
+    const end = ' End receipt: FINCH-6621.';
+    const input = start + 'x'.repeat(100_000 - start.length - end.length) + end;
+    const staged = await stageBigPrompt(input, root);
+    assert.equal(staged.chars, 100_000);
+    assert.equal(await fs.readFile(staged.absPath, 'utf8'), input);
+    assert.equal(staged.lineReadsMayClip, true);
+    assert.match(await fs.readFile(path.join(root, staged.outlinePath), 'utf8'), /a clipped read is incomplete/);
+    const partial = await runTool('read_file', { path: staged.path, start_line: 1, end_line: 1 }, { root });
+    assert.match(partial, /\[line clipped\] The remainder of this physical line was not read/);
+    assert.doesNotMatch(partial, /FINCH-6621/);
+    const wrapped = await stageBigPrompt((start + '\n').repeat(7000), root);
+    assert.equal(wrapped.lineReadsMayClip, false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
