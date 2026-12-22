@@ -107,8 +107,11 @@ See [how scans run and troubleshooting](docs/RECON-ANYTHING.md).
 ## Two ways to talk to it
 
 **`/model`** — pick a provider/model and it drives local tools: read, write,
-edit, grep, bash, all sandboxed to the folder you launched from. This is the
-"coding agent" mode.
+edit, grep and bash. This is the "coding agent" mode. The launch folder
+sets the workspace and the shell starting directory; it is not an OS-level
+sandbox. Shell commands can have effects beyond that folder. Do not run
+untrusted tasks or expose sensitive files or credentials without independent
+isolation and appropriate authorization.
 
 **`/ask <message>`** — sends straight to your error-inbox agent instead, via
 its real public endpoint (`POST /api/v1/message`). Same brain as its in-app
