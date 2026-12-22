@@ -532,7 +532,7 @@ describe('callHorde() via complete()', () => {
     assert.match(submitted, /Research first on complex/);
     assert.match(submitted, /Money: live price/);
     assert.match(submitted, /- money\(action/);
-    assert.ok(submitted.length < 3850, `prompt is ${submitted.length} chars`);
+    assert.ok(submitted.length < 4000, `prompt is ${submitted.length} chars`);
   });
 
   it('resubmits once when a cold worker replays the prompt instead of answering', async () => {

@@ -177,7 +177,7 @@ test('truncated reply during the spec step lands no partial app-spec.json', asyn
     result = await turn(model, [{ role: 'system', content: 'sys' }, { role: 'user', content: 'build me a recipe box CLI with tests' }],
       null, root, async () => replies.shift() ?? { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
       {}, {
-        metrics, qualityGates: true, maxSteps: 20, autoContinue: false, verify: { enabled: false },
+        metrics, qualityGates: true, verbose: true, maxSteps: 20, autoContinue: false, verify: { enabled: false },
         toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
       });
   } finally {

@@ -307,6 +307,46 @@ test('empty results from every phrasing and route say plainly that nothing good 
   assert.ok(status.tried.includes('DuckDuckGo'));
 });
 
+test('small-route web_search output fits the budget while keeping URL/date headers and the failure trail', async () => {
+  resetSearchState();
+  const items = [
+    { href: 'https://blocked.example.com/a', title: 'Widget release data blocked', snippet: 'Widget release data' },
+    { href: 'https://paywall.example.com/b', title: 'Widget release data paywall', snippet: 'Widget release data' },
+    { href: 'https://slow.example.com/c', title: 'Widget release data timeout', snippet: 'Widget release data' },
+    { href: 'https://good.example.com/d', title: 'Widget release data good', snippet: 'Widget release data' },
+  ];
+  // A page long enough to exceed the small-route per-page cap.
+  const bigPage = '<html><body><h1>Widget release details</h1><p>' + ('Widget release notes and details. '.repeat(400)) + '</p></body></html>';
+  const fetchImpl = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('good.example.com')) {
+      return { url: u, status: 200, ok: true, headers: new Headers({ 'content-type': 'text/html' }), text: async () => bigPage };
+    }
+    if (u.includes('blocked.example.com')) {
+      return { url: u, status: 403, ok: false, headers: new Headers({ 'content-type': 'text/html' }), text: async () => '<h1>Forbidden</h1>' };
+    }
+    if (u.includes('paywall.example.com')) {
+      return { url: u, status: 200, ok: true, headers: new Headers({ 'content-type': 'text/html' }), text: async () => '<h1>Premium</h1><p>Subscribe to continue reading this article.</p>' };
+    }
+    if (u.includes('slow.example.com')) return fetchLocal(u, '/page/slow', opts.signal);
+    if (u.startsWith('https://html.duckduckgo.com/html/')) {
+      return new Response(ddgHtml(items), { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    return new Response('unavailable', { status: 503 });
+  };
+  const maxChars = 5000;
+  const out = await ddgSearch('widget release data', { fetchImpl, readTop: 1, readTimeoutMs: 40, maxChars });
+  assert.ok(out.length <= maxChars, `output fits small route (${out.length} <= ${maxChars})`);
+  assert.match(out, /\[1\] https:\/\/good\.example\.com\/d/);
+  assert.match(out, /source date: not stated \(fetched \d{4}-\d{2}-\d{2}\) · fetched: \d{4}-\d{2}-\d{2}T/);
+  assert.match(out, /Widget release details/);
+  assert.match(out, /Search trail \(route\/page failures and fallbacks\):/);
+  assert.match(out, /blocked/);
+  assert.match(out, /paywall/);
+  assert.match(out, /timeout/);
+  assert.match(out, /moved to next source/);
+});
+
 test('fetched source date, citation accuracy and "how do you know" excerpt checks', async () => {
   resetSearchState();
   const fetchImpl = makeFetchImpl({ search: () => [] });

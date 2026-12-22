@@ -210,7 +210,7 @@ describe('scripted research turn ordering', () => {
       { status: 200 });
   };
   const options = (metrics) => ({
-    maxSteps: 12, autoContinue: false, qualityGates: true, metrics,
+    maxSteps: 12, autoContinue: false, qualityGates: true, verbose: true, metrics,
     verify: { enabled: true, command: 'npm test' },
     toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
   });

@@ -216,7 +216,7 @@ describe('per-module checkpoint and resume', () => {
     console.log = (...args) => logs.push(args.join(' '));
     try {
       await turn(model, messages, null, root, complete, {}, {
-        qualityGates: true, maxSteps: 60, autoContinue: false,
+        qualityGates: true, maxSteps: 60, autoContinue: false, verbose: true,
         verify: { enabled: false }, metrics,
         toolRunner: (name, args) => runTool(name, args, { root, approve: async () => true, requireReads: true }),
       });

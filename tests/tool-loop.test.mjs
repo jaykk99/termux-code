@@ -66,7 +66,7 @@ describe('tool calling — the loop does real multi-step work', () => {
           ? proposed([call('read_file', { path: 'a.mjs' }), call('read_file', { path: 'b.mjs' })])
           : answer('done')),
         {},
-        { maxSteps: 8, autoContinue: false, verify: { enabled: false },
+        { verbose: true, maxSteps: 8, autoContinue: false, verify: { enabled: false },
           toolRunner: async (name, args) => `body of ${args.path}` },
       ));
       assert.ok(lines.some((line) => line.includes('[parallel] 2 read-only calls finished')), lines.join('\n'));

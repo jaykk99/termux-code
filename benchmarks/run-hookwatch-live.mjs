@@ -401,7 +401,7 @@ async function main() {
     }
     const args = [
       CLI, '--json', '--verbose', '--model', m.id, '-C', project,
-      '--max-turns', '30', '--timeout', '180', '--provider-wait', '420',
+      '--max-turns', '30', '--timeout', '180', '--provider-wait', '120',
       '--outage-wait', '0', '--build-budget', '900', '-p', '-',
     ];
     const t0 = Date.now();
@@ -450,7 +450,7 @@ async function main() {
       smoke: inspection.smoke,
       answerTail: shortError(json?.answer || '', 600),
       error,
-      stderrTail: shortError(childRun.stderr, 800),
+      stderrTail: String(childRun.stderr || '').slice(-800),
       workspace: project,
     };
   }));

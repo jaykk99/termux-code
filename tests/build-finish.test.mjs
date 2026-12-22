@@ -119,7 +119,7 @@ describe('automatic verified finish without another model reply', () => {
         },
         {},
         {
-          metrics, qualityGates: true, verify: { enabled: true },
+          metrics, verbose: true, qualityGates: true, verify: { enabled: true },
           toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
           onTodos: (items) => todosSeen.push(items),
         },

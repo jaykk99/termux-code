@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { PARALLEL_READ_TOOLS, parallelReadCalls, runReadsTogether, selectPrefetchCalls } from '../lib/parallel-tools.mjs';
+import { PARALLEL_READ_TOOLS, parallelReadCalls, runReadsTogether, selectPrefetchCalls, selectMixedPrefetchCalls } from '../lib/parallel-tools.mjs';
 
 const call = (name, args = {}) => ({ name, args });
 const reply = (text) => new Promise((r) => setTimeout(() => r(text), 60));
@@ -49,6 +49,27 @@ describe('parallel read-only tools', () => {
     // Non-read batches never prefetch, whatever the gate says.
     assert.deepEqual(selectPrefetchCalls([ok1, call('write_file', { path: 'b' })], () => true), []);
     assert.deepEqual(selectPrefetchCalls([ok1, ok2], null), []);
+  });
+
+  it('prefetches only clear read calls from a mixed reply, leaving writes sequential', () => {
+    const readA = call('read_file', { path: 'a.txt' });
+    const write = call('write_file', { path: 'b.txt' });
+    const readGated = call('read_file', { path: 'secrets/key.txt' });
+    const readB = call('grep', { pattern: 'x' });
+    const clear = (c) => !String(c.args.path ?? '').startsWith('secrets/');
+    assert.deepEqual(selectMixedPrefetchCalls([readA, write, readGated, readB], clear), [readA, readB]);
+    // One clear read still starts ahead of the sequential write.
+    assert.deepEqual(selectMixedPrefetchCalls([readA, write, readGated], clear), [readA]);
+    assert.deepEqual(selectMixedPrefetchCalls([write, readGated], clear), []);
+    assert.deepEqual(selectMixedPrefetchCalls([readA, write], () => { throw new Error('gate'); }), []);
+    assert.deepEqual(selectMixedPrefetchCalls([readA, write], null), []);
+    // A check run after a write stays sequential: prefetching it would run
+    // the tests before the file they cover exists.
+    assert.deepEqual(selectMixedPrefetchCalls([write, call('run_tests', { command: 'node --test' })], clear), []);
+    // Ordering of the prefetched result map follows the read subset.
+    const order = [readA, write, readB];
+    const selected = selectMixedPrefetchCalls(order, () => true);
+    assert.deepEqual(selected, [readA, readB]);
   });
 });
 

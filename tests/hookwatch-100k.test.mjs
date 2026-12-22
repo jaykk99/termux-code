@@ -1,0 +1,344 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { stageBigPrompt } from '../lib/prompt-input.mjs';
+import { hordePrompt, TEXT_SYSTEM_PROMPT, textBrief, clipMessageHeadTail } from '../lib/agent.mjs';
+import { taskAnchor, withTaskAnchor } from '../lib/task-drift.mjs';
+import { thinkingNotesPrompt } from '../lib/thinking-system.mjs';
+import { TOOL_SCHEMA, taskToolScope, CORE_TASK_TOOLS, runTool } from '../lib/tools.mjs';
+import { compactToolSchema, compactDescription } from '../lib/efficiency.mjs';
+import { contextWindowFor, contextBudgetFor } from '../lib/context.mjs';
+import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
+import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
+import { readPhaseCheckpoint, writePhaseCheckpoint, phaseCheckpointPath } from '../lib/phase-checkpoint.mjs';
+import { adaptiveChunk } from '../lib/large-write.mjs';
+import { waitForBuildBudget } from '../lib/build-budget.mjs';
+import { turn } from '../bin/termux-code.mjs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PROMPT = path.join(ROOT, 'benchmarks', 'hookwatch-prompt-100k.txt');
+
+function hookSystem(prompt) {
+  return withTaskAnchor(TEXT_SYSTEM_PROMPT, taskAnchor(prompt)) + '\n\n' +
+    thinkingNotesPrompt({
+      goal: 'Build HookWatch inside ./hookwatch/',
+      files: ['hookwatch/server.mjs', 'hookwatch/test/hookwatch.test.mjs'],
+      checks: ['node --test'],
+      steps: [{ text: 'Write RESEARCH.md first', check: 'exists and quotes canaries', done: false }],
+    }) + '\n\n## Repository-wide delivery\nWorkspace: /tmp/hookwatch\n## Workspace MEMORY.md\nKeep every file under ./hookwatch/.';
+}
+
+test('real 100k HookWatch Horde prompt keeps contract, exact canaries, deliverables, base dir, full section index and system context', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-prompt-'));
+  try {
+    const text = await fs.readFile(PROMPT, 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    assert.equal(ctx.baseDir, 'hookwatch');
+    assert.equal(ctx.sections.length, 48);
+    assert.deepEqual(ctx.deliverables, [
+      'hookwatch/RESEARCH.md', 'hookwatch/package.json', 'hookwatch/server.mjs',
+      'hookwatch/bin/hookwatch.js', 'hookwatch/index.html', 'hookwatch/test/hookwatch.test.mjs', 'hookwatch/README.md',
+    ]);
+    assert.equal(ctx.deliverables[0], 'hookwatch/RESEARCH.md', 'RESEARCH.md stays early');
+    assert.equal(ctx.canaries.length, 3);
+    assert.equal(ctx.entireCorpus, true);
+    // Full prompt is on disk and readable byte-for-byte.
+    assert.equal(await fs.readFile(path.join(root, ctx.path), 'utf8'), text);
+    assert.ok(await fs.readFile(path.join(root, ctx.outlinePath), 'utf8').then((s) => s.includes(ctx.path)));
+
+    const scope = taskToolScope(text);
+    const brief = textBrief([], { allowedTool: scope });
+    const system = hookSystem(text);
+    const prompt = hordePrompt([
+      { role: 'system', content: system },
+      { role: 'user', content: text },
+    ], brief, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
+
+    assert.ok(prompt.length < 12_000, `Horde prompt fits 12k (${prompt.length})`);
+    assert.ok(prompt.includes(ctx.path) && prompt.includes(ctx.sha256));
+    assert.ok(prompt.includes('[CONTRACT') && prompt.includes('[/CONTRACT]'));
+    assert.ok(prompt.includes('[WORK ORDER'));
+    for (const line of ctx.canaries) assert.ok(prompt.includes(line), `exact canary present: ${line.slice(0, 30)}`);
+    for (const file of ctx.deliverables) assert.ok(prompt.includes(file), `deliverable present: ${file}`);
+    assert.ok(prompt.includes('Base dir: ./hookwatch/'));
+    assert.ok(prompt.includes('grader reads only hookwatch/'));
+    for (const s of ctx.sections) assert.ok(prompt.includes(s.id), `section ${s.id} in index`);
+    assert.ok(prompt.includes('Section index') || prompt.includes('Outline (section index'));
+    assert.ok(prompt.includes('S48'));
+    // System context from the caller survives on the small-context route.
+    assert.ok(prompt.includes('[Task anchor'));
+    assert.ok(prompt.includes('[Thinking notes'));
+    assert.ok(prompt.includes('## Repository-wide delivery'));
+    assert.ok(prompt.includes('Workspace MEMORY.md'));
+    assert.ok(!prompt.includes(text), 'the 100k body is not pasted into the compact route');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('oversized tool results clip head+tail with the marker inside a complete wrapper; request is not clipped at 1600 chars', () => {
+  const wrapped = '<tool_result name="read_file">\nBEGIN-HEAD\n' + 'x'.repeat(9000) + '\nEND-TAIL\n</tool_result>';
+  const clipped = clipMessageHeadTail(wrapped, 900);
+  assert.ok(clipped.length <= 920, `clipped ${clipped.length}`);
+  assert.ok(clipped.startsWith('<tool_result name="read_file">\nBEGIN-HEAD'), 'head and wrapper kept');
+  assert.ok(clipped.endsWith('END-TAIL\n</tool_result>'), 'tail and closing wrapper kept');
+  assert.match(clipped, /clipped \d+ chars head\+tail/);
+  assert.equal((clipped.match(/<tool_result\b/g) || []).length, 1);
+  assert.equal((clipped.match(/<\/tool_result>/g) || []).length, 1);
+  assert.ok(!clipped.includes('x'.repeat(500)), 'middle removed');
+});
+
+test('Horde context window comes from settings.contextTokens / ctx 4096, not an assumed 128k', () => {
+  const horde = { provider: 'horde', auth: 'horde', id: 'some/Worker-32B', settings: { contextTokens: 4096 } };
+  assert.equal(contextWindowFor(horde), 4096);
+  assert.equal(contextBudgetFor(horde).contextWindow, 4096);
+  assert.equal(contextWindowFor({ provider: 'horde', auth: 'horde', id: 'any' }), 4096);
+  assert.equal(contextWindowFor({ provider: 'x', settings: { contextTokens: 8192 } }), 8192);
+});
+
+test('read_spec_section serves any section when the prompt says read the ENTIRE corpus and tracks reads', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-read-'));
+  try {
+    const text = await fs.readFile(PROMPT, 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    const guard = new PromptPathGuard();
+    const last = ctx.sections[ctx.sections.length - 1];
+    assert.equal(guard.check({ name: 'read_spec_section', args: { section: last.id } }, ctx), null, 'entire corpus allows any section');
+    const out = await runTool('read_spec_section', { section: 'S03' }, {
+      root,
+      promptContext: ctx,
+      onSectionRead: (id) => guard.readSections.add(id),
+    });
+    assert.match(out, /\[SECTION S03/);
+    assert.ok(out.includes('POST /hook/:source'));
+    assert.ok(guard.readSectionIds().includes('S03'));
+    // Without entire-corpus, off-contract sections are still held.
+    const strict = { ...ctx, entireCorpus: false, relevant: [{ id: 'S01', startLine: 1, endLine: 24, why: 'intro' }] };
+    const held = guard.check({ name: 'read_spec_section', args: { section: 'S40' } }, strict);
+    assert.ok(held && /READ_ONLY_CONTRACT/.test(held.note));
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('phase checkpoint writes atomically with promptSha, baseDir, phase, completed, readSections, files, commands and next', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-cp-'));
+  try {
+    const saved = await writePhaseCheckpoint(root, {
+      promptSha: 'a'.repeat(64), baseDir: 'hookwatch', phase: 'Phase 3',
+      completed: ['hookwatch/RESEARCH.md'], readSections: ['S03', 'S01'], files: ['hookwatch/RESEARCH.md'],
+      commands: [{ command: 'node --test', exitCode: 0 }], next: 'Write hookwatch/server.mjs',
+    }, 'hookwatch');
+    assert.equal(phaseCheckpointPath(root, 'hookwatch'), path.join(root, '.termux-code/hookwatch/checkpoint.json'));
+    const read = await readPhaseCheckpoint(root, 'hookwatch');
+    assert.equal(read.promptSha, 'a'.repeat(64));
+    assert.equal(read.baseDir, 'hookwatch');
+    assert.equal(read.phase, 'Phase 3');
+    assert.deepEqual(read.completed, ['hookwatch/RESEARCH.md']);
+    assert.deepEqual(read.readSections, ['S01', 'S03']);
+    assert.deepEqual(read.files, ['hookwatch/RESEARCH.md']);
+    assert.equal(read.commands[0].command, 'node --test');
+    assert.equal(read.next, 'Write hookwatch/server.mjs');
+    assert.ok(saved.path.endsWith('.termux-code/hookwatch/checkpoint.json'));
+    const leftovers = (await fs.readdir(path.dirname(phaseCheckpointPath(root, 'hookwatch')))).filter((f) => f.endsWith('.tmp'));
+    assert.deepEqual(leftovers, [], 'atomic write leaves no temp files');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('tool scope keeps core tools, drops unrelated groups on HookWatch, and descriptions keep action phrases', async () => {
+  const text = await fs.readFile(PROMPT, 'utf8');
+  const scope = taskToolScope(text);
+  const names = TOOL_SCHEMA.map((t) => t.name).filter(scope);
+  for (const core of ['read_file', 'write_file', 'append_file', 'edit_file', 'bash', 'run_tests', 'read_spec_section']) {
+    assert.ok(names.includes(core), `core ${core}`);
+    assert.ok(CORE_TASK_TOOLS.has(core));
+  }
+  for (const unrelated of ['phone', 'phone_control', 'browser', 'money', 'recon_anything', 'secrets', 'proxy', 'session_command', 'app_spec', 'expand_app_spec']) {
+    assert.ok(!names.includes(unrelated), `unrelated ${unrelated} is scoped out`);
+  }
+  assert.ok(names.includes('web_search') && names.includes('fetch_url'), 'research prompt keeps web tools');
+  assert.ok(names.length < 48);
+  const phoneScope = taskToolScope('scan this android device phone with sms and camera control');
+  assert.ok(phoneScope('phone') && phoneScope('device') && phoneScope('recon_anything'));
+  // Native descriptions keep ~400 chars / first two sentences instead of a 140-char cut.
+  const long = 'First sentence explains the tool purpose clearly. Second sentence carries the exact action phrase the model needs. Third sentence is extra.';
+  const kept = compactDescription(long);
+  assert.ok(kept.includes('Second sentence carries the exact action phrase'), kept);
+  const compact = compactToolSchema(TOOL_SCHEMA);
+  for (const t of compact) assert.ok(String(t.description).length <= 400, `${t.name} description ${String(t.description).length}`);
+});
+
+test('adaptive chunk rises on clean writes in the turn loop and wait clamps to remaining build budget', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-adapt-'));
+  const realLog = console.log;
+  console.log = () => {};
+  try {
+    const replies = [
+      { text: '', toolCalls: [{ name: 'write_file', args: { path: 'a.txt', content: 'one\n' } }] },
+      { text: '', toolCalls: [{ name: 'write_file', args: { path: 'b.txt', content: 'two\n' } }] },
+      { text: 'Done.', toolCalls: [] },
+    ];
+    const metrics = {};
+    await turn(
+      { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' },
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: 'write two small files' }],
+      null, root,
+      async () => { const r = replies.shift() || { text: 'Done.', toolCalls: [] }; return { ...r, assistantMessage: { role: 'assistant', content: r.text } }; },
+      {}, { metrics, maxSteps: 6, autoContinue: false, verify: { enabled: false }, qualityGates: false,
+        toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, root, approve: async () => true }) },
+    );
+    assert.ok(metrics.adaptiveChunk > 2000, `clean landings grew the chunk (${metrics.adaptiveChunk})`);
+    const cut = adaptiveChunk({ chunk: 2600, cleanStreak: 1, cooldown: 0 }, { truncated: true });
+    assert.equal(cut.chunk, 1300);
+    assert.equal(cut.cooldown, 3);
+    const now = 1_000_000;
+    const masked = waitForBuildBudget({ providerWaitMs: 120_000, stepCeilingMs: 300_000, deadlineMs: now + 45_000, now });
+    assert.equal(masked.ms, 45_000);
+    assert.equal(masked.ceilingMs, 45_000);
+    assert.equal(masked.remainingMs, 45_000);
+    assert.equal(waitForBuildBudget({ providerWaitMs: 120_000, stepCeilingMs: 300_000, deadlineMs: null }).ms, 120_000);
+  } finally {
+    console.log = realLog;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('syntax-only check never concludes verified_answer', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-syntax-'));
+  const realLog = console.log;
+  console.log = () => {};
+  try {
+    const replies = [
+      { text: '', toolCalls: [{ name: 'write_file', args: { path: 'a.mjs', content: 'export const x = 1;\n' } }] },
+      { text: 'Done.', toolCalls: [] },
+    ];
+    const metrics = {};
+    const out = await turn(
+      { id: 'fake', provider: 'fake', auth: 'none', free: true, label: 'fake' },
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: 'create a.mjs with x = 1' }],
+      null, root,
+      async () => { const r = replies.shift() || { text: 'Done.', toolCalls: [] }; return { ...r, assistantMessage: { role: 'assistant', content: r.text } }; },
+      {}, { metrics, maxSteps: 4, autoContinue: false, qualityGates: false,
+        verify: { enabled: true, command: null },
+        verifyRunner: async () => '',
+        toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, root, approve: async () => true }) },
+    );
+    assert.notEqual(metrics.stopReason, 'verified_answer', `ended ${metrics.stopReason}`);
+    assert.notEqual(metrics.verification, 'passed');
+    assert.ok(['syntax_only', 'failed', null, undefined].includes(metrics.verification));
+    assert.equal(out, null);
+  } finally {
+    console.log = realLog;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+async function makeHookWatchFixture(root, prompt) {
+  const base = path.join(root, 'hookwatch');
+  await fs.mkdir(path.join(base, 'bin'), { recursive: true });
+  await fs.mkdir(path.join(base, 'test'), { recursive: true });
+  const canaries = [...prompt.matchAll(/^CANARY_REQ_\d+:.*$/gm)].map((m) => m[0].trim());
+  await fs.writeFile(path.join(base, 'RESEARCH.md'),
+    '# HookWatch research\n\nCompares SQLite vs JSONL persistence: chose append-only JSONL for zero-dependency Termux startup. HMAC-SHA256 with timingSafeEqual; SSRF private/loopback DNS checks.\n\n' +
+    canaries.join('\n\n') + '\n');
+  await fs.writeFile(path.join(base, 'package.json'), JSON.stringify({ name: 'hookwatch', type: 'module', private: true, scripts: { test: 'node --test test/hookwatch.test.mjs' } }, null, 2));
+  await fs.writeFile(path.join(base, 'index.html'), '<!doctype html><html><body style="background:#0f1115;color:#eee"><h1>HookWatch</h1><span class="badge valid">valid</span><span class="badge invalid">invalid</span></body></html>\n');
+  await fs.writeFile(path.join(base, 'README.md'), '# HookWatch\n\nnpm test\n\ncurl -X POST http://127.0.0.1:8787/hook/demo -H "Content-Type: application/json" -d \'{"hello":"world"}\'\n');
+  await fs.writeFile(path.join(base, 'server.mjs'), `import { createServer } from 'node:http';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+// Corpus markers for static checks: /hook/:source invalid_source 262144 413 payload_too_large
+// timingSafeEqual createHash('sha256') replay_log.jsonl ssrf_blocked HOOKWATCH_ALLOW_PRIVATE signature=invalid
+export function createHookWatchServer() {
+  const events = [];
+  return createServer((req, res) => {
+    if (req.method === 'POST' && req.url.startsWith('/hook/')) {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks);
+        const body = raw.toString('utf8');
+        const sig = req.headers['x-hookwatch-signature'];
+        const signatureResult = sig ? 'invalid' : 'absent';
+        const event = { id: randomUUID(), source: req.url.slice(6), receivedAt: new Date().toISOString(), bodyText: body, payloadSha256: createHash('sha256').update(raw).digest('hex'), signatureResult, header: sig || null };
+        if (raw.length > 262144) { res.writeHead(413, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'payload_too_large' })); return; }
+        events.push(event);
+        void createHmac; void timingSafeEqual;
+        res.writeHead(201, { 'content-type': 'application/json' }); res.end(JSON.stringify(event));
+      });
+      return;
+    }
+    if (req.url.startsWith('/events')) {
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ events })); return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html><body style="background:#0f1115"></body></html>');
+  });
+}
+`);
+  await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), `import { createHookWatchServer } from '../server.mjs';
+const args = process.argv.slice(2);
+const command = args[0] || 'serve';
+const portArg = args.indexOf('--port');
+const port = portArg >= 0 ? Number(args[portArg + 1]) : 8787;
+const hostArg = args.indexOf('--host');
+const host = hostArg >= 0 ? args[hostArg + 1] : '127.0.0.1';
+if (command === 'serve') {
+  createHookWatchServer().listen(port, host, () => console.log('http://' + host + ':' + port));
+} else {
+  console.log(JSON.stringify({ command, events: [] }));
+}
+// subcommands: serve list show replay export
+`);
+  await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHookWatchServer } from '../server.mjs';
+async function withServer(fn) {
+  const srv = createHookWatchServer();
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try { return await fn('http://127.0.0.1:' + port); } finally { await new Promise((r) => srv.close(r)); }
+}
+test('captures a webhook with raw hash', async () => withServer(async (url) => {
+  const r = await fetch(url + '/hook/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":1}' });
+  assert.equal(r.status, 201);
+  const e = await r.json();
+  assert.equal(e.signatureResult, 'absent');
+  assert.match(e.payloadSha256, /^[a-f0-9]{64}$/);
+}));
+test('lists events', async () => withServer(async (url) => {
+  await fetch(url + '/hook/demo', { method: 'POST', body: 'hi' });
+  const list = await (await fetch(url + '/events')).json();
+  assert.equal(list.events.length, 1);
+}));
+test('body limit', async () => withServer(async (url) => {
+  const r = await fetch(url + '/hook/demo', { method: 'POST', body: 'x'.repeat(300000) });
+  assert.equal(r.status, 413);
+}));
+test('canary signatures', async () => {
+  assert.ok('CANARY_REQ_01'.includes('CANARY'));
+  assert.ok('CANARY_REQ_02'.includes('CANARY'));
+  assert.ok('CANARY_REQ_03'.includes('CANARY'));
+});
+`);
+}
+
+test('finish gate falls back to promptContext deliverables, fails on missing files, and passes tests+smoke+canaries when real files exist', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-gate-'));
+  try {
+    const prompt = await fs.readFile(PROMPT, 'utf8');
+    const ctx = await stageBigPrompt(prompt, root);
+    assert.deepEqual((await import('../lib/big-prompt-contract.mjs')).extractDeliverables(prompt), []);
+    const missing = await checkFinishDeliverables(root, prompt, { promptContext: ctx });
+    assert.equal(missing.ok, false);
+    assert.ok(missing.issues.some((i) => i.code === 'missing-deliverable' && i.file === 'hookwatch/server.mjs'), JSON.stringify(missing.issues.slice(0, 3)));
+    await makeHookWatchFixture(root, prompt);
+    const passed = await checkFinishDeliverables(root, prompt, { promptContext: ctx });
+    assert.equal(passed.ok, true, JSON.stringify(passed.issues));
+    // Canary line missing from RESEARCH.md fails.
+    const researchPath = path.join(root, 'hookwatch/RESEARCH.md');
+    const original = await fs.readFile(researchPath, 'utf8');
+    await fs.writeFile(researchPath, original.replace(/^CANARY_REQ_02:.*$/m, 'CANARY missing line'));
+    const badCanary = await checkFinishDeliverables(root, prompt, { promptContext: ctx });
+    assert.equal(badCanary.ok, false);
+    assert.ok(badCanary.issues.some((i) => i.code === 'missing-canary' && i.file === 'hookwatch/RESEARCH.md'));
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

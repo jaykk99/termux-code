@@ -8,6 +8,7 @@ import {
   compactToolSchema, ReadCache, whitespaceAnchorRepair,
   parseLocalIntent, firstFailureExtract, ErrorTaxonomy,
   bigModelUse, parseStructuredPlan, planCacheKey, PlanCache, modelParamsFor,
+  shellMayWrite, shouldInvalidateReadCache,
 } from '../lib/efficiency.mjs';
 import { TOOL_SCHEMA, toolsForOpenAI, toolsForAnthropic, runTool, applyEdits } from '../lib/tools.mjs';
 import { salvageToolJson } from '../lib/first-attempt.mjs';
@@ -16,7 +17,9 @@ test('compact schema keeps every tool name, cuts chars', () => {
   const full = JSON.stringify(TOOL_SCHEMA).length;
   const compact = compactToolSchema(TOOL_SCHEMA);
   assert.deepEqual(compact.map((t) => t.name), TOOL_SCHEMA.map((t) => t.name));
-  assert.ok(JSON.stringify(compact).length < full * 0.75,
+  // Descriptions keep two sentences (~400 chars) so action phrases survive,
+  // so the cut is smaller than the old 140-char slice but still real.
+  assert.ok(JSON.stringify(compact).length < full * 0.85,
     `${JSON.stringify(compact).length} vs ${full}`);
   assert.deepEqual(toolsForOpenAI().map((t) => t.function.name), TOOL_SCHEMA.map((t) => t.name));
   assert.deepEqual(toolsForAnthropic().map((t) => t.name), TOOL_SCHEMA.map((t) => t.name));
@@ -57,6 +60,37 @@ test('read cache: hit, stamp invalidation, TTL, write clears', async () => {
   c.set('/r', 'grep', { pattern: 'x' }, 'hits', null, 1000);
   assert.equal(c.get('/r', 'grep', { pattern: 'x' }, null, 1005), 'hits');
   assert.equal(c.get('/r', 'grep', { pattern: 'x' }, null, 2000), null);
+});
+
+test('read-only shell commands keep the read cache; real writes clear it', () => {
+  assert.equal(shellMayWrite('bash', { command: 'ls -la' }), false);
+  assert.equal(shellMayWrite('bash', { command: 'git status --short && git diff --stat' }), false);
+  assert.equal(shellMayWrite('bash', { command: 'node --check src/app.mjs' }), false);
+  assert.equal(shellMayWrite('bash', { command: 'cat a.txt | grep x 2>/dev/null' }), false);
+  assert.equal(shellMayWrite('bash', { command: 'git config --get user.name' }), false);
+  assert.equal(shellMayWrite('run_tests', { command: 'node --test' }), false);
+  assert.equal(shellMayWrite('bash', { command: 'echo hi > out.txt' }), true);
+  assert.equal(shellMayWrite('bash', { command: 'rm -rf tmp && ls' }), true);
+  assert.equal(shellMayWrite('bash', { command: 'git add . && git commit -m x' }), true);
+  assert.equal(shellMayWrite('bash', { command: 'git config user.name x' }), true);
+  assert.equal(shellMayWrite('bash', { command: 'node build.mjs' }), true);
+  assert.equal(shellMayWrite('git', { args: ['status'] }), false);
+  assert.equal(shellMayWrite('git', { args: ['add', 'a.txt'] }), true);
+  assert.equal(shellMayWrite('ls -la'), false);
+  assert.equal(shellMayWrite('echo hi > file.txt'), true);
+  assert.equal(shouldInvalidateReadCache('read_file', { path: 'a' }), false);
+  assert.equal(shouldInvalidateReadCache('write_file', { path: 'a' }), true);
+  assert.equal(shouldInvalidateReadCache('bash', { command: 'ls' }), false);
+  assert.equal(shouldInvalidateReadCache('bash', { command: 'mkdir out' }), true);
+  // A cached read survives a read-only shell round through the same predicate.
+  const cache = new ReadCache();
+  cache.set('/r', 'read_file', { path: 'a' }, 'body');
+  for (const [name, args] of [['bash', { command: 'git status' }], ['run_tests', { command: 'node --check a.mjs' }]]) {
+    if (shouldInvalidateReadCache(name, args)) cache.invalidate();
+  }
+  assert.equal(cache.get('/r', 'read_file', { path: 'a' }), 'body');
+  if (shouldInvalidateReadCache('bash', { command: 'echo x > a' })) cache.invalidate();
+  assert.equal(cache.get('/r', 'read_file', { path: 'a' }), null);
 });
 
 test('whitespace-unique edit anchor lands re-indented, ambiguous refused', () => {

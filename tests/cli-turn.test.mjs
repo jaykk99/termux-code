@@ -393,7 +393,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     try {
       const { out, lines } = await captureLog(() =>
         turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
-          { maxSteps: 2, autoContinue: true, verify: { enabled: false }, metrics,
+          { maxSteps: 2, autoContinue: true, verbose: true, verify: { enabled: false }, metrics,
             checkpoint: async () => { checkpoints++; } }));
       assert.equal(out, null); // still unfinished at the hard ceiling
       assert.equal(calls, 10); // five windows of two steps
@@ -411,7 +411,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       const { out, lines } = await captureLog(() =>
         turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
           // What reasoningPolicy() hands a "fast" turn: eight steps a window.
-          { reasoning: { maxSteps: 8 }, verify: { enabled: false } }));
+          { reasoning: { maxSteps: 8 }, verbose: true, verify: { enabled: false } }));
       assert.equal(out, null);
       assert.equal(calls, 40); // five windows of eight, not a hard stop at eight
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
@@ -899,10 +899,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(seen[3].result, /^exit 0\b/);
       assert.match(await readFile(path.join(root,'math.mjs'),'utf8'), /a \+ b/);
       assert.ok(lines.some(line=>line.includes('one repair attempt')));
-      // Focused test passed after the edit and the obvious syntax
-      // check confirms the final file: verified (J 2026-12-17).
-      assert.equal(metrics.verification, 'passed');
-      assert.equal(metrics.stopReason, 'verified_answer');
+      // Focused test passed after the edit, but the auto syntax-only pass
+      // is not whole-task verification for this fixture.
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 
@@ -1100,7 +1100,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const { out, lines } = await captureLog(() => turn(
         fakeModel, messages, null, root,
         async () => replies.shift() ?? plainAnswer('Stopped.'), {}, {
-          maxSteps: 9, autoContinue: false, metrics, verify: { enabled: false }, qualityGates: true,
+          maxSteps: 9, autoContinue: false, verbose: true, metrics, verify: { enabled: false }, qualityGates: true,
           toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
         },
       ));
@@ -1730,11 +1730,9 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
     }
   });
 
-  it('auto-verifies a coding finish with the syntax pre-check when no project command exists', async () => {
-    // The T7/T9 workspaces had no package.json, so no verify command
-    // existed and a finish without a check ended unverified even though
-    // the code was fine. The gate now runs node --check on the changed
-    // files and finishes verified.
+  it('runs the syntax pre-check but does not call a syntax-only finish verified', async () => {
+    // A syntax parse is not behavior evidence: it may be reported as a
+    // syntax-only check, never as a verified finish.
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-syntax-'));
     const metrics = {};
     const messages = codingMessages();
@@ -1752,14 +1750,15 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
           toolRunner,
         },
       ));
-      assert.equal(out, 'Done.');
-      assert.equal(metrics.stopReason, 'verified_answer');
-      assert.equal(metrics.verification, 'passed');
-      assert.ok(lines.some((line) => line.includes('Syntax check passed')));
+      assert.equal(out, null);
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
+      assert.ok(['syntax_only', 'unverified_changes', undefined].includes(metrics.verification), String(metrics.verification));
+      assert.ok(lines.some((line) => line.includes('Syntax checked') || line.includes('Syntax check passed')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('sends a syntax failure back and finishes verified once the model fixes it', async () => {
+  it('sends a syntax failure back and stays unverified after a syntax-only pass', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-gate-fix-'));
     const metrics = {};
     const messages = codingMessages();
@@ -1778,12 +1777,12 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
           toolRunner,
         },
       ));
-      assert.equal(out, 'Done.');
-      assert.equal(metrics.stopReason, 'verified_answer');
-      assert.equal(metrics.verification, 'passed');
+      assert.equal(out, null);
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
       assert.ok(messages.some((m) => /write gate blocked server\.js.*syntax/i.test(String(m.content))), 'the syntax failure was blocked before landing');
       assert.ok(!(await readFile(path.join(root, 'server.js'), 'utf8')).includes('const x = ;'), 'broken syntax never landed');
-      assert.ok(lines.some((line) => line.includes('Syntax check passed')));
+      assert.ok(lines.some((line) => line.includes('Syntax checked') || line.includes('Syntax check passed')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -1837,8 +1836,8 @@ describe('turn() — verify gate and auto-verify (Dec 11)', () => {
         },
       ));
       assert.equal(out, 'Done.');
-      assert.equal(metrics.stopReason, 'verified_answer');
-      assert.equal(metrics.verification, 'passed');
+      assert.notEqual(metrics.stopReason, 'verified_answer');
+      assert.notEqual(metrics.verification, 'passed');
       assert.ok(lines.some((line) => line.includes('node --check payment_handler.cjs')), lines.join('\n'));
       assert.ok(!lines.some((line) => line.includes('Verified: nothing')));
     } finally { await rm(root, { recursive: true, force: true }); }

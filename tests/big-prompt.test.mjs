@@ -46,8 +46,11 @@ test('deliverables stay inside the folder the task names', async () => {
       'CANARY_REQ_01: keep this marker.\n' + 'Filler detail for a staged prompt.\n'.repeat(450);
     const ctx = await stageBigPrompt(text, dir);
     assert.deepEqual(ctx.deliverables.sort(), [
-      'hookwatch/README.md', 'hookwatch/RESEARCH.md', 'hookwatch/bin/hookwatch.js', 'hookwatch/index.html',
+      'hookwatch/README.md', 'hookwatch/RESEARCH.md', 'hookwatch/bin/hookwatch.js',
+      'hookwatch/index.html', 'hookwatch/package.json', 'hookwatch/server.mjs',
+      'hookwatch/test/hookwatch.test.mjs',
     ]);
+    assert.equal(ctx.baseDir, 'hookwatch');
     assert.match(ctx.reference, /under \.\/hookwatch\//);
     assert.match(ctx.reference, /hookwatch\/index\.html/);
     assert.match(ctx.reference, /CANARY_REQ_01/);
@@ -214,19 +217,18 @@ test('small-context Horde and Venice first delivery use the pinned path/outline/
     assert.ok(prompt.length < raw.length);
     assert.ok(prompt.includes(ctx.path), 'path is pinned in the continuation note');
     assert.ok(prompt.includes(ctx.sha256), 'sha256 is pinned in the continuation note');
-    assert.ok(prompt.includes('already ingested') || prompt.includes('[CONTINUATION]'));
-    assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), 'staged request is not re-sent as a fresh prompt mid-task');
-    assert.ok(!prompt.includes('SUCCESS CHECK:'), 'the deliverable tail is not re-sent mid-task');
-    assert.ok(!prompt.includes('proves the tail was never cut'), 'the tail is not replayed mid-task');
+    assert.ok(prompt.includes('[WORK ORDER') || prompt.includes('already ingested') || prompt.includes('[CONTINUATION]'));
+    assert.ok(prompt.includes('[CONTRACT'), 'contract stays in the work order mid-task');
+    assert.ok(prompt.includes('proves the tail was never cut'), 'acceptance contract stays mid-task');
+    assert.ok(!prompt.includes(raw), 'the 100k prompt body is not replayed');
     assert.ok(prompt.includes(sectionText), 'a full bounded section fits without clipping on Horde');
     assert.ok(!prompt.includes('clipped to fit this small model'), 'section is not silently clipped');
 
     const venice = veniceGuestPrompt(messages, protocol, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
     assert.ok(venice.length <= 11_000, `Venice prompt stays under the Worker cap (${venice.length})`);
     assert.ok(venice.includes(ctx.path));
-    assert.ok(!venice.includes('[PINNED ORIGINAL REQUEST'));
-    assert.ok(!venice.includes('SUCCESS CHECK:'));
-    assert.ok(!venice.includes('proves the tail was never cut'));
+    assert.ok(venice.includes('[CONTRACT'), 'Venice keeps the contract/work order');
+    assert.ok(!venice.includes(raw), 'Venice does not replay the 100k prompt body');
 
     const compacted = compactBigPromptMessages(messages, ctx);
     assert.ok(!compacted.some((m) => String(m.content || '').includes('BEGIN-MARKER')), '100k request is removed from the native route history');
@@ -271,9 +273,9 @@ test('compaction pins the original huge request by path, outline and tail across
 
     const prompt = hordePrompt(messages, 'P'.repeat(2_200), null, { bigPrompt: ctx });
     assert.ok(prompt.includes(ctx.path));
-    assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), 'compaction does not replay the staged request as fresh');
-    assert.ok(!prompt.includes('SUCCESS CHECK:'), 'compaction does not replay the prompt tail');
-    assert.ok(!prompt.includes('proves the tail was never cut'));
+    assert.ok(prompt.includes('[WORK ORDER'), 'compaction keeps the compact work order');
+    assert.ok(!prompt.includes(raw), 'compaction does not replay the 100k prompt body');
+    assert.ok(prompt.includes('proves the tail was never cut'), 'contract acceptance stays reachable');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -364,10 +366,10 @@ test('a 100,000-character prompt reaches several tool calls without replaying th
     for (const [i, prompt] of prompts.slice(1).entries()) {
       assert.ok(prompt.length < 12_000, `step ${i + 2} prompt stays small (${prompt.length})`);
       assert.ok(prompt.includes(ctx.path), `step ${i + 2} names the staged path`);
-      assert.ok(prompt.includes('already ingested'), `step ${i + 2} is a continuation note`);
-      assert.ok(!prompt.includes('[PINNED ORIGINAL REQUEST'), `step ${i + 2} does not resend the staged request`);
-      assert.ok(!prompt.includes('BEGIN-MARKER'), `step ${i + 2} does not re-ingest the original prompt body`);
-      assert.ok(!prompt.includes('proves the tail was never cut'), `step ${i + 2} does not replay the tail; no prompt replay loop`);
+      assert.ok(prompt.includes('[WORK ORDER'), `step ${i + 2} carries the compact work order`);
+      assert.ok(prompt.includes('[CONTRACT'), `step ${i + 2} keeps the contract`);
+      assert.ok(!prompt.includes(raw), `step ${i + 2} does not re-ingest the 100k prompt body`);
+      assert.ok(prompt.length < raw.length, `step ${i + 2} is not a prompt replay loop`);
     }
   } finally {
     console.log = realLog;

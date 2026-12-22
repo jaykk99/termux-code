@@ -64,7 +64,8 @@ describe('whole task in one run', () => {
       deadlineMs: 1000,
       buildBudgetMs: 1000,
       qualityGates: true,
-      verify: { enabled: false },
+      verify: { enabled: true, command: 'node --test' },
+      verifyRunner: async () => 'exit 0\n# pass 2\n# fail 0',
       metrics: {},
       toolRunner: async (name, args, ctx) => {
         const result = await runTool(name, args, { ...ctx, approve: async () => true });
