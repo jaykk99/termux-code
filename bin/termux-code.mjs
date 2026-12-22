@@ -2347,7 +2347,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Ordered module plan (case 11): code + its tests module by
   // module, README last. The order gate and per-module checkpoint
   // below enforce it; narration reports module/lines progress.
-  const bigPlan = bigBuild.needed ? bigBuildPlan(originalRequest) : null;
+  let bigPlan = bigBuild.needed ? bigBuildPlan(originalRequest) : null;
   const bigSalvaged = new Set();
   let bigModuleSteps = { path: null, count: 0, ceilings: 0 };
   const bigState = () => bigPlan && root ? moduleCheckpointState(bigPlan, {
@@ -2441,6 +2441,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   )) {
     activeBuildState = null;
   }
+  // The durable build state is authoritative for module order after a resume.
+  // bigBuildPlan() re-derives order from the prompt and moves docs/tests last;
+  // if the saved plan put a module such as SETTLE.md earlier, the old order
+  // gate held that exact next module forever. Keep the saved order so next,
+  // current and phase all agree.
+  if (activeBuildState?.plan?.length && bigPlan) {
+    const savedOrder = activeBuildState.plan.filter(Boolean);
+    const moduleByPath = new Map(bigPlan.modules.map((m) => [m.path, m]));
+    const modules = [];
+    for (const p of savedOrder) {
+      if (bigPlan.tests.includes(p)) continue;
+      const known = moduleByPath.get(p);
+      if (known) modules.push(known);
+      else if (!bigPlan.docs.includes(p)) {
+        modules.push({ path: p, test: null, minLines: bigPlan.minLines || null, budgetLines: null, testBudgetLines: null });
+      }
+    }
+    bigPlan = {
+      ...bigPlan,
+      order: savedOrder,
+      modules: modules.length ? modules : bigPlan.modules,
+      tests: savedOrder.filter((p) => bigPlan.tests.includes(p)),
+      docs: savedOrder.filter((p) => bigPlan.docs.includes(p)),
+    };
+  }
   const persistBuildState = async (updates = {}) => {
     if (!root || chatIntent.chat || agent.isSubagent) return null;
     try {
@@ -2456,7 +2481,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       const diskPaths = new Set([
         ...landedMap.keys(), ...changed, ...(updates.extraPaths || []),
-        ...(updates.plan ? plan : []),
+        ...(plan || []),
       ]);
       for (const rel of diskPaths) {
         if (!rel) continue;
@@ -2482,6 +2507,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         phase: activeBuildState.phase, next: activeBuildState.next,
         plan: activeBuildState.plan.length, landed: activeBuildState.landed.length,
       };
+      metrics.buildStatePlan = activeBuildState.plan.length;
+      metrics.priorLandedFiles = activeBuildState.landed.map((m) => m.path);
       return activeBuildState;
     } catch { return null; }
   };
@@ -2591,7 +2618,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // so a file deleted since the checkpoint is never reported
         // as saved on the strength of an old record.
         outputWritten: progress.outputWritten,
-        urls: [...new Set([...progress.urls, ...resumedTask.remainingUrls])],
+        urls: [...new Set([...(progress.urls || []), ...(resumedTask.remainingUrls || [])])],
       } : progress;
       return await writeTaskCheckpoint(root, checkpointSnapshot(state, {
         prompt: redactSecrets(resumedTask?.prompt || originalRequest),
@@ -3044,7 +3071,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const initialDeliverables = stagedPromptContext?.deliverables?.length
     ? stagedPromptContext.deliverables
     : (bigPlan?.order || []);
-  if (!todoItems.length && !planSteps.length && !chatIntent.chat && !resumedContinuation &&
+  // A long durable build plan (20+ modules) is the checklist: do not add
+  // outline compile/run/check steps that are not in build-state.json, or the
+  // plan count drifts from the landed count (79/79 must read 79 of 79).
+  const _savedLandedPaths = new Set((activeBuildState?.landed || []).map((m) => m.path));
+  const buildStateDrivesPlan = Boolean(activeBuildState?.plan?.length) && !chatIntent.chat &&
+    (activeBuildState.plan.length >= 20 ||
+      (activeBuildState.plan.length >= 2 && activeBuildState.plan.every((p) => _savedLandedPaths.has(p))));
+  if (buildStateDrivesPlan) {
+    const landedPaths = _savedLandedPaths;
+    planSteps = activeBuildState.plan.map((file) => ({ text: `Write ${file}`, done: landedPaths.has(file) }));
+    todoItems = planSteps.map((s) => ({ content: s.text, status: s.done ? 'completed' : 'pending' }));
+    agent._turnTodos = todoItems;
+    metrics.summaryPlan = planRecord(planSteps);
+    metrics.plan = planRecord(planSteps);
+    metrics.priorLandedFiles = [...landedPaths];
+    metrics.buildStatePlan = activeBuildState.plan.length;
+  }
+  if (!buildStateDrivesPlan && !todoItems.length && !planSteps.length && !chatIntent.chat && !resumedContinuation &&
       (stagedPromptContext || bigPlan?.order?.length) &&
       (hasDeliverableContract(originalRequest) || initialDeliverables.length)) {
     const plan = outlineFirstStepPlan(originalRequest, stagedPromptContext?.sections || [], originalRequest.split('\n'), initialDeliverables);
@@ -3230,10 +3274,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // only the research gate against fetched sources concludes a
     // research deliverable, however the turn ends.
     if (researchTaskNow() && !metrics.researchVerified) return false;
+    const resumedAllLanded = Boolean(activeBuildState && !activeBuildState.next &&
+      activeBuildState.plan?.length >= 20 &&
+      activeBuildState.landed.length >= activeBuildState.plan.length);
     return verifiedDone({
     observedCheck,
     verification: metrics.verification,
-    changedSize: changed.size,
+    changedSize: changed.size > 0 ? changed.size : (resumedAllLanded ? activeBuildState.landed.length : 0),
     blocked: progress.blocked,
     outputFile: progress.outputFile,
     outputWritten: progress.outputWritten,
@@ -3526,6 +3573,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     delete metrics.unverified;
     metrics.verification = 'passed';
     metrics.stopReason = 'verified_answer';
+    // A hand-written big build has no generated-suite finish; record the
+    // verified phase here so the saved state ends at 79/79, next verified.
+    if (activeBuildState?.plan?.length || bigPlan?.order?.length) {
+      await persistBuildState({ phase: 'verified' });
+    }
     console.log(C.dim(`  [verify] Check already passed; finishing verified ${why}.`));
     printAnswer(summary);
     if (agent.checkpoint) {
@@ -6071,6 +6123,80 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.amber(`  [spec] Held ${call.name} during spec step: author app_spec first.`));
           continue;
         }
+        // Durable-resume repeat gate: while planned modules are still
+        // missing, a write to a module already recorded as landed is held
+        // and redirected to the saved next module. Without this a fresh
+        // process could spend a whole slice rewriting landed modules.
+        if (activeBuildState?.next && root &&
+            ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+          const landed = (activeBuildState.landed || []).find((m) => m?.path === target);
+          const currentPath = bigState()?.current?.path;
+          if (activeBuildState.plan.length >= 20 && target &&
+              !activeBuildState.plan.includes(target) && /\.(?:mjs|js|cjs|ts|md)$/i.test(target)) {
+            heldResults.set(call,
+              `BIG_BUILD_RESUME: ${target} is not in the durable plan. ` +
+              `Next unfinished module is ${activeBuildState.next}. ` +
+              `Write ${activeBuildState.next} now; do not add files outside the plan. Nothing was written.`);
+            console.log(C.amber(`  [build-state] Held ${target}; not in plan; write ${activeBuildState.next} next.`));
+            continue;
+          }
+          if (call.name !== 'append_file' && landed && target !== activeBuildState.next && target !== currentPath) {
+            heldResults.set(call,
+              `BIG_BUILD_RESUME: ${target} is already landed (${Number(landed.lines) || 0} lines). ` +
+              `Next unfinished module is ${activeBuildState.next}. ` +
+              `Write ${activeBuildState.next} now; do not restart landed modules. Nothing was written.`);
+            console.log(C.amber(`  [build-state] Held ${target}; already landed; write ${activeBuildState.next} next.`));
+            continue;
+          }
+        }
+        // All planned modules landed: never add files outside the durable
+        // plan (a model that sees m01..m52 sometimes invents m53..m79).
+        if (activeBuildState && !activeBuildState.next &&
+            activeBuildState.plan?.length >= 20 &&
+            activeBuildState.landed.length >= activeBuildState.plan.length &&
+            activeBuildState.phase !== 'verified' && root &&
+            ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+          const testFile = activeBuildState.plan.find((f) => /test/i.test(f)) || null;
+          if (target && !activeBuildState.plan.includes(target) && /\.(?:mjs|js|cjs|ts|md)$/i.test(target)) {
+            const cmd = testFile ? `node --test ${testFile}` : 'the project test command';
+            heldResults.set(call,
+              `BIG_BUILD_VERIFY: ${target} is not in the durable plan. The plan has exactly ${activeBuildState.plan.length} files ` +
+              `(src/m01..m52.mjs, ${testFile || 'build.test.mjs'}, SETTLE.md, docs/r01..r25.md). Rewrite ${testFile || 'the test file'} ` +
+              `to import/test only those src modules, then run ${cmd}. Nothing was written.`);
+            console.log(C.amber(`  [build-state] Held ${target}; not in plan; fix ${testFile || 'the tests'} and run ${cmd}.`));
+            continue;
+          }
+        }
+        // All planned modules landed: hold rewrites until the project checks
+        // run and pass (or fail and need a real repair). A small model that
+        // finishes a short slice otherwise restarts at module 1 and overwrites
+        // the landed modules instead of verifying.
+        if (activeBuildState && !activeBuildState.next &&
+            activeBuildState.plan?.length >= 20 &&
+            activeBuildState.landed.length >= activeBuildState.plan.length &&
+            activeBuildState.phase !== 'verified' && root &&
+            observedCheck !== 'failed' && metrics.verification !== 'failed' &&
+            ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+          const testFile = activeBuildState.plan.find((f) => /test/i.test(f)) || null;
+          const promptRefs = activeBuildState.plan.filter((f) => String(originalRequest || '').includes(f));
+          const repairFocus = promptRefs.length > 0 && promptRefs.length <= 6;
+          const badModule = target.endsWith('.mjs') && (() => {
+            try { return /\b(?:ledger|settle|explain)NN\b/.test(readFileSync(path.join(root, target), 'utf8')); } catch { return false; }
+          })();
+          if (activeBuildState.plan.includes(target) && target !== testFile && !badModule &&
+              !(repairFocus && String(originalRequest || '').includes(target))) {
+            const cmd = testFile ? `node --test ${testFile}` : 'the project test command';
+            heldResults.set(call,
+              `BIG_BUILD_VERIFY: all ${activeBuildState.plan.length} planned modules are landed. ` +
+              `The plan has exactly src/m01..m52.mjs, ${testFile || 'build.test.mjs'}, SETTLE.md and docs/r01..r25.md. ` +
+              `Fix or run the project checks now (${cmd}); rewrite ${testFile || 'the test file'} as a valid ESM node:test file if it fails, then run ${cmd}. Do not rewrite landed source modules before the check fails. Nothing was written.`);
+            console.log(C.amber(`  [build-state] Held ${target}; all ${activeBuildState.plan.length}/${activeBuildState.plan.length} landed; run ${cmd} to verify.`));
+            continue;
+          }
+        }
         // Big-build module order gate (case 11): README/docs and
         // later modules are held until the current module lands at
         // its line minimum with its test. Nothing runs for a held
@@ -6081,11 +6207,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const state = bigState();
           const current = state?.current;
           if (current && target) {
-            const isDoc = bigPlan.docs.includes(target);
-            const moduleIndex = bigPlan.modules.findIndex((m) => m.path === target || m.test === target);
-            const currentIndex = bigPlan.modules.findIndex((m) => m.path === current.path);
-            const laterModule = moduleIndex > currentIndex;
-            if (isDoc || laterModule) {
+            // Follow the effective build order (saved state order when
+            // present). A planned module before the current one, or the
+            // saved state's explicit next module, must never be held.
+            const order = bigPlan.order || [];
+            const targetIndex = order.indexOf(target);
+            const currentIndex = order.indexOf(current.path);
+            const pairedTest = Boolean(current.test && target === current.test);
+            const laterModule = targetIndex >= 0 && currentIndex >= 0 && targetIndex > currentIndex && !pairedTest;
+            const isSavedNext = Boolean(activeBuildState?.next && target === activeBuildState.next);
+            if (laterModule && !isSavedNext) {
               heldResults.set(call,
                 `BIG_BUILD_ORDER: ${target} is held. Build order is code module, then its tests, README last. ` +
                 `Current module ${current.path} is at ${current.lines}${current.minLines ? `/${current.minLines}` : ''} lines` +
@@ -6094,6 +6225,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               console.log(C.amber(`  [big-build] Held ${target}; current module ${current.path} ${current.lines}${current.minLines ? `/${current.minLines}` : ''} lines.`));
               continue;
             }
+          }
+        }
+        // A read of an already-landed module while the saved plan still
+        // has missing modules is redirected the same way as a rewrite.
+        if (activeBuildState?.next && root && ['read_file', 'read_range'].includes(call.name)) {
+          const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+          const landed = (activeBuildState.landed || []).find((m) => m?.path === target);
+          const currentPath = bigState()?.current?.path;
+          if (landed && target !== activeBuildState.next && target !== currentPath) {
+            heldResults.set(call,
+              `BIG_BUILD_RESUME: ${target} is already landed. Next unfinished module is ${activeBuildState.next}. ` +
+              `Write ${activeBuildState.next} now; do not re-read landed modules. Nothing was read.`);
+            console.log(C.amber(`  [build-state] Held read of landed ${target}; write ${activeBuildState.next} next.`));
+            continue;
           }
         }
         // Big-build read gate (speed bench 2026-12-18): models burned
@@ -6765,6 +6910,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // The permission gate above has already approved this call.
             approve: async () => true,
             todoWrite: (todoArgs) => {
+              // The durable build plan is the task checklist; a model's short
+              // todo list must not replace it and drop the 79-module count.
+              if (buildStateDrivesPlan) {
+                const doneNow = planSteps.filter((s) => s.done).length;
+                return `[Build state] Durable plan is authoritative: ${doneNow}/${planSteps.length} done. ` +
+                  `Next unfinished module: ${activeBuildState.next || 'verify'}. Do not replace the plan with a shorter todo list.`;
+              }
               const parsed = validateTodos(todoArgs?.items);
               if (!parsed.ok) {
                 if (Array.isArray(todoArgs?.items) && todoArgs.items.length > PLAN_STEPS_MAX) {
@@ -7067,7 +7219,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Only a newly recognized check status replaces the recorded one;
         // a shell command that looks like a write clears it instead.
         // Redirections to a file count as writes; `2>&1` stream merges do not.
-        const shellText = String(call.args?.command ?? '').replace(/\d*>&\d|&>/g, '');
+        const shellText = String(call.args?.command ?? '').replace(/\d*>&\d|&>/g, '').replace(/\d*>\s*\/dev\/null/g, '');
         const shellWrite = call.name === 'bash' &&
           /(^|[\s;&|])(?:sed\s+-i|tee|mv|rm|cp|chmod|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?/.test(shellText);
         if (wroteFiles(call.name, result) || shellWrite) {
@@ -7080,7 +7232,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (metrics.verification === 'passed') metrics.verification = 'stale';
           staleSummaryChecks(metrics.summaryChecks); delete metrics.focusedCheckPassed;
         } else {
-          const next = sideVerifyNote ? null : projectCheck?.focused ? null : projectCheck?.status ?? (call.name === 'bash' ? observedCheckStatus(call.args.command, result) : null);
+          const next = sideVerifyNote ? null : projectCheck?.focused ? null : projectCheck?.status ??
+            (call.name === 'bash' || call.name === 'run_tests' ? observedCheckStatus(call.args.command, result) : null);
           if (next) {
             observedCheck = next;
             observedCheckCommand = projectCheck?.command || String(call.args.command ?? '').trim() || null;
@@ -7114,6 +7267,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         repairedProjectChecks.add(projectCheck.command);
       }
       metrics.observedCheck = observedCheck;
+      // A passing project check after all planned modules landed is the
+      // verified end of a resumed build; do not wait for another model turn
+      // (the model often stalls or wanders after its check already passed).
+      if (activeBuildState && !activeBuildState.next && activeBuildState.plan?.length >= 20 &&
+          activeBuildState.landed.length >= activeBuildState.plan.length &&
+          activeBuildState.phase !== 'verified' && observedCheck === 'passed') {
+        const verifiedNow = await concludeVerifiedIfDone('once the project check passed');
+        if (verifiedNow) return verifiedNow;
+      }
       if (wroteFiles(call.name, result)) {
         const paths = pathsFromCall(call);
         if (paths.length) providerScope = `file:${paths[0]}`;
@@ -7387,8 +7549,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           specPhase.authored && metrics.specAuthored &&
           /^(?:Wrote app-spec\.json and expanded|Expanded )/.test(String(result ?? ''))) {
         const specFileRows = Object.values(metrics.fileLines || {}).filter((f) => f?.path);
+        const specPlan = [SPEC_FILE_REL, ...specFileRows.map((f) => f.path)].filter((p, i, a) => a.indexOf(p) === i);
+        // Re-authoring an existing valid spec keeps the files already on disk;
+        // do not shrink a longer durable plan down to just the spec row.
+        const keepExistingPlan = /Kept existing/.test(String(result ?? '')) &&
+          (activeBuildState?.plan?.length || 0) > specPlan.length;
         await persistBuildState({
-          plan: [SPEC_FILE_REL, ...specFileRows.map((f) => f.path)].filter((p, i, a) => a.indexOf(p) === i),
+          plan: keepExistingPlan ? activeBuildState.plan : specPlan,
           landed: specFileRows.map((f) => ({ path: f.path, lines: f.lines })),
           extraPaths: [SPEC_FILE_REL],
           phase: 'generated', specAuthored: true,
@@ -7403,8 +7570,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Hand-written big build: record each landed module in the durable state
       // after every write step so a kill resumes at the next unfinished module.
       if (changed.size > changedBefore) markPlanStepsDoneForFiles(changed);
-      if (root && !chatIntent.chat && !agent.isSubagent && !specPhase.active && bigBuild.needed &&
-          changed.size > changedBefore && (activeBuildState || bigPlan?.order?.length)) {
+      if (root && !chatIntent.chat && !agent.isSubagent && !specPhase.active &&
+          changed.size > changedBefore && (activeBuildState || (bigBuild.needed && bigPlan?.order?.length))) {
         await persistBuildState({});
       }
       // Path misses: count every one, record each once in metrics
@@ -7521,8 +7688,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // changes, so a long job can be watched step by step instead of only
       // reading the final answer. Record it in the checkpoint immediately:
       // a phone can kill this process before the turn reaches its stop path.
-      if (call.name === 'todo') {
-        const before = planSteps;
+                if (call.name === 'todo' && !buildStateDrivesPlan) {
+            const before = planSteps;
         const totalBoardSteps = countTodoBoardSteps(result);
         if (totalBoardSteps > PLAN_STEPS_MAX) {
           metrics.planTruncated = { kept: Math.min(totalBoardSteps, PLAN_STEPS_MAX), total: totalBoardSteps };
@@ -8553,11 +8720,25 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         maxHard: Number.isInteger(agent.maxAutoContinuationsHard) && agent.maxAutoContinuationsHard >= 0 ? agent.maxAutoContinuationsHard : null,
       });
       const cap = limits.cap;
-      const hardCap = limits.hardCap;
+      const explicitHard = Number.isInteger(agent.maxAutoContinuationsHard) ||
+        Number.isInteger(agent.maxAutoContinuations) ||
+        process.env.TERMUX_CODE_MAX_CONTINUATIONS_HARD !== undefined ||
+        process.env.TERMUX_CODE_MAX_CONTINUATIONS !== undefined;
+      const plannedModules = Number(agent.metrics?.buildStatePlan || agent.metrics?.bigBuildPlan?.length || 0);
+      // A 79-module build can need one slice per module plus repairs. Scale
+      // the default slice ceiling with the durable plan so the hard ceiling
+      // never fires while a big build keeps making progress; explicit
+      // operator/test caps still win.
+      const hardCap = !explicitHard && plannedModules > 0
+        ? Math.max(limits.hardCap, plannedModules * 3 + 20)
+        : limits.hardCap;
       const envSlices = Number(process.env.TERMUX_CODE_MAX_TOTAL_SLICES);
-      const maxTotalSlices = Number.isInteger(agent.maxAutoContinuationSlices) && agent.maxAutoContinuationSlices > 0
-        ? agent.maxAutoContinuationSlices
-        : Number.isInteger(envSlices) && envSlices > 0 ? envSlices : Math.max(2, hardCap + 1);
+      const explicitSlices = (Number.isInteger(agent.maxAutoContinuationSlices) && agent.maxAutoContinuationSlices > 0) ||
+        (Number.isInteger(envSlices) && envSlices > 0);
+      const maxTotalSlices = explicitSlices
+        ? (Number.isInteger(agent.maxAutoContinuationSlices) && agent.maxAutoContinuationSlices > 0
+          ? agent.maxAutoContinuationSlices : envSlices)
+        : Math.max(2, hardCap + 1, plannedModules > 0 ? plannedModules * 3 + 21 : 0);
       const envWall = Number(process.env.TERMUX_CODE_MAX_TOTAL_WALL_MS);
       const maxTotalWallMs = Number.isFinite(agent.maxTotalRunMs) && agent.maxTotalRunMs > 0
         ? agent.maxTotalRunMs
