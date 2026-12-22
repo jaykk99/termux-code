@@ -141,6 +141,46 @@ describe('bounded speculative race', () => {
     assert.equal(out.reply.text, 'lead wins');
   });
 
+  it('extends a busy racer that keeps reporting processing instead of timing it out', async () => {
+    let reports = 0;
+    const out = await raceRoutes({
+      routes: [horde('busy-heretic-31B')], timeoutMs: 40, maxProcessingExtensions: 3,
+      limiter: freshLimiter(), budget: freshBudget(),
+      submit: (model, { onStatus }) => new Promise((resolve) => {
+        const status = setInterval(() => {
+          reports += 1;
+          onStatus({ status: 'processing', processing: true });
+        }, 10);
+        setTimeout(() => { clearInterval(status); resolve(reply('finished while busy')); }, 115);
+      }),
+    });
+    assert.equal(out.reply.text, 'finished while busy');
+    assert.equal(out.attempts[0].ok, true);
+    assert.ok(reports >= 3, 'provider kept reporting processing across extensions');
+  });
+
+  it('processing extensions stay bounded, then the racer times out and cancels', async () => {
+    const cancels = [];
+    const started = Date.now();
+    await assert.rejects(
+      raceRoutes({
+        routes: [horde('busy-hung-heretic-31B')], timeoutMs: 30, maxProcessingExtensions: 1,
+        limiter: freshLimiter(), budget: freshBudget(),
+        cancel: async (model, jobId) => { cancels.push(jobId); },
+        submit: (model, { onJobId, onStatus, signal }) => {
+          onJobId('job-busy-hung');
+          onStatus({ status: 'processing', processing: true });
+          const status = setInterval(() => onStatus({ status: 'processing', processing: true }), 10);
+          signal.addEventListener('abort', () => clearInterval(status), { once: true });
+          return new Promise(() => {});
+        },
+      }),
+      /no route returned a valid reply/,
+    );
+    assert.deepEqual(cancels, ['job-busy-hung']);
+    assert.ok(Date.now() - started >= 55, 'got one bounded extension before timing out');
+  });
+
   it('per-racer timeout settles a hung submit and cancels its job', async () => {
     const cancels = [];
     await assert.rejects(

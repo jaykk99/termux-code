@@ -21,7 +21,7 @@ import { compactInPlace, needsCompaction, contextChars, compactionBudget, contex
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
@@ -3726,12 +3726,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // 2026-12-16) left it null all session, so auto-verify never ran.
   // Re-detect against the changed files before any finish gate that
   // depends on it.
+  // The durable plan can name a concrete local check (for example
+  // `test -s hello.txt`). Use it as the fallback when no project check was
+  // discovered, so a finished task with a passing file check is verified
+  // instead of looping on "no local check was found".
+  // Never let a generic existence check replace a content finish contract:
+  // a prompt with DELIVERABLE/SUCCESS CHECK is judged by the deterministic
+  // finish check (JSON/ID/test rules), not by `test -s` alone. Also only
+  // use a planned shell check when the request itself asked for a shell
+  // check (for example "bash tool" / "run:" / `wc -l`); a normal coding or
+  // writing task must not gain an invented `test -s` gate that fights its
+  // own workflow (scripted delete task, resumed poem task).
+  const plannedVerifyCheck = () => {
+    if (!root || agent.isSubagent || chatIntent.chat) return null;
+    if (stagedPromptContext || /^\s*(?:DELIVERABLE|SUCCESS CHECK):/im.test(originalRequest)) return null;
+    const askedForShellCheck = /\b(?:bash|sh|shell)\s+tool\b|\brun\s*:|(?:^|\s)(?:test\s+-[efsdrwx]|wc\s+-[lwc])\b/i.test(originalRequest);
+    if (!askedForShellCheck) return null;
+    return plannedLocalCheck(thinkingNotes) || null;
+  };
   const refreshVerifyCommand = async ({ skipSyntaxEquivalent = false } = {}) => {
     const v = agent.verify;
     // Only under auto-approve: inventing a command in --ask mode would
     // just manufacture an approval prompt the user never configured.
     if (!v || v.enabled === false || v.command || !root || !changed.size) return;
-    const detected = await detectVerifyCommand(root, [...changed]).catch(() => null);
+    const detected = await detectVerifyCommand(root, [...changed]).catch(() => null) || plannedVerifyCheck();
     // Before the finish gates, a syntax-equivalent command
     // (node --check / sh -n / py_compile) is left to the syntax
     // pre-check, which covers every changed file at once and sends
@@ -3769,7 +3787,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (observedCheck === 'passed' || metrics.verification === 'passed') return 'passed';
     if (agent.verify?.enabled === false) return null;
     await refreshVerifyCommand();
-    const command = agent.verify?.command || await detectVerifyCommand(root, [...changed]).catch(() => null);
+    const command = agent.verify?.command || await detectVerifyCommand(root, [...changed]).catch(() => null) || plannedVerifyCheck();
     if (command && checkRerunAllowed(command)) {
               if (agent.verbose) console.log(C.dim(`  [verify] Running ${command} to check the final state.`));
       const run = await runCheckWithFallback(command);
@@ -5805,7 +5823,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         if (changed.size) {
           metrics.stopReason = 'unverified_changes';
-          const detected = v?.command || await detectVerifyCommand(root, [...changed]).catch(() => null);
+          const detected = v?.command || await detectVerifyCommand(root, [...changed]).catch(() => null) || plannedVerifyCheck();
           if (!metrics.unverified) noteUnverified(detected || `a check for ${[...changed].join(', ')}`,
             v?.enabled === false
               ? 'automatic verification is off for this session (/verify on re-enables it)'

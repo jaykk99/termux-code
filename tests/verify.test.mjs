@@ -21,6 +21,7 @@ import {
   syntaxFailureMessage,
   timeoutDiagnosisMessage,
   observedCheckStatus,
+  plannedLocalCheck,
   testRunnerSummaryStatus,
   nodeTestSummaryStatus,
   focusedNodeCheckStatus,
@@ -256,6 +257,23 @@ function testExitStatusContract() {
 }
 
 describe('observedCheckStatus', () => {
+  it('uses a safe planned file check when no project check was detected', () => {
+    assert.equal(plannedLocalCheck({ checks: ['test -s hello.txt'], steps: [{ check: 'test -s hello.txt' }] }), 'test -s hello.txt');
+    assert.equal(plannedLocalCheck({ checkCommand: 'test -s out.txt && wc -l < out.txt' }), 'test -s out.txt && wc -l < out.txt');
+    assert.equal(plannedLocalCheck({ checks: ['rm -rf .', 'curl https://example.com', 'npm run deploy'] }), null);
+    assert.equal(plannedLocalCheck({ checks: ['test -s hello.txt || echo skipped'] }), null);
+  });
+
+  it('recognizes plain shell file checks and rejects masked fallbacks', () => {
+    assert.equal(observedCheckStatus('test -s hello.txt', 'exit 0\n'), 'passed');
+    assert.equal(observedCheckStatus('test -s hello.txt && wc -l < hello.txt', 'exit 0\n1\n'), 'passed');
+    assert.equal(observedCheckStatus('test -f hello.txt && test -s hello.txt', 'exit 0\n'), 'passed');
+    assert.equal(observedCheckStatus('test -f hello.txt', 'exit 1\n'), 'failed');
+    assert.equal(observedCheckStatus('test -s hello.txt && echo ok || echo missing', 'exit 0\nmissing\n'), null, 'fallback masks a failed test');
+    assert.equal(observedCheckStatus('test -s ../secret', 'exit 0\n'), null);
+    assert.equal(observedCheckStatus('test -s hello.txt && true', 'exit 0\n'), null);
+    assert.equal(observedCheckStatus('test -s hello.txt; rm -rf .', 'exit 0\n'), null);
+  });
   it('requires a recognized standalone command and an actual exit status', () => {
     assert.equal(observedCheckStatus('npm test','exit 0\npassed'),'passed');
     assert.equal(observedCheckStatus('python -m pytest -q','exit 1\nfailed'),'failed');
