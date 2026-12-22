@@ -29,7 +29,11 @@ const REPORT_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-model-report.md'
 const RESULTS_100K_FILE = path.join(BENCH, 'hookwatch-live-results.json');
 const RESULTS_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-live-results.json');
 const RUN_ROOT = path.join(os.tmpdir(), `hookwatch-live-${Date.now()}`);
-const CHILD_TIMEOUT_MS = 1_800_000;
+const CHILD_TIMEOUT_MS = Number(process.env.HOOKWATCH_CHILD_TIMEOUT_MS || 0) || 1_800_000;
+const CHILD_PROVIDER_WAIT = process.env.HOOKWATCH_PROVIDER_WAIT || '300';
+const CHILD_TIMEOUT_SEC = process.env.HOOKWATCH_TIMEOUT || '180';
+const CHILD_OUTAGE_WAIT = process.env.HOOKWATCH_OUTAGE_WAIT || '0';
+const CHILD_BUILD_BUDGET = process.env.HOOKWATCH_BUILD_BUDGET || '1500';
 
 const BASE_PROMPT = `TASK: Build "HookWatch" — A Local-First Webhook Capture, Replay & Inspector App
 MODE: Strict autonomous execution with real tool calls (read, write, shell/run, research).
@@ -410,8 +414,8 @@ async function main() {
     }
     const args = [
       CLI, '--json', '--verbose', '--model', m.id, '-C', project,
-      '--max-turns', '30', '--timeout', '180', '--provider-wait', '300',
-      '--outage-wait', '0', '--build-budget', '1500', '-p', '-',
+      '--max-turns', '30', '--timeout', CHILD_TIMEOUT_SEC, '--provider-wait', CHILD_PROVIDER_WAIT,
+      '--outage-wait', CHILD_OUTAGE_WAIT, '--build-budget', CHILD_BUILD_BUDGET, '-p', '-',
     ];
     const t0 = Date.now();
     const childRun = await runCmd(process.execPath, args, { cwd: project, env, input: prompt, timeout: CHILD_TIMEOUT_MS });
@@ -514,7 +518,7 @@ async function main() {
   if (veniceBuild.oldBuild) {
     lines.push('- Replacement: the Venice guest Worker is still the old build (GET has no model list), so its 3 dead default slots were replaced by live-verified keyless Horde uncensored models Qwen4-35B-A3B-OBLITERATED, RPBizkit-Gemma4-v2-26B-A4B and MiMo-V2.6-Distill-Qwen-9B; the Worker efficiency code was updated but not deployed.');
   }
-  lines.push(`- Models started together: ${mergedRuns.length}, one CLI process per model, isolated HOME and workspace, child timeout ${CHILD_TIMEOUT_MS} ms.`);
+  lines.push(`- Models started together: ${mergedRuns.length}, one CLI process per model, isolated HOME and workspace, child timeout ${CHILD_TIMEOUT_MS} ms; CLI caps --timeout ${CHILD_TIMEOUT_SEC} --provider-wait ${CHILD_PROVIDER_WAIT} --outage-wait ${CHILD_OUTAGE_WAIT} --build-budget ${CHILD_BUILD_BUDGET}.`);
   if (results.rerunAt && runs.length) lines.push(`- Re-run of fixed/repaired routes: ${runs.map((r) => `${r.provider}/${r.id}`).join(', ')} at ${results.rerunAt}.`);
   lines.push(`- Kilo live feed at run time: ${kiloStats.rows ?? 'unreachable'} model rows, ${kiloStats.freeRows ?? 'unknown'} zero-priced/free rows, ${kiloStats.freeUncensored ?? 0} uncensored free rows; keyless uncensored Kilo models added: 0.`);
   lines.push('- LLM7 live feed checked 2026-12-21: 92 rows, 4 uncensored all key-gated/pro (keyless POST returns 401 missing_api_key); keyless rows are aligned and stay out, so LLM7 adds 0 keyless uncensored models.');

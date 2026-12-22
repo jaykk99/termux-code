@@ -41,7 +41,11 @@ import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.m
 import { safeFailureLine, logFailureDetail } from '../lib/user-surface.mjs';
 import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
-import { checkFinishDeliverables, finishRepairInstruction } from '../lib/finish-checks.mjs';
+import { checkFinishDeliverables, finishRepairInstruction, hasFinishContract } from '../lib/finish-checks.mjs';
+import { captureWorkspaceBaseline, pageTaskRequested } from '../lib/page-checks.mjs';
+import { requirementsTaskRequested, checkRequirementsFinish } from '../lib/requirements-check.mjs';
+import { docTaskRequested, writeRepoDocumentation } from '../lib/doc-from-source.mjs';
+import { runModuleSwarm } from '../lib/module-swarm.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { autoSetupPhone } from '../lib/phone-auto-setup.mjs';
 import { readVeniceGuestState, veniceGuestStatusLine, veniceGuestParkRemainingMs } from '../lib/venice-guest.mjs';
@@ -1343,6 +1347,7 @@ async function checkOutputCitations(root, outputFile, flow) {
 
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   const changed = new Set();
+  let initialWorkspaceBaseline = {};
   const turnTools = [];
   let streamedThisReply = '';
   // Streaming gate: chunks are held back until the head of the reply
@@ -2905,6 +2910,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     return { file: null, problem: null };
   };
   const stagedPromptContext = agent.promptContext || activeBigPrompt;
+  // Pre-edit baseline (for unchanged-starter checks) and authoritative docs
+  // built from what the source files on disk actually export.
+  if (root && !chatIntent.chat && !agent.isSubagent) {
+    try { initialWorkspaceBaseline = await captureWorkspaceBaseline(root, originalRequest); } catch { initialWorkspaceBaseline = {}; }
+  }
+  const syncDocsNow = async () => {
+    if (!root || chatIntent.chat || agent.isSubagent || !docTaskRequested(originalRequest)) return null;
+    try {
+      const doc = await writeRepoDocumentation(root, originalRequest);
+      if (!doc.handled) return null;
+      for (const rel of doc.written) changed.add(rel);
+      if (doc.written.length) progress.changed = true;
+      return doc;
+    } catch { return null; }
+  };
+  if (root && !chatIntent.chat && !agent.isSubagent && docTaskRequested(originalRequest)) {
+    const doc = await syncDocsNow();
+    if (doc?.handled) {
+      console.log(C.dim(`  [docs] Built ${doc.written.join(', ')} from ${doc.files.length} source file(s) on disk (${doc.files.reduce((n, f) => n + f.exports.length, 0)} export(s)${doc.errors.length ? `, ${doc.errors.length} unreadable` : ''}).`));
+    }
+  }
+  if (root && !chatIntent.chat && !agent.isSubagent && pageTaskRequested(originalRequest)) {
+    // Small static page tasks do not need web research; ask for the file
+    // writes immediately so a slow route spends its first step on content.
+    messages.push({
+      role: 'user',
+      content: 'This is a small static page edit in this workspace. Do not call web_search or fetch URLs. Write the complete final styles.css and index.html now with real content (no TODO, placeholder, lorem ipsum, or unchanged starter text), then reply DONE.',
+    });
+  }
   // Per-phase checkpoint (.termux-code/hookwatch/checkpoint.json): a timeout
   // or provider kill costs one phase, not the whole build.
   const existingPhaseCheckpoint = root && stagedPromptContext
@@ -3377,6 +3411,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     else if (observedCheck === 'failed' && observedCheckCommand) checks.push({ command: observedCheckCommand, status: 'failed' });
     if (metrics.verification === 'passed' && agent.verify?.command) checks.push({ command: agent.verify.command, status: 'passed' });
     else if (metrics.verification === 'failed' && agent.verify?.command) checks.push({ command: agent.verify.command, status: 'failed' });
+    // A long requirements-document task has no runnable test: the observed
+    // deterministic finish check (every REQ ID/title in DELIVERABLES.md and
+    // STATUS.md reviewed) is its real passing check. Without the record the
+    // request self-check marks every requirement line "no passing check".
+    if (root && requirementsTaskRequested(originalRequest)) {
+      const req = await checkRequirementsFinish(root, originalRequest).catch(() => null);
+      if (req?.hasRealContent) {
+        const cmd = 'requirements finish check (DELIVERABLES.md, STATUS.md)';
+        if (!checks.some((c) => c.command === cmd && c.status === 'passed')) {
+          checks.push({ command: cmd, status: 'passed', output: `${req.entries.length} requirement IDs and titles verified; STATUS.md lists all IDs and says reviewed` });
+        }
+      }
+    }
     const pages = [...new Set([
       ...(flow.fetchedUrls || []),
       ...((flow.fetchedSources || []).map((s) => s?.url).filter(Boolean)),
@@ -3536,7 +3583,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const concludeVerifiedIfDone = async (why, { allowOpenTodos = false } = {}) => {
     const finishGatePrompt = Boolean(root && !agent.isSubagent && !chatIntent.chat &&
-      (stagedPromptContext || originalRequest.trimStart().startsWith('DELIVERABLE:')));
+      hasFinishContract(originalRequest, stagedPromptContext));
     const verifiedNow = verifiedDoneNow(allowOpenTodos);
     let finishGate = null;
     // Huge-prompt deliverables may have no project test to pass: the
@@ -3555,15 +3602,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
     if (root && !agent.isSubagent && !chatIntent.chat &&
-        (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
+        hasFinishContract(originalRequest, stagedPromptContext)) {
+      await syncDocsNow();
       const gate = await checkFinishDeliverables(root, originalRequest, {
         changed: [...changed], promptContext: stagedPromptContext || null,
+        baseline: initialWorkspaceBaseline,
       });
       metrics.finishCheck = { ok: gate.ok, deliverables: gate.deliverables, checkedFiles: gate.checkedFiles, issueCount: gate.issues.length };
       if (!gate.ok || (!gate.deliverables.length && (stagedPromptContext || /DELIVERABLE:/i.test(originalRequest)))) {
         const why = gate.issues[0]?.message || (!gate.deliverables.length ? 'no deliverable contract found in the request' : 'finish check failed');
         console.log(C.amber(`  [finish-check] Check passed but deterministic deliverable check failed (${why}); not concluding verified.`));
         return null;
+      }
+      if (gate.ok && requirementsTaskRequested(originalRequest)) {
+        recordSummaryCheck(metrics.summaryChecks, 'requirements finish check (DELIVERABLES.md, STATUS.md)', 'passed');
       }
       finishGate = gate;
     }
@@ -3887,6 +3939,65 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Files whose covering-test note already fired this turn.
   const relatedTestNoted = new Set();
   const recentCalls = [];
+  // Big-build module swarm: give one small independent module per route at
+  // once inside each provider's own limit, validate/write/checkpoint as each
+  // lands, and generate the real build test locally. Only active when the
+  // CLI supplies the real-route writer, so deterministic fake-model tests
+  // keep their existing path.
+  if (root && !chatIntent.chat && !agent.isSubagent &&
+      typeof agent.swarmModuleRoutes === 'function' && typeof agent.swarmModuleWrite === 'function' &&
+      process.env.TERMUX_CODE_MODULE_SWARM !== '0' &&
+      (activeBuildState?.plan?.length || bigPlan?.order?.length)) {
+    const planOrder = [...new Set((activeBuildState?.plan?.length ? activeBuildState.plan : (bigPlan?.order || [])).map(String).filter(Boolean))];
+    let swarmRoutes = [];
+    try { swarmRoutes = agent.swarmModuleRoutes() || []; } catch { swarmRoutes = []; }
+    if (planOrder.length >= 6 && swarmRoutes.length) {
+      const buildStateBefore = activeBuildState;
+      const swarmRes = await runModuleSwarm({
+        root, plan: planOrder, routes: swarmRoutes,
+        complete: (route, msgs, opts) => agent.swarmModuleWrite(route, msgs, opts),
+        originalPrompt: originalRequest,
+        log: (line) => console.log(C.dim(`  ${line}`)),
+        signal: agent.abortSignal,
+        onLanded: async (rel, content) => {
+          changed.add(rel);
+          progress.changed = true;
+          try { markPlanStepsDoneForFiles([rel]); } catch { /* plan update best effort */ }
+          try {
+            await persistBuildState({
+              landed: [{ path: rel, lines: content ? content.split('\n').length : 0 }],
+            });
+            await saveTaskCheckpoint('module_landed');
+          } catch { /* checkpoint best effort */ }
+        },
+      });
+      if (swarmRes.ran) {
+        const allOnDisk = planOrder.every((rel) => existsSync(path.join(root, rel)));
+        if (swarmRes.failed.length) {
+          console.log(C.amber(`  [module-swarm] ${swarmRes.failed.length} module(s) still need another pass: ${swarmRes.failed.slice(0, 6).map((f) => f.rel).join(', ')}`));
+        }
+        if (allOnDisk) {
+          markPlanStepsDoneForFiles(planOrder);
+          planSteps = planSteps.map((s) => ({ ...s, done: true }));
+          todoItems = todoItems.map((t) => ({ ...t, status: 'completed' }));
+          agent._turnTodos = todoItems;
+          metrics.summaryPlan = planRecord(planSteps);
+          await persistBuildState({ phase: swarmRes.testOk ? 'verified' : 'planned' });
+          if (swarmRes.testOk) {
+            observedCheck = 'passed';
+            observedCheckCommand = 'node --test build.test.mjs';
+            metrics.observedCheck = 'passed';
+            metrics.verification = 'passed';
+            recordSummaryCheck(metrics.summaryChecks, 'node --test build.test.mjs', 'passed');
+            const done = await concludeVerifiedIfDone('after the module swarm landed every file and build.test.mjs passed');
+            if (done) return done;
+          }
+        } else if (buildStateBefore && activeBuildState) {
+          try { await saveTaskCheckpoint('module_swarm_partial'); } catch { /* best effort */ }
+        }
+      }
+    }
+  }
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
     for (let step = 0; step < windowSize && spent < budget; step++, spent++) {
@@ -4781,6 +4892,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (researchOnlyNow()) {
             const researchFinish = await checkFinishDeliverables(root, originalRequest, {
               changed: [...changed], promptContext: stagedPromptContext || null,
+              baseline: initialWorkspaceBaseline,
             });
             metrics.finishCheck = { ok: researchFinish.ok, deliverables: researchFinish.deliverables, checkedFiles: researchFinish.checkedFiles, issueCount: researchFinish.issues.length };
             if (!researchFinish.ok) {
@@ -5617,9 +5729,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // a required script fails. One short repair instruction with a small
       // diff is given; a second failure stops incomplete (never a fake pass).
       if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat &&
-          (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
+          hasFinishContract(originalRequest, stagedPromptContext)) {
+        await syncDocsNow();
         const gate = await checkFinishDeliverables(root, originalRequest, {
           changed: [...changed], promptContext: stagedPromptContext || null,
+          baseline: initialWorkspaceBaseline,
         });
         if (!gate.ok) {
           metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
@@ -5654,6 +5768,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // (parsed JSON/IDs, script/test runs, HookWatch canaries + smoke)
         // is real verification; a syntax-only parse is not.
         const finishProves = gate.ok && gate.checkedFiles.length > 0 && (
+          gate.deterministicProves === true ||
           (gate.scriptRuns || []).some((r) => r && r.ok !== false) ||
           /SUCCESS CHECK:/i.test(originalRequest));
         if (finishProves && observedCheck !== 'passed' && metrics.verification !== 'passed') {
@@ -7844,11 +7959,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       stagedPromptContext.phases.some((p) => !phaseDone.has(p.id));
     if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat && !phasesPending &&
         (reply.toolCalls?.length > 0 || stepWrote || changed.size > changedBefore) &&
-        (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
+        hasFinishContract(originalRequest, stagedPromptContext)) {
+      await syncDocsNow();
       const gate = await checkFinishDeliverables(root, originalRequest, {
         changed: [...changed], promptContext: stagedPromptContext || null,
+        baseline: initialWorkspaceBaseline,
       });
       if (gate.ok) {
+        if (requirementsTaskRequested(originalRequest)) {
+          recordSummaryCheck(metrics.summaryChecks, 'requirements finish check (DELIVERABLES.md, STATUS.md)', 'passed');
+        }
         const doneNow = await concludeVerifiedIfDone('once the deterministic finish checks passed');
         if (doneNow) return doneNow;
       }
@@ -7974,6 +8094,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (check?.ok && analysis?.ok && researchOnlyNow()) {
         capFinishGate = await checkFinishDeliverables(root, originalRequest, {
           changed: [...changed], promptContext: stagedPromptContext || null,
+          baseline: initialWorkspaceBaseline,
         });
         metrics.finishCheck = { ok: capFinishGate.ok, deliverables: capFinishGate.deliverables, checkedFiles: capFinishGate.checkedFiles, issueCount: capFinishGate.issues.length };
         if (capFinishGate.ok) {
@@ -11073,6 +11194,13 @@ async function main(workspaceOverride = null) {
             allowedTools: allowedToolsRun,
             maxTurns: args.maxTurns ?? null,
             deadlineMs: deadline,
+            swarmModuleRoutes: () => sessionSwarmHealth.order(
+              models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
+                (m.provider === 'freeai' || m.provider === 'horde')),
+              { taskKind: 'general' }),
+            swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
+              baseTools: false, signal: opts.signal, timeouts, verbose: false,
+            }),
           };
           const ctl = new AbortController();
           const budgetTimer = setTimeout(() => ctl.abort(), Math.max(0, remainingMs));
@@ -11403,7 +11531,14 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted });
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted,
+          swarmModuleRoutes: () => sessionSwarmHealth.order(
+            models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
+              (m.provider === 'freeai' || m.provider === 'horde')),
+            { taskKind: 'general' }),
+          swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
+            baseTools: false, signal: opts.signal, timeouts, verbose: false,
+          }) });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -13459,6 +13594,19 @@ async function main(workspaceOverride = null) {
       },
       reasoning,
       metrics,
+      // Per-module swarm: real direct route calls (one module per route, no
+      // fallback chain inside a single worker) and health-ordered keyless
+      // routes. Only freeai + Horde workers; venice-guest stays untouched.
+      swarmModuleRoutes: () => sessionSwarmHealth.order(
+        models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
+          (m.provider === 'freeai' || m.provider === 'horde')),
+        { taskKind: 'general' }),
+      swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
+        baseTools: false,
+        signal: opts.signal,
+        timeouts,
+        verbose: false,
+      }),
       sessionId: session.meta.id ?? null,
     });
     } catch (err) {

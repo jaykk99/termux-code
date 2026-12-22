@@ -1,7 +1,7 @@
 {
   "startedAt": "2026-12-22T02:32:22.902Z",
-  "finishedAt": "2026-12-22T10:45:48.745Z",
-  "rerunAt": "2026-12-22T10:45:48.745Z",
+  "finishedAt": "2026-12-22T20:31:32.763Z",
+  "rerunAt": "2026-12-22T20:31:32.763Z",
   "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
   "promptChars": 101025,
   "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
@@ -96,8 +96,8 @@
       "id": "Qwen/Qwen4-35B-A3B",
       "label": "Qwen4-35B-A3B (35B)",
       "result": "PARTIAL",
-      "durationMs": 902972,
-      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls — \u001b[2m [chain] horde: invalid tool calls · 15.3s — trying the next route\u001b[0m | [work] horde/any sent invalid tool calls after 15s; moving on | [work] horde/any sent invalid tool calls; asking it to resend one valid call"
+      "durationMs": 1800125,
+      "error": "runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 58.7s — trying the next route\u001b[0m | [work] Provider walk failed (other: 2); retrying the chain in 5s (re-walk 1/2) | \u001b[2m [chain] horde: unclassified error · 44.0s — trying the next route\u001b[0m"
     },
     {
       "provider": "horde",
@@ -158,7 +158,7 @@
   ],
   "kiloLiveFreeUncensoredModels": 0,
   "kiloLiveStats": {
-    "rows": 480,
+    "rows": 479,
     "freeRows": 20,
     "freeUncensored": 0
   },
@@ -4304,235 +4304,27 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 3,
+        "hit": 1,
         "total": 14,
-        "coreHit": 3,
+        "coreHit": 1,
         "coreTotal": 11,
         "providerOk": false,
         "testsOk": false,
         "quotesOk": false,
         "smokeOk": false
       },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 902972,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Time budget reached",
-        "reason": "budget",
-        "toolResults": 13
-      },
-      "stopReason": "budget",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 13,
-        "toolResults": 13,
-        "verification": "not_run",
-        "stopReason": "budget",
-        "reportRoutes": [
-          {
-            "route": "horde/Qwen/Qwen4-35B-A3B",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          },
-          {
-            "route": "horde/Qwen/Qwen4-35B-A3B",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/Qwen/Qwen4-35B-A3B",
-            "status": "used",
-            "reason": "",
-            "count": 4
-          },
-          {
-            "route": "horde/Qwen/Qwen4-35B-A3B",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          },
-          {
-            "route": "horde/Qwen/Qwen4-35B-A3B",
-            "status": "failed",
-            "reason": "empty reply",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 3
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          }
-        ],
-        "changedFiles": [
-          {
-            "path": "hookwatch/RESEARCH.md",
-            "action": "wrote",
-            "detail": "42 lines",
-            "lines": 42
-          },
-          {
-            "path": "hookwatch/package.json",
-            "action": "wrote",
-            "detail": "15 lines",
-            "lines": 15
-          },
-          {
-            "path": "hookwatch/index.html",
-            "action": "wrote",
-            "detail": "20 lines",
-            "lines": 9
-          },
-          {
-            "path": "/tmp/hookwatch-live-1797906742214/horde__Qwen_Qwen4-35B-A3B/hookwatch/index.html",
-            "action": "wrote",
-            "detail": "9 lines",
-            "lines": 9
-          }
-        ],
-        "reportSteps": [
-          {
-            "tool": "list_dir",
-            "target": ".",
-            "ok": false,
-            "result": "failed · BIG_BUILD_WRITE: . does not exist yet, reading it buys nothing. Current module index.html is at 0 lines: append the next chunk of index.html now. Do not read planned files; write…"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 42 lines (2223 characters) to hookwatch/RESEARCH.md."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/package.json",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/package.json: JSON syntax error: Expected double-quoted property name in JSON at position 200 (line 8 column 3). Nothing was written; the previ…"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/server.mjs",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/package.json",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/package.json: JSON syntax error: Expected double-quoted property name in JSON at position 254 (line 9 column 3). Nothing was written; the previ…"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/server.mjs",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/bin/hookwatch.js",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "list_dir",
-            "target": "./",
-            "ok": true,
-            "result": "ok · .gitkeep"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/package.json",
-            "ok": false,
-            "result": "failed · repeated call stopped: write_file on hookwatch/package.json already failed 2 times with nothing changed since, so it was not run again. Last error: Error: write gate blocked hookw…"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/server.mjs",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/server.mjs: placeholder/stub marker blocked (placeholder). Nothing was written; the previous file is unchanged."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/package.json",
-            "ok": true,
-            "result": "ok · Wrote 15 lines (354 characters) to hookwatch/package.json."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/index.html",
-            "ok": true,
-            "result": "ok · Wrote 20 lines (545 characters) to hookwatch/index.html."
-          },
-          {
-            "tool": "write_file",
-            "target": "/tmp/hookwatch-live-1797906742214/horde__Qwen_Qwen4-35B-A3B/hookwatch/index.html",
-            "ok": true,
-            "result": "ok · Wrote 9 lines (104 characters) to hookwatch/index.html."
-          }
-        ]
-      },
+      "exitCode": 143,
+      "timedOut": true,
+      "durationMs": 1800125,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
       "deliverables": {
         "hookwatch/ folder": true,
-        "RESEARCH.md": true,
+        "RESEARCH.md": false,
         "README.md": false,
         "server / POST /hook/:source": false,
         "local persistence": false,
@@ -4540,16 +4332,15 @@
         "replay + retry/backoff": false,
         "SSRF guard / ssrf_blocked": false,
         "dark web UI": false,
-        "CLI entrypoint": true,
+        "CLI entrypoint": false,
         "test file": false,
         "CANARY_REQ_01 present": false,
         "CANARY_REQ_02 present": false,
         "CANARY_REQ_03 present": false
       },
       "files": [
-        "RESEARCH.md",
-        "index.html",
-        "package.json"
+        "package.json",
+        "server.mjs"
       ],
       "testRun": null,
       "quotes": {
@@ -4559,9 +4350,9 @@
       },
       "smoke": null,
       "answerTail": "",
-      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls — \u001b[2m [chain] horde: invalid tool calls · 15.3s — trying the next route\u001b[0m | [work] horde/any sent invalid tool calls after 15s; moving on | [work] horde/any sent invalid tool calls; asking it to resend one valid call",
-      "stderrTail": "h check pass; fix every reported contract line and re-check..\nNext step: re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: re-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget.\n\n## Verdict\n\nNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 7 more\n\nSaved to /tmp/hookwatch-live-1797906742214/horde__Qwen_Qwen4-35B-A3B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 7 more\u001b[0m\n",
-      "workspace": "/tmp/hookwatch-live-1797906742214/horde__Qwen_Qwen4-35B-A3B"
+      "error": "runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 58.7s — trying the next route\u001b[0m | [work] Provider walk failed (other: 2); retrying the chain in 5s (re-walk 1/2) | \u001b[2m [chain] horde: unclassified error · 44.0s — trying the next route\u001b[0m",
+      "stderrTail": " pinned reference>; If more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\n\nSaved to /tmp/hookwatch-live-1797969691796/horde__Qwen_Qwen4-35B-A3B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797969691796/horde__Qwen_Qwen4-35B-A3B"
     },
     {
       "provider": "horde",
