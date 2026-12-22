@@ -321,6 +321,20 @@ test('canary signatures', async () => {
 `);
 }
 
+test('big-build finish deficiencies use the staged hookwatch/ deliverables, never root-relative prose names', async () => {
+  const prompt = await fs.readFile(PROMPT, 'utf8');
+  const ctx = await stageBigPrompt(prompt, await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-bb-')));
+  const { bigBuildFinishDeficiencies } = await import('../lib/big-build.mjs');
+  const stats = {};
+  for (const f of ctx.deliverables) stats[f] = { exists: true, lines: 100, text: `// real file ${f}\nexport const x = 1;\n` };
+  const out = bigBuildFinishDeficiencies(prompt, {
+    stats, passedChecks: ['node --test test/hookwatch.test.mjs'], deliverables: ctx.deliverables,
+  });
+  assert.ok(!out.some((d) => /missing:.*(?:^|, )index\.html/.test(d)), out.join('\n'));
+  assert.ok(!out.some((d) => /missing:.*bin\/hookwatch\.js/.test(d)), out.join('\n'));
+  assert.ok(!out.some((d) => /placeholder|stub/i.test(d)), out.join('\n'));
+});
+
 test('finish gate falls back to promptContext deliverables, fails on missing files, and passes tests+smoke+canaries when real files exist', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-gate-'));
   try {

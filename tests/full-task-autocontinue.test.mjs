@@ -106,4 +106,42 @@ describe('whole task in one run', () => {
       assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  it('a one-shot build with a hard --build-budget stops instead of taking a fresh slice', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-hard-budget-'));
+    let clock = 0;
+    const agent = {
+      now: () => clock,
+      deadlineMs: 1000,
+      buildBudgetMs: 1000,
+      oneShot: true,
+      qualityGates: true,
+      verify: { enabled: false },
+      metrics: {},
+      toolRunner: async (name, args, ctx) => {
+        const result = await runTool(name, args, { ...ctx, approve: async () => true });
+        if (name === 'write_file' && args?.path === 'a.mjs') clock = 2000;
+        return result;
+      },
+    };
+    const replies = [
+      call('write_file', { path: 'a.mjs', content: 'export const a = 1;\n' }),
+      call('write_file', { path: 'b.mjs', content: 'export const b = 2;\n' }),
+      plain('Created both files.'),
+    ];
+    let calls = 0;
+    try {
+      const { out, lines } = await captureLog(() => turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Create a.mjs and b.mjs as ES modules.' }],
+        null, root,
+        async () => { calls += 1; return replies.shift() ?? plain('Created both files.'); },
+        {}, agent,
+      ));
+      assert.equal(out, null);
+      assert.ok(calls <= 2, `stopped at the hard budget (${calls} model calls)`);
+      assert.equal(agent.metrics.stopReason, 'budget', lines.join('\n'));
+      assert.ok(!agent.metrics.autoContinuations, 'one-shot budget never takes a second slice');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });

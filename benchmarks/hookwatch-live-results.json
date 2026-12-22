@@ -1,10 +1,10 @@
 {
-  "startedAt": "2026-12-21T20:51:32.421Z",
-  "finishedAt": "2026-12-21T21:03:32.825Z",
+  "startedAt": "2026-12-22T00:40:45.186Z",
+  "finishedAt": "2026-12-22T01:00:45.900Z",
   "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
   "promptChars": 101025,
   "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
-  "childTimeoutMs": 720000,
+  "childTimeoutMs": 1200000,
   "promptKind": "100k padded main",
   "compactFallback": false,
   "realRoutesOnly": true,
@@ -14,145 +14,145 @@
       "provider": "freeai",
       "id": "free-ai",
       "label": "Free AI 35B Uncensored (no key)",
-      "result": "FAIL",
-      "durationMs": 720032,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS failed (51.9s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (5.6s): cancelled: sibling won — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/Qwen/Qwen3.8-Flash-Next\u001b[0m"
-    },
-    {
-      "provider": "horde",
-      "id": "Qwen/Qwen4-35B-A3B",
-      "label": "Qwen4-35B-A3B (35B)",
       "result": "PARTIAL",
-      "durationMs": 720018,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Queued on Horde for horde/Qwen/Qwen4-35B-A3B; queue budget 3m00s | \u001b[2m [horde] job_id=aecf33e5-72e9-47d7-bee7-9a8005439390 submitted on horde/Qwen/Qwen4-35B-A3B\u001b[0m"
-    },
-    {
-      "provider": "horde",
-      "id": "Qwen/Qwen3.8-Flash-Next",
-      "label": "Qwen3.8-Flash-Next",
-      "result": "FAIL",
-      "durationMs": 480072,
-      "error": "horde/Qwen/Qwen3.8-Flash-Next failed: empty reply | horde/any failed: empty reply | horde/any failed: empty reply — \u001b[2m [chain] horde/any failed (143.5s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/any failed (32.2s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/any failed (63.9s): unusable reply after the delivery retry — trying the next route\u001b[0m"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
-      "label": "G4-MeroMero-26B-A4B-it-uncensored-heretic (26B)",
-      "result": "PARTIAL",
-      "durationMs": 720027,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/any failed (22.2s): invalid tool calls — trying the next route\u001b[0m | [work] horde/any sent invalid tool calls after 22s; moving on | [work] horde/any sent invalid tool calls; asking it to resend one valid call"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/L3-8B-Stheno-v3.2",
-      "label": "L3-8B-Stheno-v3.2 (8B)",
-      "result": "PARTIAL",
-      "durationMs": 720031,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/koboldcpp/L3-8B-Stheno-v3.2 failed (173.6s): invalid tool calls — trying the next route\u001b[0m | [work] horde/koboldcpp/L3-8B-Stheno-v3.2 sent invalid tool calls after 2m53s; moving on | [work] horde/koboldcpp/L3-8B-Stheno-v3.2 sent invalid tool calls; asking it to resend one valid call"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/L3-Super-Nova-RP-8B",
-      "label": "L3-Super-Nova-RP-8B (8B)",
-      "result": "PARTIAL",
-      "durationMs": 720039,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/any failed (21.8s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/MiMo-V2.6-Distill-Qwen-9B failed (0.5s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/Llama-3-Lumimaid-8B-v0.1",
-      "label": "Llama-3-Lumimaid-8B-v0.1 (8B)",
-      "result": "PARTIAL",
-      "durationMs": 663426,
-      "error": "horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1 failed: stalled — [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation twice; moving to koboldcpp/RPBizkit-Gemma4-v2-26B-A4B at once | [work] Horde worker koboldcpp/L3-Super-Nova-RP-8B replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic replayed the prompt instead of answering; retrying once on the same worker"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
-      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
-      "result": "PARTIAL",
-      "durationMs": 720044,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker | now: retrying the same step: that worker sent back nothing usable, retrying once on it · last progress 1m01s ago: step 8 done | [work] Horde worker koboldcpp/gemma-4-31B-it-heretic replayed the prompt instead of answering; retrying once on the same worker"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
-      "label": "RPBizkit-Gemma4-v2-26B-A4B (26B)",
-      "result": "PARTIAL",
-      "durationMs": 720037,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/any failed (36.9s): unusable reply after the delivery retry — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B failed (31.5s): unusable reply — trying the next route\u001b[0m | [work] Horde worker koboldcpp/Llama-3-Lumimaid-8B-v0.1 replayed the prompt instead of answering; retrying once on the same worker"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/gemma-4-31B-it-heretic",
-      "label": "gemma-4-31B-it-heretic (31B)",
-      "result": "PARTIAL",
-      "durationMs": 720022,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (59.7s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (119.9s): unusable reply after the delivery retry — trying the next route\u001b[0m | [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker"
-    },
-    {
-      "provider": "horde",
-      "id": "MiMo-V2.6-Distill-Qwen-9B",
-      "label": "MiMo-V2.6-Distill-Qwen-9B (9B)",
-      "result": "PARTIAL",
-      "durationMs": 720049,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation twice; moving to koboldcpp/gemma-4-31B-it-heretic at once | \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (16.1s): cancelled: sibling won — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic\u001b[0m"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic",
-      "label": "Gemma-4-E4B-it-Ultra-Uncensored-Heretic (4B)",
-      "result": "PARTIAL",
-      "durationMs": 720017,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic sent invalid tool calls after 34s; moving on | [work] horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic sent invalid tool calls; asking it to resend one valid call | [work] Horde worker koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic replayed the prompt instead of answering; retrying once on the same worker"
+      "durationMs": 1200035,
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde: unclassified error · 9.5s — trying the next route\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.6s — trying the next route\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 2.0s — trying the next route\u001b[0m"
     },
     {
       "provider": "horde",
       "id": "koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
       "label": "gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS (4B)",
       "result": "PARTIAL",
-      "durationMs": 720037,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker koboldcpp/RPBizkit-Gemma4-v2-26B-A4B replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker koboldcpp/gemma-4-31B-it-heretic replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker koboldcpp/L3-8B-Stheno-v3.2 replayed the prompt instead of answering; retrying once on the same worker"
+      "durationMs": 862552,
+      "error": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS failed: empty reply | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every n"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/gemma-4-31B-it-heretic",
+      "label": "gemma-4-31B-it-heretic (31B)",
+      "result": "PARTIAL",
+      "durationMs": 1200024,
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic",
+      "label": "Gemma-4-E4B-it-Ultra-Uncensored-Heretic (4B)",
+      "result": "FAIL",
+      "durationMs": 555356,
+      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls — Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file "
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
+      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
+      "result": "FAIL",
+      "durationMs": 5803,
+      "error": "[object Object]"
+    },
+    {
+      "provider": "horde",
+      "id": "Qwen/Qwen4-35B-A3B",
+      "label": "Qwen4-35B-A3B (35B)",
+      "result": "PARTIAL",
+      "durationMs": 350571,
+      "error": "horde/Qwen/Qwen4-35B-A3B failed: invalid tool calls | horde/Qwen/Qwen4-35B-A3B failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait li"
+    },
+    {
+      "provider": "horde",
+      "id": "Qwen/Qwen3.8-Flash-Next",
+      "label": "Qwen3.8-Flash-Next",
+      "result": "FAIL",
+      "durationMs": 141477,
+      "error": "Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done)"
+    },
+    {
+      "provider": "horde",
+      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+      "label": "Skyfall-31B-v4.2 (31B)",
+      "result": "FAIL",
+      "durationMs": 248603,
+      "error": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 failed: invalid tool calls | horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 failed: empty reply — Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
+      "label": "G4-MeroMero-26B-A4B-it-uncensored-heretic (26B)",
+      "result": "PARTIAL",
+      "durationMs": 1200021,
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde: invalid tool calls · 5.8s — trying the next route\u001b[0m | [work] horde/any sent invalid tool calls after 5s; moving on | [work] horde/any sent invalid tool calls; asking it to resend one valid call"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
+      "label": "RPBizkit-Gemma4-v2-26B-A4B (26B)",
+      "result": "PARTIAL",
+      "durationMs": 1065502,
+      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on p"
+    },
+    {
+      "provider": "horde",
+      "id": "MiMo-V2.6-Distill-Qwen-9B",
+      "label": "MiMo-V2.6-Distill-Qwen-9B (9B)",
+      "result": "PARTIAL",
+      "durationMs": 1200016,
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] answered by freeai/free-ai\u001b[0m | [work] Horde worker koboldcpp/L3-Super-Nova-RP-8B replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/debug-mini-magnum-12b-v1.1",
+      "label": "debug-mini-magnum-12b-v1.1 (12B)",
+      "result": "PARTIAL",
+      "durationMs": 1200009,
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: [work] horde/any sent invalid tool calls; asking it to resend one valid call | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.6s — trying the next route\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 1.0s — trying the next route\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/mini-magnum-12b-v1.1",
+      "label": "mini-magnum-12b-v1.1 (12B)",
+      "result": "PARTIAL",
+      "durationMs": 1200009,
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] answered by horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+      "label": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 (320B)",
+      "result": "PARTIAL",
+      "durationMs": 817312,
+      "error": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls | horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls | horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named "
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+      "label": "Qwen3.5-35B-A3B-heretic-v2 (35B)",
+      "result": "PARTIAL",
+      "durationMs": 375507,
+      "error": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 failed: auth/access | horde/any failed: invalid tool calls | horde/any failed: empty reply | horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (wri"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/demigod-goliath-120b",
+      "label": "demigod-goliath-120b (120B)",
+      "result": "FAIL",
+      "durationMs": 241602,
+      "error": "Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done)"
     },
     {
       "provider": "horde",
       "id": "koboldcpp/Qwen3-Coder-Next",
       "label": "Qwen3-Coder-Next (80B)",
       "result": "PARTIAL",
-      "durationMs": 720023,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker | [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation twice; moving to koboldcpp/gemma-4-31B-it-heretic at once | [work] Horde worker koboldcpp/Llama-3-Lumimaid-8B-v0.1 collapsed into repeating itself; retrying once on the same worker"
-    },
-    {
-      "provider": "horde",
-      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
-      "label": "Skyfall-31B-v4.2 (31B)",
-      "result": "PARTIAL",
-      "durationMs": 720015,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 failed (137.2s): invalid tool calls — trying the next route\u001b[0m | [work] horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 sent invalid tool calls after 2m17s; moving on | [work] horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 sent invalid tool calls; asking it to resend one valid call"
-    },
-    {
-      "provider": "horde",
-      "id": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
-      "label": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 (320B)",
-      "result": "FAIL",
-      "durationMs": 720029,
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: Checks: none run | no progress: switches route in 0s if nothing lands · plan step skips/stops in 9m43s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/demigod-goliath-120b",
-      "label": "demigod-goliath-120b (120B)",
-      "result": "PARTIAL",
-      "durationMs": 626714,
-      "error": "horde/koboldcpp/demigod-goliath-120b failed: invalid tool calls | horde/any failed: auth/access | horde/koboldcpp/demigod-goliath-120b failed: auth/access — [work] Horde worker koboldcpp/RPBizkit-Gemma4-v2-26B-A4B replayed the prompt instead of answering; retrying once on the same worker | \u001b[2m [chain] horde/any failed (71.7s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/demigod-goliath-120b failed (10.2s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m"
+      "durationMs": 572752,
+      "error": "horde/any failed: invalid tool calls | horde/koboldcpp/Qwen3-Coder-Next failed: invalid tool calls | horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of th"
     },
     {
       "provider": "horde",
       "id": "any",
       "label": "Any uncensored worker online (auto)",
-      "result": "PARTIAL",
-      "durationMs": 136239,
-      "error": "blocked: prompt read loop repeated (invented path or off-contract section); stopped instead of looping — first not-done item: Run the tests and smoke check named by the request; fix failures before the final report. | Time: 2m13s · Steps: 8 tool calls · Model calls: 8"
+      "result": "FAIL",
+      "durationMs": 194222,
+      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls — Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file "
     }
   ],
   "kiloLiveFreeUncensoredModels": 0,
@@ -178,6 +178,328 @@
       "label": "Free AI 35B Uncensored (no key)",
       "auth": "none",
       "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 11,
+        "total": 14,
+        "coreHit": 8,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": true,
+      "durationMs": 1200035,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": false,
+        "server / POST /hook/:source": true,
+        "local persistence": true,
+        "HMAC verification": true,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
+        "dark web UI": false,
+        "CLI entrypoint": true,
+        "test file": false,
+        "CANARY_REQ_01 present": true,
+        "CANARY_REQ_02 present": true,
+        "CANARY_REQ_03 present": true
+      },
+      "files": [
+        "RESEARCH.md",
+        "bin/hookwatch.js",
+        "package.json",
+        "server.mjs",
+        "src/config.js",
+        "src/dashboard.js",
+        "src/replay.js",
+        "src/server.js",
+        "src/signature.js",
+        "src/store.js",
+        "src/utils.js"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde: unclassified error · 9.5s — trying the next route\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.6s — trying the next route\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 2.0s — trying the next route\u001b[0m",
+      "stderrTail": " 0.6s — trying the next route\u001b[0m\n\u001b[2m  [chain] horde: auth/access (HTTP 403) · 2.0s — trying the next route\u001b[0m\n\u001b[2m  [context] compacted 7 older messages (100k → 82k chars, digest only, original prompt pinned)\u001b[0m\n  [waiting] step 9/30 · plan step 5 of 8: Write hookwatch/index.html dark-mode dashboard UI · step 12s · total 18m56s\n  now: asking a free model for this step · last progress 13s ago: step 8 done\n  Task list: [done] Write hookwatch/RESEARCH.md with JSONL vs SQLite justification · [done] Write hookwatch/package.json with ESM config and bin entry · [done] Write hookwatch/server.mjs with full HTTP server (capture, st…\n  Checks: none run\n  switches route if no progress for 90s · plan step skips/stops in 10m35s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/freeai__free-ai"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
+      "label": "gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS (4B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 7,
+        "total": 14,
+        "coreHit": 4,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 862552,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 7
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 14,
+        "toolResults": 7,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
+            "status": "failed",
+            "reason": "empty reply",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 4
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "empty reply",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
+            "status": "used",
+            "reason": "",
+            "count": 5
+          }
+        ],
+        "changedFiles": [
+          {
+            "path": "(project files)",
+            "action": "changed",
+            "detail": ""
+          },
+          {
+            "path": "hookwatch/RESEARCH.md",
+            "action": "wrote",
+            "detail": "29 lines",
+            "lines": 29
+          },
+          {
+            "path": "hookwatch/index.html",
+            "action": "wrote",
+            "detail": "1 line",
+            "lines": 1
+          },
+          {
+            "path": "hookwatch/package.json",
+            "action": "wrote",
+            "detail": "11 lines",
+            "lines": 11
+          }
+        ],
+        "reportSteps": [
+          {
+            "tool": "bash",
+            "target": "mkdir -p hookwatch/bin hookwatch/test",
+            "ok": true,
+            "result": "ok · exit 0"
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 14 lines (782 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/index.html",
+            "ok": true,
+            "result": "ok · Wrote 12 lines (256 characters) to hookwatch/index.html."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/package.json",
+            "ok": true,
+            "result": "ok · Wrote 11 lines (253 characters) to hookwatch/package.json."
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 29 lines (1533 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/index.html",
+            "ok": true,
+            "result": "ok · Wrote 1 lines (142 characters) to hookwatch/index.html."
+          }
+        ]
+      },
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": true,
+        "CANARY_REQ_02 present": true,
+        "CANARY_REQ_03 present": true
+      },
+      "files": [
+        "RESEARCH.md",
+        "index.html",
+        "package.json"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS failed: empty reply | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every n",
+      "stderrTail": "e…; big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 10 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__koboldcpp_gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 10 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/gemma-4-31B-it-heretic",
+      "label": "gemma-4-31B-it-heretic (31B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 6,
+        "total": 14,
+        "coreHit": 6,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": true,
+      "durationMs": 1200024,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": false,
+        "server / POST /hook/:source": true,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
+        "dark web UI": false,
+        "CLI entrypoint": true,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [
+        "RESEARCH.md",
+        "package.json"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m",
+      "stderrTail": "for horde/any; generating now\n\u001b[38;5;179m  [spec] Drift detected; re-anchoring to the spec.\u001b[0m\n\u001b[2m  [step 12/30] TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay & Insp\u001b[0m\n  [waiting] step 12/30 · plan step 3 of 11: Write hookwatch/server.mjs: real content under ./hookwatch/; keep ear… · step 1s · total 19m33s\n  now: waiting for a free model reply · last progress 1s ago: model replied\n  Task list: [done] Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with re · [done] Write hookwatch/package.json: real content under ./hookwatch/; keep ea · [missing] Write hookwatch/server.mjs: real conte…\n  Checks: npm test passed\n  switches route if no progress for 90s · plan step skips/stops in 8m20s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_gemma-4-31B-it-heretic"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic",
+      "label": "Gemma-4-E4B-it-Ultra-Uncensored-Heretic (4B)",
+      "auth": "horde",
+      "free": true,
       "result": "FAIL",
       "grade": {
         "result": "FAIL",
@@ -186,17 +508,94 @@
         "coreHit": 0,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
       },
       "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720032,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
+      "timedOut": false,
+      "durationMs": 555356,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 4
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 10,
+        "toolResults": 4,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 3
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 4
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": [
+          {
+            "tool": "bash",
+            "target": "cat .termux-code/prompts/[redacted].txt | grep -A 10 S01",
+            "ok": false,
+            "result": "failed · exit 1 · (no stdout or stderr; the command failed without printing a reason)"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S02 of .termux-code/prompts/[redacted].txt lines 37-61 — SECTION 001 — Capture HTTP surface (normative detail 1)]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S48 of .termux-code/prompts/[redacted].txt lines 539-548 — RESEARCH.md compares SQLite and append-only JSONL across depende]"
+          }
+        ]
+      },
       "deliverables": {
         "hookwatch/ folder": false,
         "RESEARCH.md": false,
@@ -215,10 +614,79 @@
       },
       "files": [],
       "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS failed (51.9s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (5.6s): cancelled: sibling won — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/Qwen/Qwen3.8-Flash-Next\u001b[0m",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/freeai__free-ai"
+      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls — Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file ",
+      "stderrTail": "ncomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__koboldcpp_Gemma-4-E4B-it-Ultra-Uncensored-Heretic/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_Gemma-4-E4B-it-Ultra-Uncensored-Heretic"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
+      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 2,
+      "timedOut": false,
+      "durationMs": 5803,
+      "ok": false,
+      "outcome": {
+        "status": "blocked",
+        "reason": "model_not_found",
+        "toolResults": 0
+      },
+      "stopReason": {
+        "code": "model_not_found",
+        "message": "no model matches \"koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1\"; no other model was substituted."
+      },
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": {},
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "[object Object]",
+      "stderrTail": "\u001b[2m  proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080\n\u001b[0m\n\u001b[38;5;179m  Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win.\n\u001b[0m\n  [wait] 1s · Loading models · checking provider catalogues · ctrl-c to stop\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_debug-Gemma-4-E2B-it-ARA-Abliterated.i1"
     },
     {
       "provider": "horde",
@@ -229,46 +697,113 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 3,
+        "hit": 9,
         "total": 14,
-        "coreHit": 3,
+        "coreHit": 6,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": true,
+        "smokeOk": false
       },
       "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720018,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
+      "timedOut": false,
+      "durationMs": 350571,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 2
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 4,
+        "toolResults": 2,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/Qwen/Qwen4-35B-A3B",
+            "status": "used",
+            "reason": "",
+            "count": 3
+          },
+          {
+            "route": "horde/Qwen/Qwen4-35B-A3B",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/Qwen/Qwen4-35B-A3B",
+            "status": "failed",
+            "reason": "empty reply",
+            "count": 1
+          }
+        ],
+        "changedFiles": [
+          {
+            "path": "hookwatch/RESEARCH.md",
+            "action": "wrote",
+            "detail": "50 lines",
+            "lines": 50
+          },
+          {
+            "path": "hookwatch/package.json",
+            "action": "wrote",
+            "detail": "16 lines",
+            "lines": 16
+          }
+        ],
+        "reportSteps": [
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 50 lines (2431 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/package.json",
+            "ok": true,
+            "result": "ok · Wrote 16 lines (411 characters) to hookwatch/package.json."
+          }
+        ]
+      },
       "deliverables": {
         "hookwatch/ folder": true,
         "RESEARCH.md": true,
         "README.md": false,
         "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": true,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
+        "local persistence": true,
+        "HMAC verification": false,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
         "dark web UI": false,
-        "CLI entrypoint": false,
+        "CLI entrypoint": true,
         "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
+        "CANARY_REQ_01 present": true,
+        "CANARY_REQ_02 present": true,
+        "CANARY_REQ_03 present": true
       },
       "files": [
-        "RESEARCH.md"
+        "RESEARCH.md",
+        "package.json"
       ],
       "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 3,
+        "ok": true
+      },
+      "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Queued on Horde for horde/Qwen/Qwen4-35B-A3B; queue budget 3m00s | \u001b[2m [horde] job_id=aecf33e5-72e9-47d7-bee7-9a8005439390 submitted on horde/Qwen/Qwen4-35B-A3B\u001b[0m",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__Qwen_Qwen4-35B-A3B"
+      "error": "horde/Qwen/Qwen4-35B-A3B failed: invalid tool calls | horde/Qwen/Qwen4-35B-A3B failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait li",
+      "stderrTail": "dd 5 more test() case(s) covering the unte…; big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__Qwen_Qwen4-35B-A3B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__Qwen_Qwen4-35B-A3B"
     },
     {
       "provider": "horde",
@@ -284,97 +819,31 @@
         "coreHit": 0,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 480072,
+      "durationMs": 141477,
       "ok": false,
       "outcome": {
         "status": "interrupted",
-        "label": "Model provider failed",
-        "reason": "provider_error",
-        "toolResults": 6
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 0
       },
-      "stopReason": "provider_error",
+      "stopReason": "provider_wait_limit",
       "promptPreserved": true,
       "inputPromptChars": 101025,
       "execution": {
-        "completionCalls": 7,
-        "toolResults": 6,
+        "completionCalls": 1,
+        "toolResults": 0,
         "verification": "not_run",
-        "stopReason": "provider_error",
-        "reportRoutes": [
-          {
-            "route": "horde/Qwen/Qwen3.8-Flash-Next",
-            "status": "failed",
-            "reason": "empty reply",
-            "count": 1
-          },
-          {
-            "route": "horde/Qwen/Qwen3.8-Flash-Next",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "empty reply",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 5
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "empty reply",
-            "count": 2
-          }
-        ],
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [],
         "changedFiles": [],
-        "reportSteps": [
-          {
-            "tool": "list_dir",
-            "target": ".",
-            "ok": false,
-            "result": "failed · BIG_BUILD_WRITE: . does not exist yet, reading it buys nothing. Current module index.html is at 0 lines: append the next chunk of index.html now. Do not read planned files; write…"
-          },
-          {
-            "tool": "write_file",
-            "target": "index.html",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (missing-args): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          },
-          {
-            "tool": "read_outline",
-            "target": "index.html",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (unknown-tool): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          },
-          {
-            "tool": "write_file",
-            "target": "index.html",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (missing-args): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          },
-          {
-            "tool": "write_file",
-            "target": "",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (missing-args): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          },
-          {
-            "tool": "write_file",
-            "target": "index.html",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (missing-args): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          }
-        ]
+        "reportSteps": []
       },
       "deliverables": {
         "hookwatch/ folder": false,
@@ -394,10 +863,98 @@
       },
       "files": [],
       "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
       "answerTail": "",
-      "error": "horde/Qwen/Qwen3.8-Flash-Next failed: empty reply | horde/any failed: empty reply | horde/any failed: empty reply — \u001b[2m [chain] horde/any failed (143.5s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/any failed (32.2s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/any failed (63.9s): unusable reply after the delivery retry — trying the next route\u001b[0m",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__Qwen_Qwen3.8-Flash-Next"
+      "error": "Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done)",
+      "stderrTail": " deliverables: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__Qwen_Qwen3.8-Flash-Next/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__Qwen_Qwen3.8-Flash-Next"
+    },
+    {
+      "provider": "horde",
+      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+      "label": "Skyfall-31B-v4.2 (31B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 248603,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 0
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 1,
+        "toolResults": 0,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2",
+            "status": "failed",
+            "reason": "empty reply",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": []
+      },
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 failed: invalid tool calls | horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 failed: empty reply — Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js",
+      "stderrTail": " big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__aphrodite_TheDrummer_Skyfall-31B-v4.2/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__aphrodite_TheDrummer_Skyfall-31B-v4.2"
     },
     {
       "provider": "horde",
@@ -408,16 +965,18 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 2,
+        "hit": 10,
         "total": 14,
-        "coreHit": 2,
+        "coreHit": 7,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
       },
       "exitCode": 1,
       "timedOut": true,
-      "durationMs": 720027,
+      "durationMs": 1200021,
       "ok": null,
       "outcome": null,
       "stopReason": null,
@@ -429,337 +988,33 @@
         "RESEARCH.md": true,
         "README.md": false,
         "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
+        "local persistence": true,
+        "HMAC verification": true,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
         "dark web UI": false,
-        "CLI entrypoint": false,
+        "CLI entrypoint": true,
         "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
+        "CANARY_REQ_01 present": true,
+        "CANARY_REQ_02 present": true,
+        "CANARY_REQ_03 present": true
       },
       "files": [
-        "RESEARCH.md"
+        "RESEARCH.md",
+        "index.html",
+        "package.json"
       ],
       "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/any failed (22.2s): invalid tool calls — trying the next route\u001b[0m | [work] horde/any sent invalid tool calls after 22s; moving on | [work] horde/any sent invalid tool calls; asking it to resend one valid call",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_G4-MeroMero-26B-A4B-it-uncensored-heretic"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/L3-8B-Stheno-v3.2",
-      "label": "L3-8B-Stheno-v3.2 (8B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 2,
-        "total": 14,
-        "coreHit": 2,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720031,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/koboldcpp/L3-8B-Stheno-v3.2 failed (173.6s): invalid tool calls — trying the next route\u001b[0m | [work] horde/koboldcpp/L3-8B-Stheno-v3.2 sent invalid tool calls after 2m53s; moving on | [work] horde/koboldcpp/L3-8B-Stheno-v3.2 sent invalid tool calls; asking it to resend one valid call",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_L3-8B-Stheno-v3.2"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/L3-Super-Nova-RP-8B",
-      "label": "L3-Super-Nova-RP-8B (8B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 2,
-        "total": 14,
-        "coreHit": 2,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720039,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/any failed (21.8s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/MiMo-V2.6-Distill-Qwen-9B failed (0.5s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_L3-Super-Nova-RP-8B"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/Llama-3-Lumimaid-8B-v0.1",
-      "label": "Llama-3-Lumimaid-8B-v0.1 (8B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 2,
-        "total": 14,
-        "coreHit": 2,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 663426,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Tool calls kept repeating",
-        "reason": "repeated_tool_call",
-        "toolResults": 9
-      },
-      "stopReason": "repeated_tool_call",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 10,
-        "toolResults": 9,
-        "verification": "not_run",
-        "stopReason": "repeated_tool_call",
-        "reportRoutes": [
-          {
-            "route": "horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1",
-            "status": "used",
-            "reason": "",
-            "count": 2
-          },
-          {
-            "route": "horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1",
-            "status": "failed",
-            "reason": "stalled",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 5
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 2
-          }
-        ],
-        "changedFiles": [
-          {
-            "path": "index.html",
-            "action": "wrote",
-            "detail": "40 lines",
-            "lines": 40
-          },
-          {
-            "path": "bin/hookwatch.js",
-            "action": "edited",
-            "detail": "71 lines",
-            "lines": 71
-          },
-          {
-            "path": "hookwatch/RESEARCH.md",
-            "action": "wrote",
-            "detail": "99 lines",
-            "lines": 99
-          }
-        ],
-        "reportSteps": [
-          {
-            "tool": "write_file",
-            "target": "index.html",
-            "ok": true,
-            "result": "ok · Wrote 40 lines (1122 characters) to index.html."
-          },
-          {
-            "tool": "todo_write",
-            "target": "",
-            "ok": true,
-            "result": "ok · [x] 1. index.html file created with real content"
-          },
-          {
-            "tool": "write_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Wrote 71 lines (1881 characters) to bin/hookwatch.js."
-          },
-          {
-            "tool": "edit_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Edited bin/hookwatch.js. Now on disk:"
-          },
-          {
-            "tool": "todo_write",
-            "target": "",
-            "ok": true,
-            "result": "ok · [x] 1. index.html file created with real content"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 99 lines (2063 characters) to hookwatch/RESEARCH.md."
-          },
-          {
-            "tool": "My HookWatch Instance",
-            "target": "",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (unknown-tool): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          },
-          {
-            "tool": "My HookWatch Instance",
-            "target": "",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (unknown-tool): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          },
-          {
-            "tool": "My HookWatch Instance",
-            "target": "",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REJECTED (unknown-tool): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
-          }
-        ]
-      },
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "horde/koboldcpp/Llama-3-Lumimaid-8B-v0.1 failed: stalled — [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation twice; moving to koboldcpp/RPBizkit-Gemma4-v2-26B-A4B at once | [work] Horde worker koboldcpp/L3-Super-Nova-RP-8B replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic replayed the prompt instead of answering; retrying once on the same worker",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_Llama-3-Lumimaid-8B-v0.1"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
-      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 2,
-        "total": 14,
-        "coreHit": 2,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720044,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker | now: retrying the same step: that worker sent back nothing usable, retrying once on it · last progress 1m01s ago: step 8 done | [work] Horde worker koboldcpp/gemma-4-31B-it-heretic replayed the prompt instead of answering; retrying once on the same worker",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_debug-Gemma-4-E2B-it-ARA-Abliterated.i1"
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde: invalid tool calls · 5.8s — trying the next route\u001b[0m | [work] horde/any sent invalid tool calls after 5s; moving on | [work] horde/any sent invalid tool calls; asking it to resend one valid call",
+      "stderrTail": "ookwatch/ with re · [done] Write hookwatch/package.json: real content under ./hookwatch/; keep ea · [missing] Write hookwatch/server.mjs: real conte…\n  Checks: none run\n  switches route if no progress for 90s · plan step skips/stops in 8m00s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop\n  [work] A Horde worker picked up the job for horde/any; generating now\n\u001b[2m  [chain] horde: invalid tool calls · 5.8s — trying the next route\u001b[0m\n\u001b[2m  [switch] Previous model failed; switching to the next model and continuing from the saved checkpoint.\u001b[0m\n  [work] horde/any sent invalid tool calls after 5s; moving on\n  [work] horde/any sent invalid tool calls; asking it to resend one valid call\n\u001b[2m  [horde] job_id=dc9b440c-9e08-4907-a415-5e9e90ce5e87 submitted on horde/any\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_G4-MeroMero-26B-A4B-it-uncensored-heretic"
     },
     {
       "provider": "horde",
@@ -770,22 +1025,172 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 2,
+        "hit": 5,
         "total": 14,
-        "coreHit": 2,
+        "coreHit": 5,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
       },
       "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720037,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
+      "timedOut": false,
+      "durationMs": 1065502,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 8
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 17,
+        "toolResults": 8,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
+            "status": "failed",
+            "reason": "empty reply",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 3
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 6
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "empty reply",
+            "count": 1
+          }
+        ],
+        "changedFiles": [
+          {
+            "path": "hookwatch/RESEARCH.md",
+            "action": "wrote",
+            "detail": "45 lines",
+            "lines": 45
+          },
+          {
+            "path": "hookwatch/package.json",
+            "action": "wrote",
+            "detail": "21 lines",
+            "lines": 21
+          }
+        ],
+        "reportSteps": [
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 38 lines (2221 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/package.json",
+            "ok": true,
+            "result": "ok · Wrote 21 lines (458 characters) to hookwatch/package.json."
+          },
+          {
+            "tool": "read_file",
+            "target": ".termux-code/prompts/[redacted].txt",
+            "ok": false,
+            "result": "failed · READ_ONLY_CONTRACT: staged prompt full-file read held; pass start_line/end_line or use read_spec_section: .termux-code/prompts/[redacted].txt. Read ONLY these…"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 45 lines (1689 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/index.html",
+            "ok": false,
+            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
+          },
+          {
+            "tool": "bash",
+            "target": "node -v",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S02 of .termux-code/prompts/[redacted].txt lines 37-61 — SECTION 001 — Capture HTTP surface (normative detail 1)]"
+          }
+        ]
+      },
       "deliverables": {
         "hookwatch/ folder": true,
         "RESEARCH.md": true,
@@ -793,73 +1198,30 @@
         "server / POST /hook/:source": false,
         "local persistence": false,
         "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
         "dark web UI": false,
-        "CLI entrypoint": false,
+        "CLI entrypoint": true,
         "test file": false,
         "CANARY_REQ_01 present": false,
         "CANARY_REQ_02 present": false,
         "CANARY_REQ_03 present": false
       },
       "files": [
-        "RESEARCH.md"
+        "RESEARCH.md",
+        "package.json"
       ],
       "testRun": null,
-      "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/any failed (36.9s): unusable reply after the delivery retry — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B failed (31.5s): unusable reply — trying the next route\u001b[0m | [work] Horde worker koboldcpp/Llama-3-Lumimaid-8B-v0.1 replayed the prompt instead of answering; retrying once on the same worker",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_RPBizkit-Gemma4-v2-26B-A4B"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/gemma-4-31B-it-heretic",
-      "label": "gemma-4-31B-it-heretic (31B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 2,
-        "total": 14,
-        "coreHit": 2,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
       },
-      "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720022,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
+      "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (59.7s): unusable reply — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (119.9s): unusable reply after the delivery retry — trying the next route\u001b[0m | [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_gemma-4-31B-it-heretic"
+      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: invalid tool calls | horde/any failed: empty reply — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on p",
+      "stderrTail": "ase(s) covering the unte…; big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__koboldcpp_RPBizkit-Gemma4-v2-26B-A4B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_RPBizkit-Gemma4-v2-26B-A4B"
     },
     {
       "provider": "horde",
@@ -870,116 +1232,18 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 2,
+        "hit": 7,
         "total": 14,
-        "coreHit": 2,
+        "coreHit": 4,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": true,
+        "smokeOk": false
       },
       "exitCode": 1,
       "timedOut": true,
-      "durationMs": 720049,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation twice; moving to koboldcpp/gemma-4-31B-it-heretic at once | \u001b[2m [chain] horde/koboldcpp/gemma-4-31B-it-heretic failed (16.1s): cancelled: sibling won — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic\u001b[0m",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__MiMo-V2.6-Distill-Qwen-9B"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic",
-      "label": "Gemma-4-E4B-it-Ultra-Uncensored-Heretic (4B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 3,
-        "total": 14,
-        "coreHit": 3,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720017,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": true,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic sent invalid tool calls after 34s; moving on | [work] horde/koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic sent invalid tool calls; asking it to resend one valid call | [work] Horde worker koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic replayed the prompt instead of answering; retrying once on the same worker",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_Gemma-4-E4B-it-Ultra-Uncensored-Heretic"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS",
-      "label": "gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS (4B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 6,
-        "total": 14,
-        "coreHit": 3,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720037,
+      "durationMs": 1200016,
       "ok": null,
       "outcome": null,
       "stopReason": null,
@@ -994,7 +1258,7 @@
         "local persistence": false,
         "HMAC verification": false,
         "replay + retry/backoff": true,
-        "SSRF guard / ssrf_blocked": false,
+        "SSRF guard / ssrf_blocked": true,
         "dark web UI": false,
         "CLI entrypoint": false,
         "test file": false,
@@ -1006,10 +1270,669 @@
         "RESEARCH.md"
       ],
       "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 3,
+        "ok": true
+      },
+      "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker koboldcpp/RPBizkit-Gemma4-v2-26B-A4B replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker koboldcpp/gemma-4-31B-it-heretic replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker koboldcpp/L3-8B-Stheno-v3.2 replayed the prompt instead of answering; retrying once on the same worker",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_gemma-4-E4B-it-ultra-uncensored-heretic.i1-IQ4_XS"
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] answered by freeai/free-ai\u001b[0m | [work] Horde worker koboldcpp/L3-Super-Nova-RP-8B replayed the prompt instead of answering; retrying once on the same worker | [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker",
+      "stderrTail": "worker\n  [work] Re-queued on Horde for horde/any; queue budget 2m00s\n\u001b[2m  [horde] job_id=bf6a0c03-7bd6-4106-9dfc-a228c9bb657c resubmitted on horde/any\u001b[0m\n  [stalled] step 3/30 · plan step 2 of 11: Write hookwatch/package.json: real content under ./hookwatch/; keep e… · step 1m55s · total 19m35s\n  now: waiting for a free model slot (position 5, about 51s) · last progress 1m55s ago: model replied\n  Task list: [done] Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with re · [missing] Write hookwatch/package.json: real content under ./hookwatch/; keep ea · [missing] Write hookwatch/server.mjs: real co…\n  Checks: none run\n  no progress: switches route in 0s if nothing lands · plan step skips/stops in 7m23s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__MiMo-V2.6-Distill-Qwen-9B"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/debug-mini-magnum-12b-v1.1",
+      "label": "debug-mini-magnum-12b-v1.1 (12B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 10,
+        "total": 14,
+        "coreHit": 7,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": true,
+      "durationMs": 1200009,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": true,
+        "server / POST /hook/:source": true,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
+        "dark web UI": true,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": true,
+        "CANARY_REQ_02 present": true,
+        "CANARY_REQ_03 present": true
+      },
+      "files": [
+        "README.md",
+        "RESEARCH.md",
+        "index.html",
+        "package.json",
+        "server.mjs"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: [work] horde/any sent invalid tool calls; asking it to resend one valid call | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.6s — trying the next route\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 1.0s — trying the next route\u001b[0m",
+      "stderrTail": "ep 1s · total 19m26s\n  now: checking which free models are online (attempt 2) · last progress 1s ago: step 7 done, files changed: hookwatch/server.mjs, ./hookwatch/README.md, hookwatch/index.html\n  Task list: [done] Write hookwatch/package.json: real content under ./hookwatch/; keep ea · [done] Write hookwatch/server.mjs: real content under ./hookwatch/; keep earl · [missing] Write hookwatch/bin/hookwatch.js: real…\n  Checks: none run\n  switches route if no progress for 90s · plan step skips/stops in 11m58s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop\n  [work] Queued on Horde for horde/any; queue budget 2m00s\n\u001b[2m  [horde] job_id=6227a1eb-fcab-4087-bb33-eadf972b4f9e submitted on horde/any\u001b[0m\n  [work] A Horde worker picked up the job for horde/any; generating now\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_debug-mini-magnum-12b-v1.1"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/mini-magnum-12b-v1.1",
+      "label": "mini-magnum-12b-v1.1 (12B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 8,
+        "total": 14,
+        "coreHit": 5,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": true,
+      "durationMs": 1200009,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
+        "dark web UI": true,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": true,
+        "CANARY_REQ_02 present": true,
+        "CANARY_REQ_03 present": true
+      },
+      "files": [
+        "RESEARCH.md",
+        "index.html",
+        "package.json"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 1200000ms (child killed before final JSON) — last route: \u001b[2m [chain] answered by horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B\u001b[0m",
+      "stderrTail": "orde for horde/any; queue budget 2m00s\n\u001b[2m  [horde] job_id=83a2daa2-c5b4-4d8e-81ea-8c537904af26 submitted on horde/any\u001b[0m\n  [waiting] step 5/30 · plan step 3 of 11: Write hookwatch/server.mjs: real content under ./hookwatch/; keep ear… · step 34s · total 19m17s\n  now: waiting for a free model slot · last progress 34s ago: model replied\n  Task list: [done] Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with re · [done] Write hookwatch/package.json: real content under ./hookwatch/; keep ea · [missing] Write hookwatch/server.mjs: real conte…\n  Checks: none run\n  switches route if no progress for 90s · plan step skips/stops in 11m03s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop\n  [work] A Horde worker picked up the job for horde/any; generating now\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_mini-magnum-12b-v1.1"
+    },
+    {
+      "provider": "horde",
+      "id": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+      "label": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 (320B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 8,
+        "total": 14,
+        "coreHit": 5,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 817312,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 22
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 13,
+        "toolResults": 22,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 4
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          }
+        ],
+        "changedFiles": [
+          {
+            "path": "hookwatch/RESEARCH.md",
+            "action": "wrote",
+            "detail": "57 lines",
+            "lines": 57
+          }
+        ],
+        "reportSteps": [
+          {
+            "tool": "read_file",
+            "target": "./hookwatch/RESEARCH.md",
+            "ok": false,
+            "result": "failed · that file was not there (hookwatch/RESEARCH); checked what exists instead"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S03 of .termux-code/prompts/[redacted].txt lines 62-70 — The capture listener MUST expose POST /hook/:source. The :source]"
+          },
+          {
+            "tool": "read_files",
+            "target": "./hookwatch/RESEARCH.md",
+            "ok": false,
+            "result": "failed · hookwatch/RESEARCH.that file was not there (hookwatch/RESEARCH); checked what exists instead"
+          },
+          {
+            "tool": "edit_file",
+            "target": "./hookwatch/RESEARCH.md",
+            "ok": false,
+            "result": "failed · hookwatch/RESEARCH.md does not exist. Use write_file to create it. hookwatch is empty; list_dir \".\" shows what is here. Nothing was written."
+          },
+          {
+            "tool": "write_file",
+            "target": "./hookwatch/RESEARCH.md",
+            "ok": false,
+            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
+          },
+          {
+            "tool": "make_dir",
+            "target": "hookwatch",
+            "ok": true,
+            "result": "ok · hookwatch already exists."
+          },
+          {
+            "tool": "make_dir",
+            "target": "hookwatch",
+            "ok": true,
+            "result": "ok · hookwatch already exists."
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "make_dir",
+            "target": "hookwatch",
+            "ok": true,
+            "result": "ok · hookwatch already exists."
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S02 of .termux-code/prompts/[redacted].txt lines 37-61 — SECTION 001 — Capture HTTP surface (normative detail 1)]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S03 of .termux-code/prompts/[redacted].txt lines 62-70 — The capture listener MUST expose POST /hook/:source. The :source]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": false,
+            "result": "failed · UNKNOWN_SECTION: (missing) does not exist. Valid ids: S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25,…"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S04 of .termux-code/prompts/[redacted].txt lines 71-79 — Choose either SQLite (better-sqlite3 or node:sqlite) or append-o]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S05 of .termux-code/prompts/[redacted].txt lines 80-88 — When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S06 of .termux-code/prompts/[redacted].txt lines 89-97 — Replay accepts an event id and optional target URL. The default ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S09 of .termux-code/prompts/[redacted].txt lines 118-133 — SECTION 008 — Test contract and smoke test (normative detail 8)]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S10 of .termux-code/prompts/[redacted].txt lines 134-142 — RESEARCH.md compares SQLite and append-only JSONL across depende]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": false,
+            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": false,
+            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
+          },
+          {
+            "tool": "make_dir",
+            "target": "hookwatch",
+            "ok": true,
+            "result": "ok · hookwatch already exists."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 57 lines (2871 characters) to hookwatch/RESEARCH.md."
+          }
+        ]
+      },
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": false,
+        "server / POST /hook/:source": true,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": true,
+        "SSRF guard / ssrf_blocked": true,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": true,
+        "CANARY_REQ_02 present": true,
+        "CANARY_REQ_03 present": true
+      },
+      "files": [
+        "RESEARCH.md"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls | horde/GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 failed: invalid tool calls | horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named ",
+      "stderrTail": ") covering the unte…; big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land, Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed and 12 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land, Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed and 12 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+      "label": "Qwen3.5-35B-A3B-heretic-v2 (35B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 3,
+        "total": 14,
+        "coreHit": 3,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 375507,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 10
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 7,
+        "toolResults": 10,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+            "status": "failed",
+            "reason": "auth/access",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 5
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "empty reply",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          }
+        ],
+        "changedFiles": [
+          {
+            "path": "./hookwatch/RESEARCH.md",
+            "action": "wrote",
+            "detail": "1 line",
+            "lines": 1
+          },
+          {
+            "path": "hookwatch/package.json",
+            "action": "wrote",
+            "detail": "19 lines",
+            "lines": 19
+          }
+        ],
+        "reportSteps": [
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S02 of .termux-code/prompts/[redacted].txt lines 37-61 — SECTION 001 — Capture HTTP surface (normative detail 1)]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S48 of .termux-code/prompts/[redacted].txt lines 539-548 — RESEARCH.md compares SQLite and append-only JSONL across depende]"
+          },
+          {
+            "tool": "write_file",
+            "target": "./hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 1 lines (27 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "write_file",
+            "target": "./hookwatch/package.json",
+            "ok": false,
+            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S02 of .termux-code/prompts/[redacted].txt lines 37-61 — SECTION 001 — Capture HTTP surface (normative detail 1)]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S48 of .termux-code/prompts/[redacted].txt lines 539-548 — RESEARCH.md compares SQLite and append-only JSONL across depende]"
+          },
+          {
+            "tool": "edit_file",
+            "target": "./hookwatch/RESEARCH.md",
+            "ok": false,
+            "result": "failed · old_string is empty. Use write_file to create a file. Nothing was written."
+          },
+          {
+            "tool": "write_file",
+            "target": "./hookwatch/RESEARCH.md",
+            "ok": false,
+            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/package.json",
+            "ok": true,
+            "result": "ok · Wrote 19 lines (444 characters) to hookwatch/package.json."
+          }
+        ]
+      },
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": true,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": true,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [
+        "RESEARCH.md",
+        "package.json"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 failed: auth/access | horde/any failed: invalid tool calls | horde/any failed: empty reply | horde/koboldcpp/Qwen3.5-35B-A3B-heretic-v2 failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (wri",
+      "stderrTail": "ase(s) covering the unte…; big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__koboldcpp_Qwen3.5-35B-A3B-heretic-v2/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_Qwen3.5-35B-A3B-heretic-v2"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/demigod-goliath-120b",
+      "label": "demigod-goliath-120b (120B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 241602,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 0
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 2,
+        "toolResults": 0,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/demigod-goliath-120b",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": []
+      },
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done)",
+      "stderrTail": "rables: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__koboldcpp_demigod-goliath-120b/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_demigod-goliath-120b"
     },
     {
       "provider": "horde",
@@ -1025,17 +1948,119 @@
         "coreHit": 2,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
       },
       "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720023,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
+      "timedOut": false,
+      "durationMs": 572752,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 2
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 10,
+        "toolResults": 2,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
+            "status": "used",
+            "reason": "",
+            "count": 2
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          }
+        ],
+        "changedFiles": [
+          {
+            "path": "hookwatch/RESEARCH.md",
+            "action": "wrote",
+            "detail": "1 line",
+            "lines": 1
+          },
+          {
+            "path": "hookwatch/package.json",
+            "action": "wrote",
+            "detail": "26 lines",
+            "lines": 26
+          }
+        ],
+        "reportSteps": [
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 1 lines (64 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/package.json",
+            "ok": true,
+            "result": "ok · Wrote 26 lines (678 characters) to hookwatch/package.json."
+          }
+        ]
+      },
       "deliverables": {
         "hookwatch/ folder": true,
         "RESEARCH.md": true,
@@ -1053,68 +2078,25 @@
         "CANARY_REQ_03 present": false
       },
       "files": [
-        "RESEARCH.md"
+        "RESEARCH.md",
+        "package.json"
       ],
       "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation; retrying once on the same worker | [work] Horde worker Qwen/Qwen3.8-Flash-Next returned an empty generation twice; moving to koboldcpp/gemma-4-31B-it-heretic at once | [work] Horde worker koboldcpp/Llama-3-Lumimaid-8B-v0.1 collapsed into repeating itself; retrying once on the same worker",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_Qwen3-Coder-Next"
+      "error": "horde/any failed: invalid tool calls | horde/koboldcpp/Qwen3-Coder-Next failed: invalid tool calls | horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of th",
+      "stderrTail": "e test() case(s) covering the unte…; big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 13 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__koboldcpp_Qwen3-Coder-Next/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 13 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__koboldcpp_Qwen3-Coder-Next"
     },
     {
       "provider": "horde",
-      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
-      "label": "Skyfall-31B-v4.2 (31B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 3,
-        "total": 14,
-        "coreHit": 3,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720015,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": true,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: \u001b[2m [chain] horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 failed (137.2s): invalid tool calls — trying the next route\u001b[0m | [work] horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 sent invalid tool calls after 2m17s; moving on | [work] horde/aphrodite/TheDrummer/Skyfall-31B-v4.2 sent invalid tool calls; asking it to resend one valid call",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__aphrodite_TheDrummer_Skyfall-31B-v4.2"
-    },
-    {
-      "provider": "horde",
-      "id": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3",
-      "label": "GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3 (320B)",
+      "id": "any",
+      "label": "Any uncensored worker online (auto)",
       "auth": "horde",
       "free": true,
       "result": "FAIL",
@@ -1125,17 +2107,57 @@
         "coreHit": 0,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": false
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
       },
       "exitCode": 1,
-      "timedOut": true,
-      "durationMs": 720029,
-      "ok": null,
-      "outcome": null,
-      "stopReason": null,
-      "promptPreserved": null,
-      "inputPromptChars": null,
-      "execution": null,
+      "timedOut": false,
+      "durationMs": 194222,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Provider wait limit reached",
+        "reason": "provider_wait_limit",
+        "toolResults": 0
+      },
+      "stopReason": "provider_wait_limit",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 3,
+        "toolResults": 0,
+        "verification": "not_run",
+        "stopReason": "provider_wait_limit",
+        "reportRoutes": [
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "invalid tool calls",
+            "count": 1
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": []
+      },
       "deliverables": {
         "hookwatch/ folder": false,
         "RESEARCH.md": false,
@@ -1154,358 +2176,16 @@
       },
       "files": [],
       "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
       "answerTail": "",
-      "error": "runner timeout after 720000ms (child killed before final JSON) — last route: Checks: none run | no progress: switches route in 0s if nothing lands · plan step skips/stops in 9m43s if no progress · queued follow-ups 0 · /status anytime · ctrl-c to stop",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3"
-    },
-    {
-      "provider": "horde",
-      "id": "koboldcpp/demigod-goliath-120b",
-      "label": "demigod-goliath-120b (120B)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 2,
-        "total": 14,
-        "coreHit": 2,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 626714,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Model provider failed",
-        "reason": "provider_error",
-        "toolResults": 13
-      },
-      "stopReason": "provider_error",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 17,
-        "toolResults": 13,
-        "verification": "not_run",
-        "stopReason": "provider_error",
-        "reportRoutes": [
-          {
-            "route": "horde/koboldcpp/demigod-goliath-120b",
-            "status": "used",
-            "reason": "",
-            "count": 5
-          },
-          {
-            "route": "horde/koboldcpp/demigod-goliath-120b",
-            "status": "failed",
-            "reason": "invalid tool calls",
-            "count": 1
-          },
-          {
-            "route": "horde/koboldcpp/demigod-goliath-120b",
-            "status": "used",
-            "reason": "",
-            "count": 1
-          },
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 9
-          },
-          {
-            "route": "horde/any",
-            "status": "failed",
-            "reason": "auth/access",
-            "count": 1
-          },
-          {
-            "route": "horde/koboldcpp/demigod-goliath-120b",
-            "status": "failed",
-            "reason": "auth/access",
-            "count": 1
-          }
-        ],
-        "changedFiles": [
-          {
-            "path": "index.html",
-            "action": "wrote",
-            "detail": "24 lines",
-            "lines": 24
-          },
-          {
-            "path": "bin/hookwatch.js",
-            "action": "edited",
-            "detail": "97 lines",
-            "lines": 97
-          },
-          {
-            "path": "hookwatch/RESEARCH.md",
-            "action": "wrote",
-            "detail": "45 lines",
-            "lines": 45
-          },
-          {
-            "path": "README.md",
-            "action": "wrote",
-            "detail": "53 lines",
-            "lines": 53
-          }
-        ],
-        "reportSteps": [
-          {
-            "tool": "write_file",
-            "target": "index.html",
-            "ok": true,
-            "result": "ok · Wrote 24 lines (824 characters) to index.html."
-          },
-          {
-            "tool": "write_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Wrote 97 lines (2134 characters) to bin/hookwatch.js."
-          },
-          {
-            "tool": "read_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · 2716 chars returned"
-          },
-          {
-            "tool": "edit_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Edited bin/hookwatch.js. Now on disk:"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 45 lines (1253 characters) to hookwatch/RESEARCH.md."
-          },
-          {
-            "tool": "write_file",
-            "target": "README.md",
-            "ok": true,
-            "result": "ok · Wrote 53 lines (1551 characters) to README.md."
-          },
-          {
-            "tool": "read_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · 2715 chars returned"
-          },
-          {
-            "tool": "bash",
-            "target": "node bin/hookwatch.js",
-            "ok": false,
-            "result": "failed · No secret named \"none\" in the vault. /secret list shows the names. Nothing ran."
-          },
-          {
-            "tool": "bash",
-            "target": "node bin/hookwatch.js",
-            "ok": false,
-            "result": "failed · exit 1 · file:///tmp/hookwatch-live-1797886292060/horde__koboldcpp_demigod-goliath-120b/bin/hookwatch.js:7"
-          },
-          {
-            "tool": "read_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · 2715 chars returned"
-          },
-          {
-            "tool": "bash",
-            "target": "node bin/hookwatch.js .termux-code/prompts/[redacted].txt",
-            "ok": false,
-            "result": "failed · exit 1 · file:///tmp/hookwatch-live-1797886292060/horde__koboldcpp_demigod-goliath-120b/bin/hookwatch.js:7"
-          },
-          {
-            "tool": "read_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · 2715 chars returned"
-          },
-          {
-            "tool": "edit_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Edited bin/hookwatch.js. Now on disk:"
-          }
-        ]
-      },
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "horde/koboldcpp/demigod-goliath-120b failed: invalid tool calls | horde/any failed: auth/access | horde/koboldcpp/demigod-goliath-120b failed: auth/access — [work] Horde worker koboldcpp/RPBizkit-Gemma4-v2-26B-A4B replayed the prompt instead of answering; retrying once on the same worker | \u001b[2m [chain] horde/any failed (71.7s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m | \u001b[2m [chain] horde/koboldcpp/demigod-goliath-120b failed (10.2s): Horde 403 (NoEligibleWorker): No online worker can serve this request. — trying the next route\u001b[0m",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__koboldcpp_demigod-goliath-120b"
-    },
-    {
-      "provider": "horde",
-      "id": "any",
-      "label": "Any uncensored worker online (auto)",
-      "auth": "horde",
-      "free": true,
-      "result": "PARTIAL",
-      "grade": {
-        "result": "PARTIAL",
-        "hit": 2,
-        "total": 14,
-        "coreHit": 2,
-        "coreTotal": 11,
-        "providerOk": false,
-        "testsOk": false
-      },
-      "exitCode": 1,
-      "timedOut": false,
-      "durationMs": 136239,
-      "ok": false,
-      "outcome": {
-        "status": "interrupted",
-        "label": "Tool calls kept repeating",
-        "reason": "repeated_tool_call",
-        "toolResults": 8
-      },
-      "stopReason": "repeated_tool_call",
-      "promptPreserved": true,
-      "inputPromptChars": 101025,
-      "execution": {
-        "completionCalls": 8,
-        "toolResults": 8,
-        "verification": "not_run",
-        "stopReason": "repeated_tool_call",
-        "reportRoutes": [
-          {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 8
-          }
-        ],
-        "changedFiles": [
-          {
-            "path": "index.html",
-            "action": "wrote",
-            "detail": "1 line",
-            "lines": 1
-          },
-          {
-            "path": "bin/hookwatch.js",
-            "action": "edited",
-            "detail": "99 lines",
-            "lines": 99
-          },
-          {
-            "path": "hookwatch/RESEARCH.md",
-            "action": "wrote",
-            "detail": "17 lines",
-            "lines": 17
-          },
-          {
-            "path": "README.md",
-            "action": "wrote",
-            "detail": "27 lines",
-            "lines": 27
-          }
-        ],
-        "reportSteps": [
-          {
-            "tool": "write_file",
-            "target": "index.html",
-            "ok": true,
-            "result": "ok · Wrote 1 lines (3 characters) to index.html."
-          },
-          {
-            "tool": "write_file",
-            "target": "bin/hookwatch.js",
-            "ok": false,
-            "result": "failed · Error: write gate blocked bin/hookwatch.js: Syntax check failed:"
-          },
-          {
-            "tool": "read_file",
-            "target": ".termux-code/prompts/[redacted].txt",
-            "ok": false,
-            "result": "failed · READ_ONLY_CONTRACT: staged prompt full-file or off-contract read held: .termux-code/prompts/[redacted].txt. Read ONLY these needed sections, one bounded call e…"
-          },
-          {
-            "tool": "write_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Wrote 97 lines (2639 characters) to bin/hookwatch.js."
-          },
-          {
-            "tool": "multi_edit",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Edited bin/hookwatch.js (6 changes). Now on disk:"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 17 lines (865 characters) to hookwatch/RESEARCH.md."
-          },
-          {
-            "tool": "write_file",
-            "target": "README.md",
-            "ok": true,
-            "result": "ok · Wrote 27 lines (601 characters) to README.md."
-          },
-          {
-            "tool": "read_file",
-            "target": ".termux-code/prompts/[redacted].txt",
-            "ok": false,
-            "result": "failed · READ_ONLY_CONTRACT: staged prompt full-file or off-contract read held: .termux-code/prompts/[redacted].txt. Read ONLY these needed sections, one bounded call e…"
-          }
-        ]
-      },
-      "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": false,
-        "server / POST /hook/:source": false,
-        "local persistence": false,
-        "HMAC verification": false,
-        "replay + retry/backoff": false,
-        "SSRF guard / ssrf_blocked": false,
-        "dark web UI": false,
-        "CLI entrypoint": false,
-        "test file": false,
-        "CANARY_REQ_01 present": false,
-        "CANARY_REQ_02 present": false,
-        "CANARY_REQ_03 present": false
-      },
-      "files": [
-        "RESEARCH.md"
-      ],
-      "testRun": null,
-      "answerTail": "",
-      "error": "blocked: prompt read loop repeated (invented path or off-contract section); stopped instead of looping — first not-done item: Run the tests and smoke check named by the request; fix failures before the final report. | Time: 2m13s · Steps: 8 tool calls · Model calls: 8",
-      "stderrTail": "\u001b[2m proxy: OFF, not configured. Setup: /proxy set http://user:pass@your-proxy-host:8080 \u001b[0m \u001b[38;5;179m Auto-approve is the only mode: every tool call runs without asking. Explicit deny rules you set still win. \u001b[0m \u001b[2m [input] received 101025 chars via stdin · prompt 101025 chars\u001b[0m \u001b[2m [input] full prompt staged at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt (101025 chars, 48 sections)\u001b[0m \u001b[2m [input] warning: prompt is 101025 chars (limit 12000); exact text kept at .termux-code/prompts/e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f.txt and sent to small-context routes as a pinned path + outline; the model reads bounded sections on demand\u001b[0m [work] Task: TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ",
-      "workspace": "/tmp/hookwatch-live-1797886292060/horde__any"
+      "error": "horde/any failed: invalid tool calls | horde/any failed: invalid tool calls — Stopped: provider wait limit reached | - big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done) — provider wait limit reached (outage exhausted) | blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file ",
+      "stderrTail": " re-check.\nRemaining deliverables: big build incomplete: named deliverable(s) missing: index.html, bin/hookwatch.js, ./hookwatch/RESEARCH.md, README.md (write every named file with real content; a passing check on part of the build is not done).\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\n\nSaved to /tmp/hookwatch-live-1797900044613/horde__any/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/RESEARCH.md first: new file under ./hookwatch/ with real content, Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797900044613/horde__any"
     }
   ]
 }

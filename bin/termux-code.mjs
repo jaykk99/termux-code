@@ -3151,8 +3151,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // cli.mjs + README missing; these deficiencies block every
     // verified conclusion and feed the auto-continue nudges.
     if (bigBuild.needed) {
+      const contextDeliverables = Array.isArray(stagedPromptContext?.deliverables)
+        ? stagedPromptContext.deliverables.map((f) => String(f).replace(/^\.\//, '')).filter(Boolean)
+        : [];
+      const finishDeliverables = contextDeliverables.length
+        ? contextDeliverables
+        : [...new Set([...creationNamedFiles(originalRequest), ...(bigPlan?.order || [])])];
       const stats = {};
-      for (const f of [...new Set([...creationNamedFiles(originalRequest), ...(bigPlan?.order || [])])]) {
+      for (const f of finishDeliverables) {
         try {
           const text = await fs.readFile(path.join(root, f), 'utf8');
           stats[f] = { exists: true, lines: countLines(text), text };
@@ -3160,7 +3166,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       const passedChecks = (metrics.summaryChecks || [])
         .filter((c) => c.status === 'passed').map((c) => c.command);
-      out.push(...bigBuildFinishDeficiencies(originalRequest, { stats, passedChecks }));
+      out.push(...bigBuildFinishDeficiencies(originalRequest, {
+        stats, passedChecks,
+        ...(contextDeliverables.length ? { deliverables: contextDeliverables } : {}),
+      }));
     }
     // Protected-test coverage (impossible3 2026-12-18): a substitute
     // runner passing is not the protected test passing. The passed
@@ -5034,9 +5043,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // Spec-file gate: a complex ask names its deliverables; doing
       // 2 of 5 files and stopping is partial coverage, not done.
-      // Bounded like the artifact gate.
+      // Bounded like the artifact gate. A staged big prompt carries the
+      // normalized deliverables (for example under hookwatch/), so use them
+      // instead of re-parsing root-relative names out of the prose.
       if (progress.coding && !progress.blocked && root && changed.size && !researchOnlyNow()) {
-        const named = creationNamedFiles(originalRequest);
+        const named = stagedPromptContext?.deliverables?.length
+          ? stagedPromptContext.deliverables
+          : creationNamedFiles(originalRequest);
         const missing = named.filter((f) => !existsSync(path.join(root, f)));
         if (missing.length && specNudges < 2 && claimSpecNudge()) {
           specNudges += 1;
@@ -7883,7 +7896,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const stems = stemDrift(originalRequest, [...changed]);
       // Only while the exact named file is still missing: a leftover
       // variant beside a finished deliverable is cleanup, not drift.
-      const namedMissing = creationNamedFiles(originalRequest)
+      const stemNamed = stagedPromptContext?.deliverables?.length
+        ? stagedPromptContext.deliverables
+        : creationNamedFiles(originalRequest);
+      const namedMissing = stemNamed
         .some((f) => root && !existsSync(path.join(root, f)));
       if (stems.length && namedMissing) {
         stemDriftNudges += 1;
@@ -8321,7 +8337,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         // continuation a fresh slice instead of letting the expired deadline
         // stop it before its first step. External abort signals are re-armed
         // through the caller's callback so Ctrl-C still stops the new slice.
+        // A one-shot build with a hard --build-budget never gets a new
+        // slice: it must stop and print its final JSON before the runner kill.
         if (agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent) {
+          if (agent.oneShot) break;
           if (turnSliceMs && Number.isFinite(agent.deadlineMs)) {
             agent.deadlineMs = turnNow() + turnSliceMs;
           }
