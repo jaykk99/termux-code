@@ -258,7 +258,24 @@ describe('big-build module plan (case 11)', () => {
     assert.equal(state.done, 0, 'no module landed under the minimum without its test');
     assert.equal(state.current.path, 'src/models.mjs');
     assert.match(bigBuildProgressLine(state),
-      /0\/8 modules landed · 34 code lines · current src\/models\.mjs 34\/120 lines · test test\/models\.test\.mjs missing/);
+      /0\/8 modules meet file checks \(not verified\) · 34 code lines · current src\/models\.mjs 34\/120 lines · test test\/models\.test\.mjs missing/);
+  });
+
+  it('reports skipped and unchecked modules without claiming verification', () => {
+    const plan = bigBuildPlan('Build src/a.mjs, src/b.mjs and src/c.mjs. Tests: test/a.test.mjs.');
+    const files = new Map([['src/a.mjs', 5], ['test/a.test.mjs', 1]]);
+    const observed = { exists: (f) => files.has(f), linesOf: (f) => files.get(f) ?? null };
+    const partial = bigBuildProgressLine(moduleCheckpointState(plan, {
+      ...observed, salvaged: new Set(['src/b.mjs']),
+    }));
+    assert.match(partial, /1\/3 modules meet file checks \(not verified\)/);
+    assert.match(partial, /1 skipped unfinished/);
+    assert.match(partial, /current src\/c\.mjs/);
+    const skipped = bigBuildProgressLine(moduleCheckpointState(plan, {
+      salvaged: new Set(plan.modules.map((m) => m.path)),
+    }));
+    assert.match(skipped, /0\/3 modules meet file checks \(not verified\) · 0 code lines · 3 skipped unfinished/);
+    assert.doesNotMatch(skipped, /all modules landed/);
   });
 
   it('holds README and later modules until the current module + test land', async () => {
@@ -293,7 +310,7 @@ describe('big-build module plan (case 11)', () => {
       assert.deepEqual(metrics.bigBuildPlan, ['src/a.mjs', 'test/a.test.mjs', 'src/b.mjs', 'test/b.test.mjs', 'README.md']);
       assert.ok(logs.some((l) => /\[big-build\] Held README\.md; current module src\/a\.mjs/.test(l)), logs.join('\n'));
       assert.ok(logs.some((l) => /\[big-build\] Held src\/b\.mjs; current module src\/a\.mjs/.test(l)));
-      assert.ok(logs.some((l) => /\[big-build\] \d\/2 modules landed/.test(l)), 'progress narration by module/lines');
+      assert.ok(logs.some((l) => /\[big-build\] \d\/2 modules meet file checks/.test(l)), 'progress narration by module/lines');
       assert.equal(await fs.readFile(path.join(root, 'README.md'), 'utf8'), '# usage\n');
       assert.ok((await fs.readFile(path.join(root, 'src/b.mjs'), 'utf8')).includes('export const b0'));
     } finally {
@@ -331,7 +348,8 @@ describe('big-build module plan (case 11)', () => {
       );
       assert.ok(escalations >= 1, 'ceiling switches route');
       assert.ok(logs.some((l) => /Module ceiling: 5 steps on src\/a\.mjs/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
-      assert.match(metrics.bigBuildProgress, /1\/2 modules landed/, 'salvaged a, moved on instead of thrashing');
+      assert.match(metrics.bigBuildProgress, /0\/2 modules meet file checks \(not verified\)/, 'skipped a without claiming it finished');
+      assert.match(metrics.bigBuildProgress, /1 skipped unfinished/);
       assert.match(metrics.bigBuildProgress, /current src\/b\.mjs/, 'progress names next module');
       // Partial module salvaged on disk, not restarted or deleted.
       assert.equal(await fs.readFile(path.join(root, 'src/a.mjs'), 'utf8'), 'export const a = 1;\n');

@@ -31,6 +31,54 @@ describe('safe user surface', () => {
     assert.match(formatAttempts(attempts).join('\n'), /horde\/qwen/);
   });
 
+  it('redacts secret-shaped values and control characters in the whole screen line', () => {
+    const dummyCard = '4242 4242 4242 4242';
+    assert.doesNotMatch(sanitizeSurfaceLine('fixture card ' + dummyCard), /4242/);
+    const text = safeFailureLine(new Error('fixture failure'), {
+      action: 'fixture card ' + dummyCard + '\n\x1b[31m',
+    });
+    assert.doesNotMatch(text, /4242|[\u0000-\u001f\u007f]/);
+  });
+
+  it('keeps failure log writes inside a workspace and refuses linked log paths', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-surface-boundary-'));
+    try {
+      const outer = path.join(base, 'outside');
+      await fs.mkdir(outer);
+      const sentinel = path.join(outer, 'errors.log');
+      await fs.writeFile(sentinel, 'untouched');
+      for (const shape of ['metadata-directory', 'directory', 'file', 'hardlink']) {
+        const root = path.join(base, shape);
+        const logs = path.join(root, '.termux-code', 'logs');
+        if (shape === 'metadata-directory') {
+          await fs.mkdir(root);
+          await fs.symlink(outer, path.dirname(logs), 'dir');
+          assert.equal(logFailureDetail(root, 'fault', new Error('fixture error')), null);
+          await assert.rejects(fs.stat(path.join(outer, 'logs')), { code: 'ENOENT' });
+          continue;
+        }
+        await fs.mkdir(path.dirname(logs), { recursive: true });
+        if (shape === 'directory') await fs.symlink(outer, logs, 'dir');
+        else {
+          await fs.mkdir(logs);
+          if (shape === 'file') await fs.symlink(sentinel, path.join(logs, 'errors.log'));
+          else await fs.link(sentinel, path.join(logs, 'errors.log'));
+        }
+        assert.equal(logFailureDetail(root, 'fault', new Error('fixture error')), null, shape);
+        assert.equal(await fs.readFile(sentinel, 'utf8'), 'untouched', shape);
+      }
+      const root = path.join(base, 'normal');
+      await fs.mkdir(root);
+      const file = logFailureDetail(root, 'fault', new Error('ordinary failure'));
+      assert.ok(file);
+      assert.match(await fs.readFile(file, 'utf8'), /ordinary failure/);
+      assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+      await fs.chmod(file, 0o644);
+      assert.equal(logFailureDetail(root, 'fault', new Error('second failure')), file);
+      assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+    } finally { await fs.rm(base, { recursive: true, force: true }); }
+  });
+
   it('writes raw technical detail only to .termux-code/logs and redacts secrets', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-surface-log-'));
     try {
