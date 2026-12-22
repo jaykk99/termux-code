@@ -6,7 +6,7 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, hordePrompt, hordePromptBudgetChars, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { clearHordeWorkerMemory, noteHordeWorkerFailure } from '../lib/models.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
@@ -27,6 +27,24 @@ before(() => {
 // cache test itself, which counts the probes).
 beforeEach(() => { clearHordeProbeCache(); clearHordeWorkerMemory(); });
 after(() => { globalThis.fetch = realFetch; });
+
+describe('Horde prompt budget', () => {
+  it('fits the prompt to the worker context, keeps the contract and newest ask, and scopes tools', () => {
+    const model = { id: 'small', provider: 'horde' };
+    const budget = hordePromptBudgetChars(model);
+    assert.ok(budget >= 2000 && budget <= 12_000, `budget=${budget}`);
+    const protocol = 'WORKER CONTRACT HEAD\n<tool_call>{"name":"TOOL","arguments":{}}</tool_call>\nWORKER CONTRACT TAIL';
+    const huge = Array.from({ length: 40 }, (_, i) => ({ role: 'user', content: `old message ${i} ` + 'x'.repeat(3000) }));
+    huge.push({ role: 'user', content: 'FINAL ASK: write src/done.js' });
+    const prompt = hordePrompt(huge, protocol, TEXT_SYSTEM_PROMPT, { maxPromptChars: budget });
+    assert.ok(prompt.length < 20_000, `prompt length ${prompt.length}`);
+    assert.match(prompt, /WORKER CONTRACT HEAD/);
+    assert.match(prompt, /WORKER CONTRACT TAIL/);
+    assert.match(prompt, /FINAL ASK: write src\/done\.js/);
+    assert.ok(!prompt.includes('old message 20 '), 'middle turns were clipped to fit the real context');
+    assert.ok(hordePromptBudgetChars({ id: 'unknown-ctx', provider: 'horde' }) <= 12_000);
+  });
+});
 
 describe('pickHordeUncensoredModels()', () => {
   it('picks all online uncensored workers, including a moving long queue, idle first then warm rung', () => {

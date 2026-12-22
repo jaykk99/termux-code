@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkMoneyReport, isMoneyReportTask, moneyInputNumbers } from '../lib/money-report-check.mjs';
+import { checkMoneyReport, isMoneyReportTask, moneyInputNumbers, isMoneyActionTask, checkMoneyActionReadiness } from '../lib/money-report-check.mjs';
 
 const prompt = [
   'Write wallet-balance.md. A wallet read on ethereum at block 19500123 reported:',
@@ -32,6 +32,29 @@ test('money report task detection is narrow', () => {
   assert.equal(isMoneyReportTask('Build an inventory app with invoice reports and tests'), false);
   assert.equal(isMoneyReportTask('Build price.js that uses the CoinGecko API to report the BTC price'), false);
   assert.equal(isMoneyReportTask('Write swap-quote.md for a 2.5 ETH swap with fees'), true);
+});
+
+test('money actions are detected separately from report asks', () => {
+  for (const ask of ['swap 1 ETH to USDC', 'send 0.01 BTC to my wallet', 'cashout my ETH to CAD', 'transfer USDC to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe']) {
+    assert.equal(isMoneyActionTask(ask), true, ask);
+  }
+  assert.equal(isMoneyActionTask('Build price.js that uses the CoinGecko API to report the BTC price'), false);
+  assert.equal(isMoneyActionTask('add a regression test for login'), false);
+});
+
+test('money action readiness requires preview, address and balance backed by tool sources', () => {
+  const prompt = 'swap 1 ETH to USDC';
+  const bare = checkMoneyActionReadiness({ prompt, report: 'Plan is ready to run.' });
+  assert.equal(bare.required, true);
+  assert.equal(bare.ok, false);
+  for (const kind of ['money-action-missing-preview', 'money-action-missing-address', 'money-action-missing-balance', 'money-action-missing-source']) {
+    assert.ok(bare.issues.some((i) => i.kind === kind), kind);
+  }
+  const text = 'Unsigned preview: to address 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe, value 1 ETH, gas ceiling 0.002 ETH, worst-case total 1.002 ETH. Balance check: 2 ETH available.';
+  const fakeSources = 'preview_tx to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe gas ceiling balance check';
+  const ok = checkMoneyActionReadiness({ prompt, report: text, sources: 'source: rpc block 19500123; balance 2 ETH confirmed; preview_tx unsigned gas ceiling 0.002 ETH to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe checked 2026-12-22' });
+  assert.equal(ok.ok, true, JSON.stringify(ok.issues));
+  assert.equal(checkMoneyActionReadiness({ prompt: 'fix the login bug', report: 'done' }).required, false);
 });
 
 test('a valid report from prompt data with listed inputs and computed labels passes', () => {

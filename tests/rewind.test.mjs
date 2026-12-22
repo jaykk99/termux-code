@@ -122,6 +122,20 @@ test('rewind restores every path changed after the chosen turn and its conversat
     assert.deepEqual(turns[0].files, ['a.txt']);
     assert.deepEqual(turns[1].files, ['b.txt']);
 
+    const chat = await rewindTo('s1', 10, { root: s.root, home: s.home, mode: 'chat' });
+    assert.deepEqual(chat.conversation, conversation1);
+    assert.equal(await readFile(a, 'utf8'), 'A1\n');
+    assert.equal(await readFile(b, 'utf8'), 'B1\n');
+
+    const code = await rewindTo('s1', 10, { root: s.root, home: s.home, mode: 'code' });
+    assert.equal(code.ok, true);
+    assert.equal(code.conversation, null);
+    assert.equal(code.todos, null);
+    assert.equal(await readFile(a, 'utf8'), 'A0\n');
+    await assert.rejects(access(b));
+    await writeFile(a, 'A1\n');
+    await writeFile(b, 'B1\n');
+
     const result = await rewindTo('s1', 10, { root: s.root, home: s.home });
     assert.equal(result.ok, true, result.summary);
     assert.equal(await readFile(a, 'utf8'), 'A0\n');

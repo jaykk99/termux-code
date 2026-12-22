@@ -119,11 +119,28 @@ describe('natural-stop helpers', () => {
     assert.equal(repeatedFailureDecision({ count: 5, nudged: true }), 'stop');
   });
 
-  it('finish-nudge budget is shared and finite', () => {
+  it('finish-nudge budget is per gate and finite', () => {
     const budget = createFinishNudgeBudget();
-    for (let i = 0; i < MAX_FINISH_NUDGES; i++) assert.equal(budget.claim(), true);
-    assert.equal(budget.claim(), false);
-    assert.equal(budget.used, MAX_FINISH_NUDGES);
+    assert.equal(budget.claim('one'), true);
+    assert.equal(budget.claim('one'), true);
+    assert.equal(budget.claim('one'), false, 'one gate cannot spend past its own cap');
+    assert.equal(budget.claim('two'), true, 'a second gate keeps its own repair budget');
+    assert.equal(budget.used, 3);
+    const shared = createFinishNudgeBudget(4, 2);
+    assert.equal(shared.claim('a'), true);
+    assert.equal(shared.claim('a'), true);
+    assert.equal(shared.claim('b'), true);
+    assert.equal(shared.claim('b'), true);
+    assert.equal(shared.claim('c'), false, 'the overall safety cap still binds');
+    assert.equal(shared.used, 4);
+    const total = createFinishNudgeBudget();
+    for (let i = 0; i < MAX_FINISH_NUDGES / 2; i++) {
+      assert.equal(total.claim('g' + i), true);
+      assert.equal(total.claim('g' + i), true);
+      assert.equal(total.claim('g' + i), false, 'each gate is capped at its own allowance');
+    }
+    assert.equal(total.claim('extra-gate'), false, 'the overall safety cap stops new gates');
+    assert.equal(total.used, MAX_FINISH_NUDGES);
   });
 });
 
@@ -294,7 +311,7 @@ describe('natural stop in the turn loop', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('stacked finish gates share one nudge budget and conclude honestly', async () => {
+  it('stacked finish gates each get bounded repairs and conclude honestly', async () => {
     // Retry, simulation, research, verify, todo, continuation and
     // output gates each want nudges on this finish; together they
     // must not chain past the shared budget.
@@ -351,10 +368,10 @@ describe('natural stop in the turn loop', () => {
         },
       ));
       assert.equal(out, null);
-      assert.ok(lines.some((line) => line.includes('Finish-nudge budget spent')),
-        'the shared budget, not an endless gate chain, ended the finish attempts');
       assert.equal(metrics.stopReason, 'output_file_unwritten');
-      assert.ok(calls <= 19, `concluded in ${calls} calls`);
+      assert.ok(lines.some((line) => line.includes('price.js')),
+        'the output gate still concluded with the missing artifact named');
+      assert.ok(calls <= 24, `concluded in ${calls} calls`);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
@@ -491,13 +508,21 @@ describe('no-write thrash guard (overnight 2026-12-16)', () => {
 
 it('spec gates keep reserved nudges after the shared budget is spent', () => {
   const budget = createFinishNudgeBudget(2);
-  assert.equal(budget.claim(), true);
-  assert.equal(budget.claim(), true);
-  assert.equal(budget.claim(), false);
-  // Correctness gates still fire: 4 reserved, then hard stop.
-  for (let i = 0; i < 4; i++) assert.equal(budget.claimSpec(), true);
-  assert.equal(budget.claimSpec(), false);
+  assert.equal(budget.claim('a'), true);
+  assert.equal(budget.claim('a'), true);
+  assert.equal(budget.claim('a'), false);
+  assert.equal(budget.claim('b'), false, 'overall cap is spent');
+  // Correctness gates still fire: each spec gate has its own cap; the
+  // reserved pool is 4 claims total, then hard stop.
+  assert.equal(budget.claimSpec('files'), true);
+  assert.equal(budget.claimSpec('files'), true);
+  assert.equal(budget.claimSpec('files'), false);
+  assert.equal(budget.claimSpec('literals'), true);
+  assert.equal(budget.claimSpec('drift'), true);
+  assert.equal(budget.claimSpec('other'), false);
+  assert.equal(budget.used, 2, 'normal claims stop at the overall cap');
+  assert.equal(budget.specUsed, 4, 'spec claims keep their reserved pool');
   const fresh = createFinishNudgeBudget(2);
-  assert.equal(fresh.claimSpec(), true);
+  assert.equal(fresh.claimSpec('files'), true);
   assert.equal(fresh.used, 1);
 });

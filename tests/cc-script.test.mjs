@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildCcPlan, pickRoute, runCcScript, verifyLanding, saveCheckpoint, loadCheckpoint, ccOwnerLiveToken } from '../lib/cc-script.mjs';
+import { buildCcPlan, pickRoute, runCcScript, verifyLanding, saveCheckpoint, loadCheckpoint, ccOwnerLiveToken, claimStepSubmit, ccTaskId } from '../lib/cc-script.mjs';
 import { rankProviders } from '../lib/cc-crypto.mjs';
 import { runMoneyTool } from '../lib/money.mjs';
 
@@ -51,10 +51,10 @@ test('runCcScript dry-run with injected price + checkpoint strips card fields', 
   assert.equal(out.plan.dryRun, true);
   assert.match(out.text, /DRY RUN/);
   assert.match(out.text, /Picked:/);
-  const cp = await loadCheckpoint({ dir });
+  const cp = await loadCheckpoint({ dir, taskId: out.taskId });
   assert.equal(cp.plan.coin, 'BTC');
-  await saveCheckpoint({ plan: { coin: 'BTC' }, cardNumber: '4242424242424242', nested: { cvv: '123' } }, { dir });
-  const raw = await fs.readFile(path.join(dir, 'checkpoint.json'), 'utf8');
+  await saveCheckpoint({ plan: { coin: 'BTC' }, cardNumber: '4242424242424242', nested: { cvv: '123' } }, { dir, taskId: out.taskId });
+  const raw = await fs.readFile(path.join(dir, `checkpoint-${out.taskId}.json`), 'utf8');
   assert.ok(!raw.includes('4242') && !raw.includes('123'));
   // Model-provided price and prompt wording cannot unlock live.
   const liveNoToken = await runCcScript(
@@ -71,6 +71,65 @@ test('runCcScript dry-run with injected price + checkpoint strips card fields', 
   );
   assert.equal(live.plan.dryRun, false);
   assert.equal(live.plan.steps.find((s) => s.step === 'owner-tap').state, 'waiting-owner');
+});
+
+test('two CC tasks keep isolated checkpoints and a resumed task continues from its saved plan', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-script-iso-'));
+  try {
+    const a = await runCcScript({ coin: 'BTC', payCad: 100, address: BTC_ADDR, taskId: 'task-a' }, { stateDir: dir, fetchImpl: priceFetch });
+    const b = await runCcScript({ coin: 'ETH', payCad: 200, address: ETH_ADDR, taskId: 'task-b' }, { stateDir: dir, fetchImpl: priceFetch });
+    assert.equal(a.taskId, 'task-a');
+    assert.equal(b.taskId, 'task-b');
+    const rawA = await fs.readFile(path.join(dir, 'checkpoint-task-a.json'), 'utf8');
+    const rawB = await fs.readFile(path.join(dir, 'checkpoint-task-b.json'), 'utf8');
+    assert.match(rawA, /"coin": "BTC"/);
+    assert.match(rawB, /"coin": "ETH"/);
+    assert.match(rawA, /"taskId": "task-a"/);
+    assert.match(rawB, /"taskId": "task-b"/);
+    // Resume task-a without refetching prices: the saved plan is reused.
+    const resumed = await runCcScript(
+      { coin: 'BTC', payCad: 100, address: BTC_ADDR, taskId: 'task-a' },
+      { stateDir: dir, fetchImpl: async () => { throw new Error('resume must not refetch prices'); } },
+    );
+    assert.equal(resumed.ok, true);
+    assert.equal(resumed.plan.priceCad, a.plan.priceCad);
+    assert.equal(resumed.plan.route.provider, a.plan.route.provider);
+    const cpB = await loadCheckpoint({ dir, taskId: 'task-b' });
+    assert.equal(cpB.plan.coin, 'ETH');
+    assert.equal(cpB.plan.payCad, 200, 'task-b checkpoint was not overwritten by task-a');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('a resumed CC task never appends the same landing receipt twice', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-script-dup-'));
+  const BTC_TX = 'b'.repeat(64);
+  const combinedFetch = async (url) => {
+    if (String(url).includes('mempool.space')) {
+      if (String(url).includes('/tx/')) {
+        return { ok: true, json: async () => ({ status: { confirmed: true, block_height: 900000 }, vout: [{ scriptpubkey_address: BTC_ADDR, value: 200000 }] }) };
+      }
+      return { ok: true, json: async () => ({ chain_stats: { funded_txo_sum: 250000, spent_txo_sum: 50000 } }) };
+    }
+    return priceFetch(url);
+  };
+  try {
+    const args = { coin: 'BTC', payCad: 100, address: BTC_ADDR, taskId: 'dup-task', verifyTx: BTC_TX };
+    const first = await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch });
+    assert.equal(first.ok, true);
+    assert.equal(first.duplicate, false);
+    assert.equal(first.landing.verified, true);
+    assert.ok(first.receipt);
+    const receiptLines = async () => (await fs.readFile(path.join(dir, 'receipts.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).length;
+    assert.equal(await receiptLines(), 1);
+    const second = await runCcScript(args, { stateDir: dir, fetchImpl: async () => { throw new Error('duplicate run must not refetch'); } });
+    assert.equal(second.ok, true);
+    assert.equal(second.duplicate, true, 'the tx receipt is not submitted twice');
+    assert.equal(second.receipt, null);
+    assert.equal(await receiptLines(), 1, 'receipts.jsonl still has one entry');
+    const state = { submittedSteps: ['receipt'] };
+    assert.equal(claimStepSubmit(state, 'receipt'), false);
+    assert.equal(claimStepSubmit({ submittedSteps: [] }, 'receipt'), true);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
 test('verifyLanding only marks live with a verified on-chain match', async () => {

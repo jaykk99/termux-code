@@ -38,6 +38,7 @@ import { selectMixedPrefetchCalls, runReadsTogether } from '../lib/parallel-tool
 import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
+import { safeFailureLine, logFailureDetail } from '../lib/user-surface.mjs';
 import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
 import { checkFinishDeliverables, finishRepairInstruction } from '../lib/finish-checks.mjs';
@@ -127,9 +128,11 @@ import { RESEARCH_KIT_MODULE_EXPORTS, RESEARCH_KIT_SMOKE_JS } from '../lib/resea
 import { featureHintForPrompt } from '../lib/app-gen/feature-schema.mjs';
 import { simulationRequested, scanChangedFilesForSimulation, simulationNudge, MAX_SIMULATION_NUDGES } from '../lib/no-simulation.mjs';
 import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge, MAX_RESEARCH_NUDGES } from '../lib/research-first.mjs';
+import { localMoneyAnswer } from '../lib/local-money.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
+import { redactAllSecrets, redactDeep } from '../lib/secret-guard.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
-import { checkMoneyReport, isMoneyReportTask, moneyReportNudge } from '../lib/money-report-check.mjs';
+import { checkMoneyReport, isMoneyReportTask, isMoneyActionTask, checkMoneyActionReadiness, moneyReportNudge } from '../lib/money-report-check.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
@@ -883,7 +886,7 @@ async function secretsEnvResolver(names, command) {
   try {
     return v.envFor(all);
   } catch (err) {
-    return { error: `${err?.message || err} Nothing ran.` };
+    return { error: `${safeFailureLine(err, { action: 'The secret could not be used' })} Nothing ran.` };
   }
 }
 
@@ -1340,7 +1343,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const printAnswer = (text, { intermediate = false } = {}) => {
     // A pulled secret may ride the model's task context, never the
     // screen: print the redacted form.
-    const value = activeVault?.unlocked ? activeVault.redact(String(text ?? '')) : String(text ?? '');
+    const value = redactAllSecrets(activeVault?.unlocked ? activeVault.redact(String(text ?? '')) : String(text ?? ''));
     // One-shot runs print the returned answer once, on stdout (or in the
     // JSON/stream-json result); console.log is redirected to stderr
     // there, so printing the final answer here too showed it twice on a
@@ -1681,6 +1684,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       toolRules, name, args, isTTY,
     }).decision === 'deny';
   };
+  if (!resumedContinuation && !resumedResearch && !agent.isSubagent && !laneBlocked('money')) {
+    const answer = localMoneyAnswer(currentRequest);
+    if (answer) {
+      metrics.stopReason = 'local_money';
+      messages.push({ role: 'assistant', content: answer });
+      printAnswer(answer);
+      return answer;
+    }
+  }
   // CC-to-crypto fast lane: a plain buy ask runs the deterministic
   // own script locally (~1s live quote), zero model steps, so a
   // Horde outage can never eat the money task. Build/code asks parse
@@ -1693,7 +1705,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const out = await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
         const answer = out.ok
           ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.plan.elapsedMs}ms · ${out.plan.dryRun ? 'DRY RUN — live needs the owner confirmation token (TERMUX_CODE_CC_LIVE_CONFIRM), not a prompt word' : 'LIVE — stopped at owner-tap; owner action required'}`
-          : `CC script could not quote live: ${out.error}. No numbers guessed; retry in a minute.`;
+          : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
         metrics.stopReason = 'model_answer';
         metrics.verification = 'not_run';
         messages.push({ role: 'assistant', content: answer });
@@ -2666,10 +2678,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     noteUnverified(observedCheckCommand || agent.verify?.command || 'build verification',
       `${budgetText.toLowerCase()} before the build was verified; stopped without asking the model for more work`,
       `re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: ${resumePath}`);
-    const autoSlice = agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates;
-    console.log(C.amber(autoSlice
-      ? `  [budget] ${budgetText}; continuing with a fresh work slice (${metrics.toolResults} tool result(s) recorded).`
-      : `  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
+    // The wall budget is final for this run: auto-continue never adds a
+    // fresh slice, and one explicit continuation at most can resume later
+    // from the saved checkpoint. Stop while the checkpoint can still be
+    // written and reported honestly.
+    console.log(C.amber(`  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
@@ -2774,7 +2787,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
       }
-    } catch (err) { problem = scrubRoot(err?.message || err).slice(0, 180); }
+    } catch (err) { problem = safeFailureLine(err, { action: 'Behavior check failed', max: 180 }); }
     researchKitBadCache.set(key, problem);
     return problem;
   };
@@ -3060,10 +3073,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // that wanted to nudge concludes with its own stop reason instead.
   const finishBudget = createFinishNudgeBudget();
   let finishBudgetNoteUsed = false;
-  const claimSpecNudge = () => finishBudget.claimSpec();
-  const claimFinishNudge = () => {
-    if (finishBudget.claim()) return true;
-    if (!finishBudgetNoteUsed) {
+  const claimSpecNudge = (gate = 'spec') => finishBudget.claimSpec(gate);
+  const claimFinishNudge = (gate = 'general') => {
+    if (finishBudget.claim(gate)) return true;
+    if (!finishBudgetNoteUsed && finishBudget.used >= finishBudget.max) {
       finishBudgetNoteUsed = true;
       console.log(C.dim(`  [workflow] Finish-nudge budget spent (${MAX_FINISH_NUDGES}); concluding with the gates as they stand.`));
     }
@@ -3439,10 +3452,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const result = await verifyGeneratedBuild({
         root, prompt: originalRequest,
         targetLines: Number(specTargetLines) || null,
+        // Verification runs inside the same wall-clock budget as the turn,
+        // and reports `budget` honestly when the deadline lands mid-check.
+        deadlineMs, now,
       });
       if (result.skipped) return null;
       metrics.buildVerification = result;
       if (!result.ok) {
+        if (result.stage === 'budget') {
+          metrics.stopReason = 'budget';
+          metrics.budgetSpent = true;
+          console.log(C.amber(`  [verify] ${result.error}.`));
+          return null;
+        }
         if (result.stage === 'tests') recordSummaryCheck(metrics.summaryChecks, 'node --test', 'failed');
         else if (result.stage === 'smoke') recordSummaryCheck(metrics.summaryChecks, 'build smoke', 'failed');
         console.log(C.amber(`  [verify] Build verification failed at ${result.stage}: ${result.error}`));
@@ -4137,6 +4159,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // text alone ("Upstream timed out") cannot tell them apart.
       if (budgetSpent()) return stopForBudget();
       if (err?.parkedRoutes?.length) metrics.parkedRoutes = err.parkedRoutes;
+      // The screen shows only safe categories; the technical cause (status,
+      // attempts, upstream detail) goes to .termux-code/logs/errors.log.
+      logFailureDetail(root, 'provider', err);
       // A passing check after the last edit is done, whatever killed
       // the providers next: wait-limit, failover wipeout, plain
       // transport error. Only the wait-limit path used to conclude
@@ -4453,7 +4478,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // stops it" failure: hand the actual error back and ask for a
       // different approach instead of accepting a claim. Up to
       // MAX_RETRY_NUDGES attempts per turn, escalating each time.
-      if (agent.qualityGates && lastToolFailure && retryNudges < MAX_RETRY_NUDGES && !progress.blocked && claimFinishNudge()) {
+      if (agent.qualityGates && lastToolFailure && retryNudges < MAX_RETRY_NUDGES && !progress.blocked && claimFinishNudge('retry')) {
         retryNudges += 1;
         // Second unrecovered failure: escalate to the strongest
         // rungs for the next attempt instead of the same rung.
@@ -4477,7 +4502,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (check && typeof check.text === 'string' && check.text.trim()) {
           progress.outputWritten = true;
           if (!check.ok) {
-            if (citationNudges < 2 && claimFinishNudge()) {
+            if (citationNudges < 2 && claimFinishNudge('citation')) {
               citationNudges += 1;
               console.log(C.amber(`  [citations] ${progress.outputFile} does not cite enough independent fetched domains; asking for citations before finishing.`));
               messages.push({ role: 'user', content: citationNudge(check) });
@@ -4501,7 +4526,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (howYouKnowRequired(flow)) {
             const know = researchHowYouKnowCheck(flow, check.text);
             if (!know.ok) {
-              if (citationNudges < 2 && claimFinishNudge()) {
+              if (citationNudges < 2 && claimFinishNudge('citation')) {
                 citationNudges += 1;
                 messages.push({ role: 'user', content: howYouKnowNudge(know) });
                 stillWorking = true;
@@ -4530,7 +4555,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
           if (!analysis.ok) {
-            if (citationNudges < 2 && claimFinishNudge()) {
+            if (citationNudges < 2 && claimFinishNudge('citation')) {
               citationNudges += 1;
               console.log(C.amber(`  [research-gate] ${progress.outputFile} has ${analysis.issues.length} unverified item(s); asking for repair before finishing.`));
               messages.push({ role: 'user', content: researchGateNudge(analysis, progress.outputFile, flow.fetchedUrls) });
@@ -4716,7 +4741,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           ],
         });
         if (flowCheck.hasSimulation && !flowCheck.ok) {
-          if (simulationNudges < MAX_SIMULATION_NUDGES && claimFinishNudge()) {
+          if (simulationNudges < MAX_SIMULATION_NUDGES && claimFinishNudge('simulation')) {
             simulationNudges += 1;
             console.log(C.amber('  [simulation] Labelled SIMULATION + real test required before finishing.'));
             messages.push({ role: 'user', content: `[Simulation then real] ${flowCheck.issues.join('; ')}. Label every simulated number SIMULATION, then run a real test against real data (live source / real file / live chain read), report it under a "Real test:" line, and only then finish. Simulation never counts as real proof and simulated balances never enter a real total.` });
@@ -4748,7 +4773,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           !simulationRequested(originalRequest)) {
         const simulation = await scanChangedFilesForSimulation(root, [...changed]);
         if (simulation.length) {
-          if (simulationNudges < MAX_SIMULATION_NUDGES && claimFinishNudge()) {
+          if (simulationNudges < MAX_SIMULATION_NUDGES && claimFinishNudge('simulation')) {
             simulationNudges += 1;
             console.log(C.amber(`  [no-simulation] Changed files carry simulation markers (${simulation[0].path}:${simulation[0].line} ${simulation[0].marker}); asking for the real implementation.`));
             messages.push({ role: 'user', content: simulationNudge(simulation, simulationNudges, MAX_SIMULATION_NUDGES) });
@@ -4792,7 +4817,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             !flow.searchUnavailable &&
             observedCheck !== 'passed' && metrics.verification !== 'passed';
           if (fakeKeys.length || guessed) {
-            if (researchNudges < MAX_RESEARCH_NUDGES && claimFinishNudge()) {
+            if (researchNudges < MAX_RESEARCH_NUDGES && claimFinishNudge('research')) {
               researchNudges += 1;
               console.log(C.amber(fakeKeys.length
                 ? `  [research] Changed files carry an API key in source (${fakeKeys[0].path}:${fakeKeys[0].line} ${fakeKeys[0].kind}); asking for keyless/env handling.`
@@ -4822,7 +4847,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.qualityGates && progress.coding && hasImplementationChange(changed) && !verifyNudged &&
           !researchOnlyNow() &&
           !progress.blocked && metrics.verification !== 'passed' && observedCheck !== 'passed' &&
-          (!agent.verify?.enabled || !agent.verify?.command) && claimFinishNudge()) {
+          (!agent.verify?.enabled || !agent.verify?.command) && claimFinishNudge('verify')) {
         verifyNudged = true;
         console.log(C.amber('  [quality] Changes have no passing check; asking for verification before finishing.'));
         messages.push({ role: 'user', content: VERIFY_BEFORE_FINISH_NUDGE });
@@ -4895,7 +4920,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               metrics.verification = 'syntax_only';
               console.log(C.dim(`  [verify] Syntax checked on ${syntax.checked.length} changed file(s), not run: no project test command found; run the tests or smoke check to verify behavior.`));
               // Syntax-only is not verified: fall through to the honest unverified ending.
-            } else if (stageNudges < 2 && claimFinishNudge()) {
+            } else if (stageNudges < 2 && claimFinishNudge('stage')) {
               stageNudges += 1;
               console.log(C.amber('  [stages] ' + gate.split('\n')[0]));
               messages.push({ role: 'user', content: gate + '\nRun a check that exercises what you changed, then finish. If no check is possible, say so and name what remains unverified.' });
@@ -4927,7 +4952,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // outranks the bookkeeping, so a model that merely forgot to
       // tick on a simple task is not trapped (pinned Dec 10 contract).
       const complexTask = multiStepRequest || researchNeed(originalRequest).needed || buildTaskNeed(originalRequest).needed || todoItems.length >= 3;
-      if (todoGate && verifiedFinish && complexTask && agent.qualityGates && !progress.blocked && todoNudges < 1 && claimFinishNudge()) {
+      if (todoGate && verifiedFinish && complexTask && agent.qualityGates && !progress.blocked && todoNudges < 1 && claimFinishNudge('todo')) {
         todoNudges += 1;
         console.log(C.amber(`  [todos] Check passed but ${todoGate.open.length} item(s) still open; asking about the remaining parts.`));
         messages.push({ role: 'user', content: '[Task completeness] A check passed, but todo_write still has open item(s): ' +
@@ -4946,7 +4971,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verifiedWithOpenTodos = todoGate.open.length;
       }
       if (todoGate && !verifiedFinish) {
-        if (todoNudges < 2 && claimFinishNudge()) {
+        if (todoNudges < 2 && claimFinishNudge('todo')) {
           todoNudges += 1;
           console.log(C.amber(`  [todos] ${todoGate.open.length} item(s) still open.`));
           messages.push({ role: 'user', content: todoFinishNudge(todoGate.open) });
@@ -4975,7 +5000,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.qualityGates && changed.size && !progress.blocked && !researchOnlyNow() &&
           selfReviewNudges < MAX_SELF_REVIEW_NUDGES) {
         const buildNeed = buildTaskNeed(originalRequest);
-        if (buildNeed.needed && claimFinishNudge()) {
+        if (buildNeed.needed && claimFinishNudge('build')) {
           selfReviewNudges += 1;
           const researched = flow.searches > 0 || flow.fetches > 0;
           // Depth, not just presence: one search snippet, one page, or
@@ -5007,7 +5032,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           bugFix: bugFixNeed(originalRequest).needed,
           buildTask: buildTaskNeed(originalRequest).needed,
         });
-        if (critique && claimFinishNudge()) {
+        if (critique && claimFinishNudge('critique')) {
           selfReviewNudges += 1;
           console.log(C.amber('  [critique] Non-trivial change finishing; asking for one reviewer-style critique pass.'));
           messages.push({ role: 'user', content: critique });
@@ -5015,7 +5040,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           continue;
         }
       }
-      if (continuationInstruction(progress) && claimFinishNudge() && requestContinuation(progress, messages)) {
+      if (continuationInstruction(progress) && claimFinishNudge('continuation') && requestContinuation(progress, messages)) {
         noteRecovery('Continuing: check pending; it runs before finishing.');
         await saveTaskCheckpoint('check_pending');
         if (agent.checkpoint) await agent.checkpoint();
@@ -5026,7 +5051,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // prose alone while the file is unwritten. Bounded like the todo gate:
       // two nudges, then the turn stops as incomplete instead of looping.
       if (progress.outputFile && !progress.outputWritten && !progress.blocked) {
-        if (outputNudges < 2 && claimFinishNudge()) {
+        if (outputNudges < 2 && claimFinishNudge('output')) {
           outputNudges += 1;
           console.log(C.amber(`  [artifact] ${progress.outputFile} is still unwritten; asking for the save before finishing.`));
           messages.push({ role: 'user', content: `[Output file] The task asked you to save ${progress.outputFile} but it does not exist yet. Call write_file for it now (first chunk only if it is long, then append_file the rest), then summarize. Do not end with only a summary.` });
@@ -5052,7 +5077,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           ? stagedPromptContext.deliverables
           : creationNamedFiles(originalRequest);
         const missing = named.filter((f) => !existsSync(path.join(root, f)));
-        if (missing.length && specNudges < 2 && claimSpecNudge()) {
+        if (missing.length && specNudges < 2 && claimSpecNudge('spec-files')) {
           specNudges += 1;
           console.log(C.amber(`  [spec] Named deliverable(s) still missing: ${missing.join(', ')}; asking for them before finishing.`));
           messages.push({ role: 'user', content: `[Spec] The task named these files and they do not exist yet: ${missing.join(', ')}. Create them with real content, run the checks, then summarize. Do not end with only a summary.` });
@@ -5072,7 +5097,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             try { contents.push(await fs.readFile(path.join(root, f), 'utf8')); } catch { /* deleted/binary */ }
           }
           const missingLiterals = missingSpecLiterals(originalRequest, contents);
-          if (missingLiterals.length && claimSpecNudge()) {
+          if (missingLiterals.length && claimSpecNudge('spec-literals')) {
             literalNudges += 1;
             console.log(C.amber(`  [spec] Asked-for value(s) not in the deliverable: ${missingLiterals.join(', ')}; asking for them before finishing.`));
             messages.push({ role: 'user', content: `[Spec] The task pinned these exact values and they do not appear in what you wrote: ${missingLiterals.join(', ')}. Example values from docs or tutorials are not a substitute. Put the asked-for values in the code, run it again to confirm, then summarize.` });
@@ -5112,7 +5137,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // re-anchors while modules land, then honest incomplete.
         // Two nudges cannot grow 148 lines to a 1000-line target.
         const driftCap = bigGaps ? 6 : (lastFilesOnly ? 3 : 2);
-        if (anyDrift && (driftNudges >= driftCap || !finishBudget.canClaimSpec())) {
+        if (anyDrift && (driftNudges >= driftCap || !finishBudget.canClaimSpec('spec-drift'))) {
           // Two re-anchor nudges ignored, or the nudge budget is spent
           // so no re-anchor can fire: honest incomplete stop, never
           // exit-0 false success (live 2026-12-16 cd: gate fired
@@ -5132,7 +5157,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (agent.checkpoint) await agent.checkpoint();
           return null;
         }
-        if (anyDrift && claimSpecNudge()) {
+        if (anyDrift && claimSpecNudge('spec-drift')) {
           driftNudges += 1;
           const parts = [];
           if (drift.length) parts.push(`[Spec] The task pinned node:test, but you added framework config that was never asked for: ${drift.join(', ')}. Delete the jest/babel config and dependencies, write tests with node:test, and run node --test. Do not install packages the task did not name.`);
@@ -5194,7 +5219,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // gas figure that is not in the prompt data or a real source read this
       // turn. Derived figures must be labelled computed. Bounded repair, then
       // an honest incomplete stop; a fabricated balance never finishes done.
-      if (!progress.blocked && !progress.recon && !chatIntent.chat && isMoneyReportTask(originalRequest)) {
+      if (!progress.blocked && !progress.recon && !chatIntent.chat && (isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest))) {
         const reportTexts = [];
         if (reply.text?.trim()) reportTexts.push(reply.text);
         if (root) {
@@ -5210,30 +5235,38 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const fetched of flow.fetchedSources || []) {
           sourceParts.push(`${fetched.url ?? ''}\n${fetched.text ?? ''}${fetched.sourceDate ? `\nSource date: ${fetched.sourceDate}` : ''}`);
         }
-        const reportCheck = checkMoneyReport({ prompt: originalRequest, reports: reportTexts, sources: sourceParts.join('\n') });
-        if (!reportCheck.ok) {
-          metrics.moneyReportCheck = { ok: false, issues: reportCheck.issues.map((i) => i.message).slice(0, 8) };
-          if (moneyReportNudges < 2 && agent.qualityGates && claimFinishNudge()) {
+        const combinedSources = sourceParts.join('\n');
+        const reportCheck = isMoneyReportTask(originalRequest)
+          ? checkMoneyReport({ prompt: originalRequest, reports: reportTexts, sources: combinedSources })
+          : { ok: true, issues: [], inputs: [] };
+        const actionCheck = isMoneyActionTask(originalRequest)
+          ? checkMoneyActionReadiness({ prompt: originalRequest, reports: reportTexts, sources: combinedSources })
+          : { ok: true, issues: [], required: false };
+        const reportIssues = [...reportCheck.issues, ...actionCheck.issues];
+        if (reportIssues.length) {
+          metrics.moneyReportCheck = { ok: false, issues: reportIssues.map((i) => i.message).slice(0, 8) };
+          const nudgeGate = reportCheck.ok ? 'money-action' : 'money-report';
+          if (moneyReportNudges < 2 && agent.qualityGates && claimFinishNudge(nudgeGate)) {
             moneyReportNudges += 1;
-            console.log(C.amber(`  [money-report] ${reportCheck.issues.length} issue(s): ${reportCheck.issues[0].message}; asking for checked inputs and real figures.`));
-            messages.push({ role: 'user', content: moneyReportNudge(reportCheck) });
+            console.log(C.amber(`  [money-report] ${reportIssues.length} issue(s): ${reportIssues[0].message}; asking for checked inputs and real figures.`));
+            messages.push({ role: 'user', content: moneyReportNudge({ ...reportCheck, issues: reportIssues }) });
             stillWorking = true;
             continue;
           }
-          const note = `Turn incomplete: money report check failed: ${reportCheck.issues[0].message}`;
+          const note = `Turn incomplete: money check failed: ${reportIssues[0].message}`;
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           console.log(C.red('  [money-report] ' + note));
           metrics.stopReason = 'money_report_unverified';
           metrics.verification = 'failed';
-          metrics.remainingDeliverables = reportCheck.issues.map((i) => i.message).slice(0, 8);
-          noteUnverified('money report check', reportCheck.issues.map((i) => i.message).join('; ').slice(0, 600),
-            'list every input value and source you checked, use exact decimal math, label derived figures computed, remove invented or unverified figures');
+          metrics.remainingDeliverables = reportIssues.map((i) => i.message).slice(0, 8);
+          noteUnverified('money check', reportIssues.map((i) => i.message).join('; ').slice(0, 600),
+            'list every input value and source you checked, use exact decimal math, label derived figures computed, include address, balance and preview checks backed by tools, remove invented or unverified figures');
           await reportTaskCheckpoint('money_report_unverified');
           if (agent.checkpoint) await agent.checkpoint();
           return null;
         }
-        metrics.moneyReportCheck = { ok: true, inputs: reportCheck.inputs.length };
-        if (agent.verbose) console.log(C.dim(`  [money-report] Passed: ${reportCheck.inputs.length} input figure(s) checked and traced.`));
+        metrics.moneyReportCheck = { ok: true, inputs: reportCheck.inputs.length, action: actionCheck.required };
+        if (agent.verbose) console.log(C.dim(`  [money-report] Passed: ${reportCheck.inputs.length} input figure(s) checked and traced${actionCheck.required ? '; action readiness checks backed by tools' : ''}.`));
       }
       // Citation + research gates judged earlier, before the local
       // verify stage: see the research-gate block above the pending-
@@ -5282,7 +5315,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const groundingIssues = [...claimCheck.issues, ...codeIssues];
         if (groundingIssues.length) {
           metrics.groundingIssues = groundingIssues.map((i) => i.detail);
-          if (groundingNudges < 2 && claimFinishNudge()) {
+          if (groundingNudges < 2 && claimFinishNudge('grounding')) {
             groundingNudges += 1;
             console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) with no tool evidence; asking for evidence or an unverified label (round ${groundingNudges}/2).`));
             messages.push({ role: 'user', content: groundingNudge({ issues: groundingIssues }, { round: groundingNudges }) });
@@ -5313,7 +5346,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           !/\?\s*$/.test(reply.text.trim())) {
         const check = chatCitationsInText(flow, reply.text);
         if (!check.ok) {
-          if (citationNudges < 2 && claimFinishNudge()) {
+          if (citationNudges < 2 && claimFinishNudge('citation')) {
             citationNudges += 1;
             console.log(C.amber('  [citations] Current-facts answer cites no fetched source; asking for a citation before finishing.'));
             messages.push({ role: 'user', content: citationNudge(check, { target: 'answer' }) });
@@ -5340,7 +5373,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           howYouKnowRequired(flow)) {
         const know = chatHowYouKnowCheck(flow, reply.text);
         if (!know.ok) {
-          if (citationNudges < 2 && claimFinishNudge()) {
+          if (citationNudges < 2 && claimFinishNudge('citation')) {
             citationNudges += 1;
             console.log(C.amber('  [citations] The answer did not show the fetched excerpt it used; asking for the quoted excerpt before finishing.'));
             messages.push({ role: 'user', content: howYouKnowNudge(know) });
@@ -5371,7 +5404,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // 1 done). The plan file does not count as a change. The retry is
       // spent on the first such ending, so a model that still does
       // nothing falls through to the plain failure below.
-      if (progress.coding && !hasImplementationChange(changed) && !progress.blocked && noChangeRetries < 1 && claimFinishNudge()) {
+      if (progress.coding && !hasImplementationChange(changed) && !progress.blocked && noChangeRetries < 1 && claimFinishNudge('no-change')) {
         noChangeRetries += 1;
         noteRecovery('No file changed yet; asking once more for the edit itself.');
         messages.push({ role: 'user', content: NO_CHANGE_NUDGE });
@@ -5390,7 +5423,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         });
         if (!gate.ok) {
           metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
-          if (finishCheckTries < 1 && claimFinishNudge()) {
+          if (finishCheckTries < 1 && claimFinishNudge('finish-check')) {
             finishCheckTries += 1;
             const repair = finishRepairInstruction(gate);
             console.log(C.amber(`  [finish-check] ${gate.issues.length} blocking issue(s): ${gate.issues[0].message}; giving one repair instruction.`));
@@ -8239,7 +8272,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         verifyCommand: agent.verify?.command ?? null,
         reportPath,
       });
-      const text = activeVault?.unlocked ? activeVault.redact(rawReport) : rawReport;
+      const text = redactAllSecrets(activeVault?.unlocked ? activeVault.redact(rawReport) : rawReport);
       if (reportPath) {
         try {
           await fs.mkdir(path.dirname(reportPath), { recursive: true });
@@ -8315,6 +8348,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           }
           break;
         }
+        // One automatic continuation per run, then an explicit continuation
+        // or a fresh user turn. This keeps a stuck loop from re-running
+        // without bound on any route.
+        if (continuations >= 1) {
+          if (agent.metrics) agent.metrics.autoContinuations = continuations;
+          console.log(C.amber('  [auto-continue] Stopping after 1 continuation; remaining items are in the report.'));
+          break;
+        }
         continuations += 1;
         if (decision.escalate) {
           escalated = true;
@@ -8334,24 +8375,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           toolResults: agent.metrics?.toolResults || 0,
           reportStartedAt: agent.metrics?.reportStartedAt,
         };
-        // A spent wall-clock budget is a slice boundary: give the next
-        // continuation a fresh slice instead of letting the expired deadline
-        // stop it before its first step. External abort signals are re-armed
-        // through the caller's callback so Ctrl-C still stops the new slice.
-        // A one-shot build with a hard --build-budget never gets a new
-        // slice: it must stop and print its final JSON before the runner kill.
+        // Auto-continue must never multiply the wall-clock budget. A turn
+        // that stopped on `budget` keeps its checkpoint and ends here; a
+        // later explicit continuation resumes from that checkpoint.
         if (agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent) {
-          if (agent.oneShot) break;
-          if (turnSliceMs && Number.isFinite(agent.deadlineMs)) {
-            agent.deadlineMs = turnNow() + turnSliceMs;
-          }
-          if (agent.metrics?.stopReason === 'budget' && agent.abortSignal?.aborted) {
-            if (typeof agent.resetAbortSignalForSlice === 'function') {
-              agent.abortSignal = agent.resetAbortSignalForSlice(turnSliceMs);
-            } else {
-              agent.abortSignal = undefined;
-            }
-          }
+          if (agent.metrics) agent.metrics.autoContinuations = Math.max(0, continuations - 1);
+          break;
         }
         const carryChangedFiles = prior.summaryFiles
           .map((f) => f?.path).filter((f) => typeof f === 'string' && f && !f.startsWith('('));
@@ -8541,7 +8570,7 @@ export const HELP = [
   ['/memory status', 'show which startup memory files loaded without opening the editor'],
   ['/memory', 'show loaded memory files and open the nearest TERMUX.md for editing'],
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
-  ['/rewind [turn]', 'restore files and conversation to a recent turn'],
+  ['/rewind [code|chat|both] [number]', 'restore a numbered checkpoint'],
   ['/checkpoints [prune [n]]', 'list rewind checkpoints, or prune old ones'],
   ['/permissions', 'auto-approve status (only mode) and your explicit deny rules'],
   ['/todos', 'show the session todo list'],
@@ -8662,19 +8691,20 @@ async function main(workspaceOverride = null) {
   const crashBrake = createCrashBrake();
   const onCrash = (kind, err) => {
     const { tripped } = crashBrake.note();
+    const workspace = currentWorkspace || process.cwd();
+    const safeLine = safeFailureLine(err);
+    logFailureDetail(workspace, kind, err);
     try {
-      writeCrashJournal({ kind, message: explainError(err), workspace: currentWorkspace || process.cwd(), sessionId: currentSessionId });
+      writeCrashJournal({ kind, message: safeLine, workspace, sessionId: currentSessionId });
     } catch { /* best effort */ }
     // Checkpoint whatever landed before the throw; never lose the task.
     Promise.resolve().then(() => activeCheckpointFlush?.()).catch(() => {});
     const oneShotLike = process.argv.some((a) => a === '-p' || a === '--prompt' || a.startsWith('--prompt='));
     if (tripped || oneShotLike) {
-      console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' Checkpoint kept; relaunch resumes your task automatically.'));
-      if (debugStacks) console.log(C.dim(String(err?.stack || err || '')));
+      console.log('\n' + C.red('  [error] ') + safeLine + C.dim(' Checkpoint kept; relaunch resumes your task automatically.'));
       process.exit(1);
     }
-    console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running; checkpoint kept.'));
-    if (debugStacks) console.log(C.dim(String(err?.stack || err || '')));
+    console.log('\n' + C.red('  [error] ') + safeLine + C.dim(' The session is still running; checkpoint kept.'));
   };
   process.on('unhandledRejection', (reason) => onCrash('unhandled', reason));
   process.on('uncaughtException', (err) => onCrash('uncaught', err));
@@ -8927,7 +8957,10 @@ async function main(workspaceOverride = null) {
     recon: reconSessionLine(),
   });
   if (isUntrackable()) {
-    await torManager.ensure(proxyRuntime).catch((err) => ({ ok: false, message: String(err?.message || err) }));
+    await torManager.ensure(proxyRuntime).catch((err) => {
+      logFailureDetail(process.cwd(), 'tor-start', err);
+      return { ok: false, message: safeFailureLine(err, { action: 'Tor could not start' }) };
+    });
     for (const line of untrackableStatusLines(proxyRuntime, inSessionLines())) {
       console.log((line.includes('NOT hidden') ? C.amber : C.dim)('  ' + line));
     }
@@ -8937,7 +8970,10 @@ async function main(workspaceOverride = null) {
   if (proxyEnvProblem) console.log(C.amber(`  [proxy] env proxy ignored: ${proxyEnvProblem}\n`));
   // Always-on: a configured proxy is enabled at every startup, and a
   // saved local forward proxy is respawned if it died (reboot, kill).
-  const localProxy = await ensureLocalProxy(proxyRuntime).catch((err) => ({ ok: false, reason: err?.message || String(err) }));
+  const localProxy = await ensureLocalProxy(proxyRuntime).catch((err) => {
+    logFailureDetail(process.cwd(), 'local-proxy', err);
+    return { ok: false, reason: safeFailureLine(err, { action: 'Local proxy could not start' }) };
+  });
   if (proxyRuntime.configured() && proxyRuntime.enabled && localProxy && localProxy.ok === false) {
     console.log(C.amber(`  [proxy] local proxy could not start: ${localProxy.reason}. ${proxyRuntime.require ? 'Require mode: calls will stop, not go direct.' : 'Calls will fall back direct with a warning.'}\n`));
   }
@@ -8959,7 +8995,7 @@ async function main(workspaceOverride = null) {
   if (wantWorktree) {
     if (!worktreeSessionId) worktreeSessionId = randomUUID().slice(0, 8);
     worktreeInfo = await createWorktree({ root, sessionId: worktreeSessionId, dir: wt.dir }).catch((err) => ({
-      ok: false, reason: 'worktree_failed', message: String(err?.message || err),
+      ok: false, reason: 'worktree_failed', message: safeFailureLine(err, { action: 'Worktree mode could not start' }),
     }));
     if (worktreeInfo.ok) {
       process.chdir(worktreeInfo.path);
@@ -9036,7 +9072,7 @@ async function main(workspaceOverride = null) {
     try {
       names = parseToolList(csv);
     } catch (e) {
-      return startupFailure('invalid_tool_rule', `${flag}: ${e.message}`);
+      return startupFailure('invalid_tool_rule', `${flag}: ${safeFailureLine(e, { action: 'invalid rule' })}`);
     }
     for (const name of names) toolRules[name] = rule;
   }
@@ -9044,7 +9080,7 @@ async function main(workspaceOverride = null) {
     try {
       allowedToolsRun = parseToolList(args.allowedTools);
     } catch (e) {
-      return startupFailure('invalid_tool_rule', `--allowed-tools: ${e.message}`);
+      return startupFailure('invalid_tool_rule', `--allowed-tools: ${safeFailureLine(e, { action: 'invalid list' })}`);
     }
   }
   let reconActiveOverride = null; // /recon active on|off, explicit either way
@@ -9421,17 +9457,18 @@ async function main(workspaceOverride = null) {
       }
       // A pulled secret lives in task context only: the persisted
       // session carries the redacted form, never the value.
-      const persistMessages = activeVault?.unlocked
+      const persistMessages = redactDeep(activeVault?.unlocked
         ? JSON.parse(activeVault.redact(JSON.stringify(messages)))
-        : messages;
-      session.meta = await store.save(session.meta.id, persistMessages, {
+        : messages);
+      session.meta = await store.save(session.meta.id, redactDeep(persistMessages), {
         todos,
         files: [...sessionFiles].slice(0, 500),
         baseline: [...baselineDirty].slice(0, 500),
         baseHead,
       });
     } catch (err) {
-      console.log(C.dim(`  [sessions] could not save this turn (${err?.message || err}); chatting continues, but a restart may lose it.\n`));
+      logFailureDetail(root, 'session-save', err);
+      console.log(C.dim(`  [sessions] could not save this turn (${safeFailureLine(err, { action: 'save failed' })}); chatting continues, but a restart may lose it.\n`));
     }
   };
 
@@ -9462,7 +9499,7 @@ async function main(workspaceOverride = null) {
       }
       existed = true;
     } catch (err) {
-      if (err?.code !== 'ENOENT') return { ok: false, reason: `could not check ${target} (${err?.message || err})` };
+      if (err?.code !== 'ENOENT') { logFailureDetail(root, 'chat-file-check', err); return { ok: false, reason: safeFailureLine(err, { action: `could not check ${target}` }) }; }
     }
     let handle;
     try {
@@ -9473,7 +9510,8 @@ async function main(workspaceOverride = null) {
       );
       await handle.writeFile(String(content).trim() + '\n', 'utf8');
     } catch (err) {
-      return { ok: false, reason: `could not write ${target} (${err?.message || err})` };
+      logFailureDetail(root, 'chat-file-write', err);
+      return { ok: false, reason: safeFailureLine(err, { action: `could not write ${target}` }) };
     } finally {
       if (handle) await handle.close().catch(() => {});
     }
@@ -9596,7 +9634,8 @@ async function main(workspaceOverride = null) {
             );
           } catch (err) {
             chatFiles[set.kind] = capped;
-            lines.push(`${name} applies to this chat, but saving it failed (${err?.message || err}), so resuming may lose it.${truncNote}`);
+            logFailureDetail(root, 'chat-file-save', err);
+            lines.push(`${name} applies to this chat, but saving it failed (${safeFailureLine(err, { action: 'save failed' })}), so resuming may lose it.${truncNote}`);
           }
         } else {
           chatFiles[set.kind] = capped;
@@ -9640,7 +9679,10 @@ async function main(workspaceOverride = null) {
         turnLabel,
         todos,
         ...rewindSettings,
-      }).catch((err) => ({ ok: false, reason: err?.message || String(err) }));
+      }).catch((err) => {
+        logFailureDetail(root, 'rewind-checkpoint', err);
+        return { ok: false, reason: safeFailureLine(err, { action: 'checkpoint failed' }) };
+      });
       if (result.ok && result.note) console.log(C.amber('  [checkpoint] ' + result.note));
       if (!result.ok && result.reason && result.reason !== 'disabled' && result.reason !== 'no affected files') {
         console.log(C.dim(`  [checkpoint] not saved: ${result.reason}`));
@@ -10448,7 +10490,8 @@ async function main(workspaceOverride = null) {
               gatewayToken: cfg.gatewayToken,
             }, cycleAgent);
           } catch (err) {
-            console.log(C.red(`  [autopilot] cycle ${cycle} failed: ${oneLine(err?.message || err, 240)}`));
+            logFailureDetail(root, 'autopilot-cycle', err);
+            console.log(C.red(`  [autopilot] cycle ${cycle} failed: ${safeFailureLine(err, { action: 'cycle failed' })}`));
           } finally {
             clearTimeout(budgetTimer);
             activeTurnSignal = previousSignal;
@@ -10474,7 +10517,7 @@ async function main(workspaceOverride = null) {
         cancelled: 'cancelled',
         provider_wait_limit: 'provider wait limit reached',
         'cycle-limit': `stopped after ${result.cycles.length} cycles`,
-        error: `stopped on an error: ${oneLine(result.error?.message || result.error, 200)}`,
+        error: safeFailureLine(result.error, { action: 'stopped on an error' }),
       };
       console.log(
         C.dim(
@@ -10538,7 +10581,8 @@ async function main(workspaceOverride = null) {
       try {
         activeBigPrompt = await stageBigPrompt(prompt, root);
       } catch (err) {
-        return startupFailure('prompt_staging_failed', String(err?.message || err), {
+        logFailureDetail(root, 'prompt-staging', err);
+        return startupFailure('prompt_staging_failed', safeFailureLine(err, { action: 'The huge prompt could not be saved intact' }), {
           hint: 'The huge prompt could not be kept intact on disk. No model call was made so the task text cannot be silently cut.',
         });
       }
@@ -10632,7 +10676,8 @@ async function main(workspaceOverride = null) {
           for (const note of prepared.notes) (args.json ? console.error : console.log)(C.dim(`  [attach] ${note}`));
         }
       } catch (err) {
-        return startupFailure('attachment_failed', String(err?.message || err), {
+        logFailureDetail(root, 'attachment', err);
+        return startupFailure('attachment_failed', safeFailureLine(err, { action: 'The attachment could not be read' }), {
           hint: 'Use a PNG/JPEG/GIF/WebP/PDF path from this workspace. The attachment was not sent.',
         });
       }
@@ -10965,7 +11010,8 @@ async function main(workspaceOverride = null) {
           for (const note of prepared.notes) (args.json ? console.error : console.log)(C.dim(`  [attach] ${note}`));
         }
       } catch (err) {
-        console.log(C.amber(`  [attach] ${err?.message || err}\n`));
+        logFailureDetail(root, 'attachment', err);
+        console.log(C.amber(`  [attach] ${safeFailureLine(err, { action: 'The attachment could not be read' })}\n`));
         continue;
       }
     }
@@ -10980,7 +11026,8 @@ async function main(workspaceOverride = null) {
           userContent = input;
         }
       } catch (err) {
-        console.log(C.amber(`  Could not read that file: ${err?.message || err}\n`));
+        logFailureDetail(root, 'file-mention', err);
+        console.log(C.amber(`  ${safeFailureLine(err, { action: 'Could not read that file' })}\n`));
         continue;
       }
     }
@@ -11399,7 +11446,8 @@ async function main(workspaceOverride = null) {
           toolRules = setToolRule(toolRules, name, cmd === '/allow' ? 'allow' : 'deny');
         }
       } catch (e) {
-        console.log(C.red(`  ${e.message}\n`));
+        logFailureDetail(root, 'tool-rule', e);
+        console.log(C.red(`  ${safeFailureLine(e, { action: 'That tool rule could not be saved' })}\n`));
         continue;
       }
       cfg.toolPermissions = toolRules;
@@ -11913,7 +11961,10 @@ async function main(workspaceOverride = null) {
         await saveConfig(cfg).catch(() => {});
         if (sub === 'on') {
           // Same session: start Tor here when no user proxy wins.
-          await torManager.ensure(proxyRuntime).catch((err) => ({ ok: false, message: String(err?.message || err) }));
+          await torManager.ensure(proxyRuntime).catch((err) => {
+            logFailureDetail(root, 'tor-start', err);
+            return { ok: false, message: safeFailureLine(err, { action: 'Tor could not start' }) };
+          });
         } else {
           await torManager.stop().catch(() => {});
         }
@@ -11987,9 +12038,12 @@ async function main(workspaceOverride = null) {
         if (arg) await torManager.stop().catch(() => {});
         const res = proxyRuntime.on(arg);
         if (!res.ok) { console.log(C.red(`  bad proxy URL: ${res.reason}\n`)); continue; }
-        const ensured = await ensureLocalProxy(proxyRuntime).catch((err) => ({ ok: false, reason: err?.message || String(err) }));
+        const ensured = await ensureLocalProxy(proxyRuntime).catch((err) => {
+          logFailureDetail(root, 'local-proxy', err);
+          return { ok: false, reason: safeFailureLine(err, { action: 'Local proxy could not start' }) };
+        });
         await persistProxy();
-        if (ensured && ensured.ok === false) console.log(C.amber(`  [proxy] local proxy could not start: ${ensured.reason}\n`));
+        if (ensured && ensured.ok === false) console.log(C.amber(`  [proxy] ${ensured.reason}\n`));
         console.log(C.green('  ' + proxyRuntime.describe().split('\n')[0] + '\n') +
           (proxyRuntime.effectiveProxy() ? '' : C.dim(`  None configured yet. Setup: ${PROXY_SETUP_LINE}\n`)));
         continue;
@@ -11997,9 +12051,12 @@ async function main(workspaceOverride = null) {
       if (sub === 'require' || sub === 'always') {
         const value = !/^(off|false|no|0)$/i.test(arg);
         proxyRuntime.setRequire(value);
-        const ensured = await ensureLocalProxy(proxyRuntime).catch((err) => ({ ok: false, reason: err?.message || String(err) }));
+        const ensured = await ensureLocalProxy(proxyRuntime).catch((err) => {
+          logFailureDetail(root, 'local-proxy', err);
+          return { ok: false, reason: safeFailureLine(err, { action: 'Local proxy could not start' }) };
+        });
         await persistProxy();
-        if (ensured && ensured.ok === false) console.log(C.amber(`  [proxy] local proxy could not start: ${ensured.reason}\n`));
+        if (ensured && ensured.ok === false) console.log(C.amber(`  [proxy] ${ensured.reason}\n`));
         console.log(C.green(value
           ? '  proxy require/always ON. No direct fallback, calls stop if the proxy fails.\n'
           : '  proxy require/always OFF. Proxy failure falls back direct with a warning.\n'));
@@ -12053,7 +12110,8 @@ async function main(workspaceOverride = null) {
           const text = await res.text().catch(() => '');
           console.log(C.green(`  via ${via}: HTTP ${res.status} from ${target} in ${Date.now() - started}ms, ${text.length} chars.\n`));
         } catch (err) {
-          console.log(C.red(`  via ${via}: failed: ${err?.message || err}\n`));
+          logFailureDetail(root, 'proxy-test', err);
+          console.log(C.red(`  via ${via}: ${safeFailureLine(err, { action: 'failed' })}\n`));
         } finally {
           clearTimeout(timer);
         }
@@ -12130,6 +12188,8 @@ async function main(workspaceOverride = null) {
       const lines = turns.map((t, i) => `${i + 1}. turn ${t.turn} · ${t.at?.slice(11, 19) || '?'} · ${t.label || '(no prompt)'} · ${t.files.slice(0, 4).join(', ')}${t.files.length > 4 ? ` (+${t.files.length - 4})` : ''}`);
       console.log('\n' + box(lines, { title: 'rewind' }) + '\n');
       let picked = input.slice('/rewind'.length).trim();
+      const mode = /^(code|chat|both)(?:\s|$)/.exec(picked)?.[1] || 'both';
+      picked = picked.replace(/^(code|chat|both)(?:\s+|$)/, '');
       if (!picked) {
         if (!process.stdin.isTTY) {
           console.log(C.dim('  Pick one with /rewind <turn>; stdin is not a TTY.\n'));
@@ -12144,7 +12204,7 @@ async function main(workspaceOverride = null) {
         console.log(C.amber('  No such rewind turn.\n'));
         continue;
       }
-      const restored = await rewindTo(sessionId, choice.turn, { root });
+      const restored = await rewindTo(sessionId, choice.turn, { root, mode });
       if (!restored.ok) {
         console.log(C.red(`  Rewind failed: ${restored.error || restored.summary}\n`));
         continue;
@@ -12158,7 +12218,7 @@ async function main(workspaceOverride = null) {
         todos = restoreTodos(restored.todos);
         if (session.meta) session.meta.todos = todos;
       }
-      if (session.meta?.id) await store.save(session.meta.id, messages, { todos }).catch(() => null);
+      if (mode !== 'code' && session.meta?.id) await store.save(session.meta.id, messages, { todos });
       console.log('\n' + box([
         C.bold(`rewound to turn ${choice.turn}`),
         restored.summary,
@@ -12845,8 +12905,8 @@ try {
 }
 if (isMain) {
   main().catch((err) => {
-    console.error(C.red(explainError(err)));
-    if (process.env.TERMUX_CODE_DEBUG) console.error(C.dim(String(err?.stack || '')));
+    logFailureDetail(process.cwd(), 'fatal', err);
+    console.error(C.red(safeFailureLine(err)));
     process.exit(1);
   });
 }
