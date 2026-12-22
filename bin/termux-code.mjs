@@ -16,14 +16,14 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { runTool, run as runCommand, TOOL_SCHEMA, taskToolScope } from '../lib/tools.mjs';
+import { runTool, run as runCommand, TOOL_SCHEMA, taskToolScope, bigTaskToolScope } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM, hasPinnedPromptReference } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
+import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
@@ -61,7 +61,7 @@ import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib
 import { createLineEditor } from '../lib/line-editor.mjs';
 import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT, saveQueue } from '../lib/message-queue.mjs';
 import { prepareQuietStartup } from '../lib/startup.mjs';
-import { parseShellPrompt, expandFileMention, stageBigPrompt, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
+import { parseShellPrompt, expandFileMention, stageBigPrompt, buildWorkOrder, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
@@ -120,7 +120,7 @@ import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTas
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { needsPlanFirst, retryDifferentApproach, toolFailureGuidance, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines, adaptiveChunk } from '../lib/large-write.mjs';
-import { writePhaseCheckpoint, readPhaseCheckpoint, phaseCheckpointPath, nextPhaseFor } from '../lib/phase-checkpoint.mjs';
+import { writePhaseCheckpoint, readPhaseCheckpoint, phaseCheckpointPath, nextPhaseFor, verifyPhase } from '../lib/phase-checkpoint.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
 import { hasDeliverableContract, outlineFirstStepPlan } from '../lib/big-prompt-contract.mjs';
@@ -1995,6 +1995,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       narration.refresh?.();
       return;
     }
+    if (event.type === 'reply-guard') {
+      const key = routeLabel(event);
+      const what = event.guard === 'malformed' ? 'Malformed tool call'
+        : event.guard === 'empty' ? 'Empty reply'
+        : event.guard === 'garbled' ? 'Garbled reply' : 'Unusable reply';
+      const detail = event.guard === 'malformed'
+        ? ` (${Number(event.textProtocolErrors) || 1} invalid tool request(s))`
+        : Number.isFinite(Number(event.replyChars)) ? ` (${Number(event.replyChars)} chars)` : '';
+      const action = event.action === 'retry-once'
+        ? 'one delivery retry with current phase'
+        : 'switching route at once';
+      console.log(C.amber(`  [guard] ${what} from ${key}${detail}; ${action}.`));
+      narration.note(`${what} guarded on ${key}; ${action}`);
+      return;
+    }
+    if (event.type === 'warmup-window') {
+      if (agent.verbose) {
+        console.log(C.dim(`  [work] first-step warm-up window ${Math.round((Number(event.thresholdMs) || 0) / 1000)}s on ${routeLabel(event)} (no tool result yet; switch if no answer)`));
+      }
+      return;
+    }
+    if (event.type === 'warmup-switch') {
+      const secs = Math.round((Number(event.thresholdMs) || 0) / 1000);
+      console.log(C.amber(`  [work] No tool result in the first 20% of the slice (${secs}s) and no answer from ${routeLabel(event)}; switching route now.`));
+      narration.note(`switching away from ${routeLabel(event)} after the first-20% warm-up window`);
+      workStatus.failed('no tool result or answer in the first 20% of the slice, switching route');
+      return;
+    }
     // Plain-work state for the live block, whatever the verbosity:
     // queued is waiting, processing is working, a failure is
     // retrying with the plain reason. Model names stay verbose-only.
@@ -2848,6 +2876,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const phaseCompleted = new Set(phaseSameTask ? existingPhaseCheckpoint.completed : []);
   const phaseFiles = new Set(phaseSameTask ? existingPhaseCheckpoint.files : []);
   const phaseCommands = [...(phaseSameTask ? existingPhaseCheckpoint.commands : [])];
+  const phaseDone = new Set(phaseSameTask ? existingPhaseCheckpoint.phasesCompleted : []);
   let phaseFlushChain = Promise.resolve(null);
   const queuePhaseFlush = (patch = {}) => {
     if (!root || !stagedPromptContext?.path) return Promise.resolve(null);
@@ -2858,21 +2887,59 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const run = async () => {
       const completed = [...phaseCompleted];
       const readSections = [...new Set([...promptPathGuard.readSectionIds(), ...(phaseSameTask ? existingPhaseCheckpoint.readSections : [])])].sort();
-      const next = patch.next || nextPhaseFor({ deliverables: stagedPromptContext.deliverables || [], completed, readSections, canaries: stagedPromptContext.canaries || [] });
-      const phase = patch.phase || stagedPromptContext.currentPhase || '';
+      const phases = Array.isArray(stagedPromptContext.phases) ? stagedPromptContext.phases : [];
+      let current = null;
+      let gate = '';
+      if (phases.length) {
+        let idx = 0;
+        while (idx < phases.length) {
+          const p = phases[idx];
+          if (phaseDone.has(p.id)) { idx += 1; continue; }
+          const verdict = await verifyPhase(root, p, {
+            commands: phaseCommands,
+            canaries: stagedPromptContext.canaries || [],
+          });
+          if (!verdict.ok) { current = p; gate = verdict.reason || ''; break; }
+          phaseDone.add(p.id);
+          phaseCompleted.add(`phase:${p.id}`);
+          for (const f of p.deliverables || []) phaseCompleted.add(f);
+          if (p.kind === 'smoke') phaseCompleted.add('smoke');
+          if (p.kind === 'report') phaseCompleted.add('canary-evidence');
+          idx += 1;
+        }
+        if (!current && idx < phases.length) current = phases[idx];
+      }
+      const phaseLabel = current
+        ? `${current.id} ${current.title}${current.deliverables?.length ? ` — ${current.deliverables.join(', ')}` : ''}`
+        : (phases.length ? 'complete' : (stagedPromptContext.currentPhase || ''));
+      const next = patch.next || nextPhaseFor({
+        deliverables: stagedPromptContext.deliverables || [],
+        completed,
+        readSections,
+        canaries: stagedPromptContext.canaries || [],
+        phases,
+        completedPhases: [...phaseDone],
+      });
       const saved = await writePhaseCheckpoint(root, {
         promptSha: stagedPromptContext.sha256 || '',
         baseDir: stagedPromptContext.baseDir || '',
-        phase,
+        phase: phaseLabel,
         completed,
         readSections,
         files: [...phaseFiles],
         commands: phaseCommands.slice(-200),
+        phasesCompleted: [...phaseDone],
         next,
       }, stagedPromptContext.baseDir || '');
       stagedPromptContext.phaseCheckpoint = saved;
-      if (stagedPromptContext.workOrder) {
-        stagedPromptContext.workOrder = stagedPromptContext.workOrder.replace(/^Current phase: .*$/m, `Current phase: ${phase}${next ? ` (next: ${next})` : ''}`);
+      stagedPromptContext.currentPhase = phaseLabel;
+      stagedPromptContext.phaseGate = gate;
+      if (phases.length) {
+        stagedPromptContext.workOrder = buildWorkOrder(stagedPromptContext, {
+          phaseId: current?.id || '', gate, completedPhases: [...phaseDone],
+        });
+      } else if (stagedPromptContext.workOrder) {
+        stagedPromptContext.workOrder = stagedPromptContext.workOrder.replace(/^Current phase: .*$/m, `Current phase: ${phaseLabel}${next ? ` (next: ${next})` : ''}`);
       }
       return saved;
     };
@@ -3189,7 +3256,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       try { contentsByFile[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted/binary */ }
     }
     const out = changed.size
-      ? specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)))
+      ? specDeficiencies(originalRequest, [...changed], contentsByFile, (f) => root && existsSync(path.join(root, f)), { baseDir: stagedPromptContext?.baseDir || '' })
       : [];
     // Big-build finish gate (false-finish 2026-12-18): named
     // deliverables on disk, line target, no stubs, and a passed
@@ -3867,7 +3934,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await archiveOnce();
       if (agent.verbose) console.log(C.dim(`  [context] micro-compacted ${micro.changed} large tool result(s), ${Math.round(micro.saved / 1000)}k chars replaced with excerpts`));
     }
-    if (needsCompaction(messages, contextBudget)) {
+    const stagedFirstCallPending = Boolean(agent.promptContext?.reference) && !isBigPromptIngested(messages, agent.promptContext);
+    if (!stagedFirstCallPending && needsCompaction(messages, contextBudget)) {
       await archiveOnce();
       narration.start('Compacting context', 'summarizing older messages');
       const res = await compactInPlace(messages, {
@@ -3983,14 +4051,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // failures waiting cannot fix throw straight to the handler
         // below, exactly as before.
         for (;;) {
+          const firstSliceStep = metrics.completionCalls === 0 && metrics.toolResults === 0;
           metrics.completionCalls++;
           try {
+            await phaseFlushChain;
+            const sliceBudgetMsForWarmup = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
+              ? agent.buildBudgetMs
+              : (Number.isFinite(agent.deadlineMs) ? Math.max(0, agent.deadlineMs - turnStartedAt) : 0);
+            const sliceWarmupMs = sliceBudgetMsForWarmup > 0 ? Math.max(1, Math.floor(sliceBudgetMsForWarmup * 0.2)) : 0;
+            const nextDeliverable = stagedPromptContext?.phases
+              ? (stagedPromptContext.phases.find((p) => !phaseDone.has(p.id))?.deliverables?.[0] || '')
+              : '';
             reply = await completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
               // here and a killed process still resumes with continue.
               onStallCheckpoint: () => saveTaskCheckpoint('stall_switch').catch(() => null),
+              // First step of a slice: switch route if no tool result
+              // lands and no route answers in the first 20% of the slice.
+              warmupMs: firstSliceStep && sliceWarmupMs > 0 && stagedPromptContext?.path ? sliceWarmupMs : null,
+              currentPhase: stagedPromptContext?.currentPhase || '',
+              nextDeliverable,
             });
             outage.noteSuccess();
             break;
@@ -5459,7 +5541,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.finishCheck = { ok: false, issueCount: gate.issues.length, issues: gate.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`) };
           if (finishCheckTries < 1 && claimFinishNudge('finish-check')) {
             finishCheckTries += 1;
-            const repair = finishRepairInstruction(gate);
+            if (stagedPromptContext?.phases?.length) await phaseFlushChain;
+            const pendingPhase = Array.isArray(stagedPromptContext?.phases)
+              ? stagedPromptContext.phases.find((p) => !phaseDone.has(p.id))
+              : null;
+            const repair = pendingPhase
+              ? `[PHASE GATE] Finish is blocked until the current phase verifies. Do only this phase now.\n${buildWorkOrder(stagedPromptContext, { phaseId: pendingPhase.id, gate: stagedPromptContext.phaseGate || '', completedPhases: [...phaseDone] })}`
+              : finishRepairInstruction(gate);
             console.log(C.amber(`  [finish-check] ${gate.issues.length} blocking issue(s): ${gate.issues[0].message}; giving one repair instruction.`));
             messages.push({ role: 'user', content: repair });
             stillWorking = true;
@@ -7543,7 +7631,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // (ESM require, syntax, JSON, duplicate IDs, wrong matrix, failing
     // script), give the model its one exact repair instruction with a small
     // diff now instead of waiting for a final answer that may never come.
-    if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat &&
+    if (stagedPromptContext?.phases?.length) await phaseFlushChain;
+    const phasesPending = Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length > 0 &&
+      stagedPromptContext.phases.some((p) => !phaseDone.has(p.id));
+    if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat && !phasesPending &&
         (reply.toolCalls?.length > 0 || stepWrote || changed.size > changedBefore) &&
         (stagedPromptContext || /^\s*DELIVERABLE:/im.test(originalRequest))) {
       const gate = await checkFinishDeliverables(root, originalRequest, {
@@ -8019,7 +8110,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // named. Nudge the step it appears, not at finish 26 steps
     // later (live 2026-12-16 cd-integration, every run).
     if (changed.size && stemDriftNudges < 3 && spent - lastStemNudgeStep >= 6) {
-      const stems = stemDrift(originalRequest, [...changed]);
+      const stems = stemDrift(originalRequest, [...changed], { baseDir: stagedPromptContext?.baseDir || '' });
       // Only while the exact named file is still missing: a leftover
       // variant beside a finished deliverable is cleanup, not drift.
       const stemNamed = stagedPromptContext?.deliverables?.length
@@ -10242,19 +10333,28 @@ async function main(workspaceOverride = null) {
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
     chainOpts.routeHealth = sessionRouteHealth;
-    // Bounded queue race on by default (J 2026-12-19: Horde queue
-    // eats 100-250s/case): 2 distinct healthy routes hedged 10s,
-    // first valid reply wins, loser cancelled server-side. Never
-    // under a manual pin, never venice-guest, 429 parks racing.
-    // TERMUX_CODE_QUEUE_RACE=0 turns it off.
-    chainOpts.queueRace = chainOpts.manualModel || cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0' ? undefined : {
-      hedgeDelayMs: 10_000,
+    // Queue-aware phase routing: start on the route with the shortest
+    // measured wait (preflight sorts eta + latency EMA) and launch one
+    // fallback in parallel at once, with the existing concurrency cap.
+    // Never under a freeai/other exact pin or venice-guest; a pinned Horde
+    // worker may race its same-provider horde/any fallback so a slow queue
+    // cannot sit out the phase. TERMUX_CODE_QUEUE_RACE=0 turns it off.
+    const pinnedHordeMayRace = chainOpts.manualModel && (primary.provider === 'horde' || primary.auth === 'horde');
+    chainOpts.bigPromptFastFallback = Boolean(activeBigPrompt?.reference);
+    const pinnedBigPromptMayRace = chainOpts.manualModel && chainOpts.bigPromptFastFallback;
+    chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0' ||
+      (chainOpts.manualModel && !pinnedHordeMayRace && !pinnedBigPromptMayRace) ? undefined : {
+      hedgeDelayMs: 0,
       sticky: sessionStickyRoutes,
       timing: sessionTiming,
       cache: sessionPromptCache,
       cacheKey: promptCacheKey({ messages: msgs, taskKind: chainOpts.taskKind || 'general', workspaceStamp: root || '' }),
       hordeCancel: { apiKey: process.env.AIHORDE_API_KEY || '0000000000' },
     };
+    chainOpts.warmupMs = Number.isFinite(Number(narrationOpts?.warmupMs)) && Number(narrationOpts.warmupMs) > 0
+      ? Number(narrationOpts.warmupMs) : undefined;
+    chainOpts.currentPhase = narrationOpts?.currentPhase || activeBigPrompt?.currentPhase || '';
+    chainOpts.nextDeliverable = narrationOpts?.nextDeliverable || '';
     chainOpts.scope = narrationOpts?.scope || (msgs === messages ? 'task' : 'task:internal');
     chainOpts.taskKind = internal ? 'internal'
       : msgs === messages ? (state.turnRoute?.routeClass || 'balanced')
@@ -10269,14 +10369,26 @@ async function main(workspaceOverride = null) {
     const excerpts = msgs === messages ? chatContinuity : [];
     const compactContext = activeBigPrompt;
     const prepareMessages = (source) => {
-      const compacted = msgs === messages && !internal
-        ? compactBigPromptMessages(source, compactContext)
-        : source;
-      return compacted.map((msg, i) => i === 0 && msg?.role === 'system'
-        ? { ...msg, content: (isUntrackable()
-            ? scrubAppIdentifiers(withChatContinuity(msg.content, excerpts), { home: os.homedir(), root })
-            : withChatContinuity(msg.content, excerpts)) + '\n\n' + effortInstruction(effort) }
-        : msg);
+      const bigMode = msgs === messages && !internal && Boolean(compactContext?.reference);
+      const compacted = bigMode ? compactBigPromptMessages(source, compactContext) : source;
+      const out = compacted.map((msg, i) => {
+        if (i !== 0 || msg?.role !== 'system') return msg;
+        let content = msg.content;
+        if (bigMode) content = compactBigPromptSystem(content, compactContext);
+        content = (isUntrackable()
+          ? scrubAppIdentifiers(withChatContinuity(content, excerpts), { home: os.homedir(), root })
+          : withChatContinuity(content, excerpts)) + '\n\n' + effortInstruction(effort);
+        return { ...msg, content };
+      });
+      if (bigMode && !compactContext.firstCallLogged) {
+        compactContext.firstCallLogged = true;
+        const systemChars = String(out[0]?.content || '').length;
+        const messageChars = out.slice(1).reduce((n, m) => n + String(m?.content || '').length, 0);
+        compactContext.firstCallPromptChars = systemChars + messageChars;
+        compactContext.firstCallLoggedAt = Date.now();
+        console.error(C.dim(`  [input] first call prompt text=${systemChars + messageChars} chars (system=${systemChars}, messages=${messageChars}); full ${compactContext.chars || 0}-char request stays on disk`));
+      }
+      return out;
     };
     const gatewayCompletion = (candidate, context, policy = timeouts) => {
       const pending = completeViaGateway(cfg.gateway, candidate, prepareMessages(context), cfg.gatewayToken, {
@@ -10314,7 +10426,8 @@ async function main(workspaceOverride = null) {
         (m, context, extra) => {
           const bigForCall = msgs === messages && !internal ? compactContext : null;
           const prepared = prepareMessages(context);
-          const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: toolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
+          const callToolScope = bigForCall ? bigTaskToolScope(toolScope, bigForCall.currentPhase) : toolScope;
+          const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
           },         onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
@@ -10792,7 +10905,8 @@ async function main(workspaceOverride = null) {
               readSections: [],
               files: [],
               commands: [],
-              next: nextPhaseFor({ deliverables: activeBigPrompt.deliverables || [], completed: [], readSections: [], canaries: activeBigPrompt.canaries || [] }),
+              phasesCompleted: [],
+              next: nextPhaseFor({ deliverables: activeBigPrompt.deliverables || [], completed: [], readSections: [], canaries: activeBigPrompt.canaries || [], phases: activeBigPrompt.phases || [], completedPhases: [] }),
             }, activeBigPrompt.baseDir || '');
           }
         } catch { /* phase checkpoint is best-effort recovery state */ }

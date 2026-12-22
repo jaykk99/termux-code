@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { stageBigPrompt } from '../lib/prompt-input.mjs';
+import { stageBigPrompt, buildWorkOrder } from '../lib/prompt-input.mjs';
 import { hordePrompt, TEXT_SYSTEM_PROMPT, textBrief, clipMessageHeadTail } from '../lib/agent.mjs';
 import { taskAnchor, withTaskAnchor } from '../lib/task-drift.mjs';
 import { thinkingNotesPrompt } from '../lib/thinking-system.mjs';
@@ -32,7 +32,7 @@ function hookSystem(prompt) {
     }) + '\n\n## Repository-wide delivery\nWorkspace: /tmp/hookwatch\n## Workspace MEMORY.md\nKeep every file under ./hookwatch/.';
 }
 
-test('real 100k HookWatch Horde prompt keeps contract, exact canaries, deliverables, base dir, full section index and system context', async () => {
+test('real 100k HookWatch first call is compact, phase-specific and keeps the full index on disk', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-prompt-'));
   try {
     const text = await fs.readFile(PROMPT, 'utf8');
@@ -43,12 +43,14 @@ test('real 100k HookWatch Horde prompt keeps contract, exact canaries, deliverab
       'hookwatch/RESEARCH.md', 'hookwatch/package.json', 'hookwatch/server.mjs',
       'hookwatch/bin/hookwatch.js', 'hookwatch/index.html', 'hookwatch/test/hookwatch.test.mjs', 'hookwatch/README.md',
     ]);
-    assert.equal(ctx.deliverables[0], 'hookwatch/RESEARCH.md', 'RESEARCH.md stays early');
+    assert.equal(ctx.deliverables[0], 'hookwatch/RESEARCH.md', 'deliverable contract keeps its exact list');
     assert.equal(ctx.canaries.length, 3);
     assert.equal(ctx.entireCorpus, true);
-    // Full prompt is on disk and readable byte-for-byte.
+    // Full prompt and full 48-section index stay on disk.
     assert.equal(await fs.readFile(path.join(root, ctx.path), 'utf8'), text);
-    assert.ok(await fs.readFile(path.join(root, ctx.outlinePath), 'utf8').then((s) => s.includes(ctx.path)));
+    const outlineOnDisk = await fs.readFile(path.join(root, ctx.outlinePath), 'utf8');
+    assert.ok(outlineOnDisk.includes(ctx.path) && outlineOnDisk.includes('Full section index (48 sections)'));
+    for (const s of ctx.sections) assert.ok(outlineOnDisk.includes(s.id), `outline on disk has ${s.id}`);
 
     const scope = taskToolScope(text);
     const brief = textBrief([], { allowedTool: scope });
@@ -58,23 +60,60 @@ test('real 100k HookWatch Horde prompt keeps contract, exact canaries, deliverab
       { role: 'user', content: text },
     ], brief, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
 
-    assert.ok(prompt.length < 12_000, `Horde prompt fits 12k (${prompt.length})`);
+    // First call: work order + current phase checklist + current phase files + only that phase's sections.
+    assert.ok(prompt.length < 12_000, `Horde first prompt fits 12k (${prompt.length})`);
     assert.ok(prompt.includes(ctx.path) && prompt.includes(ctx.sha256));
     assert.ok(prompt.includes('[CONTRACT') && prompt.includes('[/CONTRACT]'));
     assert.ok(prompt.includes('[WORK ORDER'));
-    for (const line of ctx.canaries) assert.ok(prompt.includes(line), `exact canary present: ${line.slice(0, 30)}`);
-    for (const file of ctx.deliverables) assert.ok(prompt.includes(file), `deliverable present: ${file}`);
+    assert.ok(prompt.includes('Current phase: P1 Manifest — hookwatch/package.json'));
+    assert.ok(prompt.includes('Current phase deliverables: hookwatch/package.json'));
+    assert.ok(prompt.includes('Current phase sections') && prompt.includes('S01, S09'));
+    assert.ok(prompt.includes('First action: call write_file for hookwatch/package.json now'));
     assert.ok(prompt.includes('Base dir: ./hookwatch/'));
     assert.ok(prompt.includes('grader reads only hookwatch/'));
-    for (const s of ctx.sections) assert.ok(prompt.includes(s.id), `section ${s.id} in index`);
-    assert.ok(prompt.includes('Section index') || prompt.includes('Outline (section index'));
-    assert.ok(prompt.includes('S48'));
+    assert.ok(prompt.includes('Section index on disk: full 48-section index'));
+    assert.ok(!prompt.includes('S48'), 'full 48-section index is not pasted into the first call');
+    for (const line of ctx.canaries) assert.ok(!prompt.includes(line), 'canaries wait for the phase that needs them');
+    for (const file of ctx.deliverables) assert.ok(prompt.includes(file), `deliverable path present: ${file}`);
     // System context from the caller survives on the small-context route.
     assert.ok(prompt.includes('[Task anchor'));
     assert.ok(prompt.includes('[Thinking notes'));
     assert.ok(prompt.includes('## Repository-wide delivery'));
     assert.ok(prompt.includes('Workspace MEMORY.md'));
     assert.ok(!prompt.includes(text), 'the 100k body is not pasted into the compact route');
+
+    // Phase checklist splits tests, smoke check and final report, each verified before the next.
+    assert.equal(ctx.phases.length, 8);
+    assert.deepEqual(ctx.phases.map((p) => p.id), ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8']);
+    assert.deepEqual(ctx.phases.find((p) => p.id === 'P5').deliverables, ['hookwatch/test/hookwatch.test.mjs']);
+    assert.equal(ctx.phases.find((p) => p.id === 'P7').kind, 'smoke');
+    assert.equal(ctx.phases.find((p) => p.id === 'P7').deliverables.length, 0);
+    assert.equal(ctx.phases.find((p) => p.id === 'P8').kind, 'report');
+    assert.deepEqual(ctx.phases.find((p) => p.id === 'P8').deliverables, ['hookwatch/RESEARCH.md']);
+
+    // Server phase carries exact copyable canary + HMAC + SSRF requirement text.
+    const serverOrder = buildWorkOrder(ctx, { phaseId: 'P2', completedPhases: ['P1'] });
+    for (const line of ctx.canaries) assert.ok(serverOrder.includes(line), `server phase canary: ${line.slice(0, 20)}`);
+    assert.ok(serverOrder.includes('HMAC requirement (exact):'));
+    assert.ok(serverOrder.includes('When HOOKWATCH_SECRET is set, compute HMAC-SHA256 over the exact raw request bytes'));
+    assert.ok(serverOrder.includes('crypto.timingSafeEqual'));
+    assert.ok(serverOrder.includes('SSRF requirement (exact):'));
+    assert.ok(serverOrder.includes('Before every replay attempt resolve the target hostname with dns.lookup({ all: true })'));
+    assert.ok(serverOrder.includes('hookwatch/server.mjs'));
+    assert.ok(serverOrder.includes('Current phase deliverables: hookwatch/server.mjs'), 'server phase names its own deliverable');
+    assert.ok(!serverOrder.split('\n').some((l) => l.startsWith('Current phase deliverables:') && l.includes('bin/hookwatch.js')), 'current-phase deliverables exclude other phases');
+    const serverPrompt = hordePrompt([
+      { role: 'system', content: system },
+      { role: 'user', content: text },
+    ], brief, TEXT_SYSTEM_PROMPT, { bigPrompt: { ...ctx, workOrder: serverOrder } });
+    assert.ok(serverPrompt.length < 12_000, `server phase Horde prompt fits 12k (${serverPrompt.length})`);
+    for (const line of ctx.canaries) assert.ok(serverPrompt.includes(line), 'server phase prompt carries exact canary text');
+
+    // Final report phase also carries copyable requirements for verbatim quotes.
+    const reportOrder = buildWorkOrder(ctx, { phaseId: 'P8', completedPhases: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'] });
+    for (const line of ctx.canaries) assert.ok(reportOrder.includes(line));
+    assert.ok(reportOrder.includes('HMAC requirement (exact):') && reportOrder.includes('SSRF requirement (exact):'));
+    assert.ok(reportOrder.includes('Current phase: P8 Final report — hookwatch/RESEARCH.md'));
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 

@@ -197,7 +197,7 @@ test('small-context Horde and Venice first delivery use the pinned path/outline/
     const firstPrompt = hordePrompt(first, protocol, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx });
     assert.ok(firstPrompt.includes(ctx.path), 'path is pinned');
     assert.ok(firstPrompt.includes(ctx.sha256), 'sha256 is pinned');
-    assert.ok(firstPrompt.includes('Outline'));
+    assert.ok(firstPrompt.includes('Section index on disk'));
     assert.ok(firstPrompt.includes('SUCCESS CHECK:'));
     assert.ok(firstPrompt.includes('proves the tail was never cut'));
     assert.ok(firstPrompt.includes('[PINNED ORIGINAL REQUEST'));

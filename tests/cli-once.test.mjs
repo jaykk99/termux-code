@@ -530,7 +530,7 @@ describe('big 102,550-character stdin prompts', () => {
     });
   }
 
-  it('delivers the exact 102,550-char stdin text to the first model request and keeps it intact on disk', async () => {
+  it('keeps the exact 102,550-char stdin text on disk and sends a compact pinned work order on the first model request', async () => {
     const stub = await stubGateway([FINAL]);
     const ctx = await sandbox(stub.url);
     try {
@@ -552,7 +552,12 @@ describe('big 102,550-character stdin prompts', () => {
       assert.equal(stub.seen.length, 1, 'first model request only');
       const sent = stub.seen[0].messages.at(-1);
       assert.equal(sent.role, 'user');
-      assert.equal(sent.content, prompt, 'the first model request must receive every character, uncut');
+      assert.ok(sent.content.startsWith('[PINNED ORIGINAL REQUEST - kept intact on disk]'), 'first request is the pinned compact work order');
+      assert.ok(sent.content.length < 12_000, `first request text stays under 12k (${sent.content.length})`);
+      assert.ok(sent.content.includes(payload.input.stagedPath), 'first request names the exact staged path');
+      assert.ok(sent.content.includes(payload.input.sha256), 'first request carries the exact sha256');
+      assert.ok(sent.content.includes('Section index on disk: full 38-section index'), 'full index is pointed to on disk, not pasted');
+      assert.ok(!sent.content.includes(prompt), 'the 102,550-char body is not pasted into the model request');
 
       assert.equal(payload.input.source, 'stdin');
       assert.equal(payload.input.receivedChars, 102_550);
@@ -598,7 +603,15 @@ describe('big 102,550-character stdin prompts', () => {
       assert.equal(stub.seen.length, 3, 'three model calls after two tool calls');
       const first = JSON.stringify(stub.seen[0].messages);
       const later = [JSON.stringify(stub.seen[1].messages), JSON.stringify(stub.seen[2].messages)];
-      assert.ok(first.includes('MID-HUGE-UNIQUE') || JSON.stringify(stub.seen[0]).includes('MID-HUGE-UNIQUE'), 'first request carries the task');
+      const firstUser = stub.seen[0].messages.at(-1).content;
+      assert.ok(first.startsWith('[PINNED ORIGINAL REQUEST - kept intact on disk]') || firstUser.startsWith('[PINNED ORIGINAL REQUEST - kept intact on disk]'), 'first request carries the pinned work order');
+      assert.ok(firstUser.length < 12_000, `first request text stays under 12k (${firstUser.length})`);
+      assert.match(firstUser, /\.termux-code\/prompts\/[0-9a-f]{64}\.txt/);
+      assert.ok(firstUser.includes('[WORK ORDER'), 'first request carries the compact work order');
+      const stagedPath = /(\.termux-code\/prompts\/[0-9a-f]{64}\.txt)/.exec(firstUser)?.[1];
+      assert.ok(stagedPath, 'staged path present');
+      const stagedDisk = await fs.readFile(path.join(ctx.project, stagedPath), 'utf8');
+      assert.ok(stagedDisk.includes('MID-HUGE-UNIQUE'), 'the exact 100k prompt with its middle marker stays intact on disk');
       for (const [i, text] of later.entries()) {
         assert.ok(!text.includes('MID-HUGE-UNIQUE'), `request ${i + 2} does not resend the 100k prompt`);
         assert.ok(text.length < 30_000, `request ${i + 2} stays compact (${text.length})`);

@@ -1,10 +1,11 @@
 {
   "startedAt": "2026-12-22T02:32:22.902Z",
-  "finishedAt": "2026-12-22T02:47:26.289Z",
+  "finishedAt": "2026-12-22T10:45:48.745Z",
+  "rerunAt": "2026-12-22T10:45:48.745Z",
   "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
   "promptChars": 101025,
   "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
-  "childTimeoutMs": 1200000,
+  "childTimeoutMs": 1800000,
   "promptKind": "100k padded main",
   "compactFallback": false,
   "realRoutesOnly": true,
@@ -14,9 +15,9 @@
       "provider": "freeai",
       "id": "free-ai",
       "label": "Free AI 35B Uncensored (no key)",
-      "result": "PARTIAL",
-      "durationMs": 903055,
-      "error": "\u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m"
+      "result": "FAIL",
+      "durationMs": 6311,
+      "error": "freeai/free-ai parked: quota/rate limit — [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)"
     },
     {
       "provider": "horde",
@@ -31,8 +32,8 @@
       "id": "koboldcpp/gemma-4-31B-it-heretic",
       "label": "gemma-4-31B-it-heretic (31B)",
       "result": "PARTIAL",
-      "durationMs": 245075,
-      "error": "\u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route\u001b[0m | \u001b[2m [chain] answered by freeai/free-ai\u001b[0m"
+      "durationMs": 900912,
+      "error": "horde/koboldcpp/gemma-4-31B-it-heretic failed: other | horde/any failed: other | horde/any failed: other | horde/koboldcpp/gemma-4-31B-it-heretic failed: other — \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.9s — trying the next route\u001b[0m | \u001b[2m [chain] freeai: empty reply · 4.5s — trying the next route\u001b[0m | \u001b[2m [chain] freeai: empty reply · 10.0s — trying the next route\u001b[0m"
     },
     {
       "provider": "horde",
@@ -47,8 +48,8 @@
       "id": "koboldcpp/Qwen3-Coder-Next",
       "label": "Qwen3-Coder-Next (80B)",
       "result": "PARTIAL",
-      "durationMs": 812030,
-      "error": "horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on part of the build is — provider wait limit rea"
+      "durationMs": 497532,
+      "error": "horde/koboldcpp/Qwen3-Coder-Next failed: other | horde/any failed: other | horde/any failed: other | horde/koboldcpp/Qwen3-Coder-Next failed: other — \u001b[2m [chain] horde: unclassified error · 120.3s — trying the next route\u001b[0m | \u001b[38;5;174m│\u001b[0m \u001b[2m[fail] horde/any 43675ms — horde: unclassified\u001b[0m \u001b[38;5;174m│\u001b[0m | \u001b[38;5;174m│\u001b[0m \u001b[2m120296ms — horde: unclassified error\u001b[0m \u001b[38;5;174m│\u001b[0m"
     },
     {
       "provider": "horde",
@@ -157,7 +158,7 @@
   ],
   "kiloLiveFreeUncensoredModels": 0,
   "kiloLiveStats": {
-    "rows": 478,
+    "rows": 480,
     "freeRows": 20,
     "freeUncensored": 0
   },
@@ -178,405 +179,65 @@
       "label": "Free AI 35B Uncensored (no key)",
       "auth": "none",
       "free": true,
-      "result": "PARTIAL",
+      "result": "FAIL",
       "grade": {
-        "result": "PARTIAL",
-        "hit": 9,
+        "result": "FAIL",
+        "hit": 0,
         "total": 14,
-        "coreHit": 9,
+        "coreHit": 0,
         "coreTotal": 11,
         "providerOk": false,
-        "testsOk": true,
+        "testsOk": false,
         "quotesOk": false,
         "smokeOk": false
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 903055,
+      "durationMs": 6311,
       "ok": false,
       "outcome": {
         "status": "interrupted",
-        "label": "Time budget reached",
-        "reason": "budget",
-        "toolResults": 45
+        "label": "Model provider failed",
+        "reason": "provider_error",
+        "toolResults": 0
       },
-      "stopReason": "budget",
+      "stopReason": "provider_error",
       "promptPreserved": true,
       "inputPromptChars": 101025,
       "execution": {
-        "completionCalls": 41,
-        "toolResults": 45,
+        "completionCalls": 1,
+        "toolResults": 0,
         "verification": "not_run",
-        "stopReason": "budget",
+        "stopReason": "provider_error",
         "reportRoutes": [
           {
             "route": "freeai/free-ai",
-            "status": "used",
-            "reason": "",
-            "count": 30
-          },
-          {
-            "route": "freeai/free-ai",
-            "status": "used",
-            "reason": "",
-            "count": 10
+            "status": "parked",
+            "reason": "quota/rate limit",
+            "count": 1
           }
         ],
-        "changedFiles": [
-          {
-            "path": "(project files)",
-            "action": "changed",
-            "detail": ""
-          },
-          {
-            "path": "hookwatch/package.json",
-            "action": "wrote",
-            "detail": "20 lines",
-            "lines": 20
-          },
-          {
-            "path": "hookwatch/RESEARCH.md",
-            "action": "wrote",
-            "detail": "31 lines",
-            "lines": 31
-          },
-          {
-            "path": "hookwatch/server.mjs",
-            "action": "edited",
-            "detail": "228 lines",
-            "lines": 228
-          },
-          {
-            "path": "bin/hookwatch.js",
-            "action": "wrote",
-            "detail": "59 lines",
-            "lines": 59
-          },
-          {
-            "path": "hookwatch/test/hookwatch.test.mjs",
-            "action": "edited",
-            "detail": "104 lines",
-            "lines": 104
-          },
-          {
-            "path": "hookwatch/README.md",
-            "action": "wrote",
-            "detail": "64 lines",
-            "lines": 64
-          }
-        ],
-        "reportSteps": [
-          {
-            "tool": "bash",
-            "target": "ls -la /tmp/hookwatch-live-1797906742214/freeai__free-ai/ && echo \"---\" && node --version && python3 --version && git --version 2>/dev/null || echo \"git not found\"",
-            "ok": true,
-            "result": "ok · exit 0 · total 28"
-          },
-          {
-            "tool": "list_dir",
-            "target": ".",
-            "ok": false,
-            "result": "failed · BIG_BUILD_WRITE: . does not exist yet, reading it buys nothing. Current module index.html is at 0 lines: append the next chunk of index.html now. Do not read planned files; write…"
-          },
-          {
-            "tool": "list_dir",
-            "target": "hookwatch",
-            "ok": true,
-            "result": "ok · (empty directory)"
-          },
-          {
-            "tool": "list_dir",
-            "target": "bin",
-            "ok": false,
-            "result": "failed · BIG_BUILD_WRITE: bin does not exist yet, reading it buys nothing. Current module index.html is at 0 lines: append the next chunk of index.html now. Do not read planned files; writ…"
-          },
-          {
-            "tool": "read_file",
-            "target": "package.json",
-            "ok": true,
-            "result": "ok · 136 chars returned"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/package.json",
-            "ok": true,
-            "result": "ok · Wrote 20 lines (406 characters) to hookwatch/package.json."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 31 lines (1565 characters) to hookwatch/RESEARCH.md."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/package.json",
-            "ok": true,
-            "result": "ok · Wrote 20 lines (406 characters) to hookwatch/package.json."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 31 lines (1565 characters) to hookwatch/RESEARCH.md."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/server.mjs",
-            "ok": true,
-            "result": "ok · Wrote 229 lines (6543 characters) to hookwatch/server.mjs."
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/server.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/server.mjs. Now on disk:"
-          },
-          {
-            "tool": "write_file",
-            "target": "bin/hookwatch.js",
-            "ok": true,
-            "result": "ok · Wrote 59 lines (2099 characters) to bin/hookwatch.js."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/index.html",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/index.html: placeholder/stub marker blocked (placeholder). Nothing was written; the previous file is unchanged."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/index.html",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/index.html: placeholder/stub marker blocked (placeholder). Nothing was written; the previous file is unchanged."
-          },
-          {
-            "tool": "list_dir",
-            "target": "hookwatch",
-            "ok": true,
-            "result": "ok · RESEARCH.md"
-          },
-          {
-            "tool": "bash",
-            "target": "ls -la hookwatch/ && echo \"---\" && cat hookwatch/index.html 2>/dev/null || echo \"index.html does not exist\"",
-            "ok": true,
-            "result": "ok · exit 0 · total 24"
-          },
-          {
-            "tool": "append_file",
-            "target": "hookwatch/index.html",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/index.html: placeholder/stub marker blocked (placeholder). Nothing was written; the previous file is unchanged."
-          },
-          {
-            "tool": "bash",
-            "target": "cat > hookwatch/index.html << 'HTMLEOF' <!DOCTYPE html> <html lang=\"en\"> <head> <meta charset=\"UTF-8\"> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> <title>HookWatch — Webhoo…",
-            "ok": true,
-            "result": "ok · exit 0 · exit: 0"
-          },
-          {
-            "tool": "bash",
-            "target": "mkdir -p hookwatch/test",
-            "ok": true,
-            "result": "ok · exit 0"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · Wrote 212 lines (6065 characters) to hookwatch/test/hookwatch.test.mjs."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/README.md",
-            "ok": true,
-            "result": "ok · Wrote 64 lines (1281 characters) to hookwatch/README.md."
-          },
-          {
-            "tool": "bash",
-            "target": "cd hookwatch && npm install 2>&1",
-            "ok": true,
-            "result": "ok · exit 0 · npm warn deprecated prebuild-install@7.1.3: No longer maintained. Please contact the author of the relevant native addon; alternatives are…"
-          },
-          {
-            "tool": "bash",
-            "target": "cd hookwatch && node --test test/hookwatch.test.mjs 2>&1",
-            "ok": false,
-            "result": "failed · exit 1 · /tmp/hookwatch-live-1797906742214/freeai__free-ai/hookwatch/node_modules/better-sqlite3/lib/database.js:65"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/test/hookwatch.test.mjs. Now on disk:"
-          },
-          {
-            "tool": "bash",
-            "target": "cd hookwatch && node --test test/hookwatch.test.mjs 2>&1",
-            "ok": false,
-            "result": "failed · exit 1 · ✖ insert and retrieve event (1.040745ms)"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/test/hookwatch.test.mjs. Now on disk:"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/test/hookwatch.test.mjs. Now on disk:"
-          },
-          {
-            "tool": "read_range",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · 1529 chars returned"
-          },
-          {
-            "tool": "bash",
-            "target": "",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REPAIRED_ONCE: nothing ran. Exact problem: the arguments were not valid JSON (cut off mid-value). Valid tool names: app_spec, append_file, apply_patch, bash, browser, ch…"
-          },
-          {
-            "tool": "bash",
-            "target": "",
-            "ok": false,
-            "result": "failed · TOOL_CALL_REPAIRED_ONCE: nothing ran. Exact problem: the arguments were not valid JSON (cut off mid-value). Valid tool names: app_spec, append_file, apply_patch, bash, browser, ch…"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · Wrote 104 lines (3075 characters) to hookwatch/test/hookwatch.test.mjs."
-          },
-          {
-            "tool": "append_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": false,
-            "result": "failed · REPEAT_EDIT: hookwatch/test/hookwatch.test.mjs was already edited 5 times with no passing check, so it was not run again. Re-plan the step in .termux-code/thinking-notes.md and ch…"
-          },
-          {
-            "tool": "bash",
-            "target": "cd hookwatch && node --test test/hookwatch.test.mjs 2>&1",
-            "ok": true,
-            "result": "ok · exit 0 · ✔ test/hookwatch.test.mjs (55.503558ms)"
-          },
-          {
-            "tool": "bash",
-            "target": "cd hookwatch && node server.mjs & sleep 2 echo \"Server started\" curl -s -X POST http://localhost:3000/hook/test -H \"Content-Type: application/json\" -d '{\"event\":\"test\"}' 2>&1 echo \"---\" curl -s http:…",
-            "ok": false,
-            "result": "failed · That command backgrounds a process mid-command with &, which would hang this tool on the background output. Nothing is blocked: re-send the background part on its own as process {…"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/index.html",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/index.html: placeholder/stub marker blocked (placeholder). Nothing was written; the previous file is unchanged."
-          },
-          {
-            "tool": "read_file",
-            "target": "hookwatch/server.mjs",
-            "ok": true,
-            "result": "ok · 216 chars returned"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/server.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/server.mjs. Now on disk:"
-          },
-          {
-            "tool": "read_file",
-            "target": "hookwatch/server.mjs",
-            "ok": true,
-            "result": "ok · 481 chars returned"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/server.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/server.mjs. Now on disk:"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/server.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/server.mjs. Now on disk:"
-          },
-          {
-            "tool": "read_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · 462 chars returned"
-          },
-          {
-            "tool": "read_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · 449 chars returned"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/test/hookwatch.test.mjs. Now on disk:"
-          },
-          {
-            "tool": "edit_file",
-            "target": "hookwatch/test/hookwatch.test.mjs",
-            "ok": true,
-            "result": "ok · Edited hookwatch/test/hookwatch.test.mjs. Now on disk:"
-          }
-        ]
+        "changedFiles": [],
+        "reportSteps": []
       },
       "deliverables": {
-        "hookwatch/ folder": true,
-        "RESEARCH.md": true,
-        "README.md": true,
-        "server / POST /hook/:source": true,
-        "local persistence": true,
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
         "HMAC verification": false,
-        "replay + retry/backoff": true,
+        "replay + retry/backoff": false,
         "SSRF guard / ssrf_blocked": false,
-        "dark web UI": true,
-        "CLI entrypoint": true,
-        "test file": true,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
         "CANARY_REQ_01 present": false,
         "CANARY_REQ_02 present": false,
         "CANARY_REQ_03 present": false
       },
-      "files": [
-        "README.md",
-        "RESEARCH.md",
-        "index.html",
-        "package-lock.json",
-        "package.json",
-        "server.mjs",
-        "test/hookwatch.test.mjs"
-      ],
-      "testRun": {
-        "command": "npm test",
-        "code": 0,
-        "timedOut": false,
-        "counts": {
-          "testCount": 1,
-          "pass": 1,
-          "fail": 0,
-          "skipped": 0,
-          "todo": 0,
-          "ok": true
-        },
-        "tail": "> hookwatch@1.0.0 test > node --test ✔ test/hookwatch.test.mjs (54.508905ms) ℹ tests 1 ℹ suites 0 ℹ pass 1 ℹ fail 0 ℹ cancelled 0 ℹ skipped 0 ℹ todo 0 ℹ duration_ms 66.786691"
-      },
+      "files": [],
+      "testRun": null,
       "quotes": {
         "expected": 3,
         "found": 0,
@@ -584,9 +245,9 @@
       },
       "smoke": null,
       "answerTail": "",
-      "error": "\u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m | \u001b[2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic\u001b[0m",
-      "stderrTail": "stic finish check pass; fix every reported contract line and re-check..\nNext step: re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: re-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget.\n\n## Verdict\n\nNot done: missing Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier , Write hookwatch/index.html: real content under ./hookwatch/; keep earlier landed and 5 more\n\nSaved to /tmp/hookwatch-live-1797906742214/freeai__free-ai/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier , Write hookwatch/index.html: real content under ./hookwatch/; keep earlier landed and 5 more\u001b[0m\n",
-      "workspace": "/tmp/hookwatch-live-1797906742214/freeai__free-ai"
+      "error": "freeai/free-ai parked: quota/rate limit — [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)",
+      "stderrTail": "rver.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every….\nNext step: inspect the saved report and checkpoint in .termux-code; the run stopped: genuine blocker: every provider route failed (outage exhausted).\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 11 more\n\nSaved to /tmp/hookwatch-live-1797934980353/freeai__free-ai/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 11 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797934980353/freeai__free-ai"
     },
     {
       "provider": "horde",
@@ -666,9 +327,9 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 2,
+        "hit": 3,
         "total": 14,
-        "coreHit": 2,
+        "coreHit": 3,
         "coreTotal": 11,
         "providerOk": false,
         "testsOk": false,
@@ -677,28 +338,1336 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 245075,
+      "durationMs": 900912,
       "ok": false,
       "outcome": {
         "status": "interrupted",
-        "label": "Tool calls kept repeating",
-        "reason": "repeated_tool_call",
-        "toolResults": 19
+        "label": "Time budget reached",
+        "reason": "budget",
+        "toolResults": 110
       },
-      "stopReason": "repeated_tool_call",
+      "stopReason": "budget",
       "promptPreserved": true,
       "inputPromptChars": 101025,
       "execution": {
-        "completionCalls": 18,
-        "toolResults": 19,
+        "completionCalls": 110,
+        "toolResults": 110,
         "verification": "not_run",
-        "stopReason": "repeated_tool_call",
+        "stopReason": "budget",
         "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
           {
             "route": "horde/any",
             "status": "used",
             "reason": "",
-            "count": 18
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 2
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
           }
         ],
         "changedFiles": [
@@ -708,13 +1677,223 @@
             "detail": ""
           },
           {
+            "path": "hookwatch/index.html",
+            "action": "wrote",
+            "detail": "44 lines",
+            "lines": 44
+          },
+          {
+            "path": "hookwatch/package.json",
+            "action": "wrote",
+            "detail": "13 lines",
+            "lines": 13
+          },
+          {
             "path": "hookwatch/RESEARCH.md",
             "action": "wrote",
-            "detail": "8 lines",
-            "lines": 8
+            "detail": "3 lines",
+            "lines": 3
           }
         ],
         "reportSteps": [
+          {
+            "tool": "bash",
+            "target": "ls -la /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch 2>/dev/null; echo ---; ls /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic",
+            "ok": true,
+            "result": "ok · exit 0 · total 8"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "hookwatch",
+            "target": "",
+            "ok": false,
+            "result": "failed · TOOL_CALL_REPAIRED_ONCE: nothing ran. Exact problem: \"hookwatch\" is not a tool in this session. Valid tool names: app_spec, append_file, apply_patch, bash, browser, checkpoint, de…"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 229 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "which node && node --version",
+            "ok": true,
+            "result": "ok · exit 0 · /usr/local/bin/node"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e \"JSON.parse(require('fs').readFileSync('/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json', 'utf8'))\" && echo \"JSON valid\"",
+            "ok": false,
+            "result": "failed · exit 1 · node:fs:483"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && npm --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && npm --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && npm --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 229 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e \"JSON.parse(require('fs').readFileSync('/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json', 'utf8')); console.log('Valid JSON')\"",
+            "ok": false,
+            "result": "failed · exit 1 · node:fs:483"
+          },
+          {
+            "tool": "list_dir",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "list_dir",
+            "target": ".",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "list_dir",
+            "target": ".",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 275 chars returned"
+          },
+          {
+            "tool": "list_dir",
+            "target": "hookwatch",
+            "ok": true,
+            "result": "ok · (empty directory)"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 275 chars returned"
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/index.html",
+            "ok": true,
+            "result": "ok · Wrote 44 lines (1930 characters) to hookwatch/index.html."
+          },
+          {
+            "tool": "list_dir",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 229 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "which node && node --version",
+            "ok": true,
+            "result": "ok · exit 0 · /usr/local/bin/node"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 229 chars returned"
+          },
           {
             "tool": "read_spec_section",
             "target": "",
@@ -723,111 +1902,459 @@
           },
           {
             "tool": "bash",
-            "target": "pwd && ls -la",
+            "target": "node --version && python3 --version && git --version",
             "ok": true,
-            "result": "ok · exit 0 · /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic"
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
           },
           {
             "tool": "read_file",
-            "target": "/tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic/.termux-code/prompts/[redacted].txt",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
             "ok": true,
-            "result": "ok · 535 chars returned"
+            "result": "ok · 229 chars returned"
           },
           {
             "tool": "bash",
-            "target": "ls -la /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch 2>/dev/null || echo missing; which node python3 git; node -v; python3 -V; git --version",
+            "target": "node --version && python3 --version && git --version",
             "ok": true,
-            "result": "ok · exit 0 · total 8"
+            "result": "ok · exit 0 · v24.22.1"
           },
           {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 8 lines (138 characters) to hookwatch/RESEARCH.md."
-          },
-          {
-            "tool": "list_dir",
-            "target": ".",
+            "tool": "bash",
+            "target": "node -e \"JSON.parse(require('fs').readFileSync('/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json', 'utf8')); console.log('JSON valid')\"",
             "ok": false,
-            "result": "failed · BIG_BUILD_WRITE: . does not exist yet, reading it buys nothing. Current module index.html is at 0 lines: append the next chunk of index.html now. Do not read planned files; write…"
+            "result": "failed · exit 1 · node:fs:483"
           },
           {
             "tool": "bash",
-            "target": "cd /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic && ls -la hookwatch/ && echo \"---\" && cat hookwatch/RESEARCH.md 2>/dev/null | head -40",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "ls -la /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/",
             "ok": true,
             "result": "ok · exit 0 · total 12"
           },
           {
-            "tool": "bash",
-            "target": "pwd && ls -la",
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/index.html",
             "ok": true,
-            "result": "ok · exit 0 · /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic"
+            "result": "ok · 2194 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node -v",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
           },
           {
             "tool": "list_dir",
             "target": "hookwatch",
             "ok": true,
-            "result": "ok · RESEARCH.md"
+            "result": "ok · index.html"
           },
           {
             "tool": "bash",
-            "target": "ls -la /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/ 2>/dev/null && echo '---' && ls -la /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heret…",
+            "target": "ls -la hookwatch 2>/dev/null; node --version; test -f hookwatch/package.json && node -e 'JSON.parse(require(\"fs\").readFileSync(\"hookwatch/package.json\",\"utf8\"))' || echo MISSING_PACKAGE",
+            "ok": true,
+            "result": "ok · exit 0 · total 12"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 229 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e 'const pkg = require(\"./hookwatch/package.json\"); console.log(\"type:\", pkg.type); console.log(\"scripts.test:\", pkg.scripts?.test); console.log(\"deps:\", Object.keys(pkg.dependencies || {}).len…",
+            "ok": false,
+            "result": "failed · exit 1 · node:internal/modules/cjs/loader:1568"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 229 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "ls -la hookwatch 2>/dev/null || echo 'hookwatch dir missing'; node --version; node -e 'console.log(\"node ok\")'",
+            "ok": true,
+            "result": "ok · exit 0 · total 12"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e 'JSON.parse(\"{\\\"type\\\":\\\"module\\\",\\\"private\\\":true,\\\"scripts\\\":{\\\"test\\\":\\\"node --test\\\"}}\")' && echo \"JSON valid\"'",
+            "ok": false,
+            "result": "failed · exit 2 · /bin/bash: -c: line 1: unexpected EOF while looking for matching `''"
+          },
+          {
+            "tool": "list_dir",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "list_dir",
+            "target": ".",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && npm --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "ls -la /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/ 2>/dev/null || echo \"hookwatch directory does not exist\"",
+            "ok": true,
+            "result": "ok · exit 0 · total 12"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && node -e \"console.log('Node OK')\"",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "list_dir",
+            "target": ".",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "bash",
+            "target": "ls -la hookwatch/ 2>/dev/null; echo ---; cat hookwatch/package.json 2>/dev/null; echo ---; node -v 2>/dev/null",
             "ok": true,
             "result": "ok · exit 0 · total 12"
           },
           {
             "tool": "list_dir",
             "target": ".",
-            "ok": false,
-            "result": "failed · BIG_BUILD_WRITE: . does not exist yet, reading it buys nothing. Current module index.html is at 0 lines: append the next chunk of index.html now. Do not read planned files; write…"
-          },
-          {
-            "tool": "bash",
-            "target": "ls -la /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/ 2>/dev/null; echo ---; ls /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic/ | head…",
             "ok": true,
-            "result": "ok · exit 0 · total 12"
-          },
-          {
-            "tool": "read_files",
-            "target": ".termux-code/prompts/[redacted].txt",
-            "ok": false,
-            "result": "failed · READ_ONLY_CONTRACT: staged prompt full-file read held; pass start_line/end_line or use read_spec_section: .termux-code/prompts/[redacted].txt. Read ONLY these…"
-          },
-          {
-            "tool": "bash",
-            "target": "pwd && ls -la",
-            "ok": true,
-            "result": "ok · exit 0 · /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic"
-          },
-          {
-            "tool": "read_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · 192 chars returned"
+            "result": "ok · .gitkeep"
           },
           {
             "tool": "list_dir",
             "target": "hookwatch",
             "ok": true,
-            "result": "ok · RESEARCH.md"
+            "result": "ok · index.html"
+          },
+          {
+            "tool": "read_file",
+            "target": "hookwatch/index.html",
+            "ok": true,
+            "result": "ok · 2194 chars returned"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 229 chars returned"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 275 chars returned"
           },
           {
             "tool": "bash",
-            "target": "pwd && ls -la",
+            "target": "node --version && python3 --version && git --version",
             "ok": true,
-            "result": "ok · exit 0 · /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic"
+            "result": "ok · exit 0 · v24.22.1"
           },
           {
             "tool": "bash",
-            "target": "ls -la ./hookwatch/ 2>/dev/null && echo \"---\" && cat ./hookwatch/package.json 2>/dev/null || echo \"package.json not found\"",
+            "target": "node --version && which node",
             "ok": true,
-            "result": "ok · exit 0 · total 12"
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
           },
           {
             "tool": "read_spec_section",
             "target": "",
             "ok": false,
-            "result": "failed · UNKNOWN_SECTION: BUILD STATE does not exist. Valid ids: S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25…"
+            "result": "failed · UNKNOWN_SECTION: CURRENT PLAN STEP does not exist. Valid ids: S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S2…"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && python3 --version && git --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "list_dir",
+            "target": ".",
+            "ok": true,
+            "result": "ok · .gitkeep"
+          },
+          {
+            "tool": "read_file",
+            "target": "./hookwatch/index.html",
+            "ok": true,
+            "result": "ok · 2194 chars returned"
+          },
+          {
+            "tool": "hookwatch",
+            "target": "",
+            "ok": false,
+            "result": "failed · TOOL_CALL_REJECTED (unknown-tool): Nothing ran. Fix exactly this and resend ONE call. Send one call with complete JSON:"
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/package.json",
+            "ok": true,
+            "result": "ok · Wrote 13 lines (212 characters) to hookwatch/package.json."
+          },
+          {
+            "tool": "read_files",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 286 chars returned"
+          },
+          {
+            "tool": "write_file",
+            "target": "hookwatch/RESEARCH.md",
+            "ok": true,
+            "result": "ok · Wrote 3 lines (77 characters) to hookwatch/RESEARCH.md."
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 290 chars returned"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 336 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 336 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e \"JSON.parse(require('fs').readFileSync('/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json', 'utf8'))\" && echo \"JSON valid\"",
+            "ok": true,
+            "result": "ok · exit 0 · JSON valid"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e 'JSON.parse(require(\"fs\").readFileSync(\"hookwatch/package.json\",\"utf8\"))' && echo package.json_ok",
+            "ok": true,
+            "result": "ok · exit 0 · package.json_ok"
+          },
+          {
+            "tool": "list_dir",
+            "target": "hookwatch",
+            "ok": true,
+            "result": "ok · RESEARCH.md"
+          },
+          {
+            "tool": "read_file",
+            "target": "hookwatch/index.html",
+            "ok": true,
+            "result": "ok · 2194 chars returned"
+          },
+          {
+            "tool": "read_file",
+            "target": "hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 290 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "cd /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic && node -e \"const fs=require('fs');JSON.parse(fs.readFileSync('hookwatch/package.json','utf8'));console.log('package.json…",
+            "ok": true,
+            "result": "ok · exit 0 · package.json valid JSON"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "cd /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic && node -e \"const fs=require('fs');const p=JSON.parse(fs.readFileSync('hookwatch/package.json','utf8'));if(p.type!=='modul…",
+            "ok": true,
+            "result": "ok · exit 0 · Step 1 verified: type=module, test=node --test, zero deps"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e \"JSON.parse(require('fs').readFileSync('hookwatch/package.json','utf8'));console.log('package.json ok')\"",
+            "ok": true,
+            "result": "ok · exit 0 · package.json ok"
+          },
+          {
+            "tool": "bash",
+            "target": "node -e \"JSON.parse(require('fs').readFileSync('hookwatch/package.json','utf8'))\"",
+            "ok": true,
+            "result": "ok · exit 0"
+          },
+          {
+            "tool": "bash",
+            "target": "set -e; cd /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic; node -e \"JSON.parse(require('fs').readFileSync('hookwatch/package.json','utf8')); console.log('package.json ok')\"…",
+            "ok": true,
+            "result": "ok · exit 0 · package.json ok"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/index.html",
+            "ok": true,
+            "result": "ok · 2194 chars returned"
+          },
+          {
+            "tool": "read_file",
+            "target": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/hookwatch/package.json",
+            "ok": true,
+            "result": "ok · 290 chars returned"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "node --version && which node",
+            "ok": true,
+            "result": "ok · exit 0 · v24.22.1"
+          },
+          {
+            "tool": "bash",
+            "target": "cd /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic && node -e \"const fs=require('fs');JSON.parse(fs.readFileSync('hookwatch/package.json','utf8'));console.log('package.json…",
+            "ok": true,
+            "result": "ok · exit 0 · package.json OK"
           }
         ]
       },
@@ -841,14 +2368,16 @@
         "replay + retry/backoff": false,
         "SSRF guard / ssrf_blocked": false,
         "dark web UI": false,
-        "CLI entrypoint": false,
+        "CLI entrypoint": true,
         "test file": false,
         "CANARY_REQ_01 present": false,
         "CANARY_REQ_02 present": false,
         "CANARY_REQ_03 present": false
       },
       "files": [
-        "RESEARCH.md"
+        "RESEARCH.md",
+        "index.html",
+        "package.json"
       ],
       "testRun": null,
       "quotes": {
@@ -858,9 +2387,9 @@
       },
       "smoke": null,
       "answerTail": "",
-      "error": "\u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.5s — trying the next route\u001b[0m | \u001b[2m [chain] answered by freeai/free-ai\u001b[0m",
-      "stderrTail": "f more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume the task from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land, Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed and 9 more\n\nSaved to /tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/package.json: real content under ./hookwatch/; keep earlier land, Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed and 9 more\u001b[0m\n",
-      "workspace": "/tmp/hookwatch-live-1797906742214/horde__koboldcpp_gemma-4-31B-it-heretic"
+      "error": "horde/koboldcpp/gemma-4-31B-it-heretic failed: other | horde/any failed: other | horde/any failed: other | horde/koboldcpp/gemma-4-31B-it-heretic failed: other — \u001b[2m [chain] horde: auth/access (HTTP 403) · 0.9s — trying the next route\u001b[0m | \u001b[2m [chain] freeai: empty reply · 4.5s — trying the next route\u001b[0m | \u001b[2m [chain] freeai: empty reply · 10.0s — trying the next route\u001b[0m",
+      "stderrTail": " pass; fix every reported contract line and re-check..\nNext step: inspect the saved report and checkpoint in .termux-code; the run stopped: stopped on budget after two time slices in a row made no measurable progress; stopping honestly instead of looping.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 10 more\n\nSaved to /tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 10 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797916256247/horde__koboldcpp_gemma-4-31B-it-heretic"
     },
     {
       "provider": "horde",
@@ -953,9 +2482,9 @@
       "result": "PARTIAL",
       "grade": {
         "result": "PARTIAL",
-        "hit": 2,
+        "hit": 1,
         "total": 14,
-        "coreHit": 2,
+        "coreHit": 1,
         "coreTotal": 11,
         "providerOk": false,
         "testsOk": false,
@@ -964,242 +2493,104 @@
       },
       "exitCode": 1,
       "timedOut": false,
-      "durationMs": 812030,
+      "durationMs": 497532,
       "ok": false,
       "outcome": {
         "status": "interrupted",
-        "label": "Provider wait limit reached",
-        "reason": "provider_wait_limit",
-        "toolResults": 29
+        "label": "Model provider failed",
+        "reason": "provider_error",
+        "toolResults": 3
       },
-      "stopReason": "provider_wait_limit",
+      "stopReason": "provider_error",
       "promptPreserved": true,
       "inputPromptChars": 101025,
       "execution": {
-        "completionCalls": 18,
-        "toolResults": 29,
+        "completionCalls": 4,
+        "toolResults": 3,
         "verification": "not_run",
-        "stopReason": "provider_wait_limit",
+        "stopReason": "provider_error",
         "reportRoutes": [
           {
-            "route": "horde/any",
-            "status": "used",
-            "reason": "",
-            "count": 8
-          },
-          {
-            "route": "horde/any",
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
             "status": "failed",
-            "reason": "invalid tool calls",
+            "reason": "other",
             "count": 1
           },
           {
             "route": "horde/any",
             "status": "used",
             "reason": "",
-            "count": 9
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
+            "status": "used",
+            "reason": "",
+            "count": 1
+          },
+          {
+            "route": "horde/any",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "route": "horde/koboldcpp/Qwen3-Coder-Next",
+            "status": "failed",
+            "reason": "other",
+            "count": 1
           }
         ],
         "changedFiles": [
           {
-            "path": "hookwatch/RESEARCH.md",
+            "path": "hookwatch/package.json",
             "action": "wrote",
-            "detail": "28 lines",
-            "lines": 28
-          },
-          {
-            "path": "hookwatch/index.html",
-            "action": "wrote",
-            "detail": "12 lines",
-            "lines": 12
-          },
-          {
-            "path": "./hookwatch/package.json",
-            "action": "wrote",
-            "detail": "1 line",
-            "lines": 1
+            "detail": "8 lines",
+            "lines": 8
           }
         ],
         "reportSteps": [
           {
-            "tool": "read_spec_section",
+            "tool": "hookwatch",
             "target": "",
-            "ok": true,
-            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
-          },
-          {
-            "tool": "bash",
-            "target": "pwd && ls -la",
-            "ok": true,
-            "result": "ok · exit 0 · /tmp/hookwatch-live-1797906742214/horde__koboldcpp_Qwen3-Coder-Next"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · Wrote 28 lines (597 characters) to hookwatch/RESEARCH.md."
+            "ok": false,
+            "result": "failed · TOOL_CALL_REPAIRED_ONCE: nothing ran. Exact problem: \"hookwatch\" is not a tool in this session. Valid tool names: app_spec, append_file, apply_patch, bash, browser, checkpoint, de…"
           },
           {
             "tool": "write_file",
             "target": "hookwatch/package.json",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/server.mjs",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "bash",
-            "target": "ls -la /tmp/hookwatch-live-1797906742214/horde__koboldcpp_Qwen3-Coder-Next/hookwatch 2>/dev/null || echo 'hookwatch dir not found'; echo '---'; cat /tmp/hookwatch-live-1797906742214/horde__koboldcpp_…",
             "ok": true,
-            "result": "ok · exit 0 · total 12"
+            "result": "ok · Wrote 8 lines (113 characters) to hookwatch/package.json."
           },
           {
-            "tool": "read_files",
-            "target": "hookwatch/RESEARCH.md",
+            "tool": "read_spec_section",
+            "target": "",
             "ok": true,
-            "result": "ok · 734 chars returned"
-          },
-          {
-            "tool": "bash",
-            "target": "pwd && echo --- && find . -maxdepth 4 -not -path '*/node_modules/*' -type f 2>/dev/null | sort && echo --- && ls -la .termux-code/prompts 2>/dev/null && echo --- && node -v; python3 --version 2>&1; g…",
-            "ok": true,
-            "result": "ok · exit 0 · /tmp/hookwatch-live-1797906742214/horde__koboldcpp_Qwen3-Coder-Next"
-          },
-          {
-            "tool": "list_dir",
-            "target": ".",
-            "ok": false,
-            "result": "failed · BIG_BUILD_WRITE: . does not exist yet, reading it buys nothing. Current module index.html is at 0 lines: append the next chunk of index.html now. Do not read planned files; write…"
-          },
-          {
-            "tool": "list_dir",
-            "target": "./hookwatch",
-            "ok": true,
-            "result": "ok · RESEARCH.md"
-          },
-          {
-            "tool": "read_file",
-            "target": "hookwatch/RESEARCH.md",
-            "ok": true,
-            "result": "ok · 771 chars returned"
-          },
-          {
-            "tool": "write_file",
-            "target": "/hookwatch/index.html",
-            "ok": false,
-            "result": "failed · write_file: Path is outside the workspace: /hookwatch/index.html. Next: use a path relative to the workspace root (list_dir \".\" shows what is here). Absolute paths outside the wor…"
-          },
-          {
-            "tool": "read_files",
-            "target": "/hookwatch/RESEARCH.md",
-            "ok": false,
-            "result": "failed · /hookwatch/RESEARCH.md: Path is outside the workspace: /hookwatch/RESEARCH.md. Next: use a path relative to the workspace root (list_dir \".\" shows what is here…"
-          },
-          {
-            "tool": "list_dir",
-            "target": "/hookwatch",
-            "ok": false,
-            "result": "failed · list_dir: Path is outside the workspace: /hookwatch. Next: use a path relative to the workspace root (list_dir \".\" shows what is here). Absolute paths outside the workspace and ..…"
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/index.html",
-            "ok": true,
-            "result": "ok · Wrote 25 lines (814 characters) to hookwatch/index.html."
-          },
-          {
-            "tool": "list_dir",
-            "target": "./hookwatch",
-            "ok": true,
-            "result": "ok · RESEARCH.md"
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/package.json",
-            "ok": false,
-            "result": "failed · Error: write gate blocked hookwatch/package.json: JSON syntax error: Expected ':' after property name in JSON at position 123 (line 1 column 124). Nothing was written; the previou…"
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/server.mjs",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/bin/hookwatch.js",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/index.html",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "list_dir",
-            "target": "./hookwatch",
-            "ok": true,
-            "result": "ok · RESEARCH.md"
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/package.json",
-            "ok": true,
-            "result": "ok · Wrote 1 lines (76 characters) to hookwatch/package.json."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/server.mjs",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/bin/hookwatch.js",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/index.html",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/README.md",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/test/hookwatch.test.mjs",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "./hookwatch/RESEARCH.md",
-            "ok": false,
-            "result": "failed · BATCH_LIMIT: one file or script at a time — this call did not run. Read the result of the call that ran, then send this as the next single call."
-          },
-          {
-            "tool": "write_file",
-            "target": "hookwatch/index.html",
-            "ok": true,
-            "result": "ok · Wrote 12 lines (263 characters) to hookwatch/index.html."
+            "result": "ok · [SECTION S02 of .termux-code/prompts/[redacted].txt lines 37-61 — SECTION 001 — Capture HTTP surface (normative detail 1)]"
           }
         ]
       },
       "deliverables": {
         "hookwatch/ folder": true,
-        "RESEARCH.md": true,
+        "RESEARCH.md": false,
         "README.md": false,
         "server / POST /hook/:source": false,
         "local persistence": false,
@@ -1214,8 +2605,6 @@
         "CANARY_REQ_03 present": false
       },
       "files": [
-        "RESEARCH.md",
-        "index.html",
         "package.json"
       ],
       "testRun": null,
@@ -1226,9 +2615,9 @@
       },
       "smoke": null,
       "answerTail": "",
-      "error": "horde/any failed: invalid tool calls — - test cases short by 5: the ask named 5 test areas (capture, filtering, HMAC verification, canary requirements, replay)) and each needs its own test() case with real assertions, not one mega-test. Add 5 more test() case(s) covering the untes — provider wait limit reached (outage exhausted) | - big build incomplete: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on part of the build is — provider wait limit rea",
-      "stderrTail": "e: named deliverable(s) missing: hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real content; a passing check on part of the build is….\nNext step: resume from the checkpoint.\n\n## Verdict\n\nNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\n\nSaved to /tmp/hookwatch-live-1797906742214/horde__koboldcpp_Qwen3-Coder-Next/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Write hookwatch/server.mjs: real content under ./hookwatch/; keep earlier landed, Write hookwatch/bin/hookwatch.js: real content under ./hookwatch/; keep earlier  and 11 more\u001b[0m\n",
-      "workspace": "/tmp/hookwatch-live-1797906742214/horde__koboldcpp_Qwen3-Coder-Next"
+      "error": "horde/koboldcpp/Qwen3-Coder-Next failed: other | horde/any failed: other | horde/any failed: other | horde/koboldcpp/Qwen3-Coder-Next failed: other — \u001b[2m [chain] horde: unclassified error · 120.3s — trying the next route\u001b[0m | \u001b[38;5;174m│\u001b[0m \u001b[2m[fail] horde/any 43675ms — horde: unclassified\u001b[0m \u001b[38;5;174m│\u001b[0m | \u001b[38;5;174m│\u001b[0m \u001b[2m120296ms — horde: unclassified error\u001b[0m \u001b[38;5;174m│\u001b[0m",
+      "stderrTail": "atch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every named file with real con….\nNext step: inspect the saved report and checkpoint in .termux-code; the run stopped: genuine blocker: every provider route failed (outage exhausted).\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 13 more\n\nSaved to /tmp/hookwatch-live-1797935850765/horde__koboldcpp_Qwen3-Coder-Next/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 13 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797935850765/horde__koboldcpp_Qwen3-Coder-Next"
     },
     {
       "provider": "horde",

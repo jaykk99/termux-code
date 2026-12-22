@@ -33,6 +33,9 @@ test('write gate blocks empty, stub markers, and syntax-failing writes before la
     assert.equal(plural.ok, false);
     assert.equal(plural.code, 'stub');
     assert.deepEqual(writeStubMarkers('// TODO: implement\nconst x = 1;'), ['TODO: implement']);
+    // Real HTML/JS placeholder UI uses are not stub markers; placeholder prose is.
+    assert.deepEqual(writeStubMarkers('<input placeholder="Filter source"><script>el.placeholder = "Search";</script>'), []);
+    assert.deepEqual(writeStubMarkers('// placeholder body\nconst x = 1;'), ['placeholder']);
 
     await writeFile(path.join(root, 'app.mjs'), 'export const ok = 1;\n');
     const bad = await runTool('write_file', { path: 'app.mjs', content: 'export const ok = ;\n' }, ctx({ requireReads: false }));
