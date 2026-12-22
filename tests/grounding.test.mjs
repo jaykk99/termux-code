@@ -16,6 +16,22 @@ test('ledger: tool evidence supports claims, memory does not', () => {
   assert.ok(bad.issues.some((i) => i.kind === 'unsupported-claim'));
 });
 
+test('non-numeric completion claims need a passing check in this run', () => {
+  const empty = new EvidenceLedger();
+  for (const claim of ['Tests passed.', 'I fixed it.', 'The app works now.', 'verified']) {
+    const check = checkClaims(claim, empty);
+    assert.equal(check.ok, false, claim);
+    assert.ok(check.issues.some((i) => i.kind === 'unsupported-completion-claim'), `${claim}: ${JSON.stringify(check.issues)}`);
+  }
+  const fetchOnly = new EvidenceLedger();
+  fetchOnly.add({ kind: 'fetch', source: 'https://example.com/news', text: 'release notes say tests passed for version 2' });
+  assert.equal(checkClaims('Tests passed.', fetchOnly).ok, false, 'a fetched page is not a local passing check');
+  const passing = new EvidenceLedger();
+  passing.add({ kind: 'bash', source: 'node --test', text: 'tests 12 pass, 0 fail, exit code 0' });
+  assert.equal(checkClaims('Tests passed. I fixed it.', passing).ok, true);
+  assert.equal(checkClaims('Tests passed (unverified).', empty).ok, true, 'an explicit unverified label stays honest');
+});
+
 test('risky money claim needs tool or two domains', () => {
   const ledger = new EvidenceLedger();
   ledger.add({ kind: 'fetch', source: 'https://example.com/pricing', text: 'fee 3.99 percent' });

@@ -56,20 +56,22 @@ describe('whole task in one run', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a spent wall-clock budget slice gets a fresh slice and finishes in the same run', async () => {
+  it('a spent wall-clock budget stops with budget and keeps the checkpoint instead of taking a fresh slice', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-budget-auto-'));
     let clock = 0;
+    let checkpointed = 0;
     const agent = {
       now: () => clock,
       deadlineMs: 1000,
       buildBudgetMs: 1000,
       qualityGates: true,
+      checkpoint: async () => { checkpointed += 1; },
       verify: { enabled: true, command: 'node --test' },
       verifyRunner: async () => 'exit 0\n# pass 2\n# fail 0',
       metrics: {},
       toolRunner: async (name, args, ctx) => {
         const result = await runTool(name, args, { ...ctx, approve: async () => true });
-        // The first slice's deadline passes as its first write lands.
+        // The wall budget passes as the first write lands.
         if (name === 'write_file' && args?.path === 'a.mjs') clock = 2000;
         return result;
       },
@@ -95,15 +97,16 @@ describe('whole task in one run', () => {
         {},
         agent,
       ));
-      assert.ok(out, lines.join('\n'));
-      assert.ok(calls >= 3 && calls <= 6, `first slice then fresh slice finished (${calls} calls)`);
-      assert.equal(agent.metrics.stopReason, 'verified_answer', lines.join('\n'));
-      assert.ok(agent.metrics.autoContinuations >= 1, `autoContinuations=${agent.metrics.autoContinuations}`);
-      assert.ok(agent.deadlineMs > 2000, `deadlineMs=${agent.deadlineMs}`);
-      assert.ok(lines.some((l) => /continuing with a fresh work slice/.test(l)), lines.join('\n'));
-      assert.ok(!lines.some((l) => /say ["']?continue/i.test(l)), lines.join('\n'));
+      assert.equal(out, null, 'budget stop returns no verified answer');
+      assert.ok(calls <= 2, `stopped at the original wall budget (${calls} calls)`);
+      assert.equal(agent.metrics.stopReason, 'budget', lines.join('\n'));
+      assert.equal(agent.metrics.budgetSpent, true);
+      assert.ok(!agent.metrics.autoContinuations, 'no automatic continuation multiplied the budget');
+      assert.equal(agent.deadlineMs, 1000, 'the deadline was not extended by a fresh slice');
+      assert.ok(checkpointed >= 1, 'a checkpoint is written before stopping');
+      assert.ok(lines.some((l) => /\[budget\]/.test(l)), lines.join('\n'));
+      assert.ok(!lines.some((l) => /fresh work slice/.test(l)), lines.join('\n'));
       assert.match(await readFile(path.join(root, 'a.mjs'), 'utf8'), /export const a/);
-      assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

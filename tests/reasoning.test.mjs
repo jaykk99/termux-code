@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, resolvePlanningObjective, parsePlanningVote } from '../lib/reasoning.mjs';
+import { chooseEffort, reasoningPolicy, withReasoningNote, isLocalDefensiveReview, adaptivePanel, withPanelNote, resolvePlanningObjective, parsePlanningVote, shouldSkipPlanningPanel, PLANNING_PANEL_MAX_MS } from '../lib/reasoning.mjs';
 import { parseArgs } from '../lib/cli-args.mjs';
 
 describe('adaptive reasoning classification', () => {
@@ -149,6 +149,17 @@ describe('adaptive planning panel', () => {
       const result = await adaptivePanel({prompt, effort, models, advise:()=>assert.fail('unexpected request')});
       assert.equal(result.reviewers, 0);
     }
+  });
+  it('skips fast money asks and direct quotes while keeping the hard latency cap', async () => {
+    assert.equal(shouldSkipPlanningPanel('swap 1 ETH to USDC'), true);
+    assert.equal(shouldSkipPlanningPanel('send 0.01 BTC to my wallet'), true);
+    assert.equal(shouldSkipPlanningPanel("what's the price of ETH?"), true);
+    assert.equal(shouldSkipPlanningPanel('quote 100 CAD of BTC'), true);
+    assert.equal(shouldSkipPlanningPanel('refactor the entire authentication architecture'), false);
+    assert.equal(PLANNING_PANEL_MAX_MS, 6000);
+    const skipped = await adaptivePanel({ prompt: 'swap 1 ETH to USDC', effort: 'deep', models, advise: () => assert.fail('unexpected request') });
+    assert.equal(skipped.reviewers, 0);
+    assert.equal(skipped.skipped, true);
   });
 });
 

@@ -119,6 +119,18 @@ unrecoverable); small test buy first on a new provider/destination.
   source + time. Mock/fixture and paper checks are labelled SIMULATION
   and never mixed with real chain/balance evidence; no evidence prints
   "Real: not verified", never an unverified "Real: $0".
+- Money actions (`swap`, `send`, `transfer`, `cashout`, `bridge`,
+  `withdraw`, `deposit`, `buy`, `sell`, `approve` with a money asset) are
+  gated separately from reports: the plan must include an unsigned
+  preview, a validated destination address and a balance check, each
+  backed by a live tool result with source/time/block. Messages missing
+  any item are blocked as `money-action-missing-*` / `money-action-unbacked-*`.
+- Secrets (cards, seed phrases, private keys, WIF, xprv, passphrases,
+  bearer tokens) never enter files, checkpoints, reports, receipts,
+  stream-json events or chat output: `lib/secret-guard.mjs` redacts them
+  through one gate on every persistence and print path; a secret-paste
+  refusal tells the owner to move funds or replace the card without
+  echoing the value.
 - Money-report finish check: `lib/money-report-check.mjs` runs on money
   report tasks (wallet balance, swap quote, transfer gas plan, fiat
   conversion, and similar). A report must list every input value and

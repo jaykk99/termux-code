@@ -80,6 +80,22 @@ describe('build finish verification', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  test('verification inside the budget reports stage budget instead of overshooting', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-finish-budget-'));
+    try {
+      await mkdir(path.join(root, 'src'), { recursive: true });
+      await writeFile(path.join(root, 'app-spec.json'), JSON.stringify({ features: { suite: true }, app: { name: 'tiny' } }));
+      for (const rel of ['src/api.mjs', 'src/api-handlers.mjs', 'src/cli-features.mjs', 'src/money.mjs', 'src/services.mjs', 'src/app.mjs', 'src/field-schemas.json', 'package.json']) {
+        await writeFile(path.join(root, rel), rel === 'package.json' ? '{}\n' : 'export const x = 1;\n');
+      }
+      const result = await verifyGeneratedBuild({ root, prompt: '', deadlineMs: 100, now: () => 100 });
+      assert.equal(result.ok, false);
+      assert.equal(result.stage, 'budget');
+      assert.equal(result.budget, true);
+      assert.match(result.error, /wall-clock budget reached/i);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   test('generated app verifies tests + CLI/HTTP smoke and prints the exact values', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-finish-verify-'));
     try {
