@@ -119,7 +119,7 @@ describe('slice E error ladder', () => {
 
 describe('slice E complex task management', () => {
   it('plan and checkpoint carry a 30-module build without truncation', async () => {
-    assert.equal(PLAN_STEPS_MAX, 40);
+    assert.equal(PLAN_STEPS_MAX, 100);
     const board = ['30/30 done', ...Array.from({ length: 30 }, (_, i) => `[ ] ${i + 1}. module ${i + 1}: src/m${i + 1}.mjs + test`)].join('\n');
     const plan = parseTodoBoard(board);
     assert.equal(plan.length, 30);
@@ -165,19 +165,20 @@ describe('slice E complex task management', () => {
     });
     // Failing-tool loops are not progress.
     assert.equal(progressSignature(metricsAt(3, 0)), progressSignature(metricsAt(3, 99)));
-    // Past the soft cap (6) with real progress: keep going.
+    // Past the soft cap (60) with real progress: keep going.
     const progressing = autoContinueDecision(metricsAt(12), {
-      continuations: 8, lastSignature: progressSignature(metricsAt(9)),
+      continuations: 61, lastSignature: progressSignature(metricsAt(9)),
     });
     assert.equal(progressing.action, 'continue');
     assert.equal(progressing.target, 'module 13');
-    // Hard ceiling still ends a runaway.
+    // Hard ceiling (120) still ends a runaway.
     assert.equal(autoContinueDecision(metricsAt(12), {
-      continuations: 24, lastSignature: progressSignature(metricsAt(9)),
+      continuations: 120, lastSignature: progressSignature(metricsAt(9)),
     }).action, 'stop');
     // All modules done + verified shape: nothing to continue.
     const done = metricsAt(30);
     done.stopReason = 'verified_answer';
+    done.verification = 'passed';
     assert.equal(autoContinueDecision(done, { continuations: 9 }).action, 'stop');
   });
 

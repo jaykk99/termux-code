@@ -99,12 +99,12 @@ import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResul
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
 import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
-import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, MAX_AUTO_CONTINUATIONS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
+import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
 import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
-import { parseTodoBoard, planKey, planTitle, planLines, planRecord } from '../lib/task-plan.mjs';
+import { parseTodoBoard, countTodoBoardSteps, planKey, planTitle, planLines, planRecord, PLAN_STEPS_MAX } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { classifyChatIntent, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION } from '../lib/chat-intent.mjs';
@@ -1407,7 +1407,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // allocate no metrics object), so turn() can read the final stop reason and
   // clear a recovered checkpoint once the task has concluded.
   const metrics = agent.metrics || (agent.metrics = {});
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: [], summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
+  const carriedChecks = resumedTask?.carryChanged && Array.isArray(resumedTask.checks)
+    ? resumedTask.checks.filter((c) => c && typeof c === 'object').map((c) => ({ ...c })) : [];
+  if (!(resumedTask?.carryChanged && resumedTask.planTruncated)) delete metrics.planTruncated;
+  delete metrics.budgetSpent;
+  delete metrics.wallBudgetReached;
+  delete metrics.budgetResume;
+  delete metrics.budgetLimitMs;
+  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: carriedChecks, summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
   // Auto-continue slices share one run: files changed in an earlier slice
   // stay observed evidence for this slice's finish/self-check gates, so a
   // fresh budget slice does not report earlier work as never written.
@@ -2690,19 +2697,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? `termux-code --resume ${agent.sessionId} -p "continue"`
         : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
       : 'resume in this session, or rerun with a larger --build-budget';
+    const autoContinueHandles = agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates &&
+      !metrics.plainChat;
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
     metrics.wallBudgetReached = true;
     metrics.budgetResume = resumePath;
     metrics.budgetLimitMs = agent.buildBudgetMs || null;
     noteUnverified(observedCheckCommand || agent.verify?.command || 'build verification',
-      `${budgetText.toLowerCase()} before the build was verified; stopped without asking the model for more work`,
-      `re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: ${resumePath}`);
-    // The wall budget is final for this run: auto-continue never adds a
-    // fresh slice, and one explicit continuation at most can resume later
-    // from the saved checkpoint. Stop while the checkpoint can still be
-    // written and reported honestly.
-    console.log(C.amber(`  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
+      `${budgetText.toLowerCase()} before the build was verified; the time slice ended`,
+      autoContinueHandles
+        ? 'the same run checks progress and starts a fresh slice while work remains'
+        : `re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: ${resumePath}`);
+    // A spent slice is a boundary for an auto-continuing run: the caller
+    // checks progress and starts a fresh slice of the same length with the
+    // checkpoint, files, plan and checks carried over. A non-auto call
+    // still stops here with the checkpoint and resume path.
+    console.log(C.amber(autoContinueHandles
+      ? `  [budget] ${budgetText}; time slice ended (${metrics.toolResults} tool result(s) recorded). Checking progress for a fresh slice in the same run.`
+      : `  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
@@ -6661,7 +6674,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             approve: async () => true,
             todoWrite: (todoArgs) => {
               const parsed = validateTodos(todoArgs?.items);
-              if (!parsed.ok) return todoWriteError(parsed.error);
+              if (!parsed.ok) {
+                if (Array.isArray(todoArgs?.items) && todoArgs.items.length > PLAN_STEPS_MAX) {
+                  metrics.planTruncated = { kept: PLAN_STEPS_MAX, total: todoArgs.items.length };
+                }
+                return todoWriteError(parsed.error);
+              }
               // Live 2026-12-10: a model re-sent the unchanged list twice
               // believing that completes the work (it even annotated the
               // call "All tasks completed successfully"), then died with
@@ -6676,6 +6694,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               agent._turnTodos = todoItems;
               planSteps = todosToPlan(todoItems);
               metrics.summaryPlan = planRecord(planSteps);
+              delete metrics.planTruncated;
               if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
               return renderTodos(todoItems);
             },
@@ -7404,6 +7423,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // a phone can kill this process before the turn reaches its stop path.
       if (call.name === 'todo') {
         const before = planSteps;
+        const totalBoardSteps = countTodoBoardSteps(result);
+        if (totalBoardSteps > PLAN_STEPS_MAX) {
+          metrics.planTruncated = { kept: Math.min(totalBoardSteps, PLAN_STEPS_MAX), total: totalBoardSteps };
+        } else {
+          delete metrics.planTruncated;
+        }
         const steps = parseTodoBoard(result);
         if (steps.length && planKey(steps) !== planKey(before)) {
           planSteps = steps;
@@ -8370,6 +8395,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // gets the same length as the original and stays bounded by the existing
   // auto-continue caps plus the progress check.
   const turnNow = agent.now ?? Date.now;
+  const runStartedAt = turnNow();
   const originalDeadlineMs = Number.isFinite(agent.deadlineMs) ? agent.deadlineMs : null;
   const turnSliceMs = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
     ? agent.buildBudgetMs
@@ -8390,11 +8416,37 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
       const originalPrompt = agent.metrics?.reportPrompt ||
         [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
-      const cap = Number.isInteger(agent.maxAutoContinuations) && agent.maxAutoContinuations >= 0
-        ? agent.maxAutoContinuations : MAX_AUTO_CONTINUATIONS;
+      const limits = autoContinueLimits({
+        env: process.env,
+        max: Number.isInteger(agent.maxAutoContinuations) && agent.maxAutoContinuations >= 0 ? agent.maxAutoContinuations : null,
+        maxHard: Number.isInteger(agent.maxAutoContinuationsHard) && agent.maxAutoContinuationsHard >= 0 ? agent.maxAutoContinuationsHard : null,
+      });
+      const cap = limits.cap;
+      const hardCap = limits.hardCap;
+      const envSlices = Number(process.env.TERMUX_CODE_MAX_TOTAL_SLICES);
+      const maxTotalSlices = Number.isInteger(agent.maxAutoContinuationSlices) && agent.maxAutoContinuationSlices > 0
+        ? agent.maxAutoContinuationSlices
+        : Number.isInteger(envSlices) && envSlices > 0 ? envSlices : Math.max(2, hardCap + 1);
+      const envWall = Number(process.env.TERMUX_CODE_MAX_TOTAL_WALL_MS);
+      const maxTotalWallMs = Number.isFinite(agent.maxTotalRunMs) && agent.maxTotalRunMs > 0
+        ? agent.maxTotalRunMs
+        : Number.isFinite(envWall) && envWall > 0 ? envWall : MAX_AUTO_CONTINUE_WALL_MS;
       let continuations = 0;
       let lastSignature = null;
       let escalated = false;
+      const writeRunLimits = (extra = {}) => {
+        if (!agent.metrics) return;
+        agent.metrics.runLimits = {
+          cap,
+          hardCap,
+          maxSlices: maxTotalSlices,
+          maxTotalWallMs,
+          slices: continuations + 1,
+          elapsedMs: Math.max(0, turnNow() - runStartedAt),
+          ...extra,
+        };
+      };
+      writeRunLimits();
       for (;;) {
         // Self-review before ending or continuing: re-read the task,
         // list what is done, list what is still missing or unverified,
@@ -8405,23 +8457,64 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         });
         console.log(C.dim(review.line));
         if (agent.metrics) agent.metrics.selfReview = review.line;
+        const budgetBoundary = agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent === true;
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, lastSignature, escalated,
+          continuations, cap, hardCap, lastSignature, escalated,
         });
         if (decision.action !== 'continue') {
           if (continuations > 0) {
-            console.log(C.amber(`  [auto-continue] Stopping after ${continuations} continuation(s): ${decision.reason}.`));
+            const doneNow = decision.reason === 'everything done and verified';
+            console.log((doneNow ? C.dim : C.amber)(`  [auto-continue] ${doneNow ? `Complete after ${continuations} continuation(s)` : `Stopping after ${continuations} continuation(s)`} (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}): ${decision.reason}.`));
             if (agent.metrics) agent.metrics.autoContinuations = continuations;
+          }
+          writeRunLimits({ stop: decision.reason });
+          if (agent.metrics?.unverified) {
+            agent.metrics.unverified.nextStep = `inspect the saved report and checkpoint in .termux-code; the run stopped: ${decision.reason}`;
           }
           break;
         }
-        // One automatic continuation per run, then an explicit continuation
-        // or a fresh user turn. This keeps a stuck loop from re-running
-        // without bound on any route.
-        if (continuations >= 1) {
-          if (agent.metrics) agent.metrics.autoContinuations = continuations;
-          console.log(C.amber('  [auto-continue] Stopping after 1 continuation; remaining items are in the report.'));
+        // Overall hard ceilings: a runaway run always ends, even while
+        // every slice makes measurable progress. Both ceilings are named
+        // in the final report.
+        const elapsedMs = Math.max(0, turnNow() - runStartedAt);
+        const nextSlices = continuations + 2;
+        let ceilingStop = null;
+        if (nextSlices > maxTotalSlices) {
+          ceilingStop = `hard ceiling on total time slices reached (${maxTotalSlices} slices)`;
+        } else if (elapsedMs >= maxTotalWallMs) {
+          ceilingStop = `hard ceiling on total wall time reached (${formatElapsed(maxTotalWallMs)} = ${maxTotalWallMs} ms)`;
+        }
+        if (ceilingStop) {
+          writeRunLimits({ stop: ceilingStop });
+          if (agent.metrics) {
+            agent.metrics.autoContinuations = continuations;
+            agent.metrics.autoContinueStop = ceilingStop;
+            if (agent.metrics.unverified) {
+              agent.metrics.unverified.nextStep = `inspect the saved report and checkpoint in .termux-code; the run stopped: ${ceilingStop}`;
+            }
+          }
+          console.log(C.amber(`  [auto-continue] Stopping: ${ceilingStop}; remaining items are in the report (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}).`));
           break;
+        }
+        // A spent time slice starts a fresh one of the same length, bounded
+        // by the remaining total-wall ceiling.
+        let freshDeadlineMs = null;
+        if (budgetBoundary && turnSliceMs !== null) {
+          const sliceMs = Math.min(turnSliceMs, Math.max(0, maxTotalWallMs - elapsedMs));
+          if (sliceMs <= 0) {
+            ceilingStop = `hard ceiling on total wall time reached (${formatElapsed(maxTotalWallMs)} = ${maxTotalWallMs} ms)`;
+            writeRunLimits({ stop: ceilingStop });
+            if (agent.metrics) {
+              agent.metrics.autoContinuations = continuations;
+              agent.metrics.autoContinueStop = ceilingStop;
+              if (agent.metrics.unverified) {
+                agent.metrics.unverified.nextStep = `inspect the saved report and checkpoint in .termux-code; the run stopped: ${ceilingStop}`;
+              }
+            }
+            console.log(C.amber(`  [auto-continue] Stopping: ${ceilingStop}; remaining items are in the report (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}).`));
+            break;
+          }
+          freshDeadlineMs = turnNow() + sliceMs;
         }
         continuations += 1;
         if (decision.escalate) {
@@ -8429,25 +8522,32 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           agent.escalateRoute?.();
         }
         lastSignature = decision.signature;
-        console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (${continuations}/${cap})`));
+        console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (auto-continue ${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices})`));
         // Snapshot recorded facts: runTurn resets metrics, and the
         // final report must carry every continuation's work.
         const prior = {
           summaryFiles: [...(agent.metrics?.summaryFiles || [])],
           summaryChecks: [...(agent.metrics?.summaryChecks || [])],
           summaryPlan: [...(agent.metrics?.summaryPlan || [])],
+          planTruncated: agent.metrics?.planTruncated ? { ...agent.metrics.planTruncated } : null,
           reportSteps: [...(agent.metrics?.reportSteps || [])],
           reportRoutes: [...(agent.metrics?.reportRoutes || [])],
           completionCalls: agent.metrics?.completionCalls || 0,
           toolResults: agent.metrics?.toolResults || 0,
           reportStartedAt: agent.metrics?.reportStartedAt,
         };
-        // Auto-continue must never multiply the wall-clock budget. A turn
-        // that stopped on `budget` keeps its checkpoint and ends here; a
-        // later explicit continuation resumes from that checkpoint.
-        if (agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent) {
-          if (agent.metrics) agent.metrics.autoContinuations = Math.max(0, continuations - 1);
-          break;
+        if (agent.metrics) {
+          delete agent.metrics.budgetSpent;
+          delete agent.metrics.wallBudgetReached;
+          delete agent.metrics.budgetResume;
+          delete agent.metrics.budgetLimitMs;
+        }
+        if (freshDeadlineMs !== null) {
+          agent.deadlineMs = freshDeadlineMs;
+          if (typeof agent.resetAbortSignalForSlice === 'function') {
+            const sig = agent.resetAbortSignalForSlice(Math.max(1, freshDeadlineMs - turnNow()));
+            if (sig) agent.abortSignal = sig;
+          }
         }
         const carryChangedFiles = prior.summaryFiles
           .map((f) => f?.path).filter((f) => typeof f === 'string' && f && !f.startsWith('('));
@@ -8458,6 +8558,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           carryChanged: true,
           plan: prior.summaryPlan,
           checks: prior.summaryChecks,
+          ...(prior.planTruncated ? { planTruncated: prior.planTruncated } : {}),
         };
         messages.push({ role: 'user', content: autoContinueMessage(decision, originalPrompt) });
         answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
@@ -8467,14 +8568,18 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           const fileByPath = new Map(prior.summaryFiles.map((f) => [f.path, f]));
           for (const f of m.summaryFiles || []) fileByPath.set(f.path, f);
           m.summaryFiles = [...fileByPath.values()];
-          m.summaryChecks = [...prior.summaryChecks, ...(m.summaryChecks || [])];
+          const checkByCommand = new Map(prior.summaryChecks.map((c) => [c?.command, c]));
+          for (const c of m.summaryChecks || []) if (c?.command) checkByCommand.set(c.command, c);
+          m.summaryChecks = [...checkByCommand.values()];
           if (!m.summaryPlan?.length) m.summaryPlan = prior.summaryPlan;
+          if (prior.planTruncated && !m.planTruncated) m.planTruncated = prior.planTruncated;
           m.reportSteps = [...prior.reportSteps, ...(m.reportSteps || [])];
           m.reportRoutes = [...prior.reportRoutes, ...(m.reportRoutes || [])];
           m.completionCalls = prior.completionCalls + (m.completionCalls || 0);
           m.toolResults = prior.toolResults + (m.toolResults || 0);
           if (prior.reportStartedAt) m.reportStartedAt = prior.reportStartedAt;
           m.autoContinuations = continuations;
+          writeRunLimits();
         }
       }
     }

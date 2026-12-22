@@ -56,7 +56,7 @@ describe('whole task in one run', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a spent wall-clock budget stops with budget and keeps the checkpoint instead of taking a fresh slice', async () => {
+  it('a spent wall-clock budget starts a fresh slice with carried files and finishes in the same run', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-budget-auto-'));
     let clock = 0;
     let checkpointed = 0;
@@ -97,20 +97,22 @@ describe('whole task in one run', () => {
         {},
         agent,
       ));
-      assert.equal(out, null, 'budget stop returns no verified answer');
-      assert.ok(calls <= 2, `stopped at the original wall budget (${calls} calls)`);
-      assert.equal(agent.metrics.stopReason, 'budget', lines.join('\n'));
-      assert.equal(agent.metrics.budgetSpent, true);
-      assert.ok(!agent.metrics.autoContinuations, 'no automatic continuation multiplied the budget');
-      assert.equal(agent.deadlineMs, 1000, 'the deadline was not extended by a fresh slice');
-      assert.ok(checkpointed >= 1, 'a checkpoint is written before stopping');
+      assert.ok(out, lines.join('\n'));
+      assert.ok(calls >= 3, `continued into a fresh slice (${calls} calls)`);
+      assert.notEqual(agent.metrics.stopReason, 'budget', lines.join('\n'));
+      assert.ok(agent.metrics.autoContinuations >= 1, `autoContinuations=${agent.metrics.autoContinuations}`);
+      assert.equal(agent.deadlineMs, 3000, 'the fresh slice has the same length as the first');
+      assert.ok(checkpointed >= 1, 'a checkpoint is written at the slice boundary');
       assert.ok(lines.some((l) => /\[budget\]/.test(l)), lines.join('\n'));
-      assert.ok(!lines.some((l) => /fresh work slice/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /time slice ended/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /\[auto-continue\].*auto-continue 1\/60/.test(l)), lines.join('\n'));
+      assert.ok(!lines.some((l) => /Stopping after 1 continuation/.test(l)), lines.join('\n'));
       assert.match(await readFile(path.join(root, 'a.mjs'), 'utf8'), /export const a/);
+      assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a one-shot build with a hard --build-budget stops instead of taking a fresh slice', async () => {
+  it('a one-shot build with a --build-budget starts a fresh slice instead of asking for continue', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-hard-budget-'));
     let clock = 0;
     const agent = {
@@ -119,7 +121,8 @@ describe('whole task in one run', () => {
       buildBudgetMs: 1000,
       oneShot: true,
       qualityGates: true,
-      verify: { enabled: false },
+      verify: { enabled: true, command: 'node --check a.mjs && node --check b.mjs' },
+      verifyRunner: async () => 'exit 0\n',
       metrics: {},
       toolRunner: async (name, args, ctx) => {
         const result = await runTool(name, args, { ...ctx, approve: async () => true });
@@ -141,10 +144,12 @@ describe('whole task in one run', () => {
         async () => { calls += 1; return replies.shift() ?? plain('Created both files.'); },
         {}, agent,
       ));
-      assert.equal(out, null);
-      assert.ok(calls <= 2, `stopped at the hard budget (${calls} model calls)`);
-      assert.equal(agent.metrics.stopReason, 'budget', lines.join('\n'));
-      assert.ok(!agent.metrics.autoContinuations, 'one-shot budget never takes a second slice');
+      assert.ok(out, lines.join('\n'));
+      assert.ok(calls >= 3, `continued into a fresh slice (${calls} model calls)`);
+      assert.notEqual(agent.metrics.stopReason, 'budget', lines.join('\n'));
+      assert.ok(agent.metrics.autoContinuations >= 1, 'one-shot budget takes a fresh slice in the same run');
+      assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
+      assert.ok(!lines.some((l) => /Stopping after 1 continuation/.test(l)), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

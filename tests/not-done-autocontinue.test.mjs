@@ -117,7 +117,12 @@ describe('done / not done yet / next', () => {
     });
     assert.equal(stop.action, 'stop');
     assert.match(stop.reason, /no measurable progress/);
-    assert.equal(autoContinueDecision(metrics, { continuations: 6 }).action, 'stop');
+    const capStop = autoContinueDecision(metrics, { continuations: 60 });
+    assert.equal(capStop.action, 'stop');
+    assert.match(capStop.reason, /auto-continue cap reached \(60\)/);
+    const hardStop = autoContinueDecision(metrics, { continuations: 120, lastSignature: first.signature });
+    assert.equal(hardStop.action, 'stop');
+    assert.match(hardStop.reason, /hard cap reached \(120\)/);
   });
 });
 
