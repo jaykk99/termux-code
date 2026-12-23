@@ -228,6 +228,15 @@ for step in steps:
         os.write(fd, step['send'].encode().decode('unicode_escape').encode('latin1'))
     elif 'sleep' in step:
         time.sleep(step['sleep'])
+    elif 'waitFile' in step:
+        end = time.time() + step.get('timeout', 35)
+        ok = False
+        while time.time() < end:
+            if os.path.exists(step['waitFile']):
+                ok = True
+                break
+            time.sleep(0.05)
+        results.append([step['waitFile'], ok])
 time.sleep(0.6)
 try:
     while True:
@@ -248,7 +257,7 @@ print(json.dumps(results))
 sys.stdout.write(out.decode('utf-8', 'replace'))
 `;
 
-async function delayGateway() {
+async function delayGateway(seenFile) {
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -264,6 +273,7 @@ async function delayGateway() {
       }
       if (req.url === '/api/chat') {
         seen.push(JSON.parse(raw || '{}'));
+        if (seenFile) fs.writeFile(seenFile, '1').catch(() => {});
         const timer = setTimeout(() => {
           if (!res.writableEnded) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -284,11 +294,12 @@ async function delayGateway() {
 test('PTY Ctrl-C stops the task, saves a partial checkpoint with next step, and prints no done claim', {
   skip: !ptyAvailable, timeout: 120_000,
 }, async () => {
-  const stub = await delayGateway();
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-android-pty-'));
   const project = path.join(home, 'project');
+  const seenFile = path.join(home, 'gateway-seen');
   await fs.mkdir(path.join(home, '.termux-code'), { recursive: true });
   await fs.mkdir(project, { recursive: true });
+  const stub = await delayGateway(seenFile);
   await fs.writeFile(path.join(home, '.termux-code', 'config.json'), JSON.stringify({ gateway: stub.url }), 'utf8');
   const env = { ...process.env };
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy']) delete env[key];
@@ -306,7 +317,7 @@ test('PTY Ctrl-C stops the task, saves a partial checkpoint with next step, and 
         { wait: '❯' },
         { send: 'Create a file notes.txt with the word hello.\\r' },
         { wait: '[queue] type a message' },
-        { sleep: 3.0 },
+        { waitFile: seenFile, timeout: 35 },
         { send: '\\u0003' },
         { wait: '[interrupt] stopping this turn; session kept.' },
         { wait: 'Completion state: partial' },
