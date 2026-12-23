@@ -148,9 +148,11 @@ test('wrap is readable at 40 and 120 columns and strips control/escape garbage',
     assert.match(flat, /tail words still readable/);
     assert.doesNotMatch(flat, /bad-title/);
   }
-  // Direct 40 vs 120 behavior on a long word.
-  assert.deepEqual(wrap('a'.repeat(85), 40).map((l) => visible(l)), [40, 40, 5]);
-  assert.deepEqual(wrap('a'.repeat(85), 120).map((l) => visible(l)), [85]);
+  // Direct 40 vs 120 behavior: long URL/path tokens split, plain words stay whole.
+  const pathToken = 'https://example.test/' + 'segment/'.repeat(12);
+  assert.deepEqual(wrap(pathToken, 40).map((l) => visible(l)), [40, 40, 37]);
+  assert.deepEqual(wrap(pathToken, 120).map((l) => visible(l)), [117]);
+  assert.deepEqual(wrap('a'.repeat(85), 40), ['a'.repeat(85)], 'plain over-long word stays whole');
 });
 
 test('status line, status panel and error line stay readable at 40 columns', () => {
