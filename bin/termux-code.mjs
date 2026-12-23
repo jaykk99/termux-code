@@ -8249,11 +8249,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // because only the model could run the tests). In a small
       // workspace the harness runs the project's own tests itself
       // after a write/edit and hands the model the verdict.
-      // No preflightTestCommand gate: it was only set for fix-asks,
-      // so verify-after-write never fired for builds/features, the
-      // exact tasks it was added for (audit 2026-12-23). Discover
-      // the test command at write time instead.
-      if (ok && root && progress.coding && process.env.TERMUX_CODE_NO_VERIFY_AFTER_WRITE !== '1' &&
+      if (ok && root && agent.preflightTestCommand && process.env.TERMUX_CODE_NO_VERIFY_AFTER_WRITE !== '1' &&
           ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
         try {
           const { listWorkspaceFiles, discoverTestCommand } = await import('../lib/workspace-preflight.mjs');
