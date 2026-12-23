@@ -90,7 +90,9 @@ import {
 } from '../lib/permission-modes.mjs';
 import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
 import { writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
-import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList } from '../lib/rewind.mjs';
+import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPreview } from '../lib/rewind.mjs';
+import { runRewindCli } from '../lib/rewind-cli.mjs';
+import { createRunRecord, updateRunRecord, finalizeRun, newRunId, isRunId, startDetachedRun, runDir, runStatusCli, waitRunCli, stopRunCli, tasksCli, listRuns, formatRunLine } from '../lib/runs.mjs';
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
@@ -4192,6 +4194,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // where it is instead of looking stuck. A new window says so explicitly.
     const stepBudget = Math.max(1, budget);
     workStatus.beginStep({ step: spent + 1, budget: stepBudget, plan: todoItems.length ? todoItems : planSteps });
+    if (agent.stream?.phase) agent.stream.phase('working', { step: spent + 1, budget: stepBudget });
     if (!compactProgress && step === 0 && window > 0) {
       console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
     } else if (!compactProgress && agent.showStepCounter !== false) {
@@ -4379,6 +4382,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const nextDeliverable = stagedPromptContext?.phases
               ? (stagedPromptContext.phases.find((p) => !phaseDone.has(p.id))?.deliverables?.[0] || '')
               : '';
+            if (agent.stream?.providerWait) {
+              agent.stream.providerWait({ state: 'waiting', step: spent + 1, attempt: metrics.completionCalls });
+            }
             reply = await completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
               // Stall watchdog: checkpoint the step BEFORE the stuck
@@ -4392,6 +4398,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               nextDeliverable,
             });
             outage.noteSuccess();
+            if (agent.stream?.providerWait) {
+              agent.stream.providerWait({ state: 'resolved', step: spent + 1, attempt: metrics.completionCalls });
+            }
             break;
           } catch (err) {
             if (budgetSpent()) throw err;
@@ -8124,6 +8133,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       workStatus.stepDone(changed.size > changedBefore
         ? `step ${spent + 1} done, files changed: ${[...changed].slice(-3).join(', ')}`
         : `step ${spent + 1} done`);
+      if (agent.stream?.stepDone) {
+        agent.stream.stepDone({
+          step: spent + 1,
+          toolCalls: reply.toolCalls.length,
+          tools: reply.toolCalls.map((c) => c.name),
+          filesChanged: [...changed].slice(-5),
+          label: changed.size > changedBefore ? `step ${spent + 1} done` : '',
+        });
+      }
     }
     // A reply can carry valid calls AND an invalid sibling. The valid
     // ones ran above; the invalid one used to vanish silently, so the
@@ -9569,6 +9587,30 @@ async function main(workspaceOverride = null) {
     process.exitCode = await runBenchCommand(process.argv.slice(3));
     return;
   }
+  if (process.argv[2] === 'rewind') {
+    process.exitCode = await runRewindCli({
+      root: workspaceOverride || process.cwd(),
+      args: process.argv.slice(3),
+    });
+    return;
+  }
+  if (process.argv[2] === 'wait' || process.argv[2] === 'stop' || process.argv[2] === 'tasks' || process.argv[2] === 'runs') {
+    const cli = process.argv[2] === 'wait' ? waitRunCli
+      : process.argv[2] === 'stop' ? stopRunCli
+        : tasksCli;
+    process.exitCode = await cli({
+      root: workspaceOverride || process.cwd(),
+      args: process.argv.slice(3),
+    });
+    return;
+  }
+  if ((process.argv[2] === 'status' && isRunId(process.argv[3])) || process.argv[2] === 'run-status') {
+    process.exitCode = await runStatusCli({
+      root: workspaceOverride || process.cwd(),
+      args: process.argv[2] === 'run-status' ? process.argv.slice(3) : process.argv.slice(3),
+    });
+    return;
+  }
   if (process.argv[2] === 'status' || process.argv[2] === '--status') {
     const { runOwnerStatusCli } = await import('../lib/owner-status.mjs');
     process.exitCode = await runOwnerStatusCli({
@@ -9653,9 +9695,16 @@ async function main(workspaceOverride = null) {
     }
     return;
   }
-  const args = parseArgs(process.argv.slice(2));
+  const rawInvocation = process.argv.slice(2);
+  const forcedRunSubcommand = rawInvocation[0] === 'run';
+  const parseInput = forcedRunSubcommand ? rawInvocation.slice(1) : rawInvocation;
+  const args = parseArgs(parseInput);
+  if (forcedRunSubcommand || args.detach) {
+    args.headless = true;
+    if (!args.outputFormat && !args.json) args.outputFormat = 'stream-json';
+  }
   const logPhoneAuto = (line, info) => console.log((info?.ok === false ? C.amber : C.dim)('  [phone] ' + line));
-  const outputFormat = normalizeOutputFormat(args.outputFormat) || (args.json ? 'json' : 'text');
+  const outputFormat = normalizeOutputFormat(args.outputFormat) || (args.json ? 'json' : args.headless ? 'stream-json' : 'text');
   if (outputFormat !== 'text') args.json = true; // quiet-mode guards use this
   const startupFailure = (code, message, { exitCode = 2, hint, close } = {}) => {
     process.exitCode = exitCode;
@@ -9702,6 +9751,33 @@ async function main(workspaceOverride = null) {
     }
   }
   approvalMode = approvalModeFor(args);
+
+  if (args.detach && !args.detachChild) {
+    if (!args.prompt || args.prompt === '-') {
+      return startupFailure('missing_prompt', '--detach needs a task (termux-code run "<task>" --detach)', {
+        hint: 'termux-code run "<task>" --headless --detach',
+      });
+    }
+    const runId = newRunId();
+    const childArgv = rawInvocation.filter((a) => a !== '--detach' && !String(a).startsWith('--detach=') && a !== '--detach-child');
+    if (!childArgv.includes('--headless')) childArgv.push('--headless');
+    if (!childArgv.some((a) => a === '--output-format' || String(a).startsWith('--output-format=') || a === '--json')) {
+      childArgv.push('--output-format', 'stream-json');
+    }
+    childArgv.push('--run-id', runId, '--detach-child');
+    const rootNow = process.cwd();
+    const record = await startDetachedRun({
+      root: rootNow,
+      binPath: fileURLToPath(import.meta.url),
+      argv: childArgv,
+      task: args.prompt,
+      env: process.env,
+      cwd: rootNow,
+      sessionId: args.session || args.resumeId || null,
+    });
+    process.stdout.write(JSON.stringify({ runId: record.id, state: record.state, runDir: runDir(rootNow, record.id), detached: true }) + '\n');
+    return;
+  }
 
   if (args.doctor) {
     await autoSetupPhone({ env: process.env, onLine: logPhoneAuto }).catch(() => {});
@@ -9754,6 +9830,19 @@ async function main(workspaceOverride = null) {
   if (oneShot) {
     console.log = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
     if (outputFormat === 'stream-json') headlessStream = createStreamJson({ write: (line) => process.stdout.write(line + '\n') });
+  }
+  const runTracking = Boolean(oneShot && (args.headless || args.runId || args.detachChild));
+  let activeRunId = args.runId || null;
+  if (runTracking) {
+    activeRunId = activeRunId || newRunId();
+    await createRunRecord({
+      root: process.cwd(),
+      runId: activeRunId,
+      task: prompt,
+      cwd: process.cwd(),
+      detached: Boolean(args.detachChild || process.env.TERMUX_CODE_DETACHED_RUN),
+      sessionId: args.session || args.resumeId || null,
+    }).catch(() => null);
   }
   MAX_STEPS = stepBudgetFor({ maxSteps: args.maxSteps ?? args.maxTurns });
 
@@ -10632,6 +10721,9 @@ async function main(workspaceOverride = null) {
         turn,
         turnLabel,
         todos,
+        module: call.args?.path || call.args?.command || call.name,
+        stepId: `turn-${turn}-${call.name}`,
+        runId: activeRunId || null,
         externalEffects: detectExternalEffects(call.name, call.args, { root }).map((e) => e.text),
         ...rewindSettings,
       }).catch((err) => {
@@ -11870,6 +11962,7 @@ async function main(workspaceOverride = null) {
         cwd: root,
         permissionMode,
       });
+      headlessStream.phase('running', { run_id: activeRunId || null });
     }
     // One-shot Ctrl-C must stop a pending request and its child processes too.
     let oneShotCtl = new AbortController();
@@ -11906,11 +11999,12 @@ async function main(workspaceOverride = null) {
     // On SIGTERM the signal handler flushes checkpoints, prints the report,
     // then calls this so --output-format json/stream-json still gets a final
     // result object whose completion state matches the report.
-    const signalResult = (signalMetrics = metrics, { signal = 'SIGTERM' } = {}) => {
+    const signalResult = async (signalMetrics = metrics, { signal = 'SIGTERM' } = {}) => {
       const m = signalMetrics || metrics || {};
       const cs = completionState(m);
       const durationMs = Date.now() - startedAt;
       const signalError = m.reportError || `stopped by ${signal} before finishing; checkpoint kept; resume from it when ready`;
+      if (headlessStream) headlessStream.phase('stopped', { signal, completion_state: cs.state });
       if (outputFormat === 'json') {
         stdoutWrite(JSON.stringify({
           ok: false,
@@ -11968,6 +12062,28 @@ async function main(workspaceOverride = null) {
           interruptedBy: signal,
         });
       }
+      if (runTracking && activeRunId) {
+        await finalizeRun({
+          root,
+          runId: activeRunId,
+          state: 'stopped',
+          completionState: cs.state,
+          exitCode: signalExitCode(signal),
+          finalPayload: {
+            type: 'result', subtype: 'error', is_error: true, ok: false, answer: null,
+            completionState: cs.state,
+            completion: {
+              state: cs.state, label: cs.label, verified: cs.state === 'verified',
+              unmet: cs.unmet, verifiedBy: cs.verifiedBy || null,
+            },
+            stopReason: metrics.stopReason || 'cancelled',
+            error: signalError, interruptedBy: signal,
+            runId: activeRunId,
+          },
+          error: signalError,
+          sessionId: session.meta.id || null,
+        }).catch(() => null);
+      }
     };
     try {
       if (chatFileAnswer) {
@@ -12005,7 +12121,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
               (m.provider === 'freeai' || m.provider === 'horde')),
@@ -12042,6 +12158,10 @@ async function main(workspaceOverride = null) {
     const durationMs = Date.now() - startedAt;
     const numTurns = Number(ledger.turns) || Number(metrics.completionCalls) || (autopilot?.cycles?.length ?? 0) || 1;
     const completion = completionState(metrics || {});
+    const runExitCode = (ok && completion.state === 'verified') ? 0 : 1;
+    if (headlessStream) {
+      headlessStream.phase('finalizing', { completion_state: completion.state });
+    }
     if (outputFormat === 'json') {
       stdoutWrite(
         JSON.stringify({
@@ -12124,7 +12244,36 @@ async function main(workspaceOverride = null) {
         console.log(C.dim('  ' + completionLine(metrics)));
       }
     }
-    if (!ok && process.exitCode !== 130) process.exitCode = 1;
+    if (runTracking && activeRunId) {
+      const finalPayload = {
+        type: outputFormat === 'stream-json' ? 'result' : 'result',
+        ok,
+        answer: ok ? answer : null,
+        stopReason: metrics.stopReason || autopilot?.reason || null,
+        completionState: completion.state,
+        completion: {
+          state: completion.state,
+          label: completion.label,
+          verified: completion.state === 'verified',
+          unmet: completion.unmet,
+          verifiedBy: completion.verifiedBy || null,
+        },
+        session_id: session.meta.id || null,
+        error: ok ? null : (metrics.stopReason || 'no answer'),
+        runId: activeRunId,
+      };
+      await finalizeRun({
+        root,
+        runId: activeRunId,
+        state: 'completed',
+        completionState: completion.state,
+        exitCode: runExitCode,
+        finalPayload,
+        error: ok ? null : (metrics.stopReason || 'no answer'),
+        sessionId: session.meta.id || null,
+      }).catch(() => null);
+      if (process.exitCode !== 130) process.exitCode = runExitCode;
+    } else if (!ok && process.exitCode !== 130) process.exitCode = 1;
     await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
     await flushAsyncHooks().catch(() => {});
     await stopAllSessionChildren().catch(() => {});
@@ -12454,12 +12603,14 @@ async function main(workspaceOverride = null) {
         continue;
       }
       const tasks = taskManager?.list() || [];
-      const lines = tasks.length
-        ? tasks.map((t) => {
-            const summary = t.summary ? ' — ' + oneLine(t.summary, 120) : '';
-            return `${t.id} ${t.status} ${t.agent || 'subagent'}${t.error ? ` · ${oneLine(t.error, 100)}` : ''}${summary}`;
-          })
-        : ['No subagent tasks yet. A batch task call or background task appears here.'];
+      const runs = await listRuns(root).catch(() => []);
+      const runLines = runs.map((r) => 'run ' + formatRunLine(r));
+      const taskLines = tasks.map((t) => {
+        const summary = t.summary ? ' — ' + oneLine(t.summary, 120) : '';
+        return `${t.id} ${t.status} ${t.agent || 'subagent'}${t.error ? ` · ${oneLine(t.error, 100)}` : ''}${summary}`;
+      });
+      const lines = [...runLines, ...taskLines];
+      if (!lines.length) lines.push('No background or in-flight tasks yet. A detached run or background subagent appears here.');
       console.log('\n' + box(lines, { title: 'tasks' }) + '\n');
       continue;
     }
@@ -13590,33 +13741,48 @@ async function main(workspaceOverride = null) {
         continue;
       }
       const sessionId = session.meta?.id || 'no-session';
-      const turns = checkpointTurns(await listCheckpoints(sessionId, { root })).slice(-10);
-      if (!turns.length) {
+      const manifests = await listCheckpoints(sessionId, { root });
+      if (!manifests.length) {
         console.log(C.dim('  No rewinds available: no mutating tool call has been checkpointed in this session.\n'));
         continue;
       }
-      const lines = turns.map((t, i) => `${i + 1}. turn ${t.turn} · ${t.at?.slice(11, 19) || '?'} · ${t.label || '(no prompt)'} · ${t.files.slice(0, 4).join(', ')}${t.files.length > 4 ? ` (+${t.files.length - 4})` : ''}`);
-      console.log('\n' + box(lines, { title: 'rewind' }) + '\n');
-      let picked = input.slice('/rewind'.length).trim();
-      const mode = /^(code|chat|both)(?:\s|$)/.exec(picked)?.[1] || 'both';
-      picked = picked.replace(/^(code|chat|both)(?:\s+|$)/, '');
-      if (!picked) {
+      let rawRest = input.slice('/rewind'.length).trim();
+      const dryRun = /(?:^|\s)--dry-run(?=\s|$)/.test(rawRest);
+      rawRest = rawRest.replace(/(?:^|\s)--dry-run(?=\s|$)/g, ' ').trim();
+      const mode = /^(code|chat|both)(?:\s|$)/.exec(rawRest)?.[1] || 'both';
+      rawRest = rawRest.replace(/^(code|chat|both)(?:\s+|$)/, '').trim();
+      const listLines = formatRewindList(manifests.slice(-10));
+      console.log('\n' + box(listLines, { title: 'rewind checkpoints' }) + '\n');
+      let picked = rawRest;
+      if (!picked && !dryRun) {
         if (!process.stdin.isTTY) {
-          console.log(C.dim('  Pick one with /rewind <turn>; stdin is not a TTY.\n'));
+          console.log(C.dim('  Pick one with /rewind <checkpointId|turn>; stdin is not a TTY. Use /rewind --dry-run [id] for a preview.\n'));
           continue;
         }
-        const answer = (await ask(rl, '  rewind to turn (number, or Enter to cancel): ') ?? '').trim();
+        const answer = (await ask(rl, '  rewind to turn (id, turn number, or Enter to cancel): ') ?? '').trim();
         if (!answer) continue;
         picked = answer;
       }
-      const choice = /^\d+$/.test(picked) ? turns[Number(picked) - 1] : turns.find((t) => String(t.turn) === picked);
+      if (!picked && dryRun) picked = manifests[manifests.length - 1].id;
+      let choice = manifests.find((m) => m.id === picked) || null;
+      if (!choice && /^\d+$/.test(picked)) {
+        const n = Number(picked);
+        const byTurn = manifests.filter((m) => Number(m.turn) === n);
+        choice = byTurn.length ? byTurn[byTurn.length - 1] : manifests[n - 1] || null;
+      }
       if (!choice) {
-        console.log(C.amber('  No such rewind turn.\n'));
+        console.log(C.amber('  No such rewind checkpoint.\n'));
         continue;
       }
-      const restored = await rewindTo(sessionId, choice.turn, { root, mode });
+      const restored = await rewindTo(sessionId, choice.id, {
+        root, mode, dryRun, runId: activeRunId || null,
+      });
       if (!restored.ok) {
         console.log(C.red(`  Rewind failed: ${restored.error || restored.summary}\n`));
+        continue;
+      }
+      if (dryRun) {
+        console.log('\n' + box(formatRewindPreview(restored).split('\n').flatMap((l) => wrap(l, Math.max(36, width() - 6))), { title: 'rewind preview (dry run)' }) + '\n');
         continue;
       }
       if (restored.conversation) {
@@ -13629,15 +13795,14 @@ async function main(workspaceOverride = null) {
         if (session.meta) session.meta.todos = todos;
       }
       if (mode !== 'code' && session.meta?.id) await store.save(session.meta.id, messages, { todos });
-      // Rewind restores files; reconcile durable state so a landed file that
-      // was undone is not treated as landed, and clear the stale task
-      // checkpoint for this session so the next run reads real disk state.
-      await reconcileBuildStateAfterRewind(root).catch(() => null);
-      await clearTaskCheckpoint(root, session.meta?.id ?? null).catch(() => null);
       console.log('\n' + box([
-        C.bold(`rewound to turn ${choice.turn}`),
+        C.bold(`rewound to ${restored.target} (turn ${restored.turn})`),
         restored.summary,
+        `completion state: ${restored.completionState}`,
+        ...(restored.buildState?.next ? [`build state next: ${restored.buildState.next}`] : []),
         ...wrap('Outside effects: ' + (restored.outsideEffectsWarning || 'Checkpoint does not undo outside effects (started servers, sent requests, or files written outside the launch folder).'), Math.max(36, width() - 10)),
+        ...(restored.kept || []).slice(0, 12).map((k) => `kept ${k.path} — ${k.reason}`),
+        ...(restored.leftOutsideBuildState || []).slice(0, 12).map((p) => `left ${p} — outside build state, changed after target checkpoint`),
         ...restored.restored.slice(0, 12).map((p) => 'restored ' + p),
         ...restored.deleted.slice(0, 12).map((p) => 'deleted ' + p),
         ...restored.failed.slice(0, 8).map((f) => `failed ${f.path}: ${f.reason}`),

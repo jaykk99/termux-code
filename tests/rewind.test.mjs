@@ -132,14 +132,18 @@ test('rewind restores every path changed after the chosen turn and its conversat
     assert.equal(code.conversation, null);
     assert.equal(code.todos, null);
     assert.equal(await readFile(a, 'utf8'), 'A0\n');
-    await assert.rejects(access(b));
+    // D7: b.txt is outside build state and changed by a later checkpoint,
+    // so rewind leaves it in place and reports it.
+    assert.equal(await readFile(b, 'utf8'), 'B1\n');
+    assert.ok(code.kept.some((k) => k.path === 'b.txt' && /outside build state/.test(k.reason)));
     await writeFile(a, 'A1\n');
     await writeFile(b, 'B1\n');
 
     const result = await rewindTo('s1', 10, { root: s.root, home: s.home });
     assert.equal(result.ok, true, result.summary);
     assert.equal(await readFile(a, 'utf8'), 'A0\n');
-    await assert.rejects(access(b));
+    assert.equal(await readFile(b, 'utf8'), 'B1\n');
+    assert.ok(result.kept.some((k) => k.path === 'b.txt'));
     assert.deepEqual(result.conversation, conversation1);
     assert.deepEqual(result.todos, [{ content: 'one', status: 'in_progress' }]);
   } finally { await s.done(); }
