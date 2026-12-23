@@ -208,3 +208,52 @@ test('a resumed run does not rewrite a module already marked landed', async () =
     assert.ok(!writes.includes('src/a.mjs'), 'model write to landed module must be held');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('a landed module with a syntax error can be repaired while later modules are missing', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'tc-recovery-repair-'));
+  try {
+    const prompt = 'Finish the three-module utility project: src/a.mjs, src/b.mjs and src/c.mjs.';
+    const plan = ['src/a.mjs', 'src/b.mjs', 'src/c.mjs'];
+    await mkdir(path.join(root, 'src'), { recursive: true });
+    const broken = 'function computeHmac(rawBody(raw) {\n  return raw;\n}\nexport { computeHmac };\n';
+    await writeFile(path.join(root, 'src/a.mjs'), broken);
+    await writeFile(path.join(root, 'src/b.mjs'), 'export const b = "keep me";\n');
+    const build = makeBuildState({
+      prompt, plan,
+      landed: [{ path: 'src/a.mjs', lines: 4 }, { path: 'src/b.mjs', lines: 1 }],
+      phase: 'planned',
+    });
+    await writeBuildState(root, build);
+
+    let replies = 0;
+    const writes = [];
+    const metrics = {};
+    const { lines } = await captureLog(() => turn(
+      model,
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: prompt }],
+      null, root,
+      async () => {
+        replies += 1;
+        if (replies === 1) return call('write_file', { path: 'src/a.mjs', content: 'export function computeHmac(rawBody) { return rawBody; }\n' });
+        if (replies === 2) return call('write_file', { path: 'src/b.mjs', content: 'export const b = "OVERWRITTEN";\n' });
+        if (replies === 3) return call('write_file', { path: 'src/c.mjs', content: 'export const c = "new";\n' });
+        return plain('The project is finished.');
+      },
+      {},
+      {
+        metrics, maxSteps: 8, autoContinue: false, qualityGates: false, verify: { enabled: false },
+        toolRunner: (name, args, ctx) => {
+          if (['write_file', 'edit_file', 'append_file'].includes(name)) writes.push(args.path);
+          return runTool(name, args, { ...ctx, approve: async () => true });
+        },
+      },
+    ));
+    const screen = lines.join('\n');
+    assert.match(await readFile(path.join(root, 'src/a.mjs'), 'utf8'), /export function computeHmac\(rawBody\)/, 'syntax-broken landed file is repaired');
+    assert.equal(await readFile(path.join(root, 'src/b.mjs'), 'utf8'), 'export const b = "keep me";\n', 'valid landed module is still protected');
+    assert.match(screen, /Held src\/b\.mjs; already landed; write src\/c\.mjs next\./);
+    assert.ok(writes.includes('src/a.mjs'), 'repair write to syntax-broken landed module is allowed');
+    assert.ok(!writes.includes('src/b.mjs'), 'write to valid landed module is held');
+    assert.equal(await readFile(path.join(root, 'src/c.mjs'), 'utf8'), 'export const c = "new";\n');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

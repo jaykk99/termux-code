@@ -214,6 +214,19 @@ describe('Job 3: clean tool calls and commands', () => {
     assert.deepEqual(kinds({ name: 'run_tests', args: {}, ok: false, result: 'exit 1\nnot ok 1 - adds\nAssertionError: test failed' }), ['test_failed']);
     assert.deepEqual(kinds({ name: 'read_file', args: { path: 'a' }, ok: true, result: 'Warning: deprecated option' }), ['warning']);
     assert.equal(scanErrorSignals({ name: 'bash', args: {}, ok: true, result: 'exit 0\nall good' }).length, 0);
+    // Successful write diffs commonly contain ENOENT / error handling code.
+    const wroteCode = scanErrorSignals({
+      name: 'write_file', args: { path: 'hookwatch/server.mjs' }, ok: true,
+      result: 'Wrote 4 lines (80 characters) to hookwatch/server.mjs.\n\nDiff:\n--- /dev/null\n+++ b/hookwatch/server.mjs\n+try { await fs.readFile(p); } catch (e) {\n+  if (e.code === \'ENOENT\') return [];\n+}\n',
+    });
+    assert.deepEqual(wroteCode, [], 'diff code with ENOENT must not become an open APP_PATH_ERROR');
+    const incomplete = scanErrorSignals({
+      name: 'write_file', args: { path: 'hookwatch/server.mjs' }, ok: true,
+      result: 'Wrote 12 lines (400 characters) to hookwatch/server.mjs.\nLooks incomplete (1 unclosed \'(\').\n',
+    });
+    assert.equal(incomplete.length, 1);
+    assert.equal(incomplete[0].harmless, true);
+    assert.equal(incomplete[0].kind, 'warning');
   });
 });
 

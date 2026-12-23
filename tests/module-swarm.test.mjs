@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   uniqueModuleRoutes, codeModulePrompt, docModulePrompt, cleanModuleText,
-  buildBuildTestContent, runModuleSwarm,
+  buildBuildTestContent, runModuleSwarm, moduleSwarmApplies,
 } from '../lib/module-swarm.mjs';
 
 function fakeRoute(provider, id, auth = provider === 'horde' ? 'horde' : 'none') {
@@ -23,6 +23,31 @@ function docFor(rel) {
   const base = path.basename(rel);
   return `# Settlement Policy ${base}\n\nThis policy note explains how settlement amounts are calculated for ${base}. Fees are computed from the gross amount using the effective rate and rounded to cents before posting.\n\n1. Read the gross amount and rate.\n2. Multiply the amount by the rate and round to two decimals.\n3. Post the fee against the ledger entry.\n\nExample: an amount of 200 at rate 2 produces a fee of 4.00 in the settlement ledger.\n\nThis document is unique to ${base} and records the reviewable procedure for operators.\n`;
 }
+
+test('moduleSwarmApplies is limited to settlement-ledger module builds, never HookWatch', () => {
+  assert.equal(moduleSwarmApplies('Build a complete settlement ledger toolkit with 79 modules, each markdown module a settlement policy note.'), true);
+  assert.equal(moduleSwarmApplies('Build "HookWatch" webhook capture app; POST /hook/:source; settlement ledger toolkit is unrelated.'), false);
+  assert.equal(moduleSwarmApplies('Build a local webhook capture and replay dashboard'), false);
+  assert.equal(moduleSwarmApplies(''), false);
+});
+
+test('runModuleSwarm refuses a non-settlement task even when called directly', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'module-swarm-gate-'));
+  let calls = 0;
+  const res = await runModuleSwarm({
+    root,
+    plan: ['hookwatch/server.mjs', 'hookwatch/test/hookwatch.test.mjs', 'hookwatch/README.md'],
+    routes: [fakeRoute('freeai', 'free-ai')],
+    originalPrompt: 'Build "HookWatch": POST /hook/:source, persist events, HMAC verification, SSRF guard and tests.',
+    complete: async () => { calls += 1; return { text: codeFor('src/m01.mjs') }; },
+    log: () => {},
+  });
+  assert.equal(res.ran, false);
+  assert.equal(calls, 0, 'no route call is made for a non-settlement build');
+  assert.deepEqual(res.landed, []);
+  await assert.rejects(fs.access(path.join(root, 'hookwatch/server.mjs')));
+  await fs.rm(root, { recursive: true, force: true });
+});
 
 test('uniqueModuleRoutes keeps freeai and at most two Horde routes, never venice-guest', () => {
   const routes = uniqueModuleRoutes([

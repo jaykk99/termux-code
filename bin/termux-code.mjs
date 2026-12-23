@@ -48,7 +48,7 @@ import { checkFinishDeliverables, finishRepairInstruction, hasFinishContract } f
 import { captureWorkspaceBaseline, pageTaskRequested } from '../lib/page-checks.mjs';
 import { requirementsTaskRequested, checkRequirementsFinish } from '../lib/requirements-check.mjs';
 import { docTaskRequested, writeRepoDocumentation } from '../lib/doc-from-source.mjs';
-import { runModuleSwarm } from '../lib/module-swarm.mjs';
+import { runModuleSwarm, moduleSwarmApplies } from '../lib/module-swarm.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { autoSetupPhone } from '../lib/phone-auto-setup.mjs';
 import { readVeniceGuestState, veniceGuestStatusLine, veniceGuestParkRemainingMs } from '../lib/venice-guest.mjs';
@@ -4091,7 +4091,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const planOrder = [...new Set((activeBuildState?.plan?.length ? activeBuildState.plan : (bigPlan?.order || [])).map(String).filter(Boolean))];
     let swarmRoutes = [];
     try { swarmRoutes = agent.swarmModuleRoutes() || []; } catch { swarmRoutes = []; }
-    if (planOrder.length >= 6 && swarmRoutes.length) {
+    if (planOrder.length >= 6 && swarmRoutes.length && moduleSwarmApplies(originalRequest)) {
       const buildStateBefore = activeBuildState;
       const swarmRes = await runModuleSwarm({
         root, plan: planOrder, routes: swarmRoutes,
@@ -6473,6 +6473,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           console.log(C.amber(`  [spec] Held ${call.name} during spec step: author app_spec first.`));
           continue;
         }
+        // A landed module that fails its phase gate, fails node --check or
+        // belongs to the still-blocked phase is a repair target, not a
+        // restart: holding edits to it left a syntax error unrepairable in
+        // the live 2026-12-23 HookWatch proof (server.mjs line 33).
+        const landedRepairTarget = (target) => {
+          if (!target || !root) return false;
+          const label = String(stagedPromptContext?.currentPhase || stagedPromptContext?.phaseCheckpoint?.phase || '').trim();
+          const phaseId = (/^P\d+\b/.exec(label) || [])[0];
+          const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
+          const blocked = phases.find((p) => p.id === phaseId);
+          if (blocked && !phaseDone.has(blocked.id) &&
+              (blocked.deliverables || []).some((f) => String(f).replace(/^\.\//, '') === target)) {
+            return true;
+          }
+          if (/\.(?:mjs|js|cjs)$/i.test(target)) {
+            const abs = path.join(root, target);
+            if (!existsSync(abs)) return false;
+            try {
+              const chk = spawnSync(process.execPath, ['--check', abs], { encoding: 'utf8', timeout: 5_000 });
+              return chk.status !== 0;
+            } catch { return false; }
+          }
+          return false;
+        };
         // Durable-resume repeat gate: while planned modules are still
         // missing, a write to a module already recorded as landed is held
         // and redirected to the saved next module. Without this a fresh
@@ -6491,7 +6515,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             console.log(C.amber(`  [build-state] Held ${target}; not in plan; write ${activeBuildState.next} next.`));
             continue;
           }
-          if (call.name !== 'append_file' && landed && target !== activeBuildState.next && target !== currentPath) {
+          if (call.name !== 'append_file' && landed && target !== activeBuildState.next && target !== currentPath && !landedRepairTarget(target)) {
             heldResults.set(call,
               `BIG_BUILD_RESUME: ${target} is already landed (${Number(landed.lines) || 0} lines). ` +
               `Next unfinished module is ${activeBuildState.next}. ` +
@@ -6537,6 +6561,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             try { return /\b(?:ledger|settle|explain)NN\b/.test(readFileSync(path.join(root, target), 'utf8')); } catch { return false; }
           })();
           if (activeBuildState.plan.includes(target) && target !== testFile && !badModule &&
+              !landedRepairTarget(target) &&
               !(repairFocus && String(originalRequest || '').includes(target))) {
             const cmd = testFile ? `node --test ${testFile}` : 'the project test command';
             heldResults.set(call,
@@ -6583,7 +6608,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
           const landed = (activeBuildState.landed || []).find((m) => m?.path === target);
           const currentPath = bigState()?.current?.path;
-          if (landed && target !== activeBuildState.next && target !== currentPath) {
+          if (landed && target !== activeBuildState.next && target !== currentPath && !landedRepairTarget(target)) {
             heldResults.set(call,
               `BIG_BUILD_RESUME: ${target} is already landed. Next unfinished module is ${activeBuildState.next}. ` +
               `Write ${activeBuildState.next} now; do not re-read landed modules. Nothing was read.`);

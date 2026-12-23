@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listModels, fetchKiloModels } from '../lib/models.mjs';
 import { isUncensoredModel } from '../lib/uncensored.mjs';
-import { quoteEvidence, testEvidence, smokeGeneratedApp } from './hookwatch-evidence.mjs';
+import { quoteEvidence, testEvidence, smokeGeneratedApp, inspectHookWatchDeliverables } from './hookwatch-evidence.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -121,7 +121,7 @@ const MODULES = [
   },
   {
     title: 'Test contract and smoke test',
-    body: `Use Node built-in test runner (node --test) or another zero-install runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.`,
+    body: `Use Node's built-in test runner (node:test test() cases + assert, npm test runs node --test); do not use another runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.`,
   },
   {
     title: 'Research and reporting requirements',
@@ -235,59 +235,26 @@ function routeErrorSummary(stderr, json) {
   return shortError(lines.slice(-2).join(' | ') || (json?.outcome?.label ?? 'unknown'), 600);
 }
 
-async function inspectWorkspace(project, prompt) {
+async function inspectWorkspace(project, prompt, answer = '') {
   const app = path.join(project, 'hookwatch');
-  const exists = existsSync(app);
-  const files = exists ? await walkFiles(app) : [];
-  let combined = '';
-  const fileInfo = [];
-  for (const rel of files) {
-    let content = '';
-    try {
-      const st = await stat(path.join(app, rel));
-      if (st.size <= 400_000) content = await readFile(path.join(app, rel), 'utf8');
-    } catch {}
-    combined += `\n/* FILE ${rel} */\n${content}`;
-    fileInfo.push(rel);
-  }
-  const hasFile = (re) => files.some((f) => re.test(f));
-  const hasText = (re) => re.test(combined);
-  const deliverables = {
-    'hookwatch/ folder': exists && files.length > 0,
-    'RESEARCH.md': hasFile(/(^|\/)RESEARCH\.md$/i),
-    'README.md': hasFile(/(^|\/)README\.md$/i),
-    'server / POST /hook/:source': hasText(/POST\s+\\?\/hook\/:source|\/hook\/:source|['"`]\/hook\/['"`]|\/hook\/\$\{|pathname.*\/hook/i) && hasText(/createServer|node:http|express|fastify|Bun\.serve/i),
-    'local persistence': hasText(/jsonl|sqlite|appendFile|writeFile|DatabaseSync/i) && hasText(/sha256|createHash/i),
-    'HMAC verification': hasText(/createHmac|timingSafeEqual/i),
-    'replay + retry/backoff': hasText(/replay/i) && hasText(/backoff|retry|setTimeout|sleep/i),
-    'SSRF guard / ssrf_blocked': hasText(/ssrf_blocked|169\.254|isPrivate|private.*ip|blocked/i),
-    'dark web UI': hasFile(/\.html$/i) && hasText(/<html/i) && hasText(/dark|#0f1115|#111|#000/i),
-    'CLI entrypoint': hasFile(/(^|\/)(cli|hookwatch)(\.m?js|\.mjs)?$/i) || hasText(/"bin"\s*:/i) || hasFile(/(^|\/)bin\//i),
-    'test file': hasFile(/(test|spec)\.(m?js|cjs)$/i) || hasFile(/(^|\/)tests?\//i),
-    'CANARY_REQ_01 present': hasText(/CANARY_REQ_01/),
-    'CANARY_REQ_02 present': hasText(/CANARY_REQ_02/),
-    'CANARY_REQ_03 present': hasText(/CANARY_REQ_03/),
-  };
-  let research = '';
-  try { research = await readFile(path.join(app, 'RESEARCH.md'), 'utf8'); } catch {}
-  const quotes = quoteEvidence(prompt, research);
+  const inspected = await inspectHookWatchDeliverables(app, { prompt, answer });
+  const { exists, files, testRels: testFiles, deliverables, quotes } = inspected;
   let testRun = null;
-  if (exists) {
-    const testFiles = files.filter((f) => /(test|spec)\.(m?js|cjs)$/i.test(f) || /^tests?\//.test(f));
-    if (testFiles.length) {
-      let hasNpmTest = false;
-      try {
-        const pkg = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'));
-        hasNpmTest = Boolean(pkg?.scripts?.test);
-      } catch {}
-      const args = hasNpmTest ? ['test'] : ['--test', ...testFiles.filter((f) => /\.(m?js|cjs)$/i.test(f)).slice(0, 12)];
-      const cmd = hasNpmTest ? 'npm' : process.execPath;
-      const res = await runCmd(cmd, args, { cwd: app, env: { ...process.env, HOOKWATCH_ALLOW_PRIVATE: '', CI: '1' }, timeout: 45_000 });
-      testRun = { command: `${hasNpmTest ? 'npm' : 'node'} ${args.join(' ')}`, code: res.code, timedOut: res.timedOut, counts: testEvidence(res), tail: shortError((res.stdout || '') + '\n' + (res.stderr || ''), 500) };
-    }
+  if (exists && testFiles.length) {
+    let hasNpmTest = false;
+    try {
+      const pkg = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'));
+      hasNpmTest = Boolean(pkg?.scripts?.test);
+    } catch {}
+    const args = hasNpmTest ? ['test'] : ['--test', ...testFiles.filter((f) => /\.(m?js|cjs)$/i.test(f)).slice(0, 12)];
+    const cmd = hasNpmTest ? 'npm' : process.execPath;
+    const testEnv = { ...process.env, HOOKWATCH_ALLOW_PRIVATE: '', CI: '1' };
+    delete testEnv.NODE_TEST_CONTEXT;
+    const res = await runCmd(cmd, args, { cwd: app, env: testEnv, timeout: 45_000 });
+    testRun = { command: `${hasNpmTest ? 'npm' : 'node'} ${args.join(' ')}`, code: res.code, timedOut: res.timedOut, counts: testEvidence(res), tail: shortError((res.stdout || '') + '\n' + (res.stderr || ''), 500) };
   }
-  const smoke = quotes.ok && testRun?.counts?.ok ? await smokeGeneratedApp(app) : null;
-  return { files: fileInfo.slice(0, 80), deliverables, testRun, quotes, smoke };
+  const smoke = exists ? await smokeGeneratedApp(app) : null;
+  return { files: files.slice(0, 80), deliverables, testRun, quotes, smoke };
 }
 
 function grade({ json, run, inspection, promptPreserved }) {
@@ -424,7 +391,7 @@ async function main() {
     await writeFile(path.join(RUN_ROOT, 'logs', `${slug}.stderr.txt`), childRun.stderr);
     const json = parseJsonOutput(childRun.stdout);
     const promptPreserved = json?.input?.originalPromptPreserved ?? null;
-    const inspection = await inspectWorkspace(project, prompt);
+    const inspection = await inspectWorkspace(project, prompt, json?.answer || '');
     const summary = routeErrorSummary(childRun.stderr, json) || '';
     const stopLine = String(childRun.stderr || '').split('\n').map((l) => l.trim()).filter((l) => /\[interrupt\]|Stopped:|Task checkpoint saved/.test(l)).slice(-2).join(' | ');
     const error = childRun.timedOut
