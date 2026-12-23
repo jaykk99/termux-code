@@ -22,7 +22,7 @@ import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
@@ -108,7 +108,8 @@ import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, se
 import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResult, sourceDateFromFetchResult, fetchedAtFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
-import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
+import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
+import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
@@ -186,6 +187,7 @@ import { changedFilesText, chatHistoryText, checkResultText, createNarration, de
 import { formatFinalReply, hasDoneClaim, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import { cleanScreenEnabled, didLine, plainReason } from '../lib/clean-screen.mjs';
+import { earlyFinishDecision } from '../lib/finish-early.mjs';
 import { UPDATE_COMMAND, UPDATE_TIMEOUT_MS, updateResultLine } from '../lib/update-run.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
@@ -2041,6 +2043,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (pre?.testCommand) agent.preflightTestCommand = pre.testCommand;
       if (pre) {
         messages.push({ role: 'system', content: pre.note });
+        // Preflight bodies count as reads for read-before-edit, or
+        // the first edit would be refused for a file the model was
+        // just handed.
+        try {
+          const { recordRead } = await import('../lib/edit-guard.mjs');
+          for (const f of pre.files || []) {
+            try { recordRead(path.join(root, f), await fs.readFile(path.join(root, f), 'utf8')); } catch { /* scaffolded/missing */ }
+          }
+        } catch { /* best-effort */ }
         if (agent.verbose) console.error(`  [preflight] ${pre.files.length} files read locally${pre.testCommand ? `, ${pre.testCommand} run` : ''}; model starts at the fix`);
       }
     } catch { /* preflight is best-effort; model path remains */ }
@@ -4148,13 +4159,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // missing, python absent) tried before calling it failed.
   const runCheckWithFallback = async (command) => {
     const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-    if (exitCodeOf(output) === 0 && observedCheckStatus(command, output) !== 'failed' && !/Ran 0 tests/.test(output)) {
+    if (exitCodeOf(output) === 0 && observedCheckStatus(command, output) !== 'failed' && !isVacuousCheckOutput(output)) {
       return { command, output, passed: true };
     }
     for (const fallback of verifyFallbackCommands(command, output, [...changed])) {
       if (agent.verbose) console.log(C.dim(`  [verify] \`${command}\` could not run here; trying fallback \`${fallback}\`.`));
       const fb = await (agent.verifyRunner ?? runCommand)(fallback, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-      if (exitCodeOf(fb) === 0 && !/Ran 0 tests/.test(fb)) {
+      if (exitCodeOf(fb) === 0 && !isVacuousCheckOutput(fb)) {
         recordSummaryCheck(metrics.summaryChecks, fallback, isSyntaxOnlyCommand(fallback) ? 'syntax_only' : 'passed');
         return { command: fallback, output: fb, passed: true };
       }
@@ -8291,6 +8302,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             agent.runErrors?.observeToolCall({ name: 'run_tests', args: { command: testCommand }, result: `exit ${verifyPassed ? 0 : (out.status ?? 1)}\n${tail}`, ok: verifyPassed });
             if (verifyPassed) {
               metrics.verification = 'passed';
+              metrics.harnessVerifyPassed = true;
               incompleteLocalChecks.delete(testCommand); incompleteLocalChecks.delete(null);
               pendingProjectChecks.delete(testCommand);
               qualityNotes += `\n[Local verify: ${testCommand} exit 0, run by the harness after your edit]\n${tail}\nTests pass. If every named deliverable exists, finish NOW with the Done / Not done yet / Next report. Do not re-run checks or re-read files.`;
@@ -8713,6 +8725,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           stillWorking = true;
           continue;
         }
+      }
+    }
+
+    // Early verified finish (live 2026-12-23: one-line fix + tests
+    // green, then minutes of todo-marking model steps, never
+    // finished): the harness verdict ends a narrow fix task now,
+    // open todos notwithstanding. Spec deficiencies still block
+    // inside concludeVerifiedIfDone.
+    if (!agent.isSubagent && !chatIntent.chat && changed.size &&
+        (metrics.harnessVerifyPassed || stepWrote || changed.size > changedBefore)) {
+      // Edit may have landed via bash, bypassing verify-after-write
+      // (multifile bench 2026-12-23: fix at ~2min, then 2min of
+      // model steps). The harness runs the tests itself once.
+      if (!metrics.harnessVerifyPassed && root && agent.preflightTestCommand &&
+          process.env.TERMUX_CODE_NO_VERIFY_AFTER_WRITE !== '1' && !laneBlocked('run_tests', {})) {
+        try {
+          const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+          const out = spawnSync('sh', ['-c', agent.preflightTestCommand], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, env });
+          const vacuous = /tests 0|Ran 0 tests|0 passing/.test(`${out.stdout || ''}${out.stderr || ''}`);
+          if (out.status === 0 && !vacuous) {
+            metrics.harnessVerifyPassed = true;
+            metrics.verification = 'passed';
+            recordSummaryCheck(metrics.summaryChecks, agent.preflightTestCommand, 'passed');
+          }
+        } catch { /* best-effort */ }
+      }
+      const decision = earlyFinishDecision({
+        prompt: originalRequest, harnessVerifyPassed: Boolean(metrics.harnessVerifyPassed),
+        changedSize: changed.size, blocked: progress.blocked,
+        outputFile: progress.outputFile, pendingChecks: pendingProjectChecks.size,
+      });
+      if (decision.finish) {
+        const doneNow = await concludeVerifiedIfDone('the harness re-ran the tests after the edit and they pass', { allowOpenTodos: true });
+        if (doneNow) return doneNow;
+        metrics.harnessVerifyPassed = false; // gate said not done; do not retry every step
       }
     }
 
@@ -11671,7 +11718,10 @@ async function main(workspaceOverride = null) {
   // neutral with a 30-minute half-life, cold start changes
   // nothing. A manual pin is never reordered and venice-guest
   // is never promoted by it (lib/failover.mjs).
-  const sessionRouteHealth = new RouteHealth();
+  // Persisted across launches (decays to neutral in 30 min): after
+  // an Android kill the resumed task does not re-pay dead queues.
+  const sessionRouteHealth = loadRouteHealth();
+  persistRouteHealth(sessionRouteHealth);
   // Queue race session state (2026-12-19): sticky fast routes,
   // identical-prompt cache, queue/generation timing. Session-lived
   // like route health; race itself is bounded in lib/queue-race.mjs.
@@ -15129,7 +15179,7 @@ async function main(workspaceOverride = null) {
     // after it instead of sitting invisible in the tty buffer.
     startQueueCapture(input);
     const reasoning = await prepareReasoning(input);
-    console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
+    if (state.verbose) console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
     messages.push({ role: 'user', content: userContent });
     // Save the user's message BEFORE the turn runs: if Termux is killed
     // mid-turn, the old code only persisted after turn() returned, so the

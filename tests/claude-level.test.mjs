@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { workspacePreflight, rankRelevantFiles, promptTokens } from '../lib/workspace-preflight.mjs';
+
+function bigRepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-big-'));
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.mkdirSync(path.join(root, 'tests'));
+  for (let i = 0; i < 80; i++) fs.writeFileSync(path.join(root, 'src', `filler${i}.mjs`), `export const filler${i} = ${i};\n`);
+  fs.writeFileSync(path.join(root, 'src', 'pricing.mjs'), 'export function calculateDiscount(total, pct) { return total - pct; }\n');
+  fs.writeFileSync(path.join(root, 'tests', 'pricing.test.mjs'), "import test from 'node:test';\ntest('discount', () => {});\n");
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }));
+  return root;
+}
+
+test('large repo preflight ranks relevant files instead of giving up', () => {
+  const root = bigRepo();
+  const pre = workspacePreflight(root, { prompt: 'Fix calculateDiscount in pricing, discount is wrong', runTests: false });
+  assert.ok(pre, 'preflight must not return null for a large repo');
+  assert.ok(pre.totalFiles > 40);
+  assert.match(pre.note, /Most relevant:/);
+  assert.match(pre.note, /src\/pricing\.mjs/);
+  assert.match(pre.note, /defines "discount"|path matches "pricing"/);
+  assert.ok(pre.files.includes('src/pricing.mjs'));
+  assert.ok(pre.note.length < 12000, 'note stays inside small-context budget');
+});
+
+test('rankRelevantFiles pairs tests with relevant source', () => {
+  const root = bigRepo();
+  const files = fs.readdirSync(path.join(root, 'src')).map((f) => `src/${f}`)
+    .concat(['tests/pricing.test.mjs', 'package.json']);
+  const ranked = rankRelevantFiles(root, files, 'Fix calculateDiscount pricing');
+  assert.equal(ranked[0].file, 'src/pricing.mjs');
+  assert.ok(ranked.some((r) => r.file === 'tests/pricing.test.mjs'));
+});
+
+test('promptTokens splits camelCase and drops stop words', () => {
+  assert.deepEqual(promptTokens('Fix the calculateDiscount function'), ['calculate', 'discount', 'function']);
+});
+
+import { loadRouteHealth, saveRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
+
+test('route health survives relaunch, corrupt file is a cold start', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-rh-'));
+  const file = path.join(dir, 'route-health.json');
+  const h = loadRouteHealth(file);
+  h.record('horde:slow', { ok: false, failureKind: 'queue', waitMs: 240000 });
+  h.record('horde:slow', { ok: false, failureKind: 'queue', waitMs: 240000 });
+  h.record('horde:fast', { ok: true, firstAttempt: true, latencyMs: 9000 });
+  assert.equal(saveRouteHealth(h, file), true);
+  const revived = loadRouteHealth(file);
+  assert.ok(revived.score('horde:fast') > revived.score('horde:slow'), 'demotion persists across relaunch');
+  assert.deepEqual(revived.rank(['horde:slow', 'horde:fast'])[0], 'horde:fast');
+  fs.writeFileSync(file, '{corrupt');
+  assert.equal(loadRouteHealth(file).score('horde:fast'), 0.5);
+});
+
+test('persistRouteHealth flushes only on change', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-rh2-'));
+  const file = path.join(dir, 'route-health.json');
+  const h = loadRouteHealth(file);
+  const flush = persistRouteHealth(h, file, 60_000);
+  flush();
+  assert.equal(fs.existsSync(file), false, 'no write when nothing changed');
+  h.record('horde:x', { ok: true, firstAttempt: true });
+  flush();
+  assert.equal(fs.existsSync(file), true);
+});
+
+import { earlyFinishDecision } from '../lib/finish-early.mjs';
+
+test('early finish: harness-green narrow fix ends, multi-part does not', () => {
+  const base = { harnessVerifyPassed: true, changedSize: 1 };
+  assert.equal(earlyFinishDecision({ ...base, prompt: 'Fix the failing test in this repo. Run tests to verify.' }).finish, true);
+  assert.equal(earlyFinishDecision({ ...base, prompt: 'Fix the bug and add a new export feature' }).finish, false);
+  assert.equal(earlyFinishDecision({ ...base, prompt: 'Build a dashboard' }).finish, false);
+  assert.equal(earlyFinishDecision({ prompt: 'Fix it', harnessVerifyPassed: false, changedSize: 1 }).finish, false);
+  assert.equal(earlyFinishDecision({ ...base, prompt: 'Fix it', pendingChecks: 1 }).finish, false);
+});
+
+import { taskToolScope } from '../lib/tools.mjs';
+import { digest } from '../lib/context.mjs';
+
+test('coding scope includes the repo tools the prompt advertises', () => {
+  const scope = taskToolScope('fix the bug in the auth module and update its callers');
+  for (const t of ['outline', 'repo_map', 'project_map', 'read_range', 'multi_edit']) assert.ok(scope(t), t);
+});
+
+test('compaction digest preserves todo_write plan with status', () => {
+  const d = digest([
+    { role: 'user', content: 'fix auth' },
+    { role: 'assistant', content: '<tool_call>{"name":"todo_write","args":{"items":[{"content":"find bug","status":"completed"},{"content":"patch it","status":"in_progress"}]}}</tool_call>' },
+  ], { sections: true });
+  assert.match(d, /\[completed\] find bug/);
+  assert.match(d, /\[in_progress\] patch it/);
+  assert.doesNotMatch(d, /No open todo list/);
+});
+
+import { buildManifest } from '../lib/swarm/manifest.mjs';
+
+test('plain massive platform prompt qualifies for swarm with subsystem modules', () => {
+  const m = buildManifest('Build a massive distributed systems platform with consensus, replication, sharding, queues, metrics and tests, thousands of lines, one prompt.');
+  assert.ok(m);
+  assert.equal(m.target, 3000);
+  for (const b of ['consensus', 'replication', 'sharding', 'queues', 'metrics']) {
+    assert.ok(m.modules.some((x) => x.base === b), b);
+  }
+  assert.equal(buildManifest('Build a small todo app'), null);
+});
+
+import { checkEvidence, isVacuousCheckOutput, observedCheckStatus } from '../lib/verify.mjs';
+import { mergeProjectConfig, DEFAULT_PROJECT_CONFIG } from '../lib/project-config.mjs';
+import { orderRoutes } from '../lib/task-routing.mjs';
+
+test('vacuous checks never verify', () => {
+  assert.equal(isVacuousCheckOutput('exit 0\nℹ tests 0\nℹ pass 0'), true);
+  assert.equal(checkEvidence('npm test', 'exit 0\nℹ tests 0'), 'vacuous');
+  assert.equal(observedCheckStatus('cargo test', 'exit 0\nrunning 0 tests'), null);
+  assert.equal(observedCheckStatus('go test ./...', 'exit 0\n?  \tpkg [no test files]'), null);
+  assert.equal(checkEvidence('test -s out.txt', 'exit 0'), 'existence_only');
+});
+
+test('read-before-edit is the default, explicit false opts out', () => {
+  assert.equal(DEFAULT_PROJECT_CONFIG.require_reads, true);
+  assert.equal(mergeProjectConfig({}).require_reads, true);
+  assert.equal(mergeProjectConfig({ require_reads: false }).require_reads, false);
+});
+
+test('100B flagship does not drive heavy steps ahead of tier-3 workhorses', () => {
+  const flagship = { id: 'GLM-Steam-320B', provider: 'horde', auth: 'horde', workers: 1, eta: 10, params: 320 };
+  const workhorse = { id: 'Qwen4-35B-OBLITERATED', provider: 'horde', auth: 'horde', workers: 3, eta: 10, params: 35 };
+  const ordered = orderRoutes([flagship, workhorse], 'heavy').map((m) => m.id);
+  assert.equal(ordered[0], 'Qwen4-35B-OBLITERATED');
+  assert.equal(ordered[1], 'GLM-Steam-320B', 'flagship stays as escalation, not dropped');
+});
