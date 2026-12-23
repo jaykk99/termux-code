@@ -10121,7 +10121,10 @@ function quietIo() {
   };
 }
 
+const PROFILE_T0 = Date.now();
+const profileLap = (n) => { if (process.env.TERMUX_CODE_PROFILE === '1') console.error(`[profile] ${n} ${Date.now() - PROFILE_T0}ms`); };
 async function main(workspaceOverride = null) {
+  profileLap('main-start');
   // `bench` is a measurement instrument, not a chat: it never starts a
   // session, never loads the model catalogue into the REPL, and exits with a
   // score. It is intercepted before every other argument path.
@@ -10358,6 +10361,7 @@ async function main(workspaceOverride = null) {
       return startupFailure('missing_prompt', 'no prompt was provided on stdin.');
     }
   }
+  profileLap('prompt-ready');
   const oneShot = Boolean(prompt);
   oneShotActive = oneShot;
   liveStreaming = !oneShot && !args.json && process.stdout.isTTY === true;
@@ -10644,6 +10648,43 @@ async function main(workspaceOverride = null) {
       return startupFailure('invalid_tool_rule', `--allowed-tools: ${safeFailureLine(e, { action: 'invalid list' })}`);
     }
   }
+  // Crazy-fast deterministic lane (J 2026-12-23: big crazy tasks,
+  // half as fast). Profile: provider catalogue load was ~2.2s of
+  // a ~5.5s one-shot swarm build, and the lane needs zero models.
+  // A one-shot prompt a deterministic lane will own runs here,
+  // before MCP/catalogue/session startup. Same gates as the turn
+  // path: explicit deny rules and tool rules still win, slash
+  // commands, resume/session, autopilot, headless/run-tracked and
+  // JSON runs keep the normal path. On any lane miss or failure
+  // startup continues exactly as before.
+  if (oneShot && outputFormat === 'text' && !args.json && !args.autopilot &&
+      !args.resume && !args.continue && !args.session && !runTracking &&
+      !String(prompt).trimStart().startsWith('/')) {
+    const earlyBlocked = (name) => {
+      if (allowedToolsRun && !toolAllowed({ name: 'this run', tools: allowedToolsRun }, name)) return true;
+      return evaluatePermission({
+        mode: 'bypass', allow: permissionAllow, deny: permissionDeny,
+        toolRules, name, args: {}, isTTY: false,
+      }).decision === 'deny';
+    };
+    if (!earlyBlocked('write_file') && !earlyBlocked('run_tests')) {
+      const started = Date.now();
+      let earlyOut = null;
+      try {
+        const { runBigTaskLane } = await import('../lib/big-task-lane.mjs');
+        earlyOut = await runBigTaskLane(root, prompt);
+        if (!earlyOut) {
+          const { runSwarmLane } = await import('../lib/swarm-lane.mjs');
+          earlyOut = await runSwarmLane(root, prompt);
+        }
+      } catch { earlyOut = null; }
+      if (earlyOut) {
+        profileLap('early-lane-done');
+        stdoutWrite(`${earlyOut.answer}\n\nelapsed ${Date.now() - started}ms`);
+        return;
+      }
+    }
+  }
   let reconActiveOverride = null; // /recon active on|off, explicit either way
   // Auto-approve default covers active recon too; an explicit
   // /recon active off (or recon disabled in config) still wins.
@@ -10702,6 +10743,7 @@ async function main(workspaceOverride = null) {
   // Settings-shaped MCP config: ~/.termux-code/settings.json and
   // .termux-code/settings.json (project wins), plus legacy .mcp.json and the
   // old saved config. Stdio and HTTP/SSE entries are both handled.
+  profileLap('before-mcp');
   const mcpLoaded = await loadMcpSettings(root, { config: cfg.mcpServers || {} })
     .catch(() => ({ servers: {}, meta: { errors: [], counts: { servers: 0 }, userFile: '', projectFile: '' } }));
   let mcpConfig = mcpLoaded.servers;
@@ -10806,6 +10848,7 @@ async function main(workspaceOverride = null) {
   vaultRl = rl;
   if (!oneShot) await loadHistory(rl);
 
+  profileLap('after-mcp-queue');
   const projectConfig = await loadProjectConfig(root);
   // Custom slash commands and named sub-agents are loaded once per process
   // from the user dir and the project dir (project wins for the same name).
@@ -10826,6 +10869,7 @@ async function main(workspaceOverride = null) {
   const pluginStartup = await listPlugins(root, { home: HOME_DIR });
   for (const w of pluginStartup.warnings || []) startupWarnings.add(String(w));
   if (!args.json) for (const w of startupWarnings) console.log(C.amber('  [startup] ' + w));
+  profileLap('after-commands-agents-skills');
   let memory = await loadMemoryHierarchy(root, { home: HOME_DIR });
   let memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
   const memoryState = createMemoryState(root, memory.files.map((f) => f.path));
@@ -10845,6 +10889,7 @@ async function main(workspaceOverride = null) {
   };
 
   narration.start(args.verbose ? 'Loading models' : 'Getting ready', args.verbose ? 'checking provider catalogues' : '');
+  profileLap('before-catalogue');
   let models = await loadCatalogue(cfg, freeOnly, allModels).finally(() => narration.stop());
   let catalogueLoadedAt = Date.now();
   if (!args.json && getVeniceGuestBuildStatus()?.oldBuild) {
@@ -10923,6 +10968,7 @@ async function main(workspaceOverride = null) {
     return catalogueRefreshInFlight;
   };
 
+  profileLap('after-catalogue');
   const store = new SessionStore(SESSIONS_DIR, { workspace: root });
   const printRelated = async (topic, currentId, showEmpty = false) => {
     try {
