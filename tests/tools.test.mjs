@@ -585,7 +585,7 @@ it('runs a real Node test from the test tool even when launched under node:test'
 describe('unknown tool names (live 2026-12-10: bad calls killed the run)', () => {
   it('suggests the closest real tool for a near-miss name', async () => {
     const out = await runTool('readfile', {}, ctx());
-    assert.match(out, /^Unknown tool: readfile\. Did you mean: read_file(, read_files)?\?/);
+    assert.match(out, /^Unknown tool: readfile\. Did you mean: read_file(, read_files)?(, read_skill)?\?/);
   });
 
   it('rejects run without guessing a task or starting a command', async () => {

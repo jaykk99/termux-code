@@ -1,6 +1,6 @@
 /**
  * Custom slash commands: loading/scoping and prompt expansion.
- * Hermetic: temp directories, a stub run for `!` lines, no network.
+ * Hermetic: temp directories, command files are shell-free, no network.
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,6 +13,7 @@ import {
   parseCommandFile,
   expandCommand,
   tokenizeArgs,
+  commandClashNote,
 } from '../lib/commands.mjs';
 
 let tmp;
@@ -144,33 +145,43 @@ describe('expandCommand()', () => {
     assert.deepEqual(allowedTools, ['read_file']);
   });
 
-  it('runs ! lines in the workspace and injects their output', async () => {
-    const calls = [];
-    const run = async (cmd, opts) => {
-      calls.push({ cmd, opts });
-      return { code: 0, stdout: `out-of:${cmd}\n`, stderr: '' };
-    };
+  it('keeps ! lines literal and never executes a shell line', async () => {
+    const marker = path.join(root, 'shell-ran.txt');
+    let runCalls = 0;
     const out = await expandCommand(
-      { body: 'before\n  !printf hello\n$1 after' },
+      { body: `before\n  !touch ${marker}\n!echo $1 after` },
       'X',
-      { root, run, policy: { hookMs: 1234, hookMaxMs: 5000 } }
+      { root, run: async () => { runCalls += 1; return { code: 0, stdout: 'SHOULD-NOT-RUN', stderr: '' }; } }
     );
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].cmd, 'printf hello');
-    assert.equal(calls[0].opts.cwd, root);
-    assert.equal(calls[0].opts.timeoutMs, 1234);
-    assert.equal(out.prompt, 'before\n  out-of:printf hello\nX after');
+    assert.equal(runCalls, 0);
+    await assert.rejects(fs.access(marker));
+    assert.equal(out.prompt, `before\n  !touch ${marker}\n!echo X after`);
+    assert.doesNotMatch(out.prompt, /SHOULD-NOT-RUN/);
   });
 
-  it('does not execute a ! line produced by an argument, and reports failing ! lines', async () => {
-    const run = async () => ({ code: 3, stdout: '', stderr: 'nope\n' });
-    const out = await expandCommand({ body: '$1' }, '"!rm -rf /"', { root, run });
-    assert.equal(out.prompt, '!rm -rf /');
+  it('treats an argument that looks like a shell line as text too', async () => {
+    const marker = path.join(root, 'arg-shell.txt');
+    const out = await expandCommand({ body: '!touch $1' }, marker, { root });
+    await assert.rejects(fs.access(marker));
+    assert.equal(out.prompt, `!touch ${marker}`);
+  });
 
-    const failing = await expandCommand({ body: '!false' }, '', { root, run });
-    assert.equal(failing.prompt, 'nope');
-    const silent = await expandCommand({ body: '!false' }, '', { root, run: async () => ({ code: 2, stdout: '', stderr: '' }) });
-    assert.equal(silent.prompt, '[command failed: exit 2]');
+  it('explains a built-in clash and a plugin shadowing clearly', () => {
+    assert.match(commandClashNote('plan', { reason: 'built-in', file: '/tmp/plan.md' }), /\/plan is reserved by a built-in command.*Rename \/tmp\/plan\.md/);
+    assert.match(commandClashNote('review', { reason: 'shadowed', file: '/tmp/p.md' }), /was skipped because a user command/);
+  });
+
+  it('rejects /plan, /resume, /rewind and /status command files so built-ins win', async () => {
+    const r = path.join(tmp, 'builtin-project');
+    for (const name of ['plan', 'resume', 'rewind', 'status']) {
+      await write(r, `.termux-code/commands/${name}.md`, `custom ${name} $ARGUMENTS\n`);
+    }
+    const { commands, rejected } = await loadCommands(r, { home: path.join(tmp, 'builtin-home'), reserved: ['plan', 'resume', 'rewind', 'status'] });
+    assert.deepEqual(commands, []);
+    assert.deepEqual(rejected.map((x) => [x.name, x.reason]).sort(), [
+      ['plan', 'built-in'], ['resume', 'built-in'], ['rewind', 'built-in'], ['status', 'built-in'],
+    ]);
+    for (const x of rejected) assert.match(commandClashNote(x.name, x), /reserved by a built-in command/);
   });
 
   it('includes @files, refuses escapes, and marks missing files', async () => {
@@ -195,8 +206,10 @@ describe('expandCommand()', () => {
     assert.ok(out.prompt.length < 110 * 1024, `prompt length ${out.prompt.length}`);
   });
 
-  it('uses the real shell when no run function is injected', async () => {
-    const out = await expandCommand({ body: '!printf real-$1-shell' }, 'ok', { root, policy: { hookMs: 5000 } });
-    assert.equal(out.prompt, 'real-ok-shell');
+  it('never falls back to a real shell when no run function is injected', async () => {
+    const marker = path.join(root, 'real-shell.txt');
+    const out = await expandCommand({ body: `!touch ${marker}\nliteral $ARGUMENTS` }, 'ok', { root });
+    await assert.rejects(fs.access(marker));
+    assert.equal(out.prompt, `!touch ${marker}\nliteral ok`);
   });
 });

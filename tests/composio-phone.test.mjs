@@ -70,6 +70,7 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
     'read_image',
     'read_range',
     'read_resource',
+    'read_skill',
     'read_spec_section',
     'recon_anything',
     'remember',
