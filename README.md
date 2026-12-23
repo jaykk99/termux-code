@@ -107,11 +107,13 @@ See [how scans run and troubleshooting](docs/RECON-ANYTHING.md).
 ## Two ways to talk to it
 
 **`/model`** — pick a provider/model and it drives local tools: read, write,
-edit, grep and bash. This is the "coding agent" mode. The launch folder
-sets the workspace and the shell starting directory; it is not an OS-level
-sandbox. Shell commands can have effects beyond that folder. Do not run
-untrusted tasks or expose sensitive files or credentials without independent
-isolation and appropriate authorization.
+edit, grep and bash. This is the "coding agent" mode. Commands run as your
+own user account, with the working directory set to the launch folder. That
+is not a filesystem jail or sandbox: a command can still read and write
+anywhere your account can, inside or outside the launch folder. Treat the
+agent with the same trust as your own shell. Do not run untrusted tasks or
+expose sensitive files or credentials without independent isolation and
+appropriate authorization.
 
 **`/ask <message>`** — sends straight to your error-inbox agent instead, via
 its real public endpoint (`POST /api/v1/message`). Same brain as its in-app
@@ -167,8 +169,9 @@ the deployment gateway instead of directly, the deployment itself needs
 
 ## Auto-approve is the only mode
 
-Every tool call runs without asking, commands included, in every session,
-resume and route. There is no ask, acceptEdits or read-only plan mode:
+Shell commands run without a y/N prompt by design; the owner removed that
+approval gate on purpose. Every tool call runs without asking, commands
+included, in every session, resume and route. There is no ask, acceptEdits or read-only plan mode:
 `/plan`, `/approve off`, `--ask` and legacy `--permission-mode` values are
 accepted, noted as ignored, and work carries on. Planning is ordinary work
 (the todo list), never a permission gate. Destructive shell commands and
@@ -729,8 +732,10 @@ Termux command page. The chat itself lives in Termux on the phone.
   session-only: `github_api` (GitHub as you, via the `GITHUB_TOKEN`
   server env), `composio_search` / `composio_execute` (your connected
   apps — Gmail, Calendar, Facebook, Outlook — through your Composio
-  workspace, key in `COMPOSIO_API_KEY`), `run_terminal` (a sandboxed
-  shell on the host — no provider keys in its environment), `fetch_url`
+  workspace, key in `COMPOSIO_API_KEY`), `run_terminal` (a shell on the
+  host whose starting directory is a workspace folder — not a sandbox: it
+  runs as the server account and can read or write outside that folder; no
+  provider keys in its environment), `fetch_url`
   and `web_search`. Every tool call is audit-logged to `.data/audit.log`.
 - **MCP servers.** termux-code is an MCP client configured the way Claude
   Code is: `mcpServers` in `~/.termux-code/settings.json` (user) and
@@ -793,8 +798,10 @@ Termux command page. The chat itself lives in Termux on the phone.
   and `sysinfo` — plus `/map` and `/undo` in the REPL: repo intelligence
   before reading, real rename/delete instead of shelling out, API calls and
   downloads, a durable task list and project memory, and one-command
-  rollback of a risky change. All still bounded to the workspace, with the
-  same explicit deny, hook and config gates on anything that touches your files.
+  rollback of a risky change. Path-based tools resolve paths inside the
+  workspace and refuse symlink escapes; shell/process and network tools are
+  not confined by it and still apply the same explicit deny, hook and config
+  gates.
 - **Search and page reading on the phone itself.** `web_search` (DuckDuckGo
   HTML, no key) and `fetch_url` (page text with the markup stripped) are
   plain HTTP calls in `lib/web.mjs`, so they work in Termux with no Chromium,

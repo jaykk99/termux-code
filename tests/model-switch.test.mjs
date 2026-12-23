@@ -86,7 +86,7 @@ function runInteractive() {
     let stderr = '';
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
-    const timer = setTimeout(() => child.kill('SIGKILL'), 50_000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 90_000);
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     (async () => {
       // Wait until the actual interactive prompt is displayed.

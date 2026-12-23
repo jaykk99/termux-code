@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runTool, run as runCommand, TOOL_SCHEMA, taskToolScope, bigTaskToolScope } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM, hasPinnedPromptReference } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
+import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck } from '../lib/verify.mjs';
@@ -9504,6 +9505,9 @@ async function main(workspaceOverride = null) {
         answer: null,
         error: { code, message },
         outcome: { status: 'blocked', reason: code, toolResults: 0 },
+        completionState: 'not_started',
+        completion: { state: 'not_started', label: 'Not started — no work ran', verified: false, unmet: [message], verifiedBy: null },
+        unmetRequirements: [message],
       };
       const payload = outputFormat === 'stream-json'
         ? { type: 'result', subtype: 'error', is_error: true, ...failure }
@@ -11653,6 +11657,7 @@ async function main(workspaceOverride = null) {
     const costUsd = ledger.turns ? ledger.cost_usd : estimateCostUsd(model, metrics.usage);
     const durationMs = Date.now() - startedAt;
     const numTurns = Number(ledger.turns) || Number(metrics.completionCalls) || (autopilot?.cycles?.length ?? 0) || 1;
+    const completion = completionState(metrics || {});
     if (outputFormat === 'json') {
       stdoutWrite(
         JSON.stringify({
@@ -11669,6 +11674,15 @@ async function main(workspaceOverride = null) {
           costUsd,
           execution: autopilot ? null : { ...metrics, reportPrompt: undefined },
           outcome,
+          completionState: completion.state,
+          completion: {
+            state: completion.state,
+            label: completion.label,
+            verified: completion.state === 'verified',
+            unmet: completion.unmet,
+            verifiedBy: completion.verifiedBy || null,
+          },
+          unmetRequirements: completion.unmet,
           reasoning: reasoning.effort,
           savedSession: session.meta.id || null,
           autopilot: autopilot
@@ -11702,6 +11716,15 @@ async function main(workspaceOverride = null) {
         sessionId: session.meta.id || null,
         model,
         stopReason: metrics.stopReason || autopilot?.reason || null,
+        completionState: completion.state,
+        completion: {
+          state: completion.state,
+          label: completion.label,
+          verified: completion.state === 'verified',
+          unmet: completion.unmet,
+          verifiedBy: completion.verifiedBy || null,
+        },
+        unmetRequirements: completion.unmet,
                   usage: ledger.total_tokens || ledger.prompt_tokens ? ledger : (metrics.usage || null),
           cost_usd: costUsd,
           total_cost_usd: costUsd,
@@ -11712,6 +11735,9 @@ async function main(workspaceOverride = null) {
       if (outcome && !metrics.summaryPrinted) {
         const line = outcomeLine(outcome);
         if (line) console.log(C.dim(line));
+      }
+      if (outcome && !metrics.summaryPrinted && !metrics.plainChat) {
+        console.log(C.dim('  ' + completionLine(metrics)));
       }
     }
     if (!ok && process.exitCode !== 130) process.exitCode = 1;

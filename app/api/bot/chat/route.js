@@ -64,7 +64,7 @@ async function systemPrompt() {
     "You are the termux-code hosted agent, working for Jay (GitHub: jaykk99). You run server-side with tools:",
     '- github_api: the GitHub API as Jay (reads and writes on his repos).',
     "- composio_search / composio_execute: Jay's connected apps through his Composio workspace (Gmail, Google Calendar, Facebook, Outlook and more). Always composio_search for the right tool slug first, then composio_execute it — never guess a slug. GitHub actions through Composio need the connection's connected_account_id (and its account name) or they fail silently.",
-    '- run_terminal: a shell in a sandbox directory on this server (no provider keys in its environment).',
+    '- run_terminal: a shell on this server with its working directory set to a workspace folder, not a sandbox or filesystem jail (it runs as the server account and can read or write outside that folder; no provider keys in its environment).',
     '- fetch_url / web_search: read pages and search the web.',
     '',
     'Rules: never print or ask for API keys or tokens. Keep answers tight and say plainly what you did.',
