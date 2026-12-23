@@ -230,7 +230,7 @@ test('D7 rewind reconciles build state and a resumed run continues at the right 
       );
     } finally { console.log = realLog; }
     const screen = lines.join('\n');
-    assert.match(screen, /Next unfinished module(?: is|:) src\/b\.mjs/);
+    assert.match(screen, /next: src\/b\.mjs/);
     assert.match(screen, /Held src\/a\.mjs; already landed; write src\/b\.mjs next\./);
     assert.ok(writes.includes('src/b.mjs'));
     assert.ok(!writes.includes('src/a.mjs'));

@@ -128,7 +128,7 @@ test('plain chat with no work has no report; a file-only task does', () => {
   }), true);
 });
 
-test('scripted multi-step task prints and saves the full report', async () => {
+test('scripted multi-step task prints clean screen and saves the full report', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'tc-report-'));
   const prompt = 'Create greet.mjs that exports greet(name) returning hello plus the name, ' +
     'then create greet.test.mjs with node:test cases for a normal name and an empty name, ' +
@@ -169,23 +169,33 @@ test('scripted multi-step task prints and saves the full report', async () => {
       async () => replies.shift() ?? { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } },
       {},
       {
-        metrics, maxSteps: 8, autoContinue: false,
+        metrics, maxSteps: 8, autoContinue: false, compactProgress: true,
         verify: { enabled: true, command: 'node --test greet.test.mjs', approved: true },
         toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
       },
     ));
-    assert.ok(text.includes('# Full task report'), 'full report printed at end of turn');
-    assert.ok(text.includes(prompt), 'verbatim prompt in printed report');
-    assert.match(text, /1\. todo_write/);
-    assert.match(text, /write_file — greet\.mjs — ok/);
-    assert.match(text, /run_tests — node --test greet\.test\.mjs — ok · exit 0/);
-    assert.match(text, /greet\.mjs \(\d+ lines? now\)/);
-    assert.match(text, /- node --test greet\.test\.mjs — passed/);
-    assert.match(text, /kilo\/x — used/);
-    assert.match(text, /Verified: node --test greet\.test\.mjs passed/);
+    // Clean screen is the default: Did lines + Done/Not done yet/Next,
+    // no full-report dump, tool headers, step list or route plumbing.
+    assert.ok(!text.includes('# Full task report'), 'clean screen: full report not dumped by default');
+    assert.ok(!text.includes(prompt), 'verbatim prompt stays in the saved report, not on screen');
+    assert.match(text, /Did: wrote greet\.mjs/);
+    assert.match(text, /Did: ran the tests, they passed/);
+    assert.match(text, /Done: everything asked for, tests passed\./);
+    assert.match(text, /Not done yet: nothing\./);
+    assert.match(text, /Next: nothing\. \/details shows the full report\./);
+    assert.doesNotMatch(text, /1\. todo_write|write_file —|run_tests —|kilo\/x|⏺|⎿|\[step \d+\/\d+\]/);
+    // The full report is still saved whole for /details (or /verbose):
+    // verbatim prompt, every step, files, checks, routes, verdict.
     const saved = await readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');
     assert.ok(saved.includes(prompt), 'saved report carries verbatim prompt');
     assert.ok(saved.includes('# Full task report'));
+    assert.match(saved, /1\. todo_write/);
+    assert.match(saved, /write_file — greet\.mjs — ok/);
+    assert.match(saved, /run_tests — node --test greet\.test\.mjs — ok · exit 0/);
+    assert.match(saved, /greet\.mjs \(\d+ lines? now\)/);
+    assert.match(saved, /- node --test greet\.test\.mjs — passed/);
+    assert.match(saved, /kilo\/x — used/);
+    assert.match(saved, /Verified: node --test greet\.test\.mjs passed/);
     assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -209,16 +219,24 @@ test('unverified scripted ending reports exact check, reason and next step', asy
       async () => replies.shift() ?? { text: 'Wrote it.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Wrote it.' } },
       {},
       {
-        maxSteps: 8, autoContinue: false, verify: { enabled: false },
+        maxSteps: 8, autoContinue: false, compactProgress: true, verify: { enabled: false },
         toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
       },
     ));
-    assert.match(text, /# Full task report/);
-    assert.match(text, /Write note\.txt saying hello/);
-    assert.match(text, /Check pending — check: .*\. Why: .* Next: .*\./);
+    // Clean screen: Did + an honest not-done ending, no report dump,
+    // tool headers or bracket tags. The exact check/reason/next step
+    // detail lives in the saved report /details shows.
+    assert.doesNotMatch(text, /# Full task report/);
+    assert.match(text, /Did: wrote note\.txt/);
+    assert.match(text, /Done: what landed is saved\./);
+    assert.match(text, /Not done yet: /);
+    assert.match(text, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+    assert.doesNotMatch(text, /⏺|⎿|\[step \d+\/\d+\]|\[verify\]|\[recovery\]|Check pending — check:/);
     assert.doesNotMatch(text, /Task is not verified\./);
     const saved = await readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');
-    assert.match(saved, /Check pending — check:/);
+    assert.match(saved, /# Full task report/);
+    assert.match(saved, /Write note\.txt saying hello/);
+    assert.match(saved, /Check pending — check: .*\. Why: .* Next: .*\./);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

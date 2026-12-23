@@ -226,9 +226,17 @@ it('stops at the provider wait limit after a real edit and keeps the named check
     assert.equal(out.code, 1, out.stderr);
     assert.equal(result.outcome.reason, 'provider_wait_limit');
     assert.equal(result.execution.toolResults, 1);
-    assert.match(out.stderr, /Provider wait limit reached/);
-    assert.match(out.stderr, /paused work/);
+    // Clean screen: what landed, an honest not-done ending and the
+    // continue/details next step; no provider-wait dump on screen.
+    assert.match(out.stderr, /Did: wrote result\.txt/);
+    assert.match(out.stderr, /Done: what landed is saved\./);
+    assert.match(out.stderr, /Not done yet: it stopped before finishing\./);
+    assert.match(out.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+    assert.doesNotMatch(out.stderr, /Provider wait limit reached|paused work|\[provider\]|# Full task report/);
     assert.doesNotMatch(out.stderr, /no provider answered|this late reply/);
+    const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
+    assert.match(report, /# Full task report/);
+    assert.match(report, /result\.txt/);
     assert.equal(stub.seen.length, 2);
     assert.equal(await fs.readFile(path.join(ctx.project, 'result.txt'), 'utf8'), 'partial edit\n');
     const saved = await readTaskCheckpoint(ctx.project, 'wait-limit');
@@ -1025,7 +1033,15 @@ describe('sub-agents and MCP tools in a real run', () => {
       const out = await runCli(['-p', 'echo through mcp', '-n', '4'], ctx);
       assert.equal(out.code, 0, out.stderr);
       assert.doesNotMatch(`${out.stdout}${out.stderr}`, /is not defined/);
-      assert.match(out.stdout + out.stderr, /echo: hello-mcp/);
+      // Clean screen shows the step landed, not the raw MCP result;
+      // the echo itself proves dispatch in the tool result the model
+      // got back and in the saved full report.
+      assert.match(out.stderr, /Did: finished a step/);
+      assert.doesNotMatch(out.stdout + out.stderr, /echo: hello-mcp/);
+      assert.match(JSON.stringify(stub.seen[1].messages), /echo: hello-mcp/);
+      const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
+      assert.match(report, /# Full task report/);
+      assert.match(report, /mcp__demo__echo/);
     } finally {
       await new Promise((r) => stub.server.close(r));
       await new Promise((r) => mcp.server.close(r));
@@ -1143,7 +1159,16 @@ describe('local test evidence in the real CLI', () => {
       assert.equal(payload.outcome.reason, 'local_check_failed');
       assert.equal(payload.outcome.status, 'blocked');
       assert.equal(payload.outcome.toolResults, 5);
-      assert.match(result.stderr, /still failing: npm run lint/);
+      // Clean screen: snag + honest not-done naming the missing lint
+      // check, no raw check dump; exact failure stays in the report.
+      assert.match(result.stderr, /Snag: the check failed\. Continuing on fixing it\./);
+      assert.match(result.stderr, /Did: wrote math\.mjs/);
+      assert.match(result.stderr, /Not done yet: the check failed and no passing rerun followed/);
+      assert.match(result.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+      assert.doesNotMatch(result.stderr, /still failing:|Command failed|# Full task report/);
+      const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
+      assert.match(report, /# Full task report/);
+      assert.match(report, /npm run lint/);
       assert.doesNotMatch(result.stdout, /Both checks passed/);
       assert.match(await fs.readFile(path.join(ctx.project, 'math.mjs'), 'utf8'), /a\+b/);
     } finally {
@@ -1170,8 +1195,14 @@ describe('local test evidence in the real CLI', () => {
           "import assert from 'node:assert/strict'; import { sum } from './math.mjs'; assert.equal(sum(7,2),9);\n");
         await fs.writeFile(path.join(ctx.project, 'unrelated.test.mjs'), 'export const unrelated = 1;\n');
         const result = await runCli(['--yes', '--json', '-p', 'Run the fixture checks and report their outcome.'], ctx);
-        assert.match(result.stderr, /Command failed \(exit 1\)/);
-        assert.match(result.stderr, /Command succeeded \(exit 0\)/);
+        // Clean screen: snag for the failed check, Did for the pass,
+        // no raw exit dumps; the exact commands stay in the report.
+        assert.match(result.stderr, /Snag: the check failed\. Continuing on fixing it\./);
+        assert.match(result.stderr, /Did: ran the tests, they passed/);
+        assert.doesNotMatch(result.stderr, /Command failed|Command succeeded|# Full task report/);
+        const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
+        assert.match(report, /# Full task report/);
+        assert.match(report, /npm test/);
         const payload = JSON.parse(result.stdout);
         assert.equal(payload.outcome.toolResults, repair ? 4 : 3);
         assert.equal(result.code, repair ? 0 : 1, result.stderr);
@@ -1400,7 +1431,11 @@ describe('headless mode and scriptable runs', () => {
       const out = await runCli(['--allowed-tools', 'read_file', '-p', 'try to write'], ctx);
       assert.equal(out.code, 0, out.stderr);
       await assert.rejects(fs.access(path.join(ctx.project, 'blocked.txt')));
-      assert.match(out.stdout + out.stderr, /allowed|denied|not permitted|not available/i);
+      // Clean screen: plain snag, no raw denial dump; the denial
+      // itself is in the tool result the model got back.
+      assert.match(out.stderr, /Snag: that edit did not land\. Continuing another way\./);
+      assert.doesNotMatch(out.stdout + out.stderr, /not permitted|not available/i);
+      assert.match(JSON.stringify(stub.seen[1].messages), /allowed|denied|not permitted|not available/i);
     } finally {
       await new Promise((r) => stub.server.close(r));
       await fs.rm(ctx.home, { recursive: true, force: true });
@@ -1501,16 +1536,22 @@ describe('live narration in one-shot runs', () => {
       );
       assert.equal(out.code, 0, out.stderr);
       assert.equal(JSON.parse(out.stdout).answer, 'Note written and checked.', 'stdout stays parseable JSON');
-      assert.match(out.stderr, /\[work\] Goal: Write note\.txt, then check it exists\./);
-      assert.match(out.stderr, /\[waiting\] Waiting for a model|\[working\] Model responding/);
+      // Clean screen: workflow, Did/Working lines and the honest
+      // Done / Not done yet / Next ending; no bracket tags, goal
+      // dump, provider words or full report on screen.
+      assert.match(out.stderr, /Working on it\.\.\./);
+      assert.match(out.stderr, /Did: wrote note\.txt/);
+      assert.match(out.stderr, /Working on running check: sleep 2; test -f note\.txt\.\.\./);
+      assert.match(out.stderr, /Did: ran the check, it passed/);
       assert.doesNotMatch(out.stderr, /last progress \d+s ago:|queued follow-ups|switches route if no progress/);
       assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);
-      assert.doesNotMatch(out.stderr, /\[work\] Plan: 0 of 2 done|\[step \d+\/\d+\]/);
-      assert.match(out.stderr, /\[work\] Writing note\.txt/);
-      assert.match(out.stderr, /\[work\] Running check: sleep 2; test -f note\.txt/);
-      assert.match(out.stderr, /\[checking\] Running check: sleep 2; test -f note\.txt/);
-      assert.doesNotMatch(out.stderr, /\[work\] Plan: 2 of 2 done/);
-      assert.match(out.stderr, /summary/i, 'end-of-task summary still closes the run');
+      assert.doesNotMatch(out.stderr, /\[work\]|\[checking\]|\[waiting\]|\[step \d+\/\d+\]|Goal: Write note|# Full task report/);
+      assert.match(out.stderr, /Done: what landed is saved\./);
+      assert.match(out.stderr, /Not done yet: no local check was found for the changed files \(note\.txt\)/);
+      assert.match(out.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+      const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
+      assert.match(report, /# Full task report/);
+      assert.match(report, /Write note\.txt, then check it exists\./);
       assert.equal(await fs.readFile(path.join(ctx.project, 'note.txt'), 'utf8'), 'hello\n');
     } finally {
       await new Promise((r) => stub.server.close(r));

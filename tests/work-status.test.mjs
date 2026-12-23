@@ -218,15 +218,15 @@ it('phone width: 44-column rows still carry state, step and elapsed', () => {
   assert.match(rows.join(' ').replace(/\s+/g, ' '), /queued follow-ups 1/);
 });
 
-it('compact live lines name actual tool actions, not planned work or provider plumbing', () => {
+it('compact live lines are one plain Working/Continuing line, no model or provider words', () => {
   const ws = createWorkStatus({ stallMs: 100, now: () => 0 });
   ws.beginStep({ step: 3, budget: 200, plan: [{ content: 'reading project files', status: 'in_progress' }] });
   ws.waiting('skipping model because its queue is too long');
-  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['[waiting] Waiting for a model']);
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Working on it...']);
   ws.working('Reading src/app.mjs');
-  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['[working] Reading src/app.mjs']);
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Working on reading src/app.mjs...']);
   ws.failed('command failed (exit 1)');
-  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['[retrying] Retrying: command failed (exit 1)']);
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Continuing on it...']);
   assert.match(ws.lines()[0], /step 3\/200/, 'explicit status retains detailed snapshot');
-  assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['[stalled] No progress yet']);
+  assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Still working on it...']);
 });

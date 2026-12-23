@@ -320,7 +320,7 @@ test('PTY Ctrl-C stops the task, saves a partial checkpoint with next step, and 
         { waitFile: seenFile, timeout: 35 },
         { send: '\\u0003' },
         { wait: '[interrupt] stopping this turn; session kept.' },
-        { wait: 'Completion state: partial' },
+        { wait: 'Not done yet:' },
         { send: '/exit\\r' },
       ]), process.execPath], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
@@ -340,11 +340,11 @@ test('PTY Ctrl-C stops the task, saves a partial checkpoint with next step, and 
     for (const [marker, ok] of results) assert.equal(ok, true, `never saw: ${marker}`);
     assert.ok(stub.seen.length >= 1, `the scripted task reached the local stand-in gateway\n${rest.join('').slice(-2000)}`);
     const cleanOut = rest.join('\n').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
-    assert.match(cleanOut, /Completion state: partial/);
-    assert.match(cleanOut, /## Next/);
-    assert.match(cleanOut, /resume|continue with/i);
+    assert.match(cleanOut, /Not done yet:/);
+    assert.match(cleanOut, /Next: type continue/);
+    assert.match(cleanOut, /type continue/i);
     assert.doesNotMatch(cleanOut, /Done: all items verified|task complete and verified|Task complete: verified/i);
-    assert.match(cleanOut, /Not done:|turn was cancelled before finishing/i);
+    assert.match(cleanOut, /Not done yet:|turn was cancelled before finishing/i);
 
     const open = await listOpenCheckpoints(project);
     assert.ok(open.length >= 1, 'Ctrl-C saved an open checkpoint');

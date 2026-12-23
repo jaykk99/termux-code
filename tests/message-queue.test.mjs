@@ -432,7 +432,7 @@ test('PTY: /queue remove-last + clear while running; ctrl-c holds, /queue send r
     { wait: 'queued (1): held one' },
     { send: '\\u0003' },
     { wait: 'held after ctrl-c' },
-    { wait: 'paused work', timeout: 60 },
+    { wait: 'Not done yet:', timeout: 60 },
     { send: '/queue\r' },
     { wait: 'held after ctrl-c, not auto-sending' },
     { send: '/queue send\r' },
