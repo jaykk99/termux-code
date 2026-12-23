@@ -120,7 +120,21 @@ test('keccak + EIP-55 address validation', () => {
   const tampered = validateAddress('0xde0b295669a9FD93d5F28D9Ec85E40f4cb697BAe');
   assert.equal(tampered.ok, false);
   assert.match(tampered.checksum, /INVALID/);
+  assert.match(tampered.error, /INVALID EIP-55 checksum/);
+  assert.match(tampered.error, /do not send/);
   assert.match(validateAddress('ab'.repeat(32)).error, /private-key\/tx-hash shaped/);
+});
+
+test('tampered mixed-case address reports a concrete error through the tool and preview', async () => {
+  const tampered = '0xde0b295669a9FD93d5F28D9Ec85E40f4cb697BAe';
+  const viaTool = await runMoneyTool({ action: 'validate_address', address: tampered });
+  assert.match(viaTool, /Invalid address: INVALID EIP-55 checksum/);
+  assert.match(viaTool, /do not send/);
+  assert.ok(!viaTool.includes('undefined'));
+  const preview = buildTxPreview({ to: tampered, valueEth: '0.01', gasLimit: 21000, maxFeePerGasGwei: '20' });
+  assert.equal(preview.ok, false);
+  assert.match(preview.error, /INVALID EIP-55 checksum/);
+  assert.ok(!preview.error.includes('undefined'));
 });
 
 test('testnet tx preview works; mainnet refused without explicit confirmation', async () => {

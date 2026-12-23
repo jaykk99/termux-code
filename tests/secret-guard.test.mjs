@@ -29,6 +29,12 @@ test('redaction gate removes card, seed, private key, WIF, xprv, passphrase and 
   assert.equal(redactDeep({ cardNumber: CARD }).cardNumber, '[redacted]');
 });
 
+test('public mixed-case EVM address is preserved by secret redaction', () => {
+  const addr = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
+  assert.equal(redactAllSecrets(`to ${addr} only`), `to ${addr} only`);
+  assert.equal(containsSecrets(addr), false);
+});
+
 test('secret refusal tells the owner to move funds or replace the card without echoing the value', () => {
   const note = secretRefusalNote(`here is my seed phrase: ${SEED}`);
   assert.ok(note);

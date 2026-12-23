@@ -154,6 +154,14 @@ test('detect: labelled password, card (Luhn), private key; unsure for bare seed 
   assert.equal(generic.unsure[0]?.kind, 'token');
 });
 
+test('detect: checksummed public EVM addresses stay ordinary watch-only data', () => {
+  const addr = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
+  const prompt = `Use money check_address on ${addr} and money preview_tx to ${addr}; never sign or send.`;
+  const { found, unsure } = detectSecrets(prompt);
+  assert.deepEqual(found, []);
+  assert.deepEqual(unsure, [], 'public EIP-55 address must not be saved as an unsure vault token');
+});
+
 test('natural retrieval phrasing', () => {
   assert.deepEqual(parseSecretAsk('what is my openai key?'), { name: 'openai-key' });
   assert.deepEqual(parseSecretAsk('give me that key'), { latest: true });
