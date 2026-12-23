@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 export function quoteEvidence(spec, ...sources) {
-  const required = String(spec ?? '').split(/\r?\n/).filter(line => /^CANARY_REQ_0[123]:/.test(line));
+  const required = String(spec ?? '').split(/\r?\n/).filter(line => /^CANARY_REQ_\d+:/.test(line));
   const ids = new Set(required.map(line => line.split(':')[0]));
   const chunks = sources.flat(Infinity).filter(s => typeof s === 'string');
   const found = required.filter(line => chunks.some(text => text.includes(line))).length;
-  return { expected: 3, found,
-    ok: required.length === 3 && ids.size === 3 && found === required.length };
+  return { expected: required.length, found,
+    ok: required.length >= 3 && ids.size === required.length && found === required.length };
 }
 
 async function walkWorkspace(dir, rel = '', out = []) {

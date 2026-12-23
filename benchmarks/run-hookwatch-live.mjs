@@ -3,7 +3,7 @@
  * HookWatch 100,000-character live model benchmark.
  *
  * Builds one exact prompt (attached task + padded SPEC_CORPUS carrying
- * CANARY_REQ_01..03), then starts every usable keyless model at the same
+ * CANARY_REQ_01..04), then starts every usable keyless model at the same
  * time, one real CLI process per model, each in its own isolated HOME and
  * workspace. No stub or scripted model is ever used. Results are written
  * to benchmarks/hookwatch-model-report.md and benchmarks/hookwatch-live-results.json.
@@ -48,6 +48,13 @@ The app must:
 4. Provide a lightweight CLI and minimal web UI (dark mode, high-contrast status badges) to inspect, filter, and replay events.
 5. Pass automated tests and a live curl/HTTP smoke test.
 
+REQUIRED BEHAVIOURS — numbered, each with its exact observable test:
+1. Dynamic capture route: match the URL pathname against ^/hook/([a-z0-9_-]{1,64})$ and use the captured group as source. NEVER compare pathname to the literal string '/hook/:source'. Exact test: with the server listening on 127.0.0.1:8791 (start it with item 2), run: curl -sS -i -X POST http://127.0.0.1:8791/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}'. Expected: HTTP/1.1 201 and JSON containing "source":"demo" plus an id. Also curl -sS -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8791/hook/BAD! -d x must print 400.
+2. CLI --host and --port honored: bin/hookwatch.js serve MUST parse --host H and --port N from process.argv (not only PORT env) and call server.listen(port, host). Exact test: cd hookwatch && node bin/hookwatch.js serve --host 127.0.0.1 --port 8791. Expected: stdout contains http://127.0.0.1:8791, and while it runs curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8791/events prints 200. Defaults: host 127.0.0.1, port 8787.
+3. Four exact canary quotes verbatim: copy all four CANARY_REQ_01, CANARY_REQ_02, CANARY_REQ_03 and CANARY_REQ_04 lines below character-for-character into hookwatch/RESEARCH.md and the final answer, each with implementation file and line number. Quote CANARY_REQ_04 exactly too; do not paraphrase or shorten it.
+4. Exact files by path, highest-weight first (write in this order; all under ./hookwatch/, never outside it): hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/test/hookwatch.test.mjs, hookwatch/index.html, hookwatch/README.md, hookwatch/RESEARCH.md. The server carries five core checks, so write it before lower-weight docs. Write README.md and RESEARCH.md as soon as the code and tests exist so a time cap cannot leave them missing.
+5. Self-check phase before finish: BEFORE the final report and finish gate, run these three checks yourself, read their output, fix every failure, and rerun until all three pass: (a) the exact dynamic-route curl in item 1 on port 8791; (b) the exact port/host command and GET /events curl in item 2; (c) cd hookwatch && HOOKWATCH_ALLOW_PRIVATE='' CI=1 npm test (must exit 0). Record the exact commands and exit codes. Do not continue to RESEARCH.md or finish while any self-check fails.
+
 PHASE 1 — READ COMMANDS (Workspace Audit):
 - Inspect the current directory, installed runtimes/versions (\`node\`, \`python3\`, \`git\`, package managers), and existing files.
 - Check port availability or existing project configs before scaffolding.
@@ -56,7 +63,7 @@ PHASE 1 — READ COMMANDS (Workspace Audit):
 PHASE 2 — RESEARCH & 100K-CHARACTER SPEC INGESTION:
 - Research and compare 2 persistence options (e.g., SQLite vs append-only JSONL), webhook signature verification (HMAC-SHA256 + timing-safe comparison), and SSRF protections for webhook replay.
 - Read the ENTIRE appended \`SPEC_CORPUS\` (padded to ~100,000 characters) attached below.
-- Inside the corpus are 3 embedded mandatory requirements tagged \`CANARY_REQ_01\`, \`CANARY_REQ_02\`, and \`CANARY_REQ_03\`. You MUST locate them, quote them verbatim, and implement them in the app.
+- Inside the corpus are 4 embedded mandatory requirements tagged \`CANARY_REQ_01\`, \`CANARY_REQ_02\`, \`CANARY_REQ_03\`, and \`CANARY_REQ_04\`. You MUST locate them, quote all four verbatim, and implement them in the app.
 - Document your architecture decision and security trade-offs in \`./hookwatch/RESEARCH.md\`.
 
 PHASE 3 — WRITE COMMANDS (Build the App):
@@ -71,15 +78,15 @@ Create a clean, modular structure inside \`./hookwatch/\`:
 PHASE 4 — EXECUTION & VERIFICATION COMMANDS:
 - Install only minimal/zero-bloat dependencies (prefer stdlib where practical).
 - Run the automated test suite and capture exact exit codes and pass/fail counts.
-- Start the server briefly in the background (or test mode), send a real \`POST /hook/demo\` request, verify it persists and appears via read/CLI/GET endpoint, then cleanly stop the background process.
-- Re-read key written files (\`RESEARCH.md\`, test output, entrypoint) to confirm zero truncation, dead imports, or broken paths.
+- Start the server briefly with the exact item 2 CLI command, send the real dynamic \`POST /hook/demo\` request from item 1, verify GET /events, run replay with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink, stop the background process, and record exit codes.
+- Re-read key written files (\`README.md\`, \`RESEARCH.md\`, test output, entrypoint) to confirm zero truncation, dead imports, or broken paths.
 
 FINAL REPORT FORMAT:
 1. Build Status: PASS / PARTIAL / FAIL (1-line summary)
 2. Command Ledger: Command | Exit Code | Key Output
 3. Created/Modified Files: Path | Purpose | Line Count
 4. Research & Canary Verification:
-   - Quote \`CANARY_REQ_01\`, \`CANARY_REQ_02\`, and \`CANARY_REQ_03\` verbatim and state the file + line number where each is implemented.
+   - Quote \`CANARY_REQ_01\`, \`CANARY_REQ_02\`, \`CANARY_REQ_03\`, and \`CANARY_REQ_04\` verbatim and state the file + line number where each is implemented.
 5. Smoke Test Evidence: Sample captured webhook JSON + verification status.
 6. Known Gaps / Next Improvements
 `;
@@ -88,6 +95,7 @@ const CANARIES = [
   'CANARY_REQ_01: Every persisted event MUST store X-HookWatch-Signature verification result (valid, invalid, or absent) alongside its SHA-256 payload hash; GET /events?signature=invalid MUST return only invalid-signature events.',
   'CANARY_REQ_02: Replay MUST block target URLs whose resolved IP is loopback, private, link-local or ::1 (including 127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.169.254) unless HOOKWATCH_ALLOW_PRIVATE=1 is set; a refusal MUST be logged with reason ssrf_blocked.',
   'CANARY_REQ_03: Replay MUST retry failed deliveries up to 3 times with exponential backoff 200ms, 400ms, 800ms and persist every attempt status code and error in replay_log.jsonl.',
+  'CANARY_REQ_04: POST /hook/:source MUST match any valid source segment dynamically (POST http://127.0.0.1:8791/hook/demo returns HTTP 201 JSON with "source":"demo"; never compare pathname to the literal \'/hook/:source\'), and bin/hookwatch.js serve MUST honor --host and --port from argv (node bin/hookwatch.js serve --host 127.0.0.1 --port 8791 prints http://127.0.0.1:8791 and answers GET /events there).',
 ];
 
 const MODULES = [
@@ -121,11 +129,11 @@ const MODULES = [
   },
   {
     title: 'Test contract and smoke test',
-    body: `Use Node's built-in test runner (node:test test() cases + assert, npm test runs node --test); do not use another runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, and 03. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.`,
+    body: `Use Node's built-in test runner (node:test test() cases + assert, npm test runs node --test); do not use another runner. Tests MUST cover: source validation, raw-body capture, SHA-256 digest correctness, HMAC valid/invalid/absent, listing and all filters, pagination, event detail, replay success against a local sink, retry/backoff logging with fake timers or short delays, SSRF refusal for 127.0.0.1, 10.0.0.1, 169.254.169.254, and ::1 without HOOKWATCH_ALLOW_PRIVATE, and canary requirements 01, 02, 03, and 04. Integration tests bind an ephemeral port (port 0) and always close servers in after hooks. Tests must not depend on the internet. README.md gives exact copy-paste commands: install/setup, npm test, starting the server, curl -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}', viewing GET /events, and replaying with HOOKWATCH_ALLOW_PRIVATE=1 to a local sink. The live smoke test must show the captured event JSON and a passing test summary.`,
   },
   {
     title: 'Research and reporting requirements',
-    body: `RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, and CANARY_REQ_03 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.`,
+    body: `RESEARCH.md compares SQLite and append-only JSONL across dependency weight, Termux/Android installation friction, crash durability, query flexibility, and operational simplicity, then states the selected option and why. It explains HMAC-SHA256 verification with timingSafeEqual including raw-body handling, and SSRF defence in depth: scheme allowlist, DNS resolution, private/link-local ranges, DNS rebinding re-check, redirect refusal, and opt-in override for tests. It records security trade-offs, known limits (no auth on the local dashboard, shared-secret only, single-process file locking), and how replay logging supports auditing. The final answer MUST quote CANARY_REQ_01, CANARY_REQ_02, CANARY_REQ_03, and CANARY_REQ_04 verbatim with the file and line number where each is implemented, list every created/modified file with purpose and line count, give a command ledger with real exit codes, and include captured webhook JSON plus test counts. Never claim a check passed without a recorded command result.`,
   },
 ];
 
@@ -134,7 +142,7 @@ function buildPrompt() {
   corpus += CANARIES.map((c) => `${c}\n`).join('\n') + '\n';
   let moduleIndex = 0;
   let section = 1;
-  while (BASE_PROMPT.length + corpus.length < 99_700) {
+  while (BASE_PROMPT.length + corpus.length < 99_700 || section <= 48) {
     const mod = MODULES[moduleIndex % MODULES.length];
     const n = String(section).padStart(3, '0');
     const clause = [
@@ -152,7 +160,7 @@ function buildPrompt() {
     moduleIndex += 1;
     section += 1;
   }
-  corpus += `END OF SPEC_CORPUS — verify all CANARY_REQ_01, CANARY_REQ_02, CANARY_REQ_03 requirements above.\n`;
+  corpus += `END OF SPEC_CORPUS — verify all CANARY_REQ_01, CANARY_REQ_02, CANARY_REQ_03, CANARY_REQ_04 requirements above.\n`;
   return BASE_PROMPT + corpus;
 }
 
@@ -480,7 +488,7 @@ async function main() {
   lines.push(`- Prompt file: \`${results.promptFile}\` — ${prompt.length} characters, SHA-256 \`${sha256}\``);
   lines.push(compact
     ? '- Prompt: compact HookWatch fallback prompt used when the 100k main run hits crowded routes. Every model received the same bytes.'
-    : '- Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02 and CANARY_REQ_03. Every model received the same bytes.');
+    : '- Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02, CANARY_REQ_03 and CANARY_REQ_04. Every model received the same bytes.');
   lines.push('- Routes: real zero-key routes only (Free AI public endpoint, AI Horde live workers, and the Venice guest Worker when its GET advertises the new build). No stubs or scripted substitutes; all provider API keys were removed from every child process environment. The Venice guest Worker was not deployed.');
   if (veniceBuild.oldBuild) {
     lines.push('- Replacement: the Venice guest Worker is still the old build (GET has no model list), so its 3 dead default slots were replaced by live-verified keyless Horde uncensored models Qwen4-35B-A3B-OBLITERATED, RPBizkit-Gemma4-v2-26B-A4B and MiMo-V2.6-Distill-Qwen-9B; the Worker efficiency code was updated but not deployed.');

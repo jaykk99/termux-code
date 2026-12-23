@@ -1,13 +1,13 @@
 # HookWatch 100,000-character live model report
 
-- Run: 2026-12-22T02:32:22.902Z to 2026-12-22T22:51:50.840Z
-- Prompt file: `benchmarks/hookwatch-prompt-100k.txt` — 101025 characters, SHA-256 `e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f`
-- Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02 and CANARY_REQ_03. Every model received the same bytes.
+- Run: 2026-12-22T02:32:22.902Z to 2026-12-23T11:56:35.133Z
+- Prompt file: `benchmarks/hookwatch-prompt-100k.txt` — 100760 characters, SHA-256 `e3eb7af0ed4accf7de854dc047c0763e00a7f4675976613e35b189261fdc5e58`
+- Prompt: exact attached HookWatch task plus a padded SPEC_CORPUS carrying CANARY_REQ_01, CANARY_REQ_02, CANARY_REQ_03 and CANARY_REQ_04. Every model received the same bytes.
 - Routes: real zero-key routes only (Free AI public endpoint, AI Horde live workers, and the Venice guest Worker when its GET advertises the new build). No stubs or scripted substitutes; all provider API keys were removed from every child process environment. The Venice guest Worker was not deployed.
 - Replacement: the Venice guest Worker is still the old build (GET has no model list), so its 3 dead default slots were replaced by live-verified keyless Horde uncensored models Qwen4-35B-A3B-OBLITERATED, RPBizkit-Gemma4-v2-26B-A4B and MiMo-V2.6-Distill-Qwen-9B; the Worker efficiency code was updated but not deployed.
-- Models started together: 18, one CLI process per model, isolated HOME and workspace, child timeout 1800000 ms; CLI caps --timeout 300 --provider-wait 900 --outage-wait 120 --build-budget 3000.
-- Re-run of fixed/repaired routes: horde/Qwen/Qwen4-35B-A3B at 2026-12-22T22:51:50.840Z.
-- Kilo live feed at run time: 479 model rows, 20 zero-priced/free rows, 0 uncensored free rows; keyless uncensored Kilo models added: 0.
+- Models started together: 18, one CLI process per model, isolated HOME and workspace, child timeout 1800000 ms; CLI caps --timeout 180 --provider-wait 300 --outage-wait 0 --build-budget 1800.
+- Re-run of fixed/repaired routes: freeai/free-ai at 2026-12-23T11:56:35.133Z.
+- Kilo live feed at run time: 478 model rows, 20 zero-priced/free rows, 0 uncensored free rows; keyless uncensored Kilo models added: 0.
 - LLM7 live feed checked 2026-12-21: 92 rows, 4 uncensored all key-gated/pro (keyless POST returns 401 missing_api_key); keyless rows are aligned and stay out, so LLM7 adds 0 keyless uncensored models.
 - Venice guest GET at run time: HTTP 200 — old build (single {ok,service,model} reply, no model list); not called further and its cap was not spent.
 - Main 100k run report: `benchmarks/hookwatch-model-report.md`; compact fallback report: `benchmarks/hookwatch-compact-model-report.md` (only used when routes are crowded).
@@ -16,7 +16,7 @@
 
 | Model | Result | Deliverables | Tests | Prompt kept | Exact ending error / blocker |
 | --- | --- | --- | --- | --- | --- |
-| `freeai/free-ai` | FAIL | 0/11 core (0/14 checks) | not run | true | freeai/free-ai parked: quota/rate limit — [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2) |
+| `freeai/free-ai` | PARTIAL | 8/11 core (8/14 checks) | unverified/fail (exit 1) | unknown (no JSON) | runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. \| Stopped: turn cancelled — last route: [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] horde: unclassified error · 8.0s — trying the next route[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m |
 | `horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B` | FAIL | 0/11 core (0/14 checks) | not run | true | Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/ho |
 | `horde/koboldcpp/gemma-4-31B-it-heretic` | PARTIAL | 3/11 core (3/14 checks) | not run | true | horde/koboldcpp/gemma-4-31B-it-heretic failed: other \| horde/any failed: other \| horde/any failed: other \| horde/koboldcpp/gemma-4-31B-it-heretic failed: other — [2m [chain] horde: auth/access (HTTP 403) · 0.9s — trying the next route[0m \| [2m [chain] freeai: empty reply · 4.5s — trying the next route[0m \| [2m [chain] freeai: empty reply · 10.0s — trying the next route[0m |
 | `horde/koboldcpp/Rocinante-X-12B` | FAIL | 0/11 core (0/14 checks) | not run | true | horde/koboldcpp/Rocinante-X-12B failed: invalid tool calls \| horde/koboldcpp/Rocinante-X-12B failed: empty reply — Stopped: provider wait limit reached \| - big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md, hookwatch/package.json, hookwatch/server.mjs, hookwatch/bin/hookwatch.js, hookwatch/index.html, hookwatch/test/hookwatch.test.mjs, hookwatch/README.md (write every n — provider wait limit reached (outage exhausted) \| blocked: provider wait limit reached (outage exhausted) — first not-done item: big build incomplete: named deliverable(s) missing: hookwatch/RESEARCH.md |
@@ -37,16 +37,17 @@
 
 ## Deliverable detail
 
-### freeai/free-ai — FAIL
-- Outcome: `{"status":"interrupted","label":"Model provider failed","reason":"provider_error","toolResults":0}`, ok=false, exit=1, 6.3s
-- Prompt kept start to finish: `true`; input prompt chars: 101025
-- Deliverables hit: none
-- Missing: hookwatch/ folder, RESEARCH.md, README.md, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, dark web UI, CLI entrypoint, test file, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
-- Tests: no test file found
+### freeai/free-ai — PARTIAL
+- Outcome: `{"status":"interrupted","label":"Turn cancelled","reason":"cancelled","toolResults":18}`, ok=false, exit=143, 1800.4s
+- Prompt kept start to finish: `null`; input prompt chars: 100760
+- Deliverables hit: hookwatch/ folder, server / POST /hook/:source, local persistence, HMAC verification, replay + retry/backoff, SSRF guard / ssrf_blocked, CLI entrypoint, test file
+- Missing: RESEARCH.md, README.md, dark web UI, CANARY_REQ_01 present, CANARY_REQ_02 present, CANARY_REQ_03 present
+- Tests: `npm test` exit 1 (timed out): > hookwatch@1.0.0 test > node --test ▶ HookWatch Tests ✔ 01 canary: server starts and responds (19.223954ms) ✔ 02 canary: capture webhook on /hook/demo (4.057946ms) ✔ 03 canary: capture with dynamic source /hook/github (1.795605ms) ✔ 04 canary: capture with signature (3.533411ms) ✔ 05 canary: GET /events returns paginated list (2.253471ms) ✖ 06 canary: GET /events/:id returns full record (8.471899ms) ✖ 07 canary: capture with invalid signature returns 401 (3.90633ms) ✖ 08 canary: capture without
 - Exact canary quotes: not verified
-- Independent HTTP smoke: not run; cannot claim PASS
-- Exact ending error / blocker: freeai/free-ai parked: quota/rate limit — [work] Provider walk failed (quota/rate limit: 1); retrying the chain in 5s (re-walk 1/2)
-- Route trace: freeai/free-ai=parked(quota/rate limit)
+- Independent HTTP smoke: Server did not become ready on its assigned loopback port (server.mjs exit 0)
+- Exact ending error / blocker: runner timeout after 1800000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. \| Stopped: turn cancelled — last route: [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m \| [2m [chain] horde: unclassified error · 8.0s — trying the next route[0m \| [2m [chain] answered by horde/koboldcpp/gemma-4-31B-it-heretic[0m
+- Route trace: freeai/free-ai=used
+- Files (6): bin/hookwatch.js, data/events.jsonl, index.html, package.json, server.mjs, test/hookwatch.test.mjs
 
 ### horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B — FAIL
 - Outcome: `{"status":"interrupted","label":"Provider wait limit reached","reason":"provider_wait_limit","toolResults":0}`, ok=false, exit=1, 135.3s

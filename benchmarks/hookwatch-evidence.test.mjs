@@ -6,12 +6,13 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import { quoteEvidence, testEvidence, verifyLocalSmoke, smokeGeneratedApp, inspectHookWatchDeliverables, smokeLaunchCandidates } from './hookwatch-evidence.mjs';
 const spec = await readFile(new URL('./hookwatch-prompt-100k.txt', import.meta.url), 'utf8');
-const lines = spec.split(/\r?\n/).filter(line => /^CANARY_REQ_0[123]:/.test(line));
+const lines = spec.split(/\r?\n/).filter(line => /^CANARY_REQ_\d+:/.test(line));
 
-test('exact three quotations required, not just marker names', () => {
+test('exact four quotations required, not just marker names', () => {
+  assert.equal(lines.length, 4);
   assert.equal(quoteEvidence(spec, lines.join('\n')).ok, true);
-  assert.equal(quoteEvidence(spec, 'CANARY_REQ_01 CANARY_REQ_02 CANARY_REQ_03').ok, false);
-  assert.equal(quoteEvidence(spec, lines.slice(0, 2).join('\n')).ok, false);
+  assert.equal(quoteEvidence(spec, 'CANARY_REQ_01 CANARY_REQ_02 CANARY_REQ_03 CANARY_REQ_04').ok, false);
+  assert.equal(quoteEvidence(spec, lines.slice(0, 3).join('\n')).ok, false);
 });
 test('final answer quotes count as canary evidence when RESEARCH.md is incomplete', () => {
   assert.equal(quoteEvidence(spec, '', lines.join('\n')).ok, true);

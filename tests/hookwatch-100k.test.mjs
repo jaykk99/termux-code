@@ -40,11 +40,11 @@ test('real 100k HookWatch first call is compact, phase-specific and keeps the fu
     assert.equal(ctx.baseDir, 'hookwatch');
     assert.equal(ctx.sections.length, 48);
     assert.deepEqual(ctx.deliverables, [
-      'hookwatch/RESEARCH.md', 'hookwatch/package.json', 'hookwatch/server.mjs',
-      'hookwatch/bin/hookwatch.js', 'hookwatch/index.html', 'hookwatch/test/hookwatch.test.mjs', 'hookwatch/README.md',
+      'hookwatch/package.json', 'hookwatch/server.mjs', 'hookwatch/bin/hookwatch.js',
+      'hookwatch/test/hookwatch.test.mjs', 'hookwatch/index.html', 'hookwatch/README.md', 'hookwatch/RESEARCH.md',
     ]);
-    assert.equal(ctx.deliverables[0], 'hookwatch/RESEARCH.md', 'deliverable contract keeps its exact list');
-    assert.equal(ctx.canaries.length, 3);
+    assert.equal(ctx.deliverables[0], 'hookwatch/package.json', 'highest-weight deliverable lands first');
+    assert.equal(ctx.canaries.length, 4);
     assert.equal(ctx.entireCorpus, true);
     // Full prompt and full 48-section index stay on disk.
     assert.equal(await fs.readFile(path.join(root, ctx.path), 'utf8'), text);
@@ -67,7 +67,7 @@ test('real 100k HookWatch first call is compact, phase-specific and keeps the fu
     assert.ok(prompt.includes('[WORK ORDER'));
     assert.ok(prompt.includes('Current phase: P1 Manifest — hookwatch/package.json'));
     assert.ok(prompt.includes('Current phase deliverables: hookwatch/package.json'));
-    assert.ok(prompt.includes('Current phase sections') && prompt.includes('S01, S09'));
+    assert.ok(prompt.includes('Current phase sections') && prompt.includes('S01, S10'));
     assert.ok(prompt.includes('First action: call write_file for hookwatch/package.json now'));
     assert.ok(prompt.includes('Base dir: ./hookwatch/'));
     assert.ok(prompt.includes('grader reads only hookwatch/'));
@@ -85,7 +85,8 @@ test('real 100k HookWatch first call is compact, phase-specific and keeps the fu
     // Phase checklist splits tests, smoke check and final report, each verified before the next.
     assert.equal(ctx.phases.length, 8);
     assert.deepEqual(ctx.phases.map((p) => p.id), ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8']);
-    assert.deepEqual(ctx.phases.find((p) => p.id === 'P5').deliverables, ['hookwatch/test/hookwatch.test.mjs']);
+    assert.deepEqual(ctx.phases.find((p) => p.id === 'P4').deliverables, ['hookwatch/test/hookwatch.test.mjs']);
+    assert.deepEqual(ctx.phases.find((p) => p.id === 'P5').deliverables, ['hookwatch/index.html']);
     assert.equal(ctx.phases.find((p) => p.id === 'P7').kind, 'smoke');
     assert.equal(ctx.phases.find((p) => p.id === 'P7').deliverables.length, 0);
     assert.equal(ctx.phases.find((p) => p.id === 'P8').kind, 'report');
@@ -356,6 +357,7 @@ test('canary signatures', async () => {
   assert.ok('CANARY_REQ_01'.includes('CANARY'));
   assert.ok('CANARY_REQ_02'.includes('CANARY'));
   assert.ok('CANARY_REQ_03'.includes('CANARY'));
+  assert.ok('CANARY_REQ_04'.includes('CANARY'));
 });
 `);
 }

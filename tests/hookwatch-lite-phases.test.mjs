@@ -87,7 +87,7 @@ test('first call for free-ai native and Horde small-context is under 12k chars; 
     assert.ok(hordeFirst.length < 12_000, `Horde 4k first prompt is under 12k (${hordeFirst.length})`);
     assert.ok(hordeFirst.includes(ctx.path) && hordeFirst.includes(ctx.sha256));
     assert.ok(hordeFirst.includes('Current phase: P1 Manifest — hookwatch/package.json'));
-    assert.ok(hordeFirst.includes('Current phase sections') && hordeFirst.includes('S01, S09'));
+    assert.ok(hordeFirst.includes('Current phase sections') && hordeFirst.includes('S01, S10'));
     assert.ok(!hordeFirst.includes('S48'), 'the full 48-section index is not pasted');
     const diskOutline = await fs.readFile(path.join(root, ctx.outlinePath), 'utf8');
     const diskIds = new Set((diskOutline.match(/^S\d+ lines /gm) || []).map((l) => l.split(' ')[0]));
@@ -96,14 +96,14 @@ test('first call for free-ai native and Horde small-context is under 12k chars; 
 
     // Each phase work order names only that phase's deliverable(s) and sections.
     const expected = {
-      P1: ['hookwatch/package.json', ['S01', 'S09']],
-      P2: ['hookwatch/server.mjs', ['S02', 'S03', 'S04', 'S05', 'S06', 'S07']],
-      P3: ['hookwatch/bin/hookwatch.js', ['S03', 'S06', 'S07']],
-      P4: ['hookwatch/index.html', ['S08']],
-      P5: ['hookwatch/test/hookwatch.test.mjs', ['S09']],
-      P6: ['hookwatch/README.md', ['S09', 'S10']],
-      P7: ['(verification phase; no new file)', ['S03', 'S06', 'S07', 'S09']],
-      P8: ['hookwatch/RESEARCH.md', ['S10']],
+      P1: ['hookwatch/package.json', ['S01', 'S10']],
+      P2: ['hookwatch/server.mjs', ['S03', 'S04', 'S05', 'S06', 'S07', 'S08']],
+      P3: ['hookwatch/bin/hookwatch.js', ['S04', 'S07', 'S08']],
+      P4: ['hookwatch/test/hookwatch.test.mjs', ['S10']],
+      P5: ['hookwatch/index.html', ['S09']],
+      P6: ['hookwatch/README.md', ['S10', 'S11']],
+      P7: ['(verification phase; no new file)', ['S04', 'S07', 'S08', 'S10']],
+      P8: ['hookwatch/RESEARCH.md', ['S11']],
     };
     for (const [id, [deliverable, sections]] of Object.entries(expected)) {
       const wo = buildWorkOrder(ctx, { phaseId: id });
@@ -111,8 +111,8 @@ test('first call for free-ai native and Horde small-context is under 12k chars; 
       assert.ok(wo.includes(`Current phase sections (only these; read with read_spec_section {"section":"Sxx"} if needed): ${sections.join(', ')}`), `${id} sections`);
       assert.ok(wo.length < 7_000, `${id} work order stays compact (${wo.length})`);
     }
-    // P5 is the tests phase; P7 the smoke check; P8 the final report, each separate.
-    const p5 = buildWorkOrder(ctx, { phaseId: 'P5' });
+    // P4 is the tests phase; P7 the self-check; P8 the final report, each separate.
+    const p5 = buildWorkOrder(ctx, { phaseId: 'P4' });
     assert.ok(p5.includes('timeout 30s node --test') && p5.includes('listen(0)'), 'tests phase asks for exit-clean tests');
     const p7 = buildWorkOrder(ctx, { phaseId: 'P7' });
     const p8 = buildWorkOrder(ctx, { phaseId: 'P8' });
@@ -182,18 +182,18 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     assert.match(p3Auto.reason, /at import/);
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc);
     await fs.writeFile(path.join(base, 'index.html'), '<html><body style="background:#111">HookWatch</body></html>\n');
-    assert.equal(await ok('P4'), true);
+    assert.equal(await ok('P5'), true);
 
-    // P5 tests: file alone is not enough; a recorded passing test command is required.
+    // P4 tests: file alone is not enough; a recorded passing test command is required.
     await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\ntest('ok', () => {});\n`);
-    const noCommand = await verifyPhase(root, phase('P5'), opts());
+    const noCommand = await verifyPhase(root, phase('P4'), opts());
     assert.equal(noCommand.ok, false);
     assert.match(noCommand.reason, /no passing test command recorded/);
-    assert.equal(await ok('P5', [{ command: 'node --test test/hookwatch.test.mjs', exitCode: 0 }]), true);
-    assert.equal(await ok('P5', [{ command: 'node --test test/hookwatch.test.mjs', exitCode: 1 }]), false);
+    assert.equal(await ok('P4', [{ command: 'node --test test/hookwatch.test.mjs', exitCode: 0 }]), true);
+    assert.equal(await ok('P4', [{ command: 'node --test test/hookwatch.test.mjs', exitCode: 1 }]), false);
     // A masked exit (echo after a failing test) must not pass: the gate reruns the test file.
     await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\ntest('fails', () => { throw new Error('gate must rerun tests'); });\n`);
-    const masked = await verifyPhase(root, phase('P5'), opts([{ command: 'timeout 30s node --test test/hookwatch.test.mjs; echo EXIT=$?', exitCode: 0 }]));
+    const masked = await verifyPhase(root, phase('P4'), opts([{ command: 'timeout 30s node --test test/hookwatch.test.mjs; echo EXIT=$?', exitCode: 0 }]));
     assert.equal(masked.ok, false);
     assert.match(masked.reason, /did not pass when the gate ran/);
     await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\ntest('ok', () => {});\n`);
@@ -417,15 +417,16 @@ test('HookWatch plan and durable build state keep test, smoke and report phases 
     const steps = outlineFirstStepPlan(text, ctx.sections, text.split('\n'), ctx.deliverables);
     assert.equal(steps.length, 8, 'exactly the 8 HookWatch phases');
     assert.match(steps[0], /^Step 1\/8 hookwatch\/package\.json:/);
-    assert.match(steps[4], /^Step 5\/8 hookwatch\/test\/hookwatch\.test\.mjs:/);
+    assert.match(steps[3], /^Step 4\/8 hookwatch\/test\/hookwatch\.test\.mjs:/);
+    assert.match(steps[4], /^Step 5\/8 hookwatch\/index\.html:/);
     assert.match(steps[5], /^Step 6\/8 hookwatch\/README\.md:/);
-    assert.match(steps[6], /^Step 7\/8 Smoke check/);
+    assert.match(steps[6], /^Step 7\/8 Self-check before the finish gate/);
     assert.match(steps[7], /^Step 8\/8 hookwatch\/RESEARCH\.md:/);
     assert.ok(!steps.some((s) => /Run bash node hookwatch\/server\.mjs/.test(s)), 'no bogus server-as-script step');
     const plan = bigBuildPlan(text, { deliverables: ctx.deliverables });
     assert.deepEqual(plan.order, [
       'hookwatch/package.json', 'hookwatch/server.mjs', 'hookwatch/bin/hookwatch.js',
-      'hookwatch/index.html', 'hookwatch/test/hookwatch.test.mjs', 'hookwatch/README.md',
+      'hookwatch/test/hookwatch.test.mjs', 'hookwatch/index.html', 'hookwatch/README.md',
       'hookwatch/RESEARCH.md',
     ]);
     assert.deepEqual(plan.tests, ['hookwatch/test/hookwatch.test.mjs']);
@@ -465,7 +466,7 @@ test('final report phase only allows reading/writing the report, not rerunning t
   assert.equal(p8('read_file'), true);
   assert.equal(p8('bash'), false);
   assert.equal(p8('run_tests'), false);
-  const p7 = bigTaskToolScope(null, 'P7 Smoke check');
+  const p7 = bigTaskToolScope(null, 'P7 Self-check');
   assert.equal(p7('bash'), true);
   assert.equal(p7('run_tests'), true);
 });
