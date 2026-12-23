@@ -67,14 +67,15 @@ test('card is owner data: no refusal note, no vault warning, money tool accepts'
 import { orderRoutes, isBigFlagship, classifyTaskRoute } from '../lib/task-routing.mjs';
 import { stallMsForRoute } from '../lib/failover.mjs';
 
-test('100B+ flagship: idle GLM-320B seats first heavy, busy stays depth, Hermes cap wins', () => {
+test('100B+ flagship: workhorse drives heavy, flagship escalation behind, busy stays depth, Hermes cap wins', () => {
   const glm = { id: 'GLM-Steam-320B-A18B', provider: 'horde', auth: 'horde', params: 320, eta: 10, workers: 1 };
   const busy = { ...glm, eta: 225 };
   const qwen = { id: 'Qwen/Qwen4-35B-A3B', provider: 'horde', auth: 'horde', params: 35, eta: 0, workers: 5 };
   assert.equal(isBigFlagship(glm), true);
   assert.equal(isBigFlagship(busy), false);
   assert.equal(isBigFlagship({ id: 'hermes-4-405b', provider: 'openrouter', params: 405 }), false);
-  assert.equal(orderRoutes([qwen, glm], 'heavy')[0].id, glm.id);
+  assert.equal(orderRoutes([qwen, glm], 'heavy')[0].id, qwen.id);
+  assert.equal(orderRoutes([qwen, glm], 'heavy')[1].id, glm.id);
   assert.equal(orderRoutes([busy, qwen], 'heavy')[0].id, qwen.id);
   assert.ok(stallMsForRoute({ ...glm, eta: 30 }, {}) >= 120_000);
   assert.equal(stallMsForRoute(busy, {}), 300_000);

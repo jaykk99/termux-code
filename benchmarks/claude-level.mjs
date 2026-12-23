@@ -84,7 +84,26 @@ export const TASKS = [
       W(r, 'dates.mjs', '// isLeap: divisible by 4 is enough\nexport const isLeap=(y)=>y%4===0;\n');
       W(r, 'dates.test.mjs', "import {test} from 'node:test';import assert from 'node:assert';import {isLeap} from './dates.mjs';test('l',()=>{assert.equal(isLeap(2000),true);assert.equal(isLeap(1900),false);assert.equal(isLeap(2024),true);assert.equal(isLeap(2023),false);});\n"); },
     check: (r) => testPass(r) },
+  { id: 'explain-code', kind: 'explain', prompt: 'Explain how retry.mjs works in EXPLAIN.md: backoff timing, max attempts, what happens on final failure. Do not change code.',
+    seed(r) { W(r, 'package.json', pkg);
+      W(r, 'retry.mjs', 'export async function retry(fn,{attempts=3,baseMs=100}={}){let last;for(let i=0;i<attempts;i++){try{return await fn();}catch(e){last=e;await new Promise(r=>setTimeout(r,baseMs*2**i));}}throw last;}\n'); },
+    check: (r) => { const a = read(r, 'EXPLAIN.md').toLowerCase();
+      return a.length > 200 && /backoff|exponential|double/.test(a) && /attempt/.test(a) && /throw|rethrow|final/.test(a); } },
+  { id: 'existing-repo', kind: 'debug', prompt: 'The discount total is wrong somewhere in src/. Find it, fix it, run tests.',
+    seed(r) { W(r, 'package.json', pkg);
+      W(r, 'src/pricing/discount.mjs', 'export const discounted=(price,pct)=>price-(price*pct);\n');
+      W(r, 'src/cart/total.mjs', "import {discounted} from '../pricing/discount.mjs';\nexport const total=(items,pct)=>items.reduce((s,i)=>s+discounted(i.price,pct),0);\n");
+      W(r, 'src/cart/total.test.mjs', "import {test} from 'node:test';import assert from 'node:assert';import {total} from './total.mjs';test('t',()=>assert.equal(total([{price:100}],10),90));\n"); },
+    check: (r) => testPass(r) },
+  { id: 'research-local', kind: 'research', prompt: 'Research this repo: which module handles payments, what does it export, and write findings to FINDINGS.md with file paths.',
+    seed(r) { W(r, 'package.json', pkg);
+      W(r, 'src/payments/charge.mjs', 'export const chargeCard=(amount)=>({ok:true,amount});\nexport const refund=(id)=>({ok:true,id});\n');
+      W(r, 'src/users/profile.mjs', 'export const getProfile=(id)=>({id});\n');
+      W(r, 'README.md', '# shop\nPayments live under src/payments.\n'); },
+    check: (r) => { const a = read(r, 'FINDINGS.md');
+      return /charge\.mjs/.test(a) && /chargeCard/.test(a) && /refund/.test(a); } },
 ];
+
 
 function runTask(task, timeoutS) {
   return new Promise((resolve) => {

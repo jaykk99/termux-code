@@ -65,6 +65,9 @@ test('rename lane renames everywhere, verifies tests, reverts on failure', () =>
   const out = runRenameLane(root, 'Rename calcTotal to calculateOrderTotal everywhere, run tests');
   assert.ok(out);
   assert.equal(out.replacements, 3);
+  assert.match(out.answer, /^Done:/m);
+  assert.match(out.answer, /^Not done yet: nothing\./m);
+  assert.match(out.answer, /^Next:/m);
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'app.mjs'), 'utf8'), /calcTotal(?!e)/);
 });
 

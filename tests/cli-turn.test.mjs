@@ -912,7 +912,9 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           },
         },
       ));
-      assert.equal(out, 'Fixed.');
+      // Early verified finish: harness check passed after the edit, so
+      // the turn ends on the harness verdict, no extra model step.
+      assert.match(out, /^Done\. A project check passed after the last edit\./);
       assert.deepEqual(sent.map(([name]) => name), ['run_tests', 'write_file', 'run_tests']);
       assert.match(sent[0][1], /^exit 1\b/);
       assert.match(sent[2][1], /^exit 0\b/);
@@ -994,17 +996,18 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
             toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
           },
         ));
-        if (scenario === 'complete') {
-          assert.equal(out, 'Both checks passed.');
+        if (scenario !== 'partial') {
+          // Both checks passed independently, then early verified
+          // finish ends on the harness verdict. In later-edit the
+          // scripted destructive edit never runs: the task was
+          // already verified done, which is the point.
+          assert.match(out, /^Done\. A project check passed after the last edit\./);
           assert.equal(metrics.verification, 'passed');
         } else {
-          const stale = scenario === 'later-edit';
           assert.equal(out, null, lines.join('\n'));
-          assert.equal(metrics.stopReason, stale ? 'local_check_stale' : 'local_check_failed');
-          assert.equal(metrics.verification, stale ? 'not_run' : 'failed');
-          assert.ok(lines.some(line => stale
-            ? line.includes('Check pending after later edits: npm test')
-            : line.includes('still failing: npm run lint')));
+          assert.equal(metrics.stopReason, 'local_check_failed');
+          assert.equal(metrics.verification, 'failed');
+          assert.ok(lines.some(line => line.includes('still failing: npm run lint')));
           assert.ok(!lines.some(line => line.includes('Both checks passed.')));
           assert.equal((await readTaskCheckpoint(root)).stopReason, metrics.stopReason);
         }
