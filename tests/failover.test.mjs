@@ -2479,7 +2479,7 @@ describe('route health reorders the live walk', () => {
     assert.equal(plan[plan.length - 1].provider, 'venice-guest');
   });
 
-  it('idle 320B keeps heavy first place; busy 320B demotes on eta despite good health', async () => {
+  it('workhorse drives heavy, idle 320B flagship behind it; busy 320B demotes on eta despite good health', async () => {
     const glmId = 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3';
     const idle = { ...horde35(glmId), params: 320, eta: 10, workers: 1 };
     const qwen = horde35('qwen4-35b', { eta: 0, workers: 4 });
@@ -2489,7 +2489,7 @@ describe('route health reorders the live walk', () => {
     const tried = [];
     await completeWithFailover([qwen, idle], [], async (m) => { tried.push(m.id); return ok; }, null,
       { retryBaseMs: 0, routeHealth: health, routeClass: 'heavy' });
-    assert.deepEqual(tried, [glmId], 'idle 100B+ flagship band outranks sibling health on heavy');
+    assert.deepEqual(tried, ['qwen4-35b'], 'tier-3 workhorse drives heavy; flagship plans/reviews behind it');
 
     const busy = { ...idle, eta: 600, workers: 1 };
     const health2 = new RouteHealth();

@@ -136,3 +136,30 @@ test('100B flagship does not drive heavy steps ahead of tier-3 workhorses', () =
   assert.equal(ordered[0], 'Qwen4-35B-OBLITERATED');
   assert.equal(ordered[1], 'GLM-Steam-320B', 'flagship stays as escalation, not dropped');
 });
+
+import { seedCatalogue, shouldLazyCatalogue, defaultModel } from '../bin/termux-code.mjs';
+
+test('REPL lazy catalogue: seed seats synchronously, pins stay eager', () => {
+  assert.equal(shouldLazyCatalogue({}), true);
+  assert.equal(shouldLazyCatalogue({ oneShot: true }), false);
+  assert.equal(shouldLazyCatalogue({ argsModel: 'x' }), false);
+  assert.equal(shouldLazyCatalogue({ savedModelId: 'x' }), false);
+  assert.equal(shouldLazyCatalogue({ json: true }), false);
+  const seed = seedCatalogue(false);
+  assert.ok(seed.length > 0, 'seed catalogue is not empty');
+  const seat = defaultModel(seed);
+  assert.ok(seat, 'seed catalogue seats a default model');
+  assert.notEqual(seat.provider, 'venice-guest', 'venice-guest is never the automatic seat');
+});
+
+import { relevantSlice, symbolOutline } from '../lib/workspace-preflight.mjs';
+
+test('relevant slice shows token windows, not just the head', () => {
+  const body = Array.from({ length: 300 }, (_, i) => `const filler${i} = ${i};`).join('\n')
+    + '\nexport function calculateDiscount(total) { return total * 0.9; }\n'
+    + Array.from({ length: 100 }, (_, i) => `const tail${i} = ${i};`).join('\n');
+  const slice = relevantSlice(body, 'discount is wrong in calculateDiscount', 1200);
+  assert.match(slice, /calculateDiscount/);
+  assert.ok(slice.length <= 1400);
+  assert.deepEqual(symbolOutline(body), ['calculateDiscount']);
+});
