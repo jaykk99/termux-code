@@ -1942,7 +1942,48 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* fast lane is best-effort; model path remains */ }
   }
+  // Deterministic rename lane: mechanical rename + test verify,
+  // zero model steps (bench 2026-12-23: 18 steps / 415s by model).
+  if (!resumedContinuation && !agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
+      !laneBlocked('edit_file', {}) && !laneBlocked('run_tests', {})) {
+    try {
+      const { runRenameLane } = await import('../lib/rename-lane.mjs');
+      const started = Date.now();
+      const out = runRenameLane(root, originalRequest);
+      if (out) {
+        const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
+        metrics.stopReason = 'model_answer';
+        metrics.verification = 'passed';
+        metrics.localLane = true;
+        messages.push({ role: 'assistant', content: answer });
+        printAnswer(answer);
+        return answer;
+      }
+    } catch { /* lane is best-effort; model path remains */ }
+  }
+  // Workspace preflight (2026-12-23 bench: exploration steps ate the
+  // whole task, 30-160s queue each): for a coding task in a small
+  // workspace, list/read/test locally once and hand the model the
+  // results, so step 1 is the fix, not a glob. Big builds keep their
+  // own scaffold; chat/research keep their lanes.
+  if (!resumedContinuation && !agent.isSubagent && agent.autopilot !== true &&
+      progress.coding && !progress.outputFile && originalRequest.length < 20000 && !/\bresearch\b[^.]{0,40}\bcitations?\b/i.test(originalRequest) && root && !chatIntent.chat && !detectBigBuild(originalRequest).needed) {
+    try {
+      const { workspacePreflight } = await import('../lib/workspace-preflight.mjs');
+      const fixAsk = /\b(?:fix|debug|bug|failing|broken|error)\b/i.test(originalRequest);
+      const pre = workspacePreflight(root, {
+        prompt: originalRequest,
+        runTests: fixAsk && agent.verify?.enabled !== false && !laneBlocked('run_tests', {}) && !laneBlocked('bash', { command: 'npm test' }),
+      });
+      if (pre?.testCommand) agent.preflightTestCommand = pre.testCommand;
+      if (pre) {
+        messages.push({ role: 'system', content: pre.note });
+        if (agent.verbose) console.error(`  [preflight] ${pre.files.length} files read locally${pre.testCommand ? `, ${pre.testCommand} run` : ''}; model starts at the fix`);
+      }
+    } catch { /* preflight is best-effort; model path remains */ }
+  }
   metrics.drift = { reanchors: 0, sideWork: [] };
+  let pendingBatchCalls = []; // split-batch remainder, runs next steps automatically
   let driftStreak = 0;
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
   // elapsed for the wait line, repeated-shape loop detection, and
@@ -1968,6 +2009,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const repeatedEditGuard = new RepeatedEditGuard();
   let loopPrevStateKey = null;
   let stallNotedRoutes = new Set();
+  if (!compactProgress && progress.coding && !chatIntent.chat && (originalRequest.length > 200 || (originalRequest.match(/[\w.-]+\/[\w.-]+\.(?:mjs|js|json)/g) || []).length >= 3)) {
+    try {
+      const { workflowDiagram } = await import('../lib/workflow-diagram.mjs');
+      const diagram = workflowDiagram(originalRequest);
+      if (diagram) console.log(C.dim(diagram.split('\n').map((l) => `  ${l}`).join('\n')));
+    } catch { /* diagram is display only */ }
+  }
   if (!compactProgress && anchor.goal && (progress.coding || anchor.deliverables.length)) {
     narration.note(`Task: ${anchor.goal}`);
   }
@@ -4562,6 +4610,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             if (agent.stream?.providerWait) {
               agent.stream.providerWait({ state: 'waiting', step: spent + 1, attempt: metrics.completionCalls });
             }
+            if (pendingBatchCalls.length) {
+              const queued = pendingBatchCalls.splice(0, 16);
+              console.log(C.dim(`  [workflow] Running ${queued.length} queued call(s) from the split batch, in order.`));
+              reply = { text: '', toolCalls: queued, assistantMessage: { role: 'assistant', content: '' } };
+              break;
+            }
             reply = await completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
               // Stall watchdog: checkpoint the step BEFORE the stuck
@@ -7130,7 +7184,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // a 55-script batch that produces stubs.
     const batchBlocked = applyBatchLimits(reply.toolCalls, heldResults);
     if (batchBlocked.length) {
-      console.log(C.amber(`  [workflow] Held ${batchBlocked.length} extra tool call(s): one file or script at a time.`));
+      pendingBatchCalls.push(...batchBlocked.map((b) => b.call).filter(Boolean));
+      console.log(C.dim(`  [workflow] Batch split: ${batchBlocked.length} call(s) queued to run next, in order. Nothing dropped.`));
     }
     // Non-empty diff before re-running tests: do not rerun the exact failed
     // check unchanged. Focus the next step on ONE file plus the exact stderr tail.
@@ -8139,6 +8194,43 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         wroteSinceFailure = false;
       } else if (focusedCheckRun === 'passed' || observedCheck === 'passed') {
         lastTestFailure = null;
+      }
+      // Deterministic verify-after-write (bench 2026-12-23 t1: correct
+      // fix landed, then the route stalled and the task never closed
+      // because only the model could run the tests). In a small
+      // workspace the harness runs the project's own tests itself
+      // after a write/edit and hands the model the verdict.
+      if (ok && root && agent.preflightTestCommand && process.env.TERMUX_CODE_NO_VERIFY_AFTER_WRITE !== '1' &&
+          ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+        try {
+          const { listWorkspaceFiles, discoverTestCommand } = await import('../lib/workspace-preflight.mjs');
+          const wsFiles = listWorkspaceFiles(root);
+          const testCommand = wsFiles.length <= 40 ? discoverTestCommand(root, wsFiles) : null;
+          if (testCommand && !laneBlocked('run_tests', {})) {
+            const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+            const out = spawnSync('sh', ['-c', testCommand], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, env });
+            const tail = `${out.stdout || ''}${out.stderr || ''}`.trim().split('\n').slice(-8).join('\n');
+            const vacuous = /\btests 0\b|Ran 0 tests|0 passing/.test(`${out.stdout || ''}${out.stderr || ''}`);
+            const verifyPassed = out.status === 0 && !vacuous;
+            recordSummaryCheck(metrics.summaryChecks, testCommand, verifyPassed ? 'passed' : 'failed');
+            agent.runErrors?.observeToolCall({ name: 'run_tests', args: { command: testCommand }, result: `exit ${verifyPassed ? 0 : (out.status ?? 1)}\n${tail}`, ok: verifyPassed });
+            if (verifyPassed) {
+              metrics.verification = 'passed';
+              incompleteLocalChecks.delete(testCommand); incompleteLocalChecks.delete(null);
+              pendingProjectChecks.delete(testCommand);
+              qualityNotes += `\n[Local verify: ${testCommand} exit 0, run by the harness after your edit]\n${tail}\nTests pass. If every named deliverable exists, finish NOW with the Done / Not done yet / Next report. Do not re-run checks or re-read files.`;
+            } else {
+              qualityNotes += `\n[Local verify: ${testCommand} exit ${out.status}${vacuous ? ' but 0 tests ran, that is not a pass; write the tests' : ''}, run by the harness after your edit]\n${tail}\nFix exactly this failure next; do not re-list or re-read files you already have.`;
+            }
+          }
+        } catch { /* verify is best-effort */ }
+      }
+      // Finish detection (bench 2026-12-23: tests green, model kept
+      // todo-writing and re-checking for 10 more steps and never
+      // finished): a passing project check after edits is the finish
+      // signal, said plainly in the tool result itself.
+      if (projectCheck?.status === 'passed' && changed.size) {
+        qualityNotes += '\n[Check passed] The project check passes on the edited files. If every named deliverable now exists, finish NOW with the Done / Not done yet / Next report. Do not re-run checks, re-read files, or update todos again. Continue only if a named deliverable is still missing, and name it.';
       }
       if (singleReadStreak >= 3 && !parallelNoteUsed) {
         parallelNoteUsed = true;

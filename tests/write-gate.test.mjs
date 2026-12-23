@@ -78,17 +78,31 @@ test('overwrite backs up previous bytes and restoreBackup brings them back', asy
   } finally { await done(); }
 });
 
-test('batch limit runs one file or script at a time, never a 55-script batch', () => {
+test('batch limit runs a normal multi-file batch whole, splits only absurd batches into a queue', () => {
+  // Normal build batch: 3 modules + tests + run, nothing held.
+  const normal = [
+    { name: 'write_file', args: { path: 'src/a.mjs', content: 'export {};' } },
+    { name: 'write_file', args: { path: 'src/b.mjs', content: 'export {};' } },
+    { name: 'write_file', args: { path: 'src/cli.mjs', content: 'export {};' } },
+    { name: 'write_file', args: { path: 'test/a.test.mjs', content: 'export {};' } },
+    { name: 'bash', args: { command: 'node --test' } },
+  ];
+  const heldNormal = new Map();
+  assert.equal(applyBatchLimits(normal, heldNormal).length, 0);
+  assert.equal(heldNormal.size, 0);
+  // Absurd batch: first slice runs, remainder queued with the call
+  // attached so the turn loop runs it next, in order, no re-ask.
   const calls = Array.from({ length: 55 }, (_, i) => ({ name: 'write_file', args: { path: `bin/s${i}.sh`, content: '#!/bin/bash\necho ok\n' } }));
   const held = new Map();
   const blocked = applyBatchLimits(calls, held);
-  assert.equal(held.size, 54);
-  assert.equal(blocked.length, 54);
-  assert.match(held.get(calls[1]), /BATCH_LIMIT: one file or script at a time/);
+  assert.equal(blocked.length, 47);
+  assert.equal(blocked[0].call, calls[8]);
+  assert.match(held.get(calls[8]), /Queued: this batch was split/);
+  assert.doesNotMatch(held.get(calls[8]), /did not run/);
   const shells = Array.from({ length: 10 }, () => ({ name: 'bash', args: { command: 'echo hi' } }));
   const heldShells = new Map();
   applyBatchLimits(shells, heldShells);
-  assert.equal(heldShells.size, 9);
+  assert.equal(heldShells.size, 6);
 });
 
 test('loop breaker note forbids rerunning the same failing command and focuses ONE file + stderr', () => {

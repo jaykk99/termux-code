@@ -29,8 +29,7 @@ test('owner status reports build, node, writability, checkpoint, routes and last
       nodeVersion: 'v22.1.0',
       workspaceWritable: true,
       probeRoutes: () => ({
-        freeai: { healthy: true, detail: 'HTTP 200' },
-        horde: { healthy: false, detail: 'ENOTFOUND' },
+        horde: { healthy: true, detail: 'HTTP 200' },
         'venice-guest': { healthy: false, detail: 'timeout' },
       }),
     });
@@ -40,14 +39,13 @@ test('owner status reports build, node, writability, checkpoint, routes and last
     assert.match(text, /Node: v22\.1\.0/);
     assert.match(text, /Workspace: .* · writable/);
     assert.match(text, /Checkpoint: none/);
-    assert.match(text, /Routes configured: .*freeai/);
-    assert.match(text, /- freeai: healthy \(HTTP 200\)/);
-    assert.match(text, /- horde: not healthy \(ENOTFOUND\)/);
-    assert.match(text, /Routes healthy now: freeai/);
+    assert.match(text, /Routes configured: .*horde/);
+    assert.match(text, /- horde: healthy \(HTTP 200\)/);
+        assert.match(text, /Routes healthy now: horde/);
     assert.match(text, /Last run: none recorded yet/);
     assert.equal(result.data.buildSha, 'abc1234def5678');
     assert.equal(result.data.workspaceWritable, true);
-    assert.equal(result.data.routes.find((r) => r.name === 'freeai').healthyNow, true);
+    assert.equal(result.data.routes.find((r) => r.name === 'horde').healthyNow, true);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -137,7 +135,7 @@ test('CLI status command prints plain output with healthy routes and no prompts'
   const hits = [];
   const server = http.createServer((req, res) => {
     hits.push(req.url);
-    if (req.url === '/freeai') {
+    if (req.url === '/horde') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end('{"data":[]}');
     } else if (req.url === '/guest') {
@@ -156,7 +154,6 @@ test('CLI status command prints plain output with healthy routes and no prompts'
     HOME: home,
     TERMUX_CODE_NO_UPDATE: '1',
     TERMUX_CODE_STATUS_PROBE_TIMEOUT_MS: '2000',
-    FREEAI_MODELS_URL: `${base}/freeai`,
     HORDE_STATUS_URL: `${base}/horde`,
     VENICE_GUEST_ENDPOINT: `${base}/guest`,
   });
@@ -182,13 +179,12 @@ test('CLI status command prints plain output with healthy routes and no prompts'
     assert.match(out.stdout, new RegExp(`Node: ${process.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     assert.match(out.stdout, /Workspace: .* · writable/);
     assert.match(out.stdout, /Checkpoint: none/);
-    assert.match(out.stdout, /Routes configured: .*freeai/);
-    assert.match(out.stdout, /- freeai: healthy \(HTTP 200\)/);
-    assert.match(out.stdout, /- horde: not healthy \(HTTP 503\)/);
+    assert.match(out.stdout, /Routes configured: .*horde/);
+    assert.match(out.stdout, /- horde: healthy \(HTTP 200\)/);
     assert.match(out.stdout, /- venice-guest: healthy \(HTTP 200\)/);
-    assert.match(out.stdout, /Routes healthy now: freeai, venice-guest/);
+    assert.match(out.stdout, /Routes healthy now: horde, venice-guest/);
     assert.match(out.stdout, /Last run: none recorded yet/);
-    assert.ok(hits.includes('/freeai') && hits.includes('/horde') && hits.includes('/guest'));
+    assert.ok(hits.includes('/horde') && hits.includes('/guest'));
     assert.doesNotMatch(out.stdout, /sk-|Bearer|Authorization/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
