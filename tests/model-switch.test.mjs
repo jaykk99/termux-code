@@ -96,7 +96,7 @@ function runInteractive() {
       child.stdin.write('/model beta\n');
       // Await the actual selection confirmation rather than racing a fixed delay.
       for (let i = 0; i < 50 && !stdout.includes('venice/beta-uncensored'); i++) await wait(100);
-      child.stdin.write('please fix the failing test\n');
+      child.stdin.write('say hello in one sentence\n');
       await wait(3000);
       child.stdin.write('/exit\n');
     })();

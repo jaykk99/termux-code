@@ -171,7 +171,7 @@ describe('79-module durable build state resume', () => {
       assert.equal(state.plan.length, 79);
       assert.equal(state.landed.length, 53);
       const line = buildStateProgressLine(state);
-      assert.match(line, new RegExp(`^53/79 module\\(s\\) landed \\(${expectedLines} lines\\) · next: SETTLE\\.md · phase: planned$`));
+      assert.match(line, new RegExp(`^Progress \\(not a completed result\\): 53/79 module\\(s\\) landed \\(${expectedLines} lines\\) · completion state: partial · next: SETTLE\\.md · phase: planned$`));
       // A side file on disk or in landed must not change the planned count.
       const withSide = makeBuildState({
         prompt, plan: allFiles,
@@ -189,7 +189,7 @@ describe('79-module durable build state resume', () => {
       const { landed, saved } = await seed53(root);
       const originalM01 = await readFile(path.join(root, 'src/m01.mjs'), 'utf8');
       const expectedLine = buildStateProgressLine(saved);
-      assert.match(expectedLine, /^53\/79 module\(s\) landed \(\d+ lines\) · next: SETTLE\.md · phase: planned$/);
+      assert.match(expectedLine, /^Progress \(not a completed result\): 53\/79 module\(s\) landed \(\d+ lines\) · completion state: partial · next: SETTLE\.md · phase: planned$/);
       const written = [];
       const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: prompt }];
       const checkState = { messages, ranCheck: false };
@@ -244,7 +244,7 @@ describe('79-module durable build state resume', () => {
       assert.equal(finalState.landed.length, 79);
       assert.equal(finalState.next, null);
       assert.equal(finalState.phase, 'verified');
-      assert.match(buildStateProgressLine(finalState), /^79\/79 module\(s\) landed \(\d+ lines\) · next: verified · phase: verified$/);
+      assert.match(buildStateProgressLine(finalState), /^Progress: 79\/79 module\(s\) landed \(\d+ lines\) · completion state: verified · next: verified · phase: verified$/);
       assert.match(screen, /Checked: 79 of 79 done, task complete and verified/);
       const files = await readdir(path.join(root, 'docs'));
       assert.equal(files.length, 25);

@@ -240,7 +240,7 @@ describe('Job 4: every run scans its own errors', () => {
       assert.equal(summary.fixed, 3);
       assert.equal(summary.unresolved, 1);
       assert.equal(summary.harmless, 1);
-      assert.ok(summary.open.some((e) => e.tool === 'write_file' && /path not found|write failed/i.test(e.message)));
+      assert.ok(summary.open.some((e) => e.tool === 'write_file' && /app error in write_file|path not found|write failed/i.test(e.message)));
       const json = JSON.parse(await readFile(path.join(root, '.termux-code/runs/test-run-1/errors.json'), 'utf8'));
       assert.equal(json.runId, 'test-run-1');
       assert.equal(json.summary.total, 5);

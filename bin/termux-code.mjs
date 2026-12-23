@@ -33,12 +33,14 @@ import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSp
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget } from '../lib/build-budget.mjs';
-import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine } from '../lib/build-state.mjs';
+import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
+import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
 import { generatedSuitePresent, verifyGeneratedBuild, formatBuildSmokeLine, parseBuildTargets, collectBuildStats } from '../lib/build-finish.mjs';
 import { selectMixedPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
+import { formatAppError, formatInferenceSuccess, formatProviderBusy, formatProviderUnavailable, formatRouteConfigured, routeFromFailure, safeErrorDetail, safeRouteLabel } from '../lib/error-clarity.mjs';
 import { safeFailureLine, logFailureDetail } from '../lib/user-surface.mjs';
 import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
@@ -234,6 +236,18 @@ export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code
   if (terminationInFlight) { exit(signalExitCode(signal)); return; }
   terminationInFlight = true;
   const active = activeTurnReport;
+  // Record the stop in metrics BEFORE flushing the checkpoint, so the
+  // checkpoint JSON, report and final JSON all carry the same partial state.
+  const signalMetrics = active?.agent ? (active.agent.metrics ||= {}) : null;
+  if (signalMetrics && !signalMetrics.plainChat) {
+    if (!signalMetrics.stopReason || signalMetrics.stopReason === 'incomplete') signalMetrics.stopReason = 'cancelled';
+    signalMetrics.reportError ??= `stopped by ${signal} (external timeout or kill) before finishing; checkpoint kept; resume from it when ready`;
+    signalMetrics.unverified ??= {
+      check: 'project check',
+      reason: `the process was stopped by ${signal} before the task finished`,
+      nextStep: 'resume from the checkpoint; the check runs before finishing',
+    };
+  }
   // Journal first, sync: whatever happens next, the next launch can
   // say plainly what closed this session and resume the task.
   try {
@@ -250,15 +264,11 @@ export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code
   try {
     if (active?.print && !active.agent?.metrics?.plainChat) {
       const metrics = (active.agent.metrics ||= {});
-      if (!metrics.stopReason || metrics.stopReason === 'incomplete') metrics.stopReason = 'cancelled';
-      metrics.reportError ??= `stopped by ${signal} (external timeout or kill) before finishing; checkpoint kept; resume from it when ready`;
-      metrics.unverified ??= {
-        check: 'project check',
-        reason: `the process was stopped by ${signal} before the task finished`,
-        nextStep: 'resume from the checkpoint; the check runs before finishing',
-      };
       console.error(`\n  [interrupt] ${signal} received; printing the full report from the recorded facts.`);
       await active.print();
+      // One-shot JSON/stream-json callers still need the final result state
+      // when a signal stops the process before the normal output path runs.
+      await active.signalResult?.(metrics, { signal });
     }
   } catch { /* the exit code still stands */ }
   exit(signalExitCode(signal));
@@ -1349,6 +1359,8 @@ async function checkOutputCitations(root, outputFile, flow) {
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   const changed = new Set();
   const restoredFiles = new Set();
+  let externalEffects = normalizeExternalEffects(resumedTask?.externalEffects || []);
+  if (externalEffects.length && agent.metrics) agent.metrics.externalEffects = externalEffects;
   let initialWorkspaceBaseline = {};
   const turnTools = [];
   let streamedThisReply = '';
@@ -1964,9 +1976,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     providerSubmittedNoted = new Set();
     providerEarlyAbandonNoted = new Set();
     providerLastFailure = null;
+    providerBusyNoted.clear();
   };
   const routeLabel = (event) => sanitizeNarrationText(
     `${event?.provider || 'provider'}/${event?.modelId || 'model'}`, { max: 90 });
+  const providerBusyNoted = new Set();
+  const noteProviderBusy = (route, waitedMs = 0) => {
+    const key = safeRouteLabel(route);
+    if (providerBusyNoted.has(key)) return;
+    providerBusyNoted.add(key);
+    if (agent.verbose) console.log(C.dim('  [provider] ' + formatProviderBusy(key, { waitedMs }).line));
+  };
   // Keep the provider's queued-job handles as recorded diagnostic facts.
   // They travel on their own callback, never through provider-status events
   // (the normal progress screen never shows a job handle); verbose logs them
@@ -2071,6 +2091,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.attemptMetrics = attemptMetrics(attemptRecords);
       // One plain line per route switch for the owner: the next route resumes
       // the same task from the saved checkpoint instead of restarting it.
+      if (agent.verbose) console.log(C.amber('  [provider] ' + formatProviderUnavailable(event.provider || routeLabel(event), {
+        elapsedMs: event.latencyMs || 0,
+        detail: `type=${providerFailureKind(event.error)}`,
+      }).line));
       if (!compactProgress) console.log(C.dim('  [switch] Previous model failed; switching to the next model and continuing from the saved checkpoint.'));
       workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`, { attempt: event.attempt || attemptRecords.length });
     } else if (event.type === 'retry') {
@@ -2079,15 +2103,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } else if (event.type === 'provider-status') {
       if (event.status === 'rate-limit-wait') {
         const waitSec = Math.max(1, Math.round(Number(event.waitMs || 0) / 1000));
-        workStatus.waiting(`Venice guest is rate limited; waiting ${waitSec}s and retrying`);
-        narration.note(`Venice guest is rate limited; waiting ${waitSec}s and retrying`);
+        noteProviderBusy(event.provider || routeLabel(event), Number(event.waitMs || 0));
+        workStatus.waiting(`provider busy, waiting on ${routeLabel(event)}; ${waitSec}s before retrying`);
+        narration.note(`provider busy, waiting on ${routeLabel(event)}; ${waitSec}s before retrying`);
       } else if (event.status === 'queued' || event.status === 'submitted' || event.status === 'resubmitted') {
         const bits = [];
         if (Number.isFinite(event.queuePosition)) bits.push(`position ${event.queuePosition}`);
         if (Number.isFinite(event.waitSeconds)) bits.push(`about ${Math.max(0, Math.round(event.waitSeconds))}s`);
-        workStatus.waiting(`waiting for a free model slot${bits.length ? ` (${bits.join(', ')})` : ''}`);
+        noteProviderBusy(event.provider || routeLabel(event), 0);
+        workStatus.waiting(`provider busy, waiting on ${routeLabel(event)}${bits.length ? ` (${bits.join(', ')})` : ''}`);
       } else if (event.status === 'processing') {
-        workStatus.working('a free model is writing the reply');
+        noteProviderBusy(event.provider || routeLabel(event), 0);
+        workStatus.working(`provider busy, waiting on ${routeLabel(event)}; worker is writing the reply`);
       } else if (event.status === 'checking-workers') {
         workStatus.waiting('checking which free models are online');
       } else if (event.status === 'resuming') {
@@ -2466,6 +2493,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Durable file plan + landed modules on disk: a killed run resumes at the
   // next unfinished module instead of restarting or re-authoring the spec.
   let activeBuildState = root ? await readBuildState(root) : null;
+  if (!activeBuildState && resumedTask?.buildState?.plan?.length && root) {
+    activeBuildState = makeBuildState(resumedTask.buildState);
+    await writeBuildState(root, activeBuildState).catch(() => null);
+  }
   if (activeBuildState && !(
     checkpointRelates({ prompt: activeBuildState.prompt || '' }, originalRequest) ||
     isSameTaskPrompt(activeBuildState.prompt || '', originalRequest)
@@ -2501,7 +2532,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (!root || chatIntent.chat || agent.isSubagent) return null;
     try {
       const base = activeBuildState || {};
-      let plan = updates.plan ?? (base.plan?.length ? base.plan : (bigPlan?.order || []));
+      const stepPlan = (Array.isArray(planSteps) ? planSteps : [])
+        .map((s) => /(?:^|\s)([\w./-]+\.(?:mjs|js|cjs|ts|py|json|md|html|css|sh))\b/.exec(String(s?.text ?? ''))?.[1] || '')
+        .filter(Boolean);
+      let plan = updates.plan ?? (base.plan?.length ? base.plan : (bigPlan?.order?.length ? bigPlan.order : stepPlan));
       plan = [...new Set((plan || []).map(String).filter(Boolean))];
       const landedMap = new Map();
       for (const entry of (base.landed || [])) {
@@ -2679,11 +2713,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         unverified: metrics.unverified ?? resumedTask?.unverified ?? null,
         toolResults: metrics.toolResults,
         pendingTool: pendingToolState,
+        completionState: completionState(metrics).state,
+        externalEffects,
+        buildState: activeBuildState,
       }));
     } catch { return null; }
   };
   if (!agent.isSubagent) {
-    activeCheckpointFlush = () => saveTaskCheckpoint('interrupted');
+    activeCheckpointFlush = async () => {
+      // Persist the durable build plan/landed modules before the task
+      // checkpoint, so a SIGTERM resume restores both files and state.
+      await persistBuildState({}).catch(() => null);
+      await saveTaskCheckpoint('interrupted');
+    };
     currentWorkspace = root || currentWorkspace;
     if (agent.sessionId) currentSessionId = agent.sessionId;
   }
@@ -4276,8 +4318,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         toolDeltaVisible = true;
       };
     }
+    let completionStarted = Date.now();
     try {
-      const completionStarted = Date.now();
+      completionStarted = Date.now();
       // A formatting correction is request-scoped: repeated invalid payloads
       // and repair messages should not become history or fuel compaction.
       // Name the intended call when the parser could identify it, so the
@@ -4457,7 +4500,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       narration.stop();
-      if (reply) agent.runErrors?.recover('provider');
+      if (reply) {
+        agent.runErrors?.recover('provider');
+        if (providerLastFailure) {
+          const okRoute = reply.responseRoute
+            ? `${reply.responseRoute.provider}/${reply.responseRoute.id}`
+            : `${model.provider}/${model.id}`;
+          const okLine = formatInferenceSuccess(okRoute, { detail: `after failed route ${providerLastFailure.route}` });
+          metrics.inferenceSuccess = { route: okLine.route, at: new Date().toISOString() };
+          if (agent.verbose) console.log(C.dim('  [provider] ' + okLine.line));
+        }
+      }
       workStatus.progress(reply?.toolCalls?.length
         ? `model replied with ${reply.toolCalls.length} tool call${reply.toolCalls.length === 1 ? '' : 's'}`
         : 'model replied');
@@ -4528,8 +4581,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (err?.parkedRoutes?.length) metrics.parkedRoutes = err.parkedRoutes;
       // The screen shows only safe categories; the technical cause (status,
       // attempts, upstream detail) goes to .termux-code/logs/errors.log.
-      logFailureDetail(root, 'provider', err);
-      agent.runErrors?.observeProvider(err);
+      const failedRoute = routeFromFailure(err, `${model.provider}/${model.id}`);
+      const providerElapsedMs = Date.now() - completionStarted;
+      agent.runErrors?.observeProvider(err, {
+        route: failedRoute,
+        elapsedMs: providerElapsedMs,
+        busy: err instanceof ProviderWaitLimitError || isRetryableFailover(err),
+      });
       // A passing check after the last edit is done, whatever killed
       // the providers next: wait-limit, failover wipeout, plain
       // transport error. Only the wait-limit path used to conclude
@@ -4555,7 +4613,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             ? 'every completed provider attempt returned no usable reply before the wait limit'
             : 'every provider route was still busy or down at the wait limit',
           'resume from the checkpoint');
-        console.log(C.amber('  [provider] ' + (explainError(err)?.message || 'Provider routes are unavailable right now.')));
+        console.log(C.amber('  [provider] ' + formatProviderBusy(failedRoute, { waitedMs: providerElapsedMs, detail: 'wait limit reached' }).line));
         if (err.providerFailures?.length) {
           metrics.providerFailures = err.providerFailures;
           metrics.providerAttemptDetails = err.providerAttemptDetails;
@@ -4580,7 +4638,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (isHordeIpBlockOnly(err) && !agent.verbose && !agent.oneShot &&
             !agent.isSubagent && !agent.suppressSummary && !agent.autopilot) metrics.hordePause = true;
         const boxWidth = width();
-        const lines = chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })
+        const unavailable = formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
+        metrics.providerFailureLine = unavailable.line;
+        metrics.providerFailureCategory = unavailable.category;
+        const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (!metrics.hordePause) console.log(
           '\n' +
@@ -4591,8 +4652,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             })
         );
       } else {
-        metrics.reportError = explainError(err);
-        console.log('\n' + box(wrap(explainError(err), width() - 6), { title: C.red('error'), colour: C.red }));
+        const unavailable = formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
+        metrics.reportError = unavailable.line;
+        metrics.providerFailureCategory = unavailable.category;
+        console.log('\n' + box(wrap(unavailable.line, width() - 6), { title: C.red('provider unavailable'), colour: C.red }));
         console.log(C.dim('  /model to switch, or check the key for this provider.\n'));
       }
       if (/\b(?:logos?|brand)\b/i.test(originalRequest) && /\bSVG\b/i.test(originalRequest)) {
@@ -7745,6 +7808,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       if (agent.stream?.toolResult) agent.stream.toolResult({ call, name: call.name, ok, result: shownResult });
+      // Record outside effects (servers, network requests, writes outside
+      // the launch folder) so the checkpoint/resume line can say plainly
+      // what a resume or rewind cannot undo.
+      if (root && !heldResults.has(call)) {
+        const effects = detectExternalEffects(call.name, call.args, { root }).map((e) => e.text);
+        if (effects.length) {
+          externalEffects = mergeExternalEffects(externalEffects, effects);
+          metrics.externalEffects = externalEffects;
+        }
+      }
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.
       if (ok && isToolErrorResult(result)) ok = false;
@@ -8846,7 +8919,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   agent.runErrors = runErrors;
   const flushRunErrors = async (metrics = agent.metrics) => {
     if (!runErrors || runErrors.written) return metrics?.runErrors || null;
-    if (metrics?.plainChat) return null;
+    if (metrics?.plainChat && !(runErrors.entries?.length)) return null;
     if (metrics?.stopReason === 'verified_answer' && metrics?.verification === 'passed') {
       // The independent finish gate already proved the real output. Stray
       // path misses from exploratory reads are not open work and must not
@@ -8927,6 +9000,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   const clearActiveReport = registerActiveTurnReport({
     agent, print: printTaskSummary,
     flush: async () => { await activeCheckpointFlush?.(); await agent.checkpoint?.(); },
+    signalResult: typeof agent.signalResult === 'function' ? agent.signalResult : null,
   });
   let answer;
   // Budget slice for auto-continue: a spent wall-clock slice is a boundary,
@@ -9170,17 +9244,21 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       await printTaskSummary();
       throw err;
     }
-    console.log('\n' + C.red('  [error] ') + explainError(err) + C.dim(' The session is still running.'));
-    logFailureDetail(root, 'turn', err);
+    const appFailure = formatAppError(err, { fallbackModule: 'termux-code' });
+    console.log('\n' + C.red('  [error] ' + appFailure.line) + C.dim(' The session is still running.'));
     agent.runErrors?.record({
       kind: 'internal_error', source: 'run',
-      message: explainError(err) || 'Internal error stopped the turn',
-      detail: err?.stack || err?.message || String(err),
+      category: 'app_error', code: appFailure.code, module: appFailure.module,
+      route: null,
+      plain: appFailure.line,
+      message: appFailure.plain,
+      detail: safeErrorDetail(err),
       key: `internal|${Date.now()}`,
     });
     if (agent.metrics) {
       agent.metrics.stopReason = 'internal_error';
-      agent.metrics.reportError = explainError(err);
+      agent.metrics.reportError = appFailure.line;
+      agent.metrics.appError = { code: appFailure.code, module: appFailure.module, plain: appFailure.plain };
       agent.metrics.unverified ??= {
         check: agent.verify?.command || 'project check',
         reason: 'the turn hit an internal error before finishing',
@@ -9212,6 +9290,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
               parkedRoutes: agent.metrics?.parkedRoutes ?? [],
               unverified: agent.metrics?.unverified ?? null,
               toolResults: agent.metrics?.toolResults ?? 0,
+              completionState: completionState(agent.metrics || {}).state,
+              externalEffects: agent.metrics?.externalEffects || resumedCheckpoint?.externalEffects || [],
+              buildState: resumedCheckpoint?.buildState || null,
             }));
           }
         }
@@ -10433,6 +10514,7 @@ async function main(workspaceOverride = null) {
         turn,
         turnLabel,
         todos,
+        externalEffects: detectExternalEffects(call.name, call.args, { root }).map((e) => e.text),
         ...rewindSettings,
       }).catch((err) => {
         logFailureDetail(root, 'rewind-checkpoint', err);
@@ -11585,6 +11667,72 @@ async function main(workspaceOverride = null) {
       }, Math.max(0, buildDeadlineMs - Date.now()));
       buildBudgetTimer.unref?.();
     }
+    // On SIGTERM the signal handler flushes checkpoints, prints the report,
+    // then calls this so --output-format json/stream-json still gets a final
+    // result object whose completion state matches the report.
+    const signalResult = (signalMetrics = metrics, { signal = 'SIGTERM' } = {}) => {
+      const m = signalMetrics || metrics || {};
+      const cs = completionState(m);
+      const durationMs = Date.now() - startedAt;
+      const signalError = m.reportError || `stopped by ${signal} before finishing; checkpoint kept; resume from it when ready`;
+      if (outputFormat === 'json') {
+        stdoutWrite(JSON.stringify({
+          ok: false,
+          input: inputMeta,
+          answer: null,
+          model: model.id,
+          provider: model.provider,
+          source: model.source,
+          steps: metrics.maxSteps ?? reasoning?.maxSteps ?? null,
+          stepBudget: metrics.maxSteps ?? reasoning?.maxSteps ?? null,
+          durationMs,
+          turns: Number(metrics.completionCalls) || 1,
+          costUsd: null,
+          execution: { ...metrics, reportPrompt: undefined, externalEffects: Array.isArray(metrics.externalEffects) ? metrics.externalEffects : [] },
+          outcome: turnOutcome(metrics),
+          completionState: cs.state,
+          completion: {
+            state: cs.state,
+            label: cs.label,
+            verified: cs.state === 'verified',
+            unmet: cs.unmet,
+            verifiedBy: cs.verifiedBy || null,
+          },
+          unmetRequirements: cs.unmet,
+          reasoning: reasoning?.effort ?? null,
+          savedSession: session.meta.id || null,
+          autopilot: null,
+          commit: null,
+          interruptedBy: signal,
+          error: signalError,
+        }));
+      } else if (outputFormat === 'stream-json' && headlessStream) {
+        headlessStream.result({
+          ok: false,
+          answer: null,
+          costUsd: null,
+          durationMs,
+          numTurns: Number(metrics.completionCalls) || 1,
+          sessionId: session.meta.id || null,
+          model,
+          stopReason: metrics.stopReason || 'cancelled',
+          completionState: cs.state,
+          completion: {
+            state: cs.state,
+            label: cs.label,
+            verified: cs.state === 'verified',
+            unmet: cs.unmet,
+            verifiedBy: cs.verifiedBy || null,
+          },
+          unmetRequirements: cs.unmet,
+          usage: metrics.usage || null,
+          cost_usd: null,
+          total_cost_usd: null,
+          error: signalError,
+          interruptedBy: signal,
+        });
+      }
+    };
     try {
       if (chatFileAnswer) {
         answer = chatFileAnswer;
@@ -11621,7 +11769,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
               (m.provider === 'freeai' || m.provider === 'horde')),
@@ -12069,7 +12217,8 @@ async function main(workspaceOverride = null) {
         if (m.ctx) caps.push(`${Math.round(m.ctx / 1000)}k ctx`);
         return `${C.green('free')}  ${m.label} ${C.dim(`· ${m.provider} · ${caps.join(' · ')} · configured`)}`;
       });
-      console.log('\n' + box(lines.length ? lines : ['No configured free models.'], { title: 'configured free models' }) + '\n');
+      const configNote = formatRouteConfigured(`${rows.length} free route${rows.length === 1 ? '' : 's'} in the catalogue`);
+      console.log('\n' + box([configNote.line, ...(lines.length ? lines : ['No configured free models.'])], { title: 'configured free models' }) + '\n');
       continue;
     }
 
@@ -12357,6 +12506,10 @@ async function main(workspaceOverride = null) {
         } else {
           input = 'continue';
         }
+        // The user message sent to the turn must be the continuation prompt,
+        // never the literal "/resume" command: turn() matches the checkpoint
+        // against the last user text, so "/resume" would start a fresh task.
+        if (typeof userContent === 'string') userContent = input === 'continue' ? 'continue' : userContent;
       } else {
         if (!sessions.length) {
           console.log(C.dim('  No saved sessions to resume.\n'));
@@ -12392,8 +12545,10 @@ async function main(workspaceOverride = null) {
       console.log('  ' + sessionHeadline(session));
       for (const line of chatFileStatusLines(chatFiles)) console.log(C.dim('  ' + line));
       console.log('');
-      if (resumeOpenTask) input = 'continue';
-      else continue;
+      if (resumeOpenTask) {
+        input = 'continue';
+        if (typeof userContent === 'string') userContent = 'continue';
+      } else continue;
     }
 
     if (input === '/new') {
@@ -13064,9 +13219,15 @@ async function main(workspaceOverride = null) {
         if (session.meta) session.meta.todos = todos;
       }
       if (mode !== 'code' && session.meta?.id) await store.save(session.meta.id, messages, { todos });
+      // Rewind restores files; reconcile durable state so a landed file that
+      // was undone is not treated as landed, and clear the stale task
+      // checkpoint for this session so the next run reads real disk state.
+      await reconcileBuildStateAfterRewind(root).catch(() => null);
+      await clearTaskCheckpoint(root, session.meta?.id ?? null).catch(() => null);
       console.log('\n' + box([
         C.bold(`rewound to turn ${choice.turn}`),
         restored.summary,
+        ...wrap('Outside effects: ' + (restored.outsideEffectsWarning || 'Checkpoint does not undo outside effects (started servers, sent requests, or files written outside the launch folder).'), Math.max(36, width() - 10)),
         ...restored.restored.slice(0, 12).map((p) => 'restored ' + p),
         ...restored.deleted.slice(0, 12).map((p) => 'deleted ' + p),
         ...restored.failed.slice(0, 8).map((f) => `failed ${f.path}: ${f.reason}`),

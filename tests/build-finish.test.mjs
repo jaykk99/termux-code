@@ -325,7 +325,7 @@ describe('durable build-state plan + landed modules', () => {
       assert.match(note, /Durable file plan \(in build order\): src\/a\.mjs -> src\/b\.mjs -> src\/c\.mjs/);
       assert.match(note, /Next unfinished module: src\/c\.mjs/);
       assert.match(note, /Do not restart the build or rewrite landed modules/);
-      assert.match(buildStateProgressLine(merged), /2\/3 module\(s\) landed \(95 lines\) · next: src\/c\.mjs · phase: planned/);
+      assert.match(buildStateProgressLine(merged), /2\/3 module\(s\) landed \(95 lines\) · completion state: partial · next: src\/c\.mjs · phase: planned/);
       assert.ok(await readFile(path.join(root, BUILD_STATE_PATH), 'utf8'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });

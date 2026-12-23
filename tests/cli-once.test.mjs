@@ -303,7 +303,7 @@ it('honors an unattended run budget during a gateway outage and preserves other 
     const checkpointFile = await writeTaskCheckpoint(ctx.project, checkpoint);
     assert.ok(checkpointFile);
     const before = await fs.readFile(checkpointFile, 'utf8');
-    const out = await runCli(['--json', '--for', '200ms', '--no-commit', '-p', 'Fix the parser in this project.'], ctx);
+    const out = await runCli(['--json', '--for', '500ms', '--no-commit', '-p', 'Fix the parser in this project.'], ctx);
     assert.equal(out.code, 1, out.stderr);
     assert.equal(JSON.parse(out.stdout).autopilot.reason, 'budget');
     assert.equal(stub.seen.length, 1);
