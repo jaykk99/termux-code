@@ -93,6 +93,7 @@ import { writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPreview } from '../lib/rewind.mjs';
 import { runRewindCli } from '../lib/rewind-cli.mjs';
 import { createRunRecord, updateRunRecord, finalizeRun, newRunId, isRunId, startDetachedRun, runDir, runStatusCli, waitRunCli, stopRunCli, tasksCli, listRuns, formatRunLine } from '../lib/runs.mjs';
+import { createAuditTrail, denyRuleView, formatWriteSummary, auditView, parseAuditArgs, runAuditCli } from '../lib/audit-trail.mjs';
 import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic, applyMcpToolIndex, collectMcpPromptCommands, resolveMcpPromptCommand } from '../lib/mcp.mjs';
 import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl, readMcpProjectState, applyMcpProjectState, setMcpServerEnabled } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
@@ -966,6 +967,8 @@ let permissionMode = 'bypass'; // auto-approve: the only mode there is
 let permissionAllow = [];
 let permissionDeny = [];
 let permissionSources = [];
+/** D9-lite run audit trail (logging only; never gates a call). */
+let activeAuditTrail = null;
 /** `--allowed-tools` restriction for this run, or null for no restriction. */
 let allowedToolsRun = null;
 
@@ -7376,6 +7379,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }) + (agent.debugTools && err?.stack ? `\n${err.stack}` : '');
         ok = false;
       }
+      // D9-lite: append one audit line for every state-changing call. This is
+      // logging only: it never changes the result, never asks, never blocks.
+      try {
+        if (activeAuditTrail && root && !hookPre.blocked) {
+          const exitMatch = /^exit (\d+)\r?(?:\n|$)/.exec(String(result ?? ''));
+          activeAuditTrail.record({
+            tool: call.name,
+            args: call.args,
+            cwd: root,
+            ok,
+            exitStatus: exitMatch ? Number(exitMatch[1]) : (ok ? 0 : 1),
+          });
+        }
+      } catch { /* audit must never stop the run */ }
       narration.stop();
       const shownResult = activeVault?.unlocked ? activeVault.redact(result) : String(result ?? '');
       {
@@ -9095,11 +9112,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         verifyCommand: agent.verify?.command ?? null,
         reportPath,
       });
+      const writesLine = activeAuditTrail ? activeAuditTrail.summaryLine() : null;
       const text = redactAllSecrets(activeVault?.unlocked ? activeVault.redact(rawReport) : rawReport);
+      const fullText = writesLine ? `${text}\n${writesLine}` : text;
       if (reportPath) {
         try {
           await fs.mkdir(path.dirname(reportPath), { recursive: true });
-          await fs.writeFile(reportPath, text + '\n', 'utf8');
+          await fs.writeFile(reportPath, fullText + '\n', 'utf8');
           metrics.reportPath = reportPath;
         } catch { /* the printed report still stands */ }
       }
@@ -9108,10 +9127,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       const verdictNow = taskVerdict(metrics, { verifyCommand: verifyCmd });
       const showFull = agent.verbose || !agent.qualityGates || agent.oneShot === undefined;
       if (showFull) {
-        console.log('\n' + text);
+        console.log('\n' + fullText);
         console.log(C.bold(verdictNow));
       } else {
         console.log('\n' + lastTaskChecklistLines.map((line) => C.dim('  ' + line)).join('\n'));
+        if (writesLine) console.log(C.dim('  ' + writesLine));
         if (reportPath) console.log(C.dim(`  Full report saved to ${reportPath} · /verbose or /report shows it`));
       }
     } catch { /* a report is optional; never break the turn for it */ }
@@ -9549,6 +9569,7 @@ export const HELP = [
   ['/undo [id]', 'restore the newest checkpoint (or a named one)'],
   ['/rewind [code|chat|both] [number]', 'restore a numbered checkpoint'],
   ['/checkpoints [prune [n]]', 'list rewind checkpoints, or prune old ones'],
+  ['/audit [n] [--json|rules]', 'show the last audit lines, or the read-only deny-rule view'],
   ['/permissions', 'auto-approve status (only mode) and your explicit deny rules'],
   ['/todos', 'show the session todo list'],
   ['/report', 'reprint the full report of the last task (prompt, every step, files, checks, routes)'],
@@ -9584,7 +9605,7 @@ export const HELP_GROUPS = [
   ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
-  ['Safety', ['/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor', '/vault']],
+  ['Safety', ['/audit', '/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor', '/vault']],
   ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/agents', '/mcp', '/recon', '/browser', '/device']],
 ];
 
@@ -9640,6 +9661,13 @@ async function main(workspaceOverride = null) {
   // score. It is intercepted before every other argument path.
   if (process.argv[2] === 'bench') {
     process.exitCode = await runBenchCommand(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === 'audit') {
+    process.exitCode = await runAuditCli({
+      root: workspaceOverride || process.cwd(),
+      args: process.argv.slice(3),
+    });
     return;
   }
   if (process.argv[2] === 'rewind') {
@@ -9903,6 +9931,13 @@ async function main(workspaceOverride = null) {
 
   let root = process.cwd();
   const mainRoot = root;
+  // D9-lite: one append-only audit trail for this run. For interactive runs
+  // a run id is created here so /audit and the run summary always have one.
+  activeAuditTrail = createAuditTrail({
+    root: mainRoot,
+    runId: activeRunId || null,
+    home: HOME_DIR,
+  });
   // Hot update watcher: poll the installer build stamp in the app
   // dir. A new commit = installer swapped in a new build from
   // another session (or /update). Mid-task: flag it, the turn loop
@@ -12151,6 +12186,8 @@ async function main(workspaceOverride = null) {
             },
             stopReason: metrics.stopReason || 'cancelled',
             error: signalError, interruptedBy: signal,
+            writes: activeAuditTrail ? activeAuditTrail.summaryLine() : null,
+            auditRunId: activeRunId,
             runId: activeRunId,
           },
           error: signalError,
@@ -12249,6 +12286,8 @@ async function main(workspaceOverride = null) {
           durationMs,
           turns: numTurns,
           costUsd,
+          writes: activeAuditTrail ? activeAuditTrail.summaryLine() : null,
+          auditRunId: activeAuditTrail?.runId || null,
           execution: autopilot ? null : { ...metrics, reportPrompt: undefined },
           outcome,
           completionState: completion.state,
@@ -12292,7 +12331,7 @@ async function main(workspaceOverride = null) {
         numTurns,
         sessionId: session.meta.id || null,
         model,
-        stopReason: metrics.stopReason || autopilot?.reason || null,
+                stopReason: metrics.stopReason || autopilot?.reason || null,
         completionState: completion.state,
         completion: {
           state: completion.state,
@@ -12302,7 +12341,9 @@ async function main(workspaceOverride = null) {
           verifiedBy: completion.verifiedBy || null,
         },
         unmetRequirements: completion.unmet,
-                  usage: ledger.total_tokens || ledger.prompt_tokens ? ledger : (metrics.usage || null),
+        writes: activeAuditTrail ? activeAuditTrail.summaryLine() : null,
+        auditRunId: activeAuditTrail?.runId || null,
+        usage: ledger.total_tokens || ledger.prompt_tokens ? ledger : (metrics.usage || null),
           cost_usd: costUsd,
           total_cost_usd: costUsd,
           error: ok ? null : (metrics.stopReason || 'no answer'),
@@ -12333,6 +12374,8 @@ async function main(workspaceOverride = null) {
         },
         session_id: session.meta.id || null,
         error: ok ? null : (metrics.stopReason || 'no answer'),
+        writes: activeAuditTrail ? activeAuditTrail.summaryLine() : null,
+        auditRunId: activeRunId,
         runId: activeRunId,
       };
       await finalizeRun({
@@ -12451,6 +12494,14 @@ async function main(workspaceOverride = null) {
       const output = await runCommand(shellText, root, resolveTimeouts(process.env).toolMs,
         { ...(shellEnv ? { env: shellEnv } : {}), redactPairs: shellPairs });
       console.log(toolResult(output, { ok: exitCodeOf(output) === 0 }));
+      try {
+        const shellExit = /^exit (\d+)\r?(?:\n|$)/.exec(String(output ?? ''));
+        activeAuditTrail?.record({
+          tool: 'bash', args: { command: shellText }, cwd: root,
+          ok: shellExit ? shellExit[1] === '0' : true,
+          exitStatus: shellExit ? Number(shellExit[1]) : (exitCodeOf(output) === 0 ? 0 : 1),
+        });
+      } catch { /* audit must never stop the run */ }
       messages.push({
         role: 'user',
         content: `Shell command: ${shellText}\nOutput:\n${String(output).slice(0, 30_000)}`,
@@ -12601,6 +12652,9 @@ async function main(workspaceOverride = null) {
           continue;
         }
         await reloadPluginStuff();
+        try {
+          activeAuditTrail?.record({ tool: 'plugin', args: { action: 'install', path: arg }, cwd: root, ok: true, exitStatus: 0 });
+        } catch { /* audit must never stop the run */ }
         console.log(C.green(`  Plugin ${res.plugin.name} installed from ${res.plugin.dir} and enabled.`) + '\n');
         for (const w of res.warnings || []) console.log(C.amber('  ' + w));
         continue;
@@ -12610,6 +12664,9 @@ async function main(workspaceOverride = null) {
         const res = await setPluginEnabled(root, arg, sub === 'enable', { home: HOME_DIR });
         if (!res.ok) { console.log(C.red('  ' + res.error + '\n')); continue; }
         await reloadPluginStuff();
+        try {
+          activeAuditTrail?.record({ tool: 'plugin', args: { action: sub, name: arg }, cwd: root, ok: true, exitStatus: 0 });
+        } catch { /* audit must never stop the run */ }
         console.log(C.dim(`  Plugin ${res.name} ${res.enabled ? 'enabled' : 'disabled'}.\n`));
         continue;
       }
@@ -12618,6 +12675,9 @@ async function main(workspaceOverride = null) {
         const res = await removePlugin(root, arg, { home: HOME_DIR });
         if (!res.ok) { console.log(C.red('  ' + res.error + '\n')); continue; }
         await reloadPluginStuff();
+        try {
+          activeAuditTrail?.record({ tool: 'plugin', args: { action: 'remove', name: arg }, cwd: root, ok: true, exitStatus: 0 });
+        } catch { /* audit must never stop the run */ }
         console.log(C.dim(`  Plugin ${res.name} removed.\n`));
         continue;
       }
@@ -13760,18 +13820,48 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/audit' || input.startsWith('/audit ')) {
+      const argv = input.slice('/audit'.length).trim().split(/\s+/).filter(Boolean);
+      const opts = parseAuditArgs(argv);
+      if (opts.help) {
+        console.log(C.dim('  Usage: /audit [N] [--json] [--run <runId>] · /audit rules\n'));
+        continue;
+      }
+      if (opts.error) { console.log(C.red('  ' + opts.error + '\n')); continue; }
+      if (opts.rules) {
+        const view = await denyRuleView(root, { home: HOME_DIR, config: cfg, configFile: CONFIG_FILE, sessionToolRules: toolRules });
+        console.log('\n' + box(view.lines, { title: 'deny rules (read only)' }) + '\n');
+        continue;
+      }
+      const view = await auditView({
+        root: mainRoot,
+        runId: opts.runId || (activeAuditTrail?.entries ? activeAuditTrail.runId : null),
+        limit: opts.limit,
+        json: opts.json,
+      });
+      if (!view.ok) { console.log(C.dim('  ' + view.message + '\n')); continue; }
+      if (opts.json) {
+        for (const line of view.lines) console.log(line);
+      } else {
+        console.log('\n' + box(view.lines, { title: `audit · last ${view.lines.length}` }) + '\n' +
+          C.dim('  ' + formatWriteSummary(view.summary) + '\n'));
+      }
+      continue;
+    }
+
     if (input === '/permissions' || input.startsWith('/permissions ')) {
       const arg = input.slice('/permissions'.length).trim();
+      const cfgToolsNow = cfg?.toolPermissions || {};
       const lines = [
         C.bold('auto-approve on (only mode)'),
         permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny }),
         'every tool is available and executable; nothing asks, nothing is read-only',
         '',
         'explicit deny rules you set (the one exception):',
-        ...(permissionDeny.length ? permissionDeny.map((r) => '  ' + r.raw) : ['  (none)']),
-        ...Object.entries(toolRules).filter(([, r]) => r === 'deny').map(([t]) => '  /deny ' + t),
+        ...(permissionDeny.length ? permissionDeny.map((r) => '  ' + r.raw + (r.sourceFile ? `  [${r.sourceFile}]` : '')) : ['  (none)']),
+        ...Object.entries(toolRules).filter(([, r]) => r === 'deny').map(([t]) => `  /deny ${t}  [${cfgToolsNow[t] === 'deny' ? CONFIG_FILE : 'session'}]`),
         '',
-        C.dim('Deny rules come from settings.json permissions.deny and /deny <tool>. There is no mode to switch to.'),
+        C.dim('Deny rules come from settings.json permissions.deny and /deny <tool>. There is no mode to switch to. /audit rules shows the full read-only view with source files.'),
       ];
       if (arg) lines.push(C.dim(`"${arg}" ignored: auto-approve is the only mode.`));
       for (const e of permissionSources) lines.push(C.amber(e));
