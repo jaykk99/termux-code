@@ -93,8 +93,8 @@ import { writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPreview } from '../lib/rewind.mjs';
 import { runRewindCli } from '../lib/rewind-cli.mjs';
 import { createRunRecord, updateRunRecord, finalizeRun, newRunId, isRunId, startDetachedRun, runDir, runStatusCli, waitRunCli, stopRunCli, tasksCli, listRuns, formatRunLine } from '../lib/runs.mjs';
-import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic } from '../lib/mcp.mjs';
-import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl } from '../lib/mcp-manager.mjs';
+import { connectAll, loadMcpConfig, loadMcpSettings, formatMcpStatus, getMcpPrompt, parseQualified, qualify, runMcpTool, toolsForOpenAI as mcpToolsForOpenAI, toolsForAnthropic as mcpToolsForAnthropic, applyMcpToolIndex, collectMcpPromptCommands, resolveMcpPromptCommand } from '../lib/mcp.mjs';
+import { addMcpServer, removeMcpServer, formatServerList, parseHeaderArg, testMcpServer, reconnectMcpServers, validateServerName, validateServerUrl, readMcpProjectState, applyMcpProjectState, setMcpServerEnabled } from '../lib/mcp-manager.mjs';
 import { projectInstructions, applyProjectInstructions } from '../lib/project-context.mjs';
 import { loadMemoryHierarchy, nearestMemoryFile, createMemoryState, subdirMemoryNote, memoryStatusLines } from '../lib/memory.mjs';
 import { loadProjectConfig, isCommandAllowed, isPathExcluded } from '../lib/project-config.mjs';
@@ -164,7 +164,8 @@ import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerCh
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
 import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
-import { isSearchSuccess, isSearchUnavailable, searchStatus } from '../lib/web.mjs';
+import { isSearchSuccess, isSearchUnavailable, searchStatus, webBudgetForRoute } from '../lib/web.mjs';
+import { recordWebSearchEvidence, recordWebFetchEvidence, recordWebAnswerEvidence } from '../lib/web-evidence.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames } from '../lib/tool-availability.mjs';
 import { skillsNoteForPrompt, skillsUserNote, withSkills, listSkillsReport, readSkillByName } from '../lib/skills.mjs';
@@ -1369,6 +1370,9 @@ async function checkOutputCitations(root, outputFile, flow) {
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   const changed = new Set();
   const restoredFiles = new Set();
+  const runWebBudget = agent.webBudget && typeof agent.webBudget === 'object'
+    ? agent.webBudget
+    : webBudgetForRoute({ model });
   let externalEffects = normalizeExternalEffects(resumedTask?.externalEffects || []);
   if (externalEffects.length && agent.metrics) agent.metrics.externalEffects = externalEffects;
   let initialWorkspaceBaseline = {};
@@ -7185,6 +7189,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             beginToolNarration();
             try {
               result = await (agent.mcpRunner || runMcpTool)(agent.mcpServers || [], call.name, call.args, async () => true);
+              try { agent.mcpLoaded?.add?.(call.name); } catch { /* optional deferred-schema set */ }
             } finally {
               narration.stop();
             }
@@ -7210,9 +7215,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // model can cite and save real content instead of an excerpt.
             saveFetchChars: Boolean(progress.outputFile),
             changedFiles: [...changed],
-            // The read_resource tool resolves server + URI against the same live
-            // list the namespaced MCP tools use.
+            // The read_resource and search_tools tools resolve against the same live
+            // list the namespaced MCP tools use; search_tools also marks schemas loaded.
             mcpServers: agent.mcpServers || [],
+            mcpLoaded: agent.mcpLoaded || null,
+            webBudget: runWebBudget,
             // Real CLI sessions load a config (defaults require reads); direct
             // turn() callers with no config keep the old tool behavior.
             requireReads: agent.projectConfig ? agent.projectConfig.require_reads !== false : false,
@@ -7529,6 +7536,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         else if (['read_file', 'read_files', 'read_range', 'grep', 'glob', 'outline', 'project_map', 'list_dir', 'recon_anything'].includes(call.name)) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args?.path || call.args?.pattern || call.args?.query || call.args?.url || call.name) });
         else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) recordStageEvidence(flow, { kind: 'changed', value: String(call.args?.path || '') });
         else if (call.name === 'bash' && /\b(?:ls|cat|find|grep|rg|git status)\b/.test(String(call.args?.command ?? ''))) recordStageEvidence(flow, { kind: 'inspected', value: String(call.args.command) });
+      }
+      // D10 evidence trail: store queries, fetched/skipped URLs and reasons
+      // with the run, including a cache-hit marker from the read cache.
+      if (root && (call.name === 'web_search' || call.name === 'fetch_url')) {
+        const cached = /\[cached: unchanged/.test(String(result ?? ''));
+        if (call.name === 'web_search') {
+          await recordWebSearchEvidence({
+            root, runId: agent.runId || null,
+            query: String(call.args?.query ?? ''), result: String(result ?? ''),
+            status: searchStatus(), cached,
+          }).catch(() => {});
+        } else {
+          await recordWebFetchEvidence({
+            root, runId: agent.runId || null,
+            url: String(call.args?.url ?? ''), result: String(result ?? ''), cached,
+          }).catch(() => {});
+        }
       }
       if (projectCheck) recordStageEvidence(flow, { kind: 'checked', value: { command: projectCheck.command, status: projectCheck.status === 'passed' ? 'passed' : 'failed' } });
       let stepped;
@@ -8909,6 +8933,12 @@ const CONCLUDED = new Set(['model_answer', 'verified_answer']);
 
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
   const sessionId = agent.sessionId ?? null;
+  // Deferred MCP tool loading: inject the short per-server index (no full
+  // schemas) into the system prompt; search_tools loads chosen schemas.
+  if (Array.isArray(agent.mcpServers) && agent.mcpServers.length) {
+    const sysIdx = messages.findIndex((m) => m?.role === 'system');
+    if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: applyMcpToolIndex(messages[sysIdx].content, agent.mcpServers) };
+  }
   let resumedCheckpoint = null;
   let parkedOtherTask = false;
   // Sub-agents leave checkpoints alone. A stateless one-shot reads only
@@ -9419,6 +9449,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   if (root && !agent.isSubagent && !parkedOtherTask &&
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
     await clearTaskCheckpoint(root, sessionId);
+  }
+  if (root && !agent.isSubagent && typeof answer === 'string') {
+    await recordWebAnswerEvidence({ root, runId: agent.runId || null, text: answer }).catch(() => {});
   }
   await printTaskSummary();
   return answer;
@@ -10149,6 +10182,8 @@ async function main(workspaceOverride = null) {
     .catch(() => ({ servers: {}, meta: { errors: [], counts: { servers: 0 }, userFile: '', projectFile: '' } }));
   let mcpConfig = mcpLoaded.servers;
   let mcpMeta = mcpLoaded.meta;
+  let mcpProjectState = await readMcpProjectState(root).catch(() => ({ version: 1, servers: {} }));
+  mcpConfig = applyMcpProjectState(mcpConfig, mcpProjectState);
   const mcpCount = Object.keys(mcpConfig).length;
   if (mcpCount) narration.start('Connecting MCP servers', `${mcpCount} configured`);
   const mcpServers = mcpCount
@@ -10157,18 +10192,23 @@ async function main(workspaceOverride = null) {
   // `let`, not `const`: /mcp add/remove/reload rebuilds these in place so
   // the next turn — and the sub-agent runner, which holds the same array
   // reference — sees the new servers without a restart.
-  let mcpLive = mcpServers.filter((s) => s.ready);
+  let mcpLive = mcpServers.filter((s) => s.ready && !s.disabled);
   let mcpToolsOAI = mcpToolsForOpenAI(mcpLive, { docFormat: true });
   let mcpToolsAnthropic = mcpToolsForAnthropic(mcpLive, { docFormat: true });
+  // D8: full MCP schemas stay deferred. The system prompt carries only the
+  // short index; search_tools (or a direct call) marks a tool loaded.
+  const mcpLoadedTools = new Set();
+  const loadedMcpTools = (list) => list.filter((t) => mcpLoadedTools.has(t.function?.name || t.name));
   const rebuildMcpTools = () => {
-    mcpLive = mcpServers.filter((s) => s.ready);
+    mcpLive = mcpServers.filter((s) => s.ready && !s.disabled);
     mcpToolsOAI = mcpToolsForOpenAI(mcpLive, { docFormat: true });
     mcpToolsAnthropic = mcpToolsForAnthropic(mcpLive, { docFormat: true });
   };
   /** Reconnect every configured server, replacing the live array in place. */
   const refreshMcpLive = async (config = mcpConfig) => {
     for (const s of mcpServers) { try { await s.close?.(); } catch { /* best effort */ } }
-    const fresh = await connectAll(config, { policy: timeouts }).catch(() => []);
+    const effective = applyMcpProjectState(config, mcpProjectState);
+    const fresh = await connectAll(effective, { policy: timeouts }).catch(() => []);
     mcpServers.splice(0, mcpServers.length, ...fresh);
     rebuildMcpTools();
     return fresh;
@@ -10246,6 +10286,8 @@ async function main(workspaceOverride = null) {
   // Custom slash commands and named sub-agents are loaded once per process
   // from the user dir and the project dir (project wins for the same name).
   const builtinCommandNames = HELP.map(([cmd]) => String(cmd).trim().split(/\s+/)[0].replace(/^\//, '')).filter(Boolean);
+  const mcpPromptRegistration = collectMcpPromptCommands(mcpServers, builtinCommandNames);
+  if (!args.json) for (const r of mcpPromptRegistration.rejected) console.log(C.amber('  [mcp] ' + r.note));
   let customCommands = [];
   let rejectedCommands = [];
   const initialCommands = await loadCommands(root, { reserved: builtinCommandNames });
@@ -11237,7 +11279,7 @@ async function main(workspaceOverride = null) {
           const bigForCall = msgs === messages && !internal ? compactContext : null;
           const prepared = prepareMessages(context);
           const callToolScope = bigForCall ? bigTaskToolScope(toolScope, bigForCall.currentPhase) : toolScope;
-          const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? mcpToolsAnthropic : mcpToolsOAI, { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
+          const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
           },         onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
@@ -11502,6 +11544,9 @@ async function main(workspaceOverride = null) {
         verbose: false,
         trace: state.trace,
         mcpServers: subMcpServers,
+        mcpLoaded: mcpLoadedTools,
+        runId: activeRunId || null,
+        isSubagent: true,
         hooks: subHooks,
         promptRunner: promptHookRunner,
         reconSettings: currentRecon,
@@ -11655,6 +11700,7 @@ async function main(workspaceOverride = null) {
             verbose: state.verbose,
             trace: state.trace,
             mcpServers,
+            mcpLoaded: mcpLoadedTools,
             reconSettings: currentRecon,
             isReconActive: reconActiveNow,
             reconState: reconSession,
@@ -12121,7 +12167,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
               (m.provider === 'freeai' || m.provider === 'horde')),
@@ -14122,7 +14168,7 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/mcp' || input.startsWith('/mcp ')) {
-      const usage = '  Usage: /mcp · /mcp add <name> <url> ["Header: value"] · /mcp test <name> · /mcp restart <name> · /mcp prompt <server> <name> [json] · /mcp remove <name> · /mcp reload\n';
+      const usage = '  Usage: /mcp · /mcp add <name> <url> ["Header: value"] · /mcp test <name> · /mcp restart <name> · /mcp enable <name> · /mcp disable <name> · /mcp prompt <server> <name> [json] · /mcp remove <name> · /mcp reload | reconnect\n  MCP prompts also work as /<server>:<prompt> [args]\n';
       const [sub, ...mcpArgs] = input.slice(4).trim().split(/\s+/).filter(Boolean);
       try {
         if (!sub || sub === 'list') {
@@ -14133,6 +14179,9 @@ async function main(workspaceOverride = null) {
             if (s.resources?.length) console.log(C.dim(`  ${s.name} resources: ${s.resources.map((r) => r.uri || r.name).slice(0, 8).join(', ')}`));
             if (s.prompts?.length) console.log(C.dim(`  ${s.name} prompts: ${s.prompts.map((p) => p.name).slice(0, 8).join(', ')}`));
           }
+          const promptSummary = collectMcpPromptCommands(mcpServers, builtinCommandNames);
+          for (const c of promptSummary.commands) console.log(C.dim(`  slash prompt ${c.commandText}${c.arguments?.length ? ' ' + c.arguments.map((a) => `${a.name}=...`).join(' ') : ''}`));
+          for (const r of promptSummary.rejected) console.log(C.amber('  ' + r.note));
           console.log('');
         } else if (sub === 'add') {
           const [name, url, ...headerParts] = mcpArgs;
@@ -14168,12 +14217,40 @@ async function main(workspaceOverride = null) {
                 : C.dim(`  MCP server "${name}" saved but not connected: ${live?.error || 'unknown error'}. /mcp test ${name} retries it.\n`)
             );
           }
+        } else if (sub === 'enable' || sub === 'disable') {
+          const [name] = mcpArgs;
+          const enable = sub === 'enable';
+          if (!name) {
+            console.log(C.dim(usage));
+          } else if (!mcpConfig[name] && !mcpServers.some((s) => s.name === name)) {
+            console.log(C.dim(`  No MCP server named "${name}" is configured.\n`));
+          } else {
+            // Per-project enable/disable persisted in .termux-code/mcp-state.json.
+            mcpProjectState = await setMcpServerEnabled(root, name, enable);
+            mcpConfig = applyMcpProjectState(mcpConfig, mcpProjectState);
+            const at = mcpServers.findIndex((s) => s.name === name);
+            if (at >= 0) { try { await mcpServers[at].close?.(); } catch { /* gone */ } mcpServers.splice(at, 1); }
+            const [fresh] = await connectAll({ [name]: mcpConfig[name] }, { policy: timeouts }).catch(() => []);
+            if (fresh) mcpServers.push(fresh);
+            rebuildMcpTools();
+            if (enable) {
+              console.log(
+                fresh?.ready
+                  ? C.dim(`  MCP server "${name}" enabled for this project and connected (${fresh.tools.length} tools).\n`)
+                  : C.red(`  MCP server "${name}" enabled for this project but not connected: ${fresh?.error || 'unknown error'}\n`)
+              );
+            } else {
+              console.log(C.dim(`  MCP server "${name}" disabled for this project; its tools and prompts are not loaded.\n`));
+            }
+          }
         } else if (sub === 'test' || sub === 'restart') {
           const [name] = mcpArgs;
           if (!name) {
             console.log(C.dim(usage));
           } else if (!mcpConfig[name]) {
             console.log(C.dim(`  No MCP server named "${name}" is configured.\n`));
+          } else if (mcpProjectState.servers?.[name]?.enabled === false) {
+            console.log(C.amber(`  MCP server "${name}" is disabled for this project; no tools or prompts are loaded. Enable it with /mcp enable ${name}.\n`));
           } else {
             const [fresh] = await connectAll({ [name]: mcpConfig[name] }, { policy: timeouts }).catch(() => []);
             const at = mcpServers.findIndex((s) => s.name === name);
@@ -14224,10 +14301,14 @@ async function main(workspaceOverride = null) {
               );
             }
           }
-        } else if (sub === 'reload') {
-          const loaded = await loadMcpSettings(root, { config: cfg.mcpServers || {} });
-          mcpConfig = loaded.servers;
-          mcpMeta = loaded.meta;
+        } else if (sub === 'reload' || sub === 'reconnect') {
+          if (sub === 'reload') {
+            const loaded = await loadMcpSettings(root, { config: cfg.mcpServers || {} });
+            mcpConfig = loaded.servers;
+            mcpMeta = loaded.meta;
+            mcpProjectState = await readMcpProjectState(root).catch(() => ({ version: 1, servers: {} }));
+          }
+          mcpConfig = applyMcpProjectState(mcpConfig, mcpProjectState);
           await refreshMcpLive(mcpConfig);
           console.log('\n' + box(formatMcpStatus(mcpServers), { title: 'MCP servers' }) + '\n');
           for (const e of mcpMeta.errors || []) console.log(C.amber('  ' + e));
@@ -14303,11 +14384,29 @@ async function main(workspaceOverride = null) {
         continue;
       }
     }
+    let expandedFromMcpPrompt = false;
     if (!expandedFromCommand && input.startsWith('/')) {
+      const mcpPrompt = await resolveMcpPromptCommand(input, mcpServers, { builtinNames: builtinCommandNames });
+      if (mcpPrompt.matched) {
+        if (mcpPrompt.clash) {
+          console.log(C.red('  ' + mcpPrompt.note + '\n'));
+          continue;
+        }
+        if (!mcpPrompt.ok) {
+          console.log(C.red('  ' + (mcpPrompt.error || 'MCP prompt failed') + '\n'));
+          continue;
+        }
+        const argNote = mcpPrompt.args && Object.keys(mcpPrompt.args).length ? ` · args ${JSON.stringify(mcpPrompt.args)}` : '';
+        console.log(C.dim(`  [mcp prompt ${mcpPrompt.server}:${mcpPrompt.prompt}${argNote}]\n`));
+        input = mcpPrompt.text;
+        expandedFromMcpPrompt = true;
+      }
+    }
+    if (!expandedFromCommand && !expandedFromMcpPrompt && input.startsWith('/')) {
       console.log(C.dim(`  Unknown command. /help for the list.\n`));
       continue;
     }
-    if (expandedFromCommand) {
+    if (expandedFromCommand || expandedFromMcpPrompt) {
       // A custom command file can carry a secret too: scan the expanded
       // prompt before it becomes the user message.
       input = await scanPromptSecrets(input);
@@ -14415,6 +14514,7 @@ async function main(workspaceOverride = null) {
       promptRunner: promptHookRunner,
       stopHookMaxBlocks: 6,
       mcpServers,
+      mcpLoaded: mcpLoadedTools,
       reconSettings: currentRecon,
       isReconActive: reconActiveNow,
       reconState: reconSession,
@@ -14466,6 +14566,7 @@ async function main(workspaceOverride = null) {
         verbose: false,
       }),
       sessionId: session.meta.id ?? null,
+      runId: activeRunId || null,
     });
     } catch (err) {
       if (!turnCtl.signal.aborted) throw err;
