@@ -177,7 +177,9 @@ import {
   secretWarning, validSecretName, VAULT_WARNING,
 } from '../lib/secrets-vault.mjs';
 
-const CONFIG_DIR = path.join(os.homedir(), '.termux-code');
+import { resolveHomeDir } from '../lib/platform-paths.mjs';
+const HOME_DIR = resolveHomeDir();
+const CONFIG_DIR = path.join(HOME_DIR, '.termux-code');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 const SESSIONS_DIR = path.join(CONFIG_DIR, 'sessions');
 const HISTORY_FILE = path.join(CONFIG_DIR, 'history');
@@ -2720,11 +2722,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } catch { return null; }
   };
   if (!agent.isSubagent) {
-    activeCheckpointFlush = async () => {
+    activeCheckpointFlush = async (reason = 'interrupted') => {
       // Persist the durable build plan/landed modules before the task
-      // checkpoint, so a SIGTERM resume restores both files and state.
+      // checkpoint, so a SIGTERM or Ctrl-C resume restores both files and state.
       await persistBuildState({}).catch(() => null);
-      await saveTaskCheckpoint('interrupted');
+      await saveTaskCheckpoint(reason);
     };
     currentWorkspace = root || currentWorkspace;
     if (agent.sessionId) currentSessionId = agent.sessionId;
@@ -9239,6 +9241,23 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           agent.metrics.stopReason = 'cancelled';
         }
         agent.metrics.reportError ??= 'stopped before finishing (interrupt or stall cancel); checkpoint kept; resume from it when ready';
+        if (!agent.metrics.unverified) {
+          agent.metrics.unverified = {
+            check: agent.verify?.command || 'project check',
+            reason: 'the turn was stopped by ctrl-c before finishing',
+            nextStep: 'resume from the checkpoint; the check runs before finishing',
+          };
+        }
+      }
+      // Ctrl-C must save the checkpoint before the summary prints, so a
+      // restart can resume at the exact partial state and next step.
+      if (root && !agent.isSubagent) {
+        try {
+          await Promise.race([
+            Promise.resolve().then(() => activeCheckpointFlush?.('cancelled')).catch(() => null),
+            new Promise((resolve) => setTimeout(resolve, 1500)),
+          ]);
+        } catch { /* the checkpoint is best effort; the partial report still prints */ }
       }
       hotTaskDepth = Math.max(0, hotTaskDepth - 1);
       await printTaskSummary();
@@ -9496,6 +9515,14 @@ async function main(workspaceOverride = null) {
   // score. It is intercepted before every other argument path.
   if (process.argv[2] === 'bench') {
     process.exitCode = await runBenchCommand(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === 'status' || process.argv[2] === '--status') {
+    const { runOwnerStatusCli } = await import('../lib/owner-status.mjs');
+    process.exitCode = await runOwnerStatusCli({
+      root: workspaceOverride || process.cwd(),
+      args: process.argv.slice(3),
+    });
     return;
   }
   if (process.argv[2] === '--verify-local') {
@@ -10974,7 +11001,7 @@ async function main(workspaceOverride = null) {
         let content = msg.content;
         if (bigMode) content = compactBigPromptSystem(content, compactContext);
         content = (isUntrackable()
-          ? scrubAppIdentifiers(withChatContinuity(content, excerpts), { home: os.homedir(), root })
+          ? scrubAppIdentifiers(withChatContinuity(content, excerpts), { home: HOME_DIR, root })
           : withChatContinuity(content, excerpts)) + '\n\n' + effortInstruction(effort);
         return { ...msg, content };
       });
@@ -12792,11 +12819,11 @@ async function main(workspaceOverride = null) {
       for (const e of hooksReport.meta?.errors || []) rows.push(C.amber('    hook error: ' + e));
       rows.push(`${customCommands.length ? C.green('✓') : C.dim('○')} commands: ${customCommands.length} loaded` +
         (customCommands.length ? C.dim(' · ' + customCommands.map((c) => `/${c.name} [${c.scope}]`).join(', ')) : ''));
-      rows.push(C.dim(`    user ${path.join(os.homedir(), '.termux-code', 'commands')} · project ${path.join(root, '.termux-code', 'commands')}`));
+      rows.push(C.dim(`    user ${path.join(HOME_DIR, '.termux-code', 'commands')} · project ${path.join(root, '.termux-code', 'commands')}`));
       for (const r of rejectedCommands) rows.push(C.amber(`    command rejected: ${r.file} (${r.reason})`));
       rows.push(`${namedAgents.length ? C.green('✓') : C.dim('○')} subagents: ${namedAgents.length} loaded` +
         (namedAgents.length ? C.dim(' · ' + namedAgents.map((a) => `${a.name} [${a.scope}]`).join(', ')) : ''));
-      rows.push(C.dim(`    user ${path.join(os.homedir(), '.termux-code', 'agents')} · project ${path.join(root, '.termux-code', 'agents')}`));
+      rows.push(C.dim(`    user ${path.join(HOME_DIR, '.termux-code', 'agents')} · project ${path.join(root, '.termux-code', 'agents')}`));
       for (const r of rejectedAgents) rows.push(C.amber(`    agent rejected: ${r.file} (${r.reason})`));
       rows.push(`${memory.files.length ? C.green('✓') : C.dim('○')} memory: ${memory.totalChars} chars loaded from ${memory.files.length} file(s) (${memory.limit} cap)`);
       for (const f of memory.files) rows.push(C.dim(`    ${f.chars} chars · ${f.path}${f.truncated ? ' · truncated' : ''}`));
