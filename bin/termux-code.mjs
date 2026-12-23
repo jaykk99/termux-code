@@ -1998,6 +1998,32 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* lane is best-effort; model path remains */ }
   }
+  // Generalized manifest + module swarm lane (J 2026-12-23: big
+  // shapes outside the archetypes still thrash). One prompt ->
+  // manifest -> parallel module waves -> checkpoint -> verify.
+  // Rolls back to the model path on any failure.
+  if (!agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
+      !laneBlocked('write_file', {}) && !laneBlocked('run_tests', {})) {
+    try {
+      const { runSwarmLane } = await import('../lib/swarm-lane.mjs');
+      const started = Date.now();
+      const out = await runSwarmLane(root, originalRequest);
+      if (out) {
+        const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
+        metrics.stopReason = 'verified_answer';
+        metrics.verification = 'passed';
+        metrics.localLane = true;
+        metrics.summaryFiles = out.files.map((f) => ({ path: f.path, lines: f.lines }));
+        metrics.summaryChecks = [{ command: 'npm test', status: 'passed' }];
+        metrics.deliverables = out.files.map((f) => f.path);
+        metrics.remainingDeliverables = [];
+        metrics.finishCheck = { ok: true };
+        messages.push({ role: 'assistant', content: answer });
+        printAnswer(answer);
+        return answer;
+      }
+    } catch { /* lane is best-effort; model path remains */ }
+  }
   // Workspace preflight (2026-12-23 bench: exploration steps ate the
   // whole task, 30-160s queue each): for a coding task in a small
   // workspace, list/read/test locally once and hand the model the
