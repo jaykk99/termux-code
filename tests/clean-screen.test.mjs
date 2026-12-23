@@ -1,0 +1,58 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { cleanScreenEnabled, isNoiseLine, cleanNote, didLine, snagLine, plainWaitLine } from '../lib/clean-screen.mjs';
+import { createNarration } from '../lib/narration.mjs';
+import { compactWorkStatusLines } from '../lib/work-status.mjs';
+
+describe('clean screen default', () => {
+  it('on for compact progress, off when verbose or debug asked', () => {
+    assert.equal(cleanScreenEnabled({ compactProgress: true }), true);
+    assert.equal(cleanScreenEnabled({ compactProgress: true, verbose: true }), false);
+    assert.equal(cleanScreenEnabled({ compactProgress: true, debugTools: true }), false);
+    assert.equal(cleanScreenEnabled({}), false);
+  });
+  it('noise is provider/model/queue/tags/dumps, work words pass', () => {
+    for (const line of [
+      '[guard] Malformed tool call from horde/gemma-4-31B-heretic',
+      'provider busy, waiting on horde/Qwen4-35B; 20s before retrying',
+      '[waiting] Waiting for a model',
+      '⏺ read_file(slug.mjs)', '⎿ exit 0', 'Goal: fix it', 'Changed: a.mjs',
+    ]) assert.equal(isNoiseLine(line), true, line);
+    for (const line of ['Did: edited slug.mjs', 'Continuing on fixing it...', 'Done: tests passed']) {
+      assert.equal(isNoiseLine(line), false, line);
+    }
+  });
+  it('notes drop present-tense duplicates and plumbing', () => {
+    assert.equal(cleanNote('Reading slug.mjs'), null);
+    assert.equal(cleanNote('provider busy, waiting on horde/x'), null);
+    assert.equal(cleanNote('Did: edited slug.mjs'), 'Did: edited slug.mjs');
+  });
+  it('did/snag lines are plain, one line, no raw error', () => {
+    assert.equal(didLine({ name: 'write_file', args: { path: 'store.mjs' } }), 'Did: wrote store.mjs');
+    assert.equal(didLine({ name: 'run_tests', args: {} }, { ok: true, result: 'exit 0\nok' }), 'Did: ran the tests, they passed');
+    assert.equal(didLine({ name: 'run_tests', args: {} }, { ok: false, result: 'exit 1\nAssertionError stack...' }),
+      'Snag: the check failed. Continuing on fixing it.');
+    assert.equal(didLine({ name: 'todo_write', args: {} }), null);
+    assert.match(snagLine({ name: 'edit_file' }), /^Snag:/);
+  });
+  it('wait line names work, never a model', () => {
+    assert.equal(plainWaitLine(''), 'Working on it...');
+    assert.equal(plainWaitLine('asking a free model for this step'), 'Working on it...');
+    assert.equal(plainWaitLine('Editing slug.mjs'), 'Working on editing slug.mjs...');
+  });
+  it('compact status is one plain line', () => {
+    assert.deepEqual(compactWorkStatusLines({ state: 'waiting', activity: 'asking a free model' }), ['Working on it...']);
+    assert.deepEqual(compactWorkStatusLines({ state: 'working', activity: 'Editing src/app.mjs' }), ['Working on editing src/app.mjs...']);
+    assert.deepEqual(compactWorkStatusLines({ state: 'retrying', activity: 'x' }), ['Continuing on it...']);
+    assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Still working on it...']);
+  });
+  it('narration clean mode drops plumbing, keeps Did, no [work] tag', () => {
+    const out = [];
+    const n = createNarration({ enabled: true, clean: true, stream: { isTTY: false, write: (t) => out.push(t) } });
+    n.note('Reading slug.mjs');
+    n.note('provider busy, waiting on horde/Qwen4-35B; 20s');
+    n.note('Did: edited slug.mjs');
+    n.note('Continuing on the tests...');
+    assert.deepEqual(out, ['  Did: edited slug.mjs\n', '  Continuing on the tests...\n']);
+  });
+});

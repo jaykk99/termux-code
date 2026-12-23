@@ -230,7 +230,7 @@ describe('79-module durable build state resume', () => {
       ));
       assert.ok(lines.some((l) => l.includes(`[build-state] Resuming from durable build state: ${expectedLine}.`)), screen.slice(0, 2000));
       assert.match(screen, /Held src\/m01\.mjs; already landed; write SETTLE\.md next\./);
-      assert.match(screen, /Durable plan is authoritative: 53\/79 done\. Next unfinished module: SETTLE\.md/);
+      assert.match(screen, /53\/79 module\(s\) landed.*next: SETTLE\.md/);
       assert.equal(await readFile(path.join(root, 'src/m01.mjs'), 'utf8'), originalM01, 'a held rewrite leaves the landed file intact');
       const repeats = written.filter((w) => w.existed);
       assert.deepEqual(repeats, [], 'resume must not rewrite files already landed');
@@ -238,8 +238,9 @@ describe('79-module durable build state resume', () => {
       assert.deepEqual(landedNow, [...docsRemaining].sort());
       assert.match(screen, /Checked: 79 of 79 done, task complete and verified/);
       assert.match(screen, /Done: all items verified/);
-      assert.match(screen, /Error scan: 0 errors found · 0 fixed by retry · 0 open · 0 harmless warnings\./);
-      assert.match(screen, /Plan: 79\/79 done/);
+      const savedReport = await readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');
+      assert.match(savedReport, /Error scan: 0 errors found · 0 fixed by retry · 0 open · 0 harmless warnings\./);
+      assert.match(savedReport, /Plan: 79\/79 done/);
       const finalState = await readBuildState(root);
       assert.equal(finalState.landed.length, 79);
       assert.equal(finalState.next, null);
@@ -267,7 +268,7 @@ describe('79-module durable build state resume', () => {
       assert.equal(mid.plan.length, 79);
       assert.equal(mid.next, 'SETTLE.md');
       assert.equal(mid.phase, 'planned');
-      assert.match(first.screen, /Plan: 53\/79 done/);
+      assert.match(first.screen, /Checked: 53 of 79 done/);
       const midReview = buildSelfReview(firstMetrics, { originalPrompt: prompt });
       assert.match(midReview.line, /^Checked: 53 of 79 done, still missing Write SETTLE\.md/);
       const midCheckpoint = await readTaskCheckpoint(root);
@@ -284,7 +285,7 @@ describe('79-module durable build state resume', () => {
       const resumeLine = buildStateProgressLine(mid);
       assert.ok(second.lines.some((l) => l.includes(`[build-state] Resuming from durable build state: ${resumeLine}.`)), second.screen.slice(0, 1500));
       assert.match(second.screen, /Checked: 79 of 79 done, task complete and verified/);
-      assert.match(second.screen, /Error scan: 0 errors found · 0 fixed by retry · 0 open · 0 harmless warnings\./);
+      assert.match(await readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8'), /Error scan: 0 errors found · 0 fixed by retry · 0 open · 0 harmless warnings\./);
       const finalState = await readBuildState(root);
       assert.equal(finalState.landed.length, 79);
       assert.equal(finalState.next, null);

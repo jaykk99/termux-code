@@ -19,6 +19,6 @@ describe('hot update (2026-12-18)', () => {
       { args: [], queuedResume: 'continue' });
   });
   it('narration names the build', () => {
-    assert.match(hotUpdateLine('abcdef1234'), /Updated to abcdef1, resuming/);
+    assert.match(hotUpdateLine('abcdef1234'), /Updated to abcdef1, continuing/);
   });
 });

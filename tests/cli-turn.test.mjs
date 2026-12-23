@@ -659,6 +659,23 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
   const fakeModel = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
   const codingMessages = () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Add a remove command to the todo CLI' }];
   const plainAnswer = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+  // Clean screen is the production default (compactProgress: true at
+  // both entry points): Did/Snag/Continuing lines, then Done / Not
+  // done yet / Next. No bracket tags, no provider words, no result
+  // dumps, and the full report is saved, not printed.
+  const cleanText = (lines) => lines.join('\n').replaceAll(/\x1b\[[0-9;]*m/g, '');
+  const assertCleanScreen = (lines) => {
+    const text = cleanText(lines);
+    assert.match(text, /^\s*Done:/m);
+    assert.match(text, /^\s*Not done yet:/m);
+    assert.match(text, /^\s*Next:.*\/details shows the full report\./m);
+    assert.doesNotMatch(text, /# Full task report|paused work|Check pending|Task list:|\[missing\]|⏺|⎿/);
+    assert.doesNotMatch(text, /\[(work|wait|waiting|working|checking|workflow|provider|horde|stall|guard|switch|retrying|checkpoint|fallback|verify|progress|test|models|auto-continue|recovery|interrupt|error|tools|shell)\]/i);
+    assert.doesNotMatch(text, /\b(horde|venice-guest|gateway|provider|queue|eta|route|worker|model)\b/i);
+    assert.doesNotMatch(text, /no provider answered|provider unavailable/i);
+    return text;
+  };
+  const savedReport = (root) => readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');
 
   it('never pauses a design build for a question: it proceeds and builds', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-design-question-'));
@@ -687,7 +704,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, {recursive:true, force:true}); }
   });
 
-  it('shows a single final pause for a Horde access block and keeps the checkpoint', async () => {
+  it('clean default: one plain snag line for a Horde access block, detail only in the saved report, checkpoint kept', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-horde-pause-'));
     try {
       for (const verbose of [false, true]) {
@@ -703,20 +720,32 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
             if (verbose) err.providerAttemptDetails = ['1. kilo: service error (HTTP 502)', '2. horde: IP access block (HTTP 403)'];
             throw err;
           },
-          {}, { sessionId, verbose, metrics, maxSteps: 4, autoContinue: false, verify: { enabled: false } },
+          // compactProgress is what both production entry points pass;
+          // verbose is the explicit opt-in to the full noisy detail.
+          {}, { sessionId, verbose, compactProgress: true, metrics, maxSteps: 4, autoContinue: false, verify: { enabled: false } },
         ));
-        const text = lines.join(' ');
+        const text = cleanText(lines);
         assert.equal(out, null);
-        assert.match(text, /paused work/);
+        assert.equal(metrics.stopReason, 'provider_error');
         assert.equal((await readTaskCheckpoint(root, sessionId))?.stopReason, 'provider_error');
+        // The full detail survives either way, in the saved report.
+        const saved = await savedReport(root);
+        assert.match(saved, /# Full task report \(paused work\)/);
+        assert.match(saved, /## Not done yet/);
+        assert.match(saved, /Horde blocked access/);
+        assert.match(saved, /Task saved\. Resume from the checkpoint when a provider is available\./);
+        assert.match(saved, /Check pending — check: provider routes\. Why: every provider route failed/);
+        assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
         if (verbose) {
+          assert.match(text, /paused work/);
           assert.match(text, /no provider answered/);
+          assert.match(text, /# Full task report/);
           assert.deepEqual(metrics.providerAttemptDetails, ['1. kilo: service error (HTTP 502)', '2. horde: IP access block (HTTP 403)']);
         } else {
           assert.deepEqual(metrics.providerAttemptDetails, ['1. horde: IP access block (HTTP 403)']);
-          assert.doesNotMatch(text, /no provider answered|Task interrupted by provider failure/);
-          assert.match(text, /Horde blocked access/);
-          assert.match(text, /Task saved.*Resume from the checkpoint when a provider/);
+          assertCleanScreen(lines);
+          assert.match(text, /^\s*Snag:.*Continuing/m, 'one plain snag/continuing line, not a provider box');
+          assert.doesNotMatch(text, /Horde blocked access|Task interrupted by provider failure/);
         }
       }
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -743,8 +772,9 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('shows observed edits and unrun checks when a provider drops mid-task', async () => {
+  it('clean default: Did line for the edit, one plain snag when a provider drops mid-task, unrun check only in the saved report', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-paused-edit-'));
+    const metrics = {};
     let calls = 0;
     try {
       const { out, lines } = await captureLog(() => turn(
@@ -760,27 +790,38 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           ]);
         }, {}, {
           maxSteps: 5, autoContinue: false, sessionId: 'paused-coding',
+          compactProgress: true, metrics,
           verify: { enabled: true, command: 'npm test' },
           toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
         },
       ));
       assert.equal(out, null);
-      const report = lines.find(line => line.includes('paused work'));
-      assert.match(report ?? '', /todo\.js/);
-      assert.match(report, /Checks: none run/);
-      // Exact, never vague: check, why, next step.
-      assert.match(report, /Check pending — check: npm test \(never ran\)\. Why: every provider route failed/);
-      assert.match(report, /Next: wait for a provider to answer, then resume/);
-      assert.doesNotMatch(report, /say "continue"/i);
-      assert.doesNotMatch(report, /Task is not verified/);
+      assert.equal(metrics.stopReason, 'provider_error');
+      assert.equal(metrics.verification, 'not_run');
+      const text = assertCleanScreen(lines);
+      assert.match(text, /^\s*Did: wrote todo\.js$/m);
+      assert.match(text, /^\s*Snag:.*Continuing/m, 'one plain snag/continuing line, not a provider box');
+      assert.doesNotMatch(text, /Checks: none run|HTTP 503|kilo/);
+      // Exact, never vague: check, why, next step — in the saved
+      // full report, which /details reprints, not dumped on screen.
+      const saved = await savedReport(root);
+      assert.match(saved, /# Full task report \(paused work\)/);
+      assert.match(saved, /Wrote: todo\.js/);
+      assert.match(saved, /Checks: none run/);
+      assert.match(saved, /Check pending — check: npm test \(never ran\)\. Why: every provider route failed/);
+      assert.match(saved, /Next: wait for a provider to answer, then resume/);
+      assert.doesNotMatch(saved, /say "continue"/i);
+      assert.doesNotMatch(saved, /Task is not verified/);
+      assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
       assert.equal((await readTaskCheckpoint(root, 'paused-coding')).stopReason, 'provider_error');
       assert.equal(calls, 2);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('names the outstanding check after a provider drops following a partial repair', async () => {
+  it('clean default: snag for the failed check, outstanding check named only in the saved report after a provider drops', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-paused-checks-'));
+    const metrics = {};
     try {
       const calls = [
         { name: 'run_tests', args: { command: 'npm run lint' } },
@@ -796,16 +837,27 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           ]);
         }, {}, {
           maxSteps: 8, autoContinue: false, sessionId: 'paused-checks', verify: { enabled: false },
+          compactProgress: true, metrics,
           toolRunner: async (_name, args) => args.command === 'npm test' ? 'exit 0' : 'exit 1',
         },
       ));
       assert.equal(out, null);
-      const report = lines.find(line => line.includes('paused work'));
-      assert.match(report ?? '', /Checks: npm run lint failed/);
-      assert.doesNotMatch(report, /A local check passed/);
-      assert.match(report, /Check pending — check: npm run lint\. Why: it ran and failed/);
-      assert.match(report, /Next: fix what it reports, then rerun: npm run lint/);
-      assert.doesNotMatch(report, /Task is not verified/);
+      assert.equal(metrics.stopReason, 'provider_error');
+      const text = assertCleanScreen(lines);
+      assert.match(text, /^\s*Snag: the check failed\. Continuing on fixing it\.$/m);
+      assert.match(text, /^\s*Did: ran the tests, they passed$/m);
+      assert.doesNotMatch(text, /Checks: npm run lint failed|HTTP 503|kilo/);
+      // The outstanding check is still named exactly, in the saved
+      // full report; a passing sibling check does not verify the task.
+      const saved = await savedReport(root);
+      assert.match(saved, /# Full task report \(paused work\)/);
+      assert.match(saved, /Checks: npm run lint failed · npm test passed/);
+      assert.doesNotMatch(saved, /A local check passed/);
+      assert.match(saved, /Check pending — check: npm run lint\. Why: it ran and failed/);
+      assert.match(saved, /Next: fix what it reports, then rerun: npm run lint/);
+      assert.doesNotMatch(saved, /Task is not verified/);
+      assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
+      assert.equal((await readTaskCheckpoint(root, 'paused-checks')).stopReason, 'provider_error');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -961,7 +1013,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     }
   });
 
-  it('preserves an edited coding task when automatic verification really times out', async () => {
+  it('clean default: preserves an edited coding task when automatic verification really times out, detail only in the saved report', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-verify-timeout-'));
     const metrics = {};
     const messages = codingMessages();
@@ -975,6 +1027,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           assistantMessage: { role: 'assistant', content: '' },
         } : plainAnswer('Done.'), {}, {
           maxSteps: 5, autoContinue: false, metrics, sessionId: 'local-timeout',
+          compactProgress: true,
           verify: { enabled: true, approved: true, command: 'npm test' },
           verifyRunner: async (_cmd, cwd) => {
             checks++;
@@ -990,12 +1043,23 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       // One repair round with the diagnosis, then the second timeout ends it.
       assert.equal(checks, 2);
       assert.equal(calls, 3);
-      assert.ok(lines.some(line => line.includes('starting-local-test')));
-      assert.ok(lines.some(line => line.includes('timed out; handing the diagnosis back')));
-      const report = lines.find(line => line.includes('paused work'));
-      assert.match(report ?? '', /project checks timed out/);
-      assert.match(report, /todo\.js/);
-      assert.ok(!lines.some(line => line.includes('Done.')));
+      // Clean screen: Did + one plain snag + Done/Not done yet/Next.
+      // No raw check output, no diagnosis dump, no paused-work box.
+      const text = assertCleanScreen(lines);
+      assert.match(text, /^\s*Did: wrote todo\.js$/m);
+      assert.match(text, /^\s*Snag: the check could not finish\. Your edits are still saved\.$/m);
+      assert.match(text, /^\s*Not done yet: the check timed out/m);
+      assert.doesNotMatch(text, /starting-local-test|handing the diagnosis back/);
+      assert.ok(!lines.some(line => line.trim() === 'Done.'), 'model Done. claim is not printed as the result');
+      // The exact timeout detail is in the saved full report.
+      const report = await savedReport(root);
+      assert.match(report, /# Full task report \(paused work\)/);
+      assert.match(report, /project checks timed out/);
+      assert.match(report, /Wrote: todo\.js/);
+      assert.match(report, /Checks: npm test timed out/);
+      assert.match(report, /Check pending — check: npm test\. Why: it timed out/);
+      assert.match(report, /## Not done yet/);
+      assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
       assert.match(await readFile(path.join(root, 'todo.js'), 'utf8'), /export const remove/);
       const saved = await readTaskCheckpoint(root, 'local-timeout');
       assert.equal(saved.stopReason, 'verification_timeout');

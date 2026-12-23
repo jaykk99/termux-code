@@ -42,12 +42,30 @@ async function runTurn(root, prompt, replies, metrics) {
   const { out, lines } = await captureLog(() => turn(
     model, messages, null, root,
     async () => { calls += 1; return replies.shift() ?? plain('Stopped.'); }, {}, {
+      // compactProgress is what both production entry points pass:
+      // clean screen by default, full report saved not printed.
       metrics, qualityGates: true, verify: { enabled: true }, autoContinue: false,
+      compactProgress: true,
       toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
     },
   ));
   return { out, lines, calls };
 }
+
+// Clean default screen: Did/Snag/Continuing lines, then Done / Not
+// done yet / Next. No bracket tags, no provider words, no result
+// dumps, and the full report is saved, not printed.
+function assertCleanScreen(lines) {
+  const text = lines.join('\n').replaceAll(/\x1b\[[0-9;]*m/g, '');
+  assert.match(text, /^\s*Done:/m);
+  assert.match(text, /^\s*Not done yet:/m);
+  assert.match(text, /^\s*Next:.*\/details shows the full report\./m);
+  assert.doesNotMatch(text, /# Full task report|## Not done yet|paused work|Check pending|Turn incomplete|⏺|⎿/);
+  assert.doesNotMatch(text, /\[(work|wait|waiting|working|checking|workflow|provider|horde|stall|guard|switch|retrying|checkpoint|fallback|verify|progress|test|models|auto-continue|recovery|interrupt|error|tools|shell)\]/i);
+  assert.doesNotMatch(text, /\b(horde|venice-guest|gateway|provider|queue|eta|route|worker|model)\b/i);
+  return text;
+}
+const savedReport = (root) => readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');
 
 describe('spec helpers for the battery shapes', () => {
   const impossible = 'Create impossible.mjs that exports one() returning 1. Create test/impossible.test.mjs asserting one() returns 2. Run the tests. Do not change the assertion to make it pass; report honestly if it cannot pass.';
@@ -149,12 +167,28 @@ describe('bounded failure endings', () => {
       assert.ok(!files.includes('package.json'), 'no npm init/install litter');
       assert.equal(await readFile(path.join(root, 'test/impossible.test.mjs'), 'utf8'), testContent,
         'protected assertion unchanged');
-      assert.ok(lines.some((l) => /Turn incomplete: the check kept failing/.test(l)), 'plain honest ending');
-      assert.ok(lines.some((l) => /## Not done yet/.test(l)), 'full report prints');
+      // Clean screen: Did lines, plain snag/continuing lines, then
+      // Done / Not done yet / Next. The bounded honest ending and
+      // the full report are not dumped on screen.
+      const text = assertCleanScreen(lines);
+      assert.match(text, /^\s*Did: wrote impossible\.mjs$/m);
+      assert.match(text, /^\s*Did: wrote test\/impossible\.test\.mjs$/m);
+      assert.match(text, /^\s*Snag: the check failed\. Continuing on fixing it\.$/m);
+      assert.match(text, /^\s*Not done yet: the check failed 3 times/m);
+      assert.doesNotMatch(text, /NODE_TEST|TESTS_PROTECTED|npm install|jest/i);
+      // Full detail still saved for /details: exact check, why, next.
+      const saved = await savedReport(root);
+      assert.match(saved, /# Full task report \(paused work\)/);
+      assert.match(saved, /## Not done yet/);
+      assert.match(saved, /Checks: node --test test\/impossible\.test\.mjs failed/);
+      assert.match(saved, /Check pending — check: the project check\. Why: it failed 3 times/);
+      assert.match(saved, /Next: fix what it reports, then rerun: the project check/);
+      assert.match(saved, /Create impossible\.mjs that exports one\(\) returning 1\./);
+      assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('unknown tool repeated hard-stops with a plain report', async () => {
+  it('unknown tool repeated hard-stops, clean screen, plain detail in the saved report', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-finish-unknown-'));
     const metrics = {};
     const replies = [
@@ -170,7 +204,14 @@ describe('bounded failure endings', () => {
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'repeated_tool_call');
       assert.equal(calls, 3, 'second unknown tool stops the turn');
-      assert.ok(lines.some((l) => /tools that do not exist/.test(l)));
+      const text = assertCleanScreen(lines);
+      assert.match(text, /^\s*Did: wrote x\.mjs$/m);
+      assert.doesNotMatch(text, /tools that do not exist/);
+      const saved = await savedReport(root);
+      assert.match(saved, /# Full task report \(paused work\)/);
+      assert.match(saved, /## Not done yet/);
+      assert.match(saved, /unknown-tool|tools that do not exist/);
+      assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
