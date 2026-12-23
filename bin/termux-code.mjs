@@ -2001,9 +2001,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (!resumedContinuation && !agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
       !laneBlocked('write_file', {}) && !laneBlocked('run_tests', {})) {
     try {
-      const { runWriteTestsLane, runExtractLane } = await import('../lib/mechanical-lanes.mjs');
+      const { runWriteTestsLane, runExtractLane, runExplainLane, runResearchLane } = await import('../lib/mechanical-lanes.mjs');
       const started = Date.now();
-      const out = runWriteTestsLane(root, originalRequest) || runExtractLane(root, originalRequest);
+      const out = runWriteTestsLane(root, originalRequest) || runExtractLane(root, originalRequest) || runExplainLane(root, originalRequest) || runResearchLane(root, originalRequest);
       if (out) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
         metrics.stopReason = 'verified_answer';

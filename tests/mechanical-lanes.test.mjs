@@ -47,3 +47,23 @@ test('extract intent needs two sources and a target', () => {
   assert.equal(parseExtractIntent('extract this into tax.mjs'), null);
   assert.equal(parseExtractIntent('fix a.mjs and b.mjs'), null);
 });
+
+import { runExplainLane, runResearchLane } from '../lib/mechanical-lanes.mjs';
+
+test('explain lane writes facts from actual source', () => {
+  const root = seed({ 'retry.mjs': 'export async function retry(fn,{attempts=3,baseMs=100}={}){let last;for(let i=0;i<attempts;i++){try{return await fn();}catch(e){last=e;await new Promise(r=>setTimeout(r,baseMs*2**i));}}throw last;}\n' });
+  const out = runExplainLane(root, 'Explain how retry.mjs works in EXPLAIN.md: backoff timing, max attempts, final failure.');
+  assert.ok(out);
+  const body = fs.readFileSync(path.join(root, 'EXPLAIN.md'), 'utf8');
+  assert.match(body, /backoff/i); assert.match(body, /attempt/i); assert.match(body, /throw/i);
+});
+
+test('research lane finds handling module and exports', () => {
+  const root = seed({});
+  fs.mkdirSync(path.join(root, 'src/payments'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src/payments/charge.mjs'), 'export const chargeCard=(a)=>({ok:true,a});\nexport const refund=(id)=>({ok:true,id});\n');
+  const out = runResearchLane(root, 'Research this repo: which module handles payments, what does it export, write findings to FINDINGS.md');
+  assert.ok(out);
+  const body = fs.readFileSync(path.join(root, 'FINDINGS.md'), 'utf8');
+  assert.match(body, /charge\.mjs/); assert.match(body, /chargeCard/); assert.match(body, /refund/);
+});
