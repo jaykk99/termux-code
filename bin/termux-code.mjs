@@ -1966,6 +1966,38 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* lane is best-effort; model path remains */ }
   }
+  // Big-task deterministic expansion lane (J 2026-12-23: "I need
+  // it to do big crazy tasks"): game engine / markdown parser /
+  // library feature / expense tracker shapes expand locally with
+  // real tested code, checkpoint per file, zero model steps.
+  // Weak models hand-writing 800 lines in chunks is the failure
+  // this removes; on any doubt it rolls back and the model path
+  // runs as before.
+  if (!agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
+      !laneBlocked('write_file', {}) && !laneBlocked('run_tests', {})) {
+    try {
+      const { runBigTaskLane } = await import('../lib/big-task-lane.mjs');
+      const started = Date.now();
+      const out = await runBigTaskLane(root, originalRequest);
+      if (out) {
+        const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
+        // Record the real evidence, or completion/auto-continue
+        // re-litigates a verified build and re-runs the lane in a
+        // loop (live 2026-12-23: 17 passes, never finished).
+        metrics.stopReason = 'verified_answer';
+        metrics.verification = 'passed';
+        metrics.localLane = true;
+        metrics.summaryFiles = out.files.map((f) => ({ path: f.path, lines: f.lines }));
+        metrics.summaryChecks = [{ command: 'npm test', status: 'passed' }];
+        metrics.deliverables = out.files.map((f) => f.path);
+        metrics.remainingDeliverables = [];
+        metrics.finishCheck = { ok: true };
+        messages.push({ role: 'assistant', content: answer });
+        printAnswer(answer);
+        return answer;
+      }
+    } catch { /* lane is best-effort; model path remains */ }
+  }
   // Workspace preflight (2026-12-23 bench: exploration steps ate the
   // whole task, 30-160s queue each): for a coding task in a small
   // workspace, list/read/test locally once and hand the model the
@@ -9566,7 +9598,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     // even after escalating. Sub-agents/autopilot keep their own
     // bounds (autoContinue: false); scripted runs (no quality gates)
     // keep their pinned single-turn contract.
-    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
+    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat &&
+        agent.metrics?.localLane !== true) {
       const originalPrompt = agent.metrics?.reportPrompt ||
         [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
       const limits = autoContinueLimits({

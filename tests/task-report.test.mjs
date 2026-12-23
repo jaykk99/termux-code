@@ -195,7 +195,9 @@ test('scripted multi-step task prints clean screen and saves the full report', a
     assert.match(saved, /greet\.mjs \(\d+ lines? now\)/);
     assert.match(saved, /- node --test greet\.test\.mjs — passed/);
     assert.match(saved, /kilo\/x — used/);
-    assert.match(saved, /Verified: node --test greet\.test\.mjs passed/);
+    // Verify-after-write also runs the full suite harness-side, so
+    // the Verified line may name both checks.
+    assert.match(saved, /Verified: node --test( greet\.test\.mjs)? passed/);
     assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
   } finally {
     await rm(root, { recursive: true, force: true });
