@@ -111,7 +111,8 @@ import { RouteHealth, classifyAttemptFailure, attemptMetrics } from '../lib/firs
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
-import { checkpointRelates, clearTaskCheckpoint, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { checkpointRelates, clearTaskCheckpoint, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
+import { parseAgentHooks } from '../lib/subagent-config.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
 import { parseTodoBoard, countTodoBoardSteps, planKey, planTitle, planLines, planRecord, PLAN_STEPS_MAX } from '../lib/task-plan.mjs';
@@ -2679,7 +2680,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     todoItems.some((t) => t.status === 'completed' || t.status === 'in_progress') ||
     progress.outputWritten || progress.tested;
   let pendingToolState = null;
+  let lastCheckpointFailure = null;
   const saveTaskCheckpoint = async (stopReason) => {
+    lastCheckpointFailure = null;
     if (!root || agent.isSubagent) return null;
     // A substantive task that died before any tool ran (provider
     // wipeout on step 1) still leaves a checkpoint: the prompt is the
@@ -2709,7 +2712,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         outputWritten: progress.outputWritten,
         urls: [...new Set([...(progress.urls || []), ...(resumedTask.remainingUrls || [])])],
       } : progress;
-      return await writeTaskCheckpoint(root, checkpointSnapshot(state, {
+      const checkpoint = checkpointSnapshot(state, {
         prompt: redactSecrets(resumedTask?.prompt || originalRequest),
         promptPath: activeBigPrompt?.path ?? resumedTask?.promptPath ?? null,
         stopReason,
@@ -2730,8 +2733,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         completionState: completionState(metrics).state,
         externalEffects,
         buildState: activeBuildState,
-      }));
-    } catch { return null; }
+      });
+      const result = await writeTaskCheckpointDetailed(root, checkpoint);
+      if (!result.ok) lastCheckpointFailure = result;
+      return result.ok ? result.path : null;
+    } catch (err) {
+      lastCheckpointFailure = {
+        ok: false,
+        path: checkpointPath(root, agent.sessionId ?? null),
+        error: String(err?.message || err || 'unknown error'),
+      };
+      return null;
+    }
   };
   if (!agent.isSubagent) {
     activeCheckpointFlush = async (reason = 'interrupted') => {
@@ -2785,13 +2798,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const savedTask = await saveTaskCheckpoint(reason);
     if (metrics.hordePause) {
       if (savedTask) metrics.hordePauseRecovery = 'Task saved. Resume from the checkpoint when a provider is available.';
-      else metrics.hordePauseRecovery = 'Could not save a task checkpoint.';
+      else {
+        const target = lastCheckpointFailure?.path || checkpointPath(root, agent.sessionId ?? null);
+        metrics.hordePauseRecovery = `Task checkpoint could not be saved at ${target}; state is kept in memory.`;
+      }
       return;
     }
     if (!savedTask) {
       // A stateless run with no progress writes nothing by design; a
-      // failed write is best-effort and never breaks the turn.
-      if (!agent.statelessOneShot) console.log(C.amber('  [recovery] Task checkpoint could not be saved in this workspace.'));
+      // failed write is best-effort and never breaks the turn. Name the
+      // exact path and reason in one clear line, and keep going.
+      if (!agent.statelessOneShot) {
+        const target = lastCheckpointFailure?.path || checkpointPath(root, agent.sessionId ?? null);
+        console.log(C.amber('  ' + checkpointFailureLine(lastCheckpointFailure, target)));
+      }
       return;
     }
     // When the same run will auto-continue, say that instead of asking the
@@ -4919,6 +4939,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           lastMessage: reply.text,
           promptRunner: hookPromptRunner,
           onWarning: hookWarn,
+          onStatus: hookWarn,
         });
         for (const note of stop.notes || []) console.log(C.amber('  [hook] ' + note));
         if (!stop.blocked) {
@@ -7139,7 +7160,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = benchWriteGate.message;
           ok = false;
         } else if (
-          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn })).blocked
+          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn, onStatus: hookWarn })).blocked
         ) {
           // PreToolUse gates every outbound action, not just local tools:
           // MCP and Composio calls used to run before this check, so a hook
@@ -7320,7 +7341,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn });
+          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn, onStatus: hookWarn });
           result = hookPost.result + hookNotes;
         }
         // PostToolUse runs after remote calls too, with the same notes the
@@ -7329,7 +7350,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // post-hook fires for it.)
         if (!hookPre.blocked && (isGatewayTool(call.name) || parseQualified(call.name))) {
           const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
-          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn });
+          const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn, onStatus: hookWarn });
           result = hookPost.result + hookNotes;
         }
         if (!hookPre.blocked && !ok) {
@@ -9471,6 +9492,7 @@ export const HELP = [
   ['/ask <msg>', 'message your Error Inbox agent instead (no file access)'],
   ['/inbox-key <t>', 'save the eibx_... token /ask uses'],
   ['/plan <task>', 'write .termux-code/plans/<id>.md, pin the checklist and keep working in auto-approve mode'],
+  ['/plan check <id> <n>', 'mark step n done in an existing .termux-code/plans/<id>.md'],
   ['/tasks [wait <id>]', 'list subagent tasks and background results, or wait for one'],
   ['/style [concise|normal|detailed]', 'set the output style, saved in .termux-code/settings.json'],
   ['/plugin [list|install <path>|enable <name>|disable <name>|remove <name>]', 'manage local plugins (commands, skills, hooks)'],
@@ -10290,20 +10312,20 @@ async function main(workspaceOverride = null) {
   if (!args.json) for (const r of mcpPromptRegistration.rejected) console.log(C.amber('  [mcp] ' + r.note));
   let customCommands = [];
   let rejectedCommands = [];
-  const initialCommands = await loadCommands(root, { reserved: builtinCommandNames });
+  const initialCommands = await loadCommands(root, { reserved: builtinCommandNames, home: HOME_DIR });
   customCommands = initialCommands.commands;
   rejectedCommands = initialCommands.rejected;
   const startupWarnings = new Set();
   for (const w of initialCommands.warnings || []) startupWarnings.add(String(w));
-  const { agents: namedAgents, rejected: rejectedAgents } = await loadAgents(root);
-  let hooksReport = await loadHooksReport(root);
+  const { agents: namedAgents, rejected: rejectedAgents } = await loadAgents(root, { home: HOME_DIR });
+  let hooksReport = await loadHooksReport(root, { home: HOME_DIR });
   const skillStartup = await listSkillsReport(root, { home: HOME_DIR });
   for (const w of skillStartup.warnings || []) startupWarnings.add(String(w));
   const pluginStartup = await listPlugins(root, { home: HOME_DIR });
   for (const w of pluginStartup.warnings || []) startupWarnings.add(String(w));
-  if (!args.json) for (const w of startupWarnings) console.log(C.amber('  [plugins/skills] ' + w));
-  let memory = await loadMemoryHierarchy(root);
-  let memoryV2 = await loadMemoryV2(root);
+  if (!args.json) for (const w of startupWarnings) console.log(C.amber('  [startup] ' + w));
+  let memory = await loadMemoryHierarchy(root, { home: HOME_DIR });
+  let memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
   const memoryState = createMemoryState(root, memory.files.map((f) => f.path));
   // The task tool's description enumerates the agents, so the main model can
   // choose one itself instead of the user having to name it every time.
@@ -10487,7 +10509,7 @@ async function main(workspaceOverride = null) {
   // end of the prompt), so every refresh of the system prompt keeps them.
   let outputStyle = await loadOutputStyle(root, { home: HOME_DIR });
   const buildProjectNote = async (promptText = args.prompt || '') =>
-    (await projectInstructions(root)) + await skillsNoteForPrompt(root, promptText, HOME_DIR) + styleNote(outputStyle);
+    (await projectInstructions(root, { home: HOME_DIR })) + await skillsNoteForPrompt(root, promptText, HOME_DIR) + styleNote(outputStyle);
   let projectNote = await buildProjectNote();
   const applyChatFilesToPrompt = () => {
     const i = messages.findIndex((m) => m?.role === 'system');
@@ -10735,8 +10757,8 @@ async function main(workspaceOverride = null) {
   const onContextCompacted = async () => {
     await persist();
     try {
-      memory = await loadMemoryHierarchy(root);
-      memoryV2 = await loadMemoryV2(root);
+      memory = await loadMemoryHierarchy(root, { home: HOME_DIR });
+      memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
       projectNote = await buildProjectNote();
       refreshProjectContext();
       await runHookEventWithLog('InstructionsLoaded', { payload: eventPayload({ event: 'InstructionsLoaded', sessionId: session.meta.id ?? null, cwd: root, reason: 'post_compaction' }) });
@@ -11511,7 +11533,7 @@ async function main(workspaceOverride = null) {
     if (agentDef?.mcpServers?.length) sub[0].content += `\n\n## Assigned MCP servers\nOnly use these MCP servers: ${agentDef.mcpServers.join(', ')}.`;
     if (agentDef?.memory !== 'off') {
       try {
-        const subMem = await loadMemoryV2(runRoot);
+        const subMem = await loadMemoryV2(runRoot, { home: HOME_DIR });
         if (subMem.enabled && subMem.text) sub[0].content += subMem.text;
       } catch { /* memory is optional context */ }
     }
@@ -11522,9 +11544,14 @@ async function main(workspaceOverride = null) {
     const subMcpServers = agentDef?.mcpServers?.length
       ? (mcpServers || []).filter((s) => agentDef.mcpServers.includes(s.name))
       : mcpServers;
-    const subHooks = agentDef?.hooks === false
-      ? Object.fromEntries(ALL_HOOK_EVENTS.map((e) => [e, []]))
-      : agentDef?.hooks && typeof agentDef.hooks === 'object' ? agentDef.hooks : undefined;
+    let subHooks;
+    {
+      const parsedHooks = parseAgentHooks(agentDef?.hooks);
+      subHooks = parsedHooks.hooks ?? undefined;
+      if (parsedHooks.error && agentDef?.hooks !== undefined && agentDef?.hooks !== null && agentDef?.hooks !== true) {
+        console.log(C.amber(`  [agent] ${agentDef?.name || 'subagent'}: ${parsedHooks.error}; hooks disabled.`));
+      }
+    }
     const out = await turn(
       subModel,
       sub,
@@ -12484,6 +12511,11 @@ async function main(workspaceOverride = null) {
         console.log(C.red('  Could not write the plan file: ' + handled.error + '\n'));
         continue;
       }
+      if (handled.kind === 'updated') {
+        setTodos(handled.todos);
+        console.log(C.green('  ' + handled.message) + '\n');
+        continue;
+      }
       if (handled.kind === 'plan') {
         setTodos(handled.todos);
         const baseContent = typeof userContent === 'string' && userContent === input ? handled.task : userContent;
@@ -13352,7 +13384,7 @@ async function main(workspaceOverride = null) {
       rows.push(`${memory.files.length ? C.green('✓') : C.dim('○')} memory: ${memory.totalChars} chars loaded from ${memory.files.length} file(s) (${memory.limit} cap)`);
       for (const f of memory.files) rows.push(C.dim(`    ${f.chars} chars · ${f.path}${f.truncated ? ' · truncated' : ''}`));
       for (const n of memory.notes) rows.push(C.amber('    ' + n));
-      memoryV2 = await loadMemoryV2(root);
+      memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
       for (const line of autoMemoryStatusLines(memoryV2)) rows.push(C.dim('    ' + line));
       rows.push(`${mcpServers.length ? C.green('✓') : C.dim('○')} mcp: ${mcpServers.length} server(s)` +
         (mcpServers.length ? C.dim(' · ' + mcpServers.map((s) => `${s.name}:${s.disabled ? 'disabled' : s.ready ? 'ready' : 'error'}`).join(', ')) : ''));
@@ -13464,7 +13496,7 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/memory status' || input === '/memory show') {
-      memoryV2 = await loadMemoryV2(root);
+      memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
       const lines = [
         ...memoryStatusLines(memory),
         ...autoMemoryStatusLines(memoryV2),
@@ -13477,23 +13509,23 @@ async function main(workspaceOverride = null) {
 
     if (input === '/memory on' || input === '/memory off') {
       const enabled = input === '/memory on';
-      await setAutoMemoryEnabled(root, enabled);
-      memoryV2 = await loadMemoryV2(root);
+      await setAutoMemoryEnabled(root, enabled, { home: HOME_DIR });
+      memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
       projectNote = await buildProjectNote();
       refreshProjectContext();
-      console.log(C.dim(`  Auto memory ${enabled ? 'on' : 'off'} for ${autoMemoryFile(root)}${enabled ? '' : ' (existing file kept)'}\n`));
+      console.log(C.dim(`  Auto memory ${enabled ? 'on' : 'off'} for ${autoMemoryFile(root, { home: HOME_DIR })}${enabled ? '' : ' (existing file kept)'}\n`));
       continue;
     }
 
     if (input === '/memory topics') {
-      const topics = await listMemoryTopics(root);
+      const topics = await listMemoryTopics(root, { home: HOME_DIR });
       console.log(C.dim(topics.length ? `  Memory topics: ${topics.join(', ')} (read one with /memory topic <name>)\n` : '  No memory topic files yet.\n'));
       continue;
     }
 
     if (input.startsWith('/memory topic ')) {
       const name = input.slice('/memory topic '.length).trim();
-      const topic = await readMemoryTopic(root, name);
+      const topic = await readMemoryTopic(root, name, { home: HOME_DIR });
       if (!topic.ok) { console.log(C.amber('  ' + topic.error + '\n')); continue; }
       console.log('\n' + box(wrap(topic.text, width() - 4), { title: `memory topic ${topic.topic}`, colour: C.sky }) + '\n');
       continue;
@@ -13501,9 +13533,9 @@ async function main(workspaceOverride = null) {
 
     if (input.startsWith('/memory remember ') || input.startsWith('/memory add ')) {
       const entry = input.replace(/^\/memory (?:remember|add)\s+/, '').trim();
-      const res = await appendAutoMemory(root, entry);
+      const res = await appendAutoMemory(root, entry, { home: HOME_DIR });
       if (!res.ok) { console.log(C.amber('  ' + res.error + '\n')); continue; }
-      memoryV2 = await loadMemoryV2(root);
+      memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
       projectNote = await buildProjectNote();
       refreshProjectContext();
       console.log(C.green(`  remembered: ${res.line}`) + '\n' + C.dim(`  saved to ${res.path}\n`));
@@ -13516,7 +13548,7 @@ async function main(workspaceOverride = null) {
         continue;
       }
       const nearest = await nearestMemoryFile(root, root);
-      memoryV2 = await loadMemoryV2(root);
+      memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
       const lines = memory.files.length
         ? memory.files.map((f) => `${f.skipped ? C.dim('○') : C.green('✓')} ${f.path}\n    ${C.dim(`${f.chars} chars of ${f.size} bytes${f.truncated ? ' · truncated' : ''} [${f.scope}]`)}`)
         : [C.dim('No TERMUX.md, AGENTS.md or CLAUDE.md memory file is loaded. /init writes one.')];
@@ -13531,8 +13563,8 @@ async function main(workspaceOverride = null) {
           const opened = spawnSync(editor, [nearest], { stdio: 'inherit' });
           if (opened.error) console.log(C.amber(`  Could not start ${editor}; edit ${nearest} by hand.\n`));
           else {
-            memory = await loadMemoryHierarchy(root);
-            memoryV2 = await loadMemoryV2(root);
+            memory = await loadMemoryHierarchy(root, { home: HOME_DIR });
+            memoryV2 = await loadMemoryV2(root, { home: HOME_DIR });
             projectNote = await buildProjectNote();
             refreshProjectContext();
           }
@@ -14363,6 +14395,7 @@ async function main(workspaceOverride = null) {
     // chance: project/user files can never shadow /model, /help or another
     // built-in; such a file is rejected at load time with a clear reason.
     let expandedFromCommand = false;
+    let commandAllowedTools = null;
     if (input.startsWith('/')) {
       const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(input);
       const name = match?.[1] || '';
@@ -14375,6 +14408,7 @@ async function main(workspaceOverride = null) {
           console.log(C.dim(`  [command /${command.name} · ${command.scope}${allowed}]`));
           input = expanded.prompt;
           expandedFromCommand = true;
+          commandAllowedTools = expanded.allowedTools.length ? expanded.allowedTools : null;
         } catch (err) {
           console.log(C.red('  ' + explainError(err) + '\n'));
           continue;
@@ -14478,7 +14512,11 @@ async function main(workspaceOverride = null) {
     // while the direct chain still works). A fresh session retries the
     // gateway.
     if (!allowedToolsRun) activeTaskToolScope = taskToolScope(input);
-    const completeFn = (opts) => completeFor(messages, null, mainToolScope, opts);
+    const commandAllowed = commandAllowedTools
+      ? (allowedToolsRun ? commandAllowedTools.filter((t) => allowedToolsRun.includes(t)) : commandAllowedTools)
+      : allowedToolsRun;
+    const commandScope = commandAllowedTools ? inToolScope(commandAllowed) : mainToolScope;
+    const completeFn = (opts) => completeFor(messages, null, commandScope, opts);
     // Skills: re-match against this turn's prompt and inline the bodies of
     // matches, so a small model that never reads SKILL.md still follows it.
     // withSkills replaces the earlier section, so this never duplicates.
@@ -14529,7 +14567,7 @@ async function main(workspaceOverride = null) {
       memoryState,
       permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore,
       onChanged: noteChanged,
-      allowedTools: allowedToolsRun,
+      allowedTools: commandAllowed,
       maxTurns: args.maxTurns ?? null,
       todos,
       archiveContext,

@@ -1,0 +1,69 @@
+/**
+ * Defaults guard: a plain run with no new parity flags keeps the pre-parity
+ * defaults — normal output style, no skill index, no MCP work, no plugin
+ * loading, and the same default provider order.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { loadOutputStyle, styleNote } from '../lib/output-styles.mjs';
+import { listSkillsReport, skillsNoteForPrompt } from '../lib/skills.mjs';
+import { loadMcpSettings, connectAll } from '../lib/mcp.mjs';
+import { listPlugins, pluginSources, pluginHooks } from '../lib/plugins.mjs';
+import { directModels, PROVIDERS } from '../lib/models.mjs';
+
+test('plain run keeps default output style, skills, MCP, plugins and provider order', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-defaults-root-'));
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-defaults-home-'));
+  try {
+    // Same default output style ("normal") and no style setting file created.
+    assert.equal(await loadOutputStyle(root, { home }), 'normal');
+    assert.match(styleNote('normal'), /## Output style: normal/);
+    await assert.rejects(fs.stat(path.join(root, '.termux-code', 'settings.json')), { code: 'ENOENT' });
+
+    // No skill index when no skills exist, and no skill folders created.
+    const skills = await listSkillsReport(root, { home });
+    assert.deepEqual(skills.skills, []);
+    assert.equal(skills.warnings.length, 0);
+    assert.equal(await skillsNoteForPrompt(root, 'make a plan and edit files', home), '');
+    await assert.rejects(fs.stat(path.join(root, '.termux-code', 'skills')), { code: 'ENOENT' });
+
+    // No MCP servers configured -> no connect work, no errors, no state file.
+    const mcp = await loadMcpSettings(root, { home, config: {} });
+    assert.deepEqual(mcp.servers, {});
+    assert.deepEqual(mcp.meta.errors, []);
+    assert.equal(mcp.meta.counts.servers, 0);
+    assert.deepEqual(await connectAll(mcp.servers), []);
+    await assert.rejects(fs.stat(path.join(root, '.termux-code', 'mcp-state.json')), { code: 'ENOENT' });
+
+    // No plugin enabled -> nothing loaded, no plugin state written.
+    const plugins = await listPlugins(root, { home });
+    assert.deepEqual(plugins.plugins, []);
+    assert.deepEqual((await pluginSources(root, 'commands', { home })).sources, []);
+    assert.deepEqual((await pluginSources(root, 'skills', { home })).sources, []);
+    assert.deepEqual((await pluginHooks(root, { home })).sources, []);
+    await assert.rejects(fs.stat(path.join(root, '.termux-code', 'plugins.json')), { code: 'ENOENT' });
+
+    // Default provider order is unchanged from before parity work.
+    assert.deepEqual(
+      directModels({}, {}).map((m) => `${m.provider}/${m.id}`),
+      [
+        'freeai/free-ai',
+        'horde/any',
+        'venice-guest/deepseek-v4-1-flash-uncensored',
+        'venice-guest/olafangensan-glm-4.7-flash-heretic',
+        'venice-guest/venice-uncensored-1-2',
+      ],
+    );
+    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['freeai', 'horde', 'venice-guest']);
+    assert.deepEqual(Object.keys(PROVIDERS), [
+      'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'horde',
+      'openrouter', 'deepinfra', 'venice', 'naga', 'venice-guest', 'cohere', 'anthropic', 'hf', 'gratisfy',
+    ]);
+  } finally {
+    await Promise.all([root, home].map((d) => fs.rm(d, { recursive: true, force: true })));
+  }
+});
