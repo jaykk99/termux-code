@@ -147,7 +147,8 @@ import { researchNeed, researchNote, scanChangedFilesForResearch, researchNudge,
 import { localMoneyAnswer } from '../lib/local-money.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
 import { createToolCallGuard } from '../lib/tool-call-guard.mjs';
-import { runMoneyLane, moneyLaneExplanationPrompt } from '../lib/money-lane.mjs';
+import { runMoneyLane, moneyLaneExplanationPrompt, shouldRunMoneyLane } from '../lib/money-lane.mjs';
+import { requestsRealTransactionTest, isSimulationCommand, isRealTxCommand, describeRealTxCommand, realTxBeforeLine, classifyRealTxResult, deriveRealTxState, realTxReportLine, realTxFinishIssue, realTxNextLine, realTxNudge, extractTxHash, extractRealError } from '../lib/real-tx.mjs';
 import { moneyBrief, moneyInputsTable } from '../lib/money-brief.mjs';
 import { redactAllSecrets, redactDeep } from '../lib/secret-guard.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
@@ -1461,6 +1462,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   delete metrics.budgetResume;
   delete metrics.budgetLimitMs;
   Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: carriedChecks, summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
+  if (resumedTask?.realTx && typeof resumedTask.realTx === 'object') {
+    metrics.realTx = { ...resumedTask.realTx };
+  }
   // Auto-continue slices share one run: files changed in an earlier slice
   // stay observed evidence for this slice's finish/self-check gates, so a
   // fresh budget slice does not report earlier work as never written.
@@ -1522,7 +1526,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   // Dedicated money lane: compute the report with exact local decimals,
   // write it and run money-report-check before the model explains it.
-  if (root && !agent.isSubagent && isMoneyReportTask(originalRequest)) {
+  if (root && !agent.isSubagent && isMoneyReportTask(originalRequest) && shouldRunMoneyLane(originalRequest)) {
     try {
       const lane = await runMoneyLane({ prompt: originalRequest, root });
       if (lane.ok) {
@@ -1568,6 +1572,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       } catch { /* try the next candidate */ }
     }
+  }
+  // Real transaction test after simulation: a passed simulation is never
+  // the real transaction. Track the two states separately, tell the model
+  // the exact missing step, and print the next action in plain words.
+  const realTxRequired = !agent.isSubagent && requestsRealTransactionTest(originalRequest);
+  if (realTxRequired) {
+    const rtx = deriveRealTxState({ prompt: originalRequest, metrics });
+    const prev = metrics.realTx && typeof metrics.realTx === 'object' ? metrics.realTx : {};
+    metrics.realTx = {
+      ...prev, required: true,
+      simulation: prev.simulation === 'failed' ? 'failed' : (prev.simulation === 'verified' || rtx.simulation === 'verified' ? 'verified' : 'not_run'),
+      simulationError: prev.simulationError || null,
+      realTx: ['sent', 'confirmed', 'failed'].includes(prev.realTx) ? prev.realTx : rtx.realTx,
+      txHash: prev.txHash || rtx.txHash || null,
+      error: prev.error || rtx.error || null,
+      beforeLine: prev.beforeLine || null,
+      afterLine: prev.afterLine || null,
+    };
+    if (!messages.some((m) => m?.role === 'user' && String(m.content || '').includes('[Real transaction test]'))) {
+      appendUserNote(realTxNudge(deriveRealTxState({ prompt: originalRequest, metrics })));
+    }
+    console.log(C.dim(`  [progress] Real transaction test required after the simulation. Next: ${realTxNextLine(deriveRealTxState({ prompt: originalRequest, metrics }))}`));
   }
   // Auto-detect + vault-save before any model call, in the turn
   // itself (live battery 2026-12-18 case 9): CLI entry paths scan
@@ -2659,6 +2685,42 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // that the turn stops incomplete (simulation_unresolved) instead of
   // letting fake work conclude as verified.
   let simulationNudges = 0;
+  let realTxNudges = 0;
+  let lastRealTxProgressKey = '';
+  // Separate simulation / real transaction state, from recorded facts only.
+  const persistRealTxState = (patch = {}) => {
+    const prev = metrics.realTx && typeof metrics.realTx === 'object' ? metrics.realTx : {};
+    metrics.realTx = {
+      required: true,
+      simulation: patch.simulation !== undefined ? patch.simulation : (prev.simulation || 'not_run'),
+      simulationError: patch.simulationError !== undefined ? patch.simulationError : (prev.simulationError || null),
+      realTx: patch.realTx !== undefined ? patch.realTx : (prev.realTx || 'not_run'),
+      txHash: patch.txHash !== undefined ? patch.txHash : (prev.txHash || null),
+      error: patch.error !== undefined ? patch.error : (prev.error || null),
+      beforeLine: patch.beforeLine !== undefined ? patch.beforeLine : (prev.beforeLine || null),
+      afterLine: patch.afterLine !== undefined ? patch.afterLine : (prev.afterLine || null),
+    };
+    return deriveRealTxState({ prompt: originalRequest, metrics });
+  };
+  const currentRealTxState = () => deriveRealTxState({ prompt: originalRequest, metrics });
+  const realTxBlockLine = (state, issue) => `${realTxReportLine(state)}. The run did NOT run the real transaction: ${issue.reason}.`;
+  const blockRealTxFinish = () => {
+    if (!realTxRequired) return null;
+    const state = currentRealTxState();
+    const issue = realTxFinishIssue(state);
+    if (!issue) return null;
+    const line = realTxBlockLine(state, issue);
+    if (realTxNudges < 2 && claimFinishNudge('real-tx')) {
+      realTxNudges += 1;
+      console.log(C.amber(`  [real-tx] ${line} Asking for the real transaction test (round ${realTxNudges}/2).`));
+      messages.push({ role: 'user', content: realTxNudge(state) });
+    } else {
+      console.log(C.red(`  [real-tx] ${line}`));
+    }
+    metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []).filter((x) => !/real transaction test:/i.test(String(x))), issue.item])];
+    noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or testnet stub and report the transaction hash or the real error');
+    return { state, issue, line };
+  };
   // Nudge for the research-first gate below: same 2-per-turn cap;
   // past that the turn stops incomplete (research_unresolved)
   // instead of letting guessed integration code conclude as done.
@@ -3015,6 +3077,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     return { file: null, problem: null };
   };
   const stagedPromptContext = agent.promptContext || activeBigPrompt;
+  // A staged prompt with phases gets an explicit real-transaction phase when
+  // the task asks for one and no phase names it; the phase gate then cannot
+  // mark the build complete after only the simulation phase.
+  if (realTxRequired && stagedPromptContext && Array.isArray(stagedPromptContext.phases) &&
+      stagedPromptContext.phases.length &&
+      !stagedPromptContext.phases.some((p) => /real\s+transaction|real[-_ ]?tx|transaction\s+test/i.test(`${p?.id || ''} ${p?.title || ''}`))) {
+    stagedPromptContext.phases = [...stagedPromptContext.phases, {
+      id: 'RTX', title: 'Real transaction test', kind: 'real-tx',
+      does: 'Run the real transaction test after the simulation against a local chain or testnet stub; report the transaction hash or the real error.',
+      deliverables: [], verify: 'recorded real transaction test command with a transaction hash',
+    }];
+  }
   // Pre-edit baseline (for unchanged-starter checks) and authoritative docs
   // built from what the source files on disk actually export.
   if (root && !chatIntent.chat && !agent.isSubagent) {
@@ -3750,6 +3824,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       finishGate = gate;
     }
+    // A passed simulation never counts as the real transaction. Do not
+    // conclude verified while the real transaction test is still missing.
+    if (realTxRequired) {
+      const blocked = blockRealTxFinish();
+      if (blocked) return null;
+    }
     // Refuse a verified conclusion while any original request line is unmet
     // or unproven. The numbered list is printed, never a success summary.
     if (thinkingNotes && root) {
@@ -3786,6 +3866,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let lastBuildVerifySig = null;
   attemptBuildFinish = async (why = 'build verification', { force = false } = {}) => {
     if (!root || chatIntent.chat || agent.isSubagent || researchOnlyNow()) return null;
+    if (realTxRequired) {
+      const rtx = currentRealTxState();
+      const issue = realTxFinishIssue(rtx);
+      if (issue) {
+        console.log(C.amber(`  [real-tx] ${realTxBlockLine(rtx, issue)}`));
+        return null;
+      }
+    }
     if (!generatedSuitePresent(root)) return null;
     if (metrics.buildVerifyRunning) return null;
     if (metrics.stopReason === 'verified_answer' && metrics.verification === 'passed') return null;
@@ -4222,6 +4310,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const stepBudget = Math.max(1, budget);
     workStatus.beginStep({ step: spent + 1, budget: stepBudget, plan: todoItems.length ? todoItems : planSteps });
     if (agent.stream?.phase) agent.stream.phase('working', { step: spent + 1, budget: stepBudget });
+    if (realTxRequired) {
+      const rtx = currentRealTxState();
+      if (realTxFinishIssue(rtx)) {
+        const key = `step-${spent + 1}-${rtx.simulation}-${rtx.realTx}`;
+        if (key !== lastRealTxProgressKey) {
+          lastRealTxProgressKey = key;
+          console.log(C.dim(`  [progress] Step ${spent + 1}/${stepBudget}: real transaction test is still open. Next: ${realTxNextLine(rtx)}`));
+        }
+      }
+    }
     if (!compactProgress && step === 0 && window > 0) {
       console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
     } else if (!compactProgress && agent.showStepCounter !== false) {
@@ -5114,6 +5212,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // is verified, the code still owes its local check below.
         }
       }
+      // Real-transaction gate: a passed simulation is never the real
+      // transaction. Nudge for the actual test, then stop with plain words
+      // that say the real transaction did NOT run and why. This runs before
+      // the generic local-check stops so a failed real transaction test is
+      // reported as the real transaction failure, not hidden as a generic
+      // check failure.
+      if (agent.qualityGates && realTxRequired) {
+        const rtx = currentRealTxState();
+        const issue = realTxFinishIssue(rtx);
+        if (issue) {
+          const line = realTxBlockLine(rtx, issue);
+          if (progress.blocked) {
+            console.log(C.amber(`  [real-tx] ${line}`));
+            metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []).filter((x) => !/real transaction test:/i.test(String(x))), issue.item])];
+            noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or testnet stub and report the transaction hash or the real error');
+          } else if (realTxNudges < 2 && claimFinishNudge('real-tx')) {
+            realTxNudges += 1;
+            console.log(C.amber(`  [real-tx] ${line} Asking for the real transaction test (round ${realTxNudges}/2).`));
+            messages.push({ role: 'user', content: realTxNudge(rtx) });
+            stillWorking = true;
+            continue;
+          } else {
+            const note = `Turn incomplete: ${line}`;
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            console.log(C.red(`  [real-tx] ${note}`));
+            metrics.stopReason = issue.code === 'real_transaction_failed' ? 'real_transaction_failed' : 'real_transaction_not_run';
+            metrics.verification = 'failed';
+            metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []).filter((x) => !/real transaction test:/i.test(String(x))), issue.item])];
+            noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or testnet stub and report the transaction hash or the real error');
+            await reportTaskCheckpoint(metrics.stopReason);
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
+        }
+      }
       // Twice, not once: a last-file write (README) after the first
         // rerun stales the check again (live ca rerun-s 2026-12-16:
         // deliverable perfect 6/6, exit 1 needs-rerun).
@@ -5232,6 +5365,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const file of [...changed].slice(0, 20)) {
           try { simTexts.push(await fs.readFile(path.join(root, file), 'utf8')); } catch { /* unreadable: reply text still judged */ }
         }
+        const flowRealTx = currentRealTxState();
         const flowCheck = assessSimulationFlow({
           requested: true, texts: simTexts,
           checks: [
@@ -5240,6 +5374,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               .filter((step) => step.ok && ['bash', 'run_tests'].includes(step.tool))
               .map((step) => ({ command: step.target || step.tool, status: 'passed' })),
           ],
+          realTxRequired,
+          realTxState: flowRealTx,
         });
         if (flowCheck.hasSimulation && !flowCheck.ok) {
           if (simulationNudges < MAX_SIMULATION_NUDGES && claimFinishNudge('simulation')) {
@@ -7124,6 +7260,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       let result;
       let ok = true;
+      let realTxAttempt = null;
       let policyRefusal = false;
       let hookPre = { blocked: false, reason: '', notes: [] };
       let defaultTestCommand = null;
@@ -7255,6 +7392,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
           {
             try {
+              const rawCmd = call.name === 'run_tests'
+                ? (call.args.command === undefined ? (defaultTestCommand || '') : String(call.args.command ?? ''))
+                : String(call.args?.command ?? '');
+              if ((call.name === 'bash' || call.name === 'run_tests') && isRealTxCommand(rawCmd)) {
+                const details = await describeRealTxCommand(rawCmd, { root });
+                const beforeLine = realTxBeforeLine(details, rawCmd);
+                realTxAttempt = { command: rawCmd, beforeLine };
+                persistRealTxState({ beforeLine });
+                console.log(C.amber(`  [real-tx] ${beforeLine}`));
+              }
               result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
             promptContext: stagedPromptContext || null,
@@ -7420,6 +7567,45 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } catch { /* audit must never stop the run */ }
       narration.stop();
       const shownResult = activeVault?.unlocked ? activeVault.redact(result) : String(result ?? '');
+      // Real transaction test: print the after line (hash or real error) and
+      // record the separate state. A simulation pass never marks this done.
+      {
+        const exitMatchTx = /^exit (\d+)/.exec(shownResult);
+        const txExitFailed = exitMatchTx ? Number(exitMatchTx[1]) !== 0 :
+          (/^Command (?:timed out|interrupted|not started|stopped|terminated)/i.test(shownResult) || ok === false);
+        if (realTxAttempt) {
+          const outcome = classifyRealTxResult({ command: realTxAttempt.command, result: shownResult, ok: ok !== false });
+          const afterLine = outcome.afterLine;
+          console.log(outcome.state === 'failed' ? C.red(`  [real-tx] ${afterLine}`) : C.green(`  [real-tx] ${afterLine}`));
+          persistRealTxState({ realTx: outcome.state, txHash: outcome.txHash, error: outcome.error, afterLine });
+          if (outcome.state === 'failed') workStatus.failed(`real transaction test failed: ${outcome.error || 'unknown error'}`);
+          else workStatus.progress(`real transaction ${outcome.state}: ${outcome.txHash}`);
+        } else if (realTxRequired && (call.name === 'bash' || call.name === 'run_tests')) {
+          const cmdText = String(call.args?.command ?? defaultTestCommand ?? '');
+          const looksSim = isSimulationCommand(cmdText) || /\bSIMULATION\b/.test(shownResult);
+          if (looksSim && !isRealTxCommand(cmdText)) {
+            if (txExitFailed) {
+              persistRealTxState({ simulation: 'failed', simulationError: extractRealError(shownResult) || 'the simulation command failed' });
+            } else {
+              const wasVerified = currentRealTxState().simulation === 'verified';
+              persistRealTxState({ simulation: 'verified', simulationError: null });
+              if (!wasVerified) {
+                const rtx = currentRealTxState();
+                if (realTxFinishIssue(rtx)) {
+                  console.log(C.dim(`  [progress] Simulation test passed (simulation verified). Next: ${realTxNextLine(rtx)}`));
+                }
+              }
+            }
+          } else if (!looksSim) {
+            const txHash = extractTxHash(shownResult);
+            if (txHash && /\b(?:tx|transaction|transfer|send|broadcast|receipt|wallet)\b/i.test(cmdText)) {
+              const outcome = classifyRealTxResult({ command: cmdText, result: shownResult, ok: ok !== false });
+              console.log(outcome.state === 'failed' ? C.red(`  [real-tx] ${outcome.afterLine}`) : C.green(`  [real-tx] ${outcome.afterLine}`));
+              persistRealTxState({ realTx: outcome.state, txHash: outcome.txHash, error: outcome.error, afterLine: outcome.afterLine });
+            }
+          }
+        }
+      }
       {
         const exitMatch = /^exit (\d+)/.exec(shownResult);
         const firstLine = sanitizeNarrationText(shownResult.split('\n').find((l) => l.trim()) || '', { max: 90 });
@@ -7772,7 +7958,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const testLike = /(?:^|[\s;&|])(?:npm\s+test|node\s+--test|node\s+test\/)/.test(cmdText) || call.name === 'run_tests';
           const smokeLike = /\bcurl\b|\/hook\/demo|127\.0\.0\.1|localhost/.test(cmdText);
           void queuePhaseFlush({
-            commands: [{ command: cmdText, exitCode: code, at: new Date().toISOString() }],
+            commands: [{
+              command: cmdText, exitCode: code, at: new Date().toISOString(),
+              ...(realTxAttempt ? { kind: 'real-tx', ...(metrics.realTx?.txHash ? { txHash: metrics.realTx.txHash } : {}) } : {}),
+            }],
             ...(code === 0 && testLike ? { completed: ['tests'] } : {}),
             ...(code === 0 && smokeLike ? { completed: ['smoke'] } : {}),
           });
@@ -9108,6 +9297,18 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   const printTaskSummary = async () => {
     clearActiveReport?.();
           const metrics = agent.metrics;
+    if (metrics && !metrics.summaryPrinted) {
+      const rtx = deriveRealTxState({ prompt: metrics.reportPrompt || '', metrics });
+      if (rtx.required) {
+        metrics.realTx = {
+          ...(metrics.realTx || {}), required: true,
+          simulation: rtx.simulation, realTx: rtx.realTx,
+          txHash: rtx.txHash || null, error: rtx.error || null,
+        };
+        const issue = realTxFinishIssue(rtx);
+        if (issue) console.log(C.amber(`  [real-tx] ${realTxReportLine(rtx)}. The run did NOT run the real transaction: ${issue.reason}.`));
+      }
+    }
     if (metrics) {
       // Non-enumerable: report reads it, strict metrics snapshots stay stable.
       try { Object.defineProperty(metrics, 'swarmTiming', { value: activeSwarmTiming.summary(), enumerable: false, configurable: true }); } catch { /* report only */ }
@@ -9344,6 +9545,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           completionCalls: agent.metrics?.completionCalls || 0,
           toolResults: agent.metrics?.toolResults || 0,
           reportStartedAt: agent.metrics?.reportStartedAt,
+          realTx: agent.metrics?.realTx ? { ...agent.metrics.realTx } : null,
         };
         if (agent.metrics) {
           delete agent.metrics.budgetSpent;
@@ -9368,6 +9570,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           plan: prior.summaryPlan,
           checks: prior.summaryChecks,
           ...(prior.planTruncated ? { planTruncated: prior.planTruncated } : {}),
+          ...(prior.realTx ? { realTx: prior.realTx } : {}),
         };
         messages.push({ role: 'user', content: autoContinueMessage(decision, originalPrompt) });
         answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
@@ -9387,6 +9590,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           m.completionCalls = prior.completionCalls + (m.completionCalls || 0);
           m.toolResults = prior.toolResults + (m.toolResults || 0);
           if (prior.reportStartedAt) m.reportStartedAt = prior.reportStartedAt;
+          if (prior.realTx) m.realTx = m.realTx && ['sent', 'confirmed', 'failed'].includes(m.realTx.realTx) && m.realTx.realTx !== 'failed' ? { ...prior.realTx, ...m.realTx } : { ...prior.realTx, ...(m.realTx || {}) };
           m.autoContinuations = continuations;
           if (agent.runErrors) m.runErrors = agent.runErrors.summary();
           writeRunLimits();
