@@ -183,6 +183,7 @@ import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
+import { formatFinalReply, hasDoneClaim, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
@@ -1415,10 +1416,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log('\n' + C.amber(notice));
       return;
     }
+    // Short, plain replies: one or two simple lines like a text message.
+    // Promise lines never paint, and "Done" is only shown after the
+    // independent check passed; otherwise the reply names what is missing.
+    const shown = intermediate
+      ? plainUpdateText(stripPromiseLines(value), { maxLines: 2, maxChars: 180 })
+      : (() => {
+          const m = agent.metrics || {};
+          const cs = completionState(m);
+          // An interview or design question list is the answer itself; keep
+          // its numbered questions intact.
+          if (m.localLane === true ||
+              /^awaiting_(?:brand_brief|design_input)$/.test(String(m.stopReason || '')) ||
+              ['awaiting_design_input', 'awaiting_brand_brief'].includes(cs.state)) return value;
+          return formatFinalReply(value, {
+            verified: cs.state === 'verified',
+            missing: cs.unmet,
+            task: !(agent.metrics || {}).plainChat && (hasDoneClaim(value) || cs.state === 'verified'),
+          });
+        })();
     if (holdForCaller) {
-      (agent.metrics ||= {}).suppressedAnswer = value;
+      (agent.metrics ||= {}).suppressedAnswer = shown || value;
       return;
     }
+    if (!shown) return;
     if (streamedThisReply && value.trim() === streamedThisReply.trim()) {
       // The provider already wrote these bytes as they arrived; re-rendering
       // them would duplicate the answer.
@@ -1427,10 +1448,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (liveStreaming) {
       process.stdout.write('\n');
-      streamRendered(value, { cols: width() - 2 });
+      streamRendered(shown, { cols: width() - 2 });
       return;
     }
-    console.log('\n' + renderMarkdown(value, width() - 2));
+    console.log('\n' + renderMarkdown(shown, width() - 2));
   };
   let verifyAttempts = 0;
   // A timed-out project check gets exactly one repair round with the
@@ -1913,6 +1934,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           + `\n\nelapsed ${Date.now() - started}ms · deterministic local lane, zero model steps`;
         metrics.stopReason = 'model_answer';
         metrics.verification = out.status === 0 ? 'passed' : 'failed';
+        // Local command output is data, not a chat reply: keep it whole.
+        metrics.localLane = true;
         messages.push({ role: 'assistant', content: answer });
         printAnswer(answer);
         return answer;
@@ -2449,7 +2472,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // module, README last. The order gate and per-module checkpoint
   // below enforce it; narration reports module/lines progress.
   const stagedDeliverables = activeBigPrompt?.deliverables || agent.promptContext?.deliverables || [];
-  let bigPlan = bigBuild.needed ? bigBuildPlan(originalRequest, { deliverables: stagedDeliverables }) : null;
+  const namedFilePlan = bigBuildPlan(originalRequest, { deliverables: stagedDeliverables });
+  const namedDurablePlan = [...new Set([...(namedFilePlan?.order || []), ...stagedDeliverables]
+    .map((f) => String(f ?? '').replace(/^\.\//, '').trim()).filter(Boolean))];
+  let bigPlan = bigBuild.needed ? namedFilePlan : null;
   const bigSalvaged = new Set();
   let bigModuleSteps = { path: null, count: 0, ceilings: 0 };
   const bigState = () => bigPlan && root ? moduleCheckpointState(bigPlan, {
@@ -2546,6 +2572,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     isSameTaskPrompt(activeBuildState.prompt || '', originalRequest)
   )) {
     activeBuildState = null;
+  }
+  // A multi-file build (4+ named or staged files) gets a durable file plan
+  // even when it is not a thousands-of-lines big build. Each landed file is
+  // saved after every write, each slice resumes at the next unfinished file,
+  // and the run keeps landing files until all are done and verified.
+  const resumingDurableBuild = Boolean(activeBuildState?.landed?.length);
+  const namedDurableOnly = !bigBuild.needed && !activeBigPrompt && !agent.promptContext &&
+    !hasDeliverableContract(originalRequest);
+  if (!activeBuildState && root && !chatIntent.chat && !agent.isSubagent &&
+      namedDurableOnly && namedDurablePlan.length >= 4) {
+    activeBuildState = makeBuildState({
+      prompt: originalRequest,
+      plan: namedDurablePlan.slice(0, 200),
+      phase: 'planned',
+      targetLines: bigBuild?.targetLines ?? null,
+      minModules: parseBuildTargets(originalRequest).minModules || 0,
+    });
   }
   // The durable build state is authoritative for module order after a resume.
   // bigBuildPlan() re-derives order from the prompt and moves docs/tests last;
@@ -3307,6 +3350,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const _savedLandedPaths = new Set((activeBuildState?.landed || []).map((m) => m.path));
   const buildStateDrivesPlan = Boolean(activeBuildState?.plan?.length) && !chatIntent.chat &&
     (activeBuildState.plan.length >= 20 ||
+      (namedDurableOnly && activeBuildState.plan.length >= 4) ||
       (activeBuildState.plan.length >= 2 && activeBuildState.plan.every((p) => _savedLandedPaths.has(p))));
   if (buildStateDrivesPlan) {
     const landedPaths = _savedLandedPaths;
@@ -3317,6 +3361,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     metrics.plan = planRecord(planSteps);
     metrics.priorLandedFiles = [...landedPaths];
     metrics.buildStatePlan = activeBuildState.plan.length;
+  } else if (activeBuildState?.plan?.length >= 4 && !chatIntent.chat) {
+    // Keep the durable plan visible to completion checks and auto-continue
+    // even when a custom todo board drives the plan list.
+    metrics.buildStatePlan = activeBuildState.plan.length;
+    metrics.priorLandedFiles = activeBuildState.landed.map((m) => m.path);
+    if (!(Array.isArray(metrics.deliverables) && metrics.deliverables.length)) {
+      metrics.deliverables = activeBuildState.plan.slice(0, 200);
+    }
   }
   if (!buildStateDrivesPlan && !todoItems.length && !planSteps.length && !chatIntent.chat && !resumedContinuation &&
       (stagedPromptContext || bigPlan?.order?.length) &&
@@ -4850,8 +4902,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(C.dim('  [model] Proposed next action (not a verified result)'));
         if (reply.text && !streamedThisReply) printAnswer(reply.text, { intermediate: true });
       } else if (reply.text && !streamedThisReply) {
-        // One short progress line; full preamble/plan chatter is /verbose only.
-        console.log('\n' + C.dim(oneLine(reply.text, 120)));
+        // One short plain progress line; promise lines and plan chatter are /verbose only.
+        const preamble = plainUpdateText(stripPromiseLines(reply.text), { maxLines: 1, maxChars: 160 });
+        if (preamble) console.log('\n' + C.dim(preamble));
       }
     } else if (!reply.text && !reply.toolCalls.length) {
       // A blank turn used to end the message with nothing on screen at all.
@@ -6638,6 +6691,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // and redirected to the saved next module. Without this a fresh
         // process could spend a whole slice rewriting landed modules.
         if (activeBuildState?.next && root &&
+            (activeBuildState.plan.length >= 20 || resumingDurableBuild) &&
             ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
           const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
           const landed = (activeBuildState.landed || []).find((m) => m?.path === target);
@@ -6740,7 +6794,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         // A read of an already-landed module while the saved plan still
         // has missing modules is redirected the same way as a rewrite.
-        if (activeBuildState?.next && root && ['read_file', 'read_range'].includes(call.name)) {
+        if (activeBuildState?.next && root &&
+            (activeBuildState.plan.length >= 20 || resumingDurableBuild) &&
+            ['read_file', 'read_range'].includes(call.name)) {
           const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
           const landed = (activeBuildState.landed || []).find((m) => m?.path === target);
           const currentPath = bigState()?.current?.path;
@@ -12497,6 +12553,17 @@ async function main(workspaceOverride = null) {
     const durationMs = Date.now() - startedAt;
     const numTurns = Number(ledger.turns) || Number(metrics.completionCalls) || (autopilot?.cycles?.length ?? 0) || 1;
     const completion = completionState(metrics || {});
+    // Final answer: short and plain, promise lines removed, and "Done"
+    // only when the independent check actually passed.
+    const awaitingUser = ['awaiting_design_input', 'awaiting_brand_brief'].includes(completion.state) ||
+      /^awaiting_(?:brand_brief|design_input)$/.test(String(metrics.stopReason || ''));
+    const finalAnswer = typeof answer === 'string' && !awaitingUser && metrics.localLane !== true
+      ? formatFinalReply(answer, {
+          verified: completion.state === 'verified',
+          missing: completion.unmet,
+          task: !metrics.plainChat && (hasDoneClaim(answer) || completion.state === 'verified'),
+        })
+      : answer;
     const runExitCode = (ok && completion.state === 'verified') ? 0 : 1;
     if (headlessStream) {
       headlessStream.phase('finalizing', { completion_state: completion.state });
@@ -12506,7 +12573,7 @@ async function main(workspaceOverride = null) {
         JSON.stringify({
           ok,
           input: inputMeta,
-          answer: ok ? answer : null,
+          answer: ok ? finalAnswer : null,
           model: model.id,
           provider: model.provider,
           source: model.source,
@@ -12554,7 +12621,7 @@ async function main(workspaceOverride = null) {
     if (outputFormat === 'stream-json') {
       headlessStream.result({
         ok,
-        answer,
+        answer: typeof finalAnswer === 'string' ? finalAnswer : answer,
         costUsd,
         durationMs,
         numTurns,
@@ -12578,7 +12645,7 @@ async function main(workspaceOverride = null) {
           error: ok ? null : (metrics.stopReason || 'no answer'),
       });
     } else if (outputFormat === 'text') {
-      if (ok) stdoutWrite(answer);
+      if (ok) stdoutWrite(finalAnswer);
       if (outcome && !metrics.summaryPrinted) {
         const line = outcomeLine(outcome);
         if (line) console.log(C.dim(line));
@@ -12591,7 +12658,7 @@ async function main(workspaceOverride = null) {
       const finalPayload = {
         type: outputFormat === 'stream-json' ? 'result' : 'result',
         ok,
-        answer: ok ? answer : null,
+        answer: ok ? finalAnswer : null,
         stopReason: metrics.stopReason || autopilot?.reason || null,
         completionState: completion.state,
         completion: {

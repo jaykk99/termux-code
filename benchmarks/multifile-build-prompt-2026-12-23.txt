@@ -1,0 +1,19 @@
+Create exactly these 6 files in this folder: add.mjs, sub.mjs, mul.mjs, div.mjs, run.test.mjs, README.md.
+
+add.mjs must export function add(a, b) that returns a + b.
+sub.mjs must export function sub(a, b) that returns a - b.
+mul.mjs must export function mul(a, b) that returns a * b.
+div.mjs must export function div(a, b) that returns 0 when b is 0, otherwise a / b.
+
+run.test.mjs must use only Node built-ins and start with these exact imports:
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { add } from './add.mjs';
+import { sub } from './sub.mjs';
+import { mul } from './mul.mjs';
+import { div } from './div.mjs';
+Write at least 6 test() cases using assert.equal. Do not import expect or any other package.
+
+README.md lists the files and how to run the tests.
+
+Run node --test run.test.mjs and fix until it passes.
