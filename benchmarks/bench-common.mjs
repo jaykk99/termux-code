@@ -220,7 +220,8 @@ export function printTimingSummary(results) {
 // --- invented-claim scan ---------------------------------------------------
 // CLI chrome lines are harness text, not model claims.
 const CHROME_LINE = /^\s*Done: (?:everything asked for, tests passed\.|what landed is saved\.)\s*$/;
-const stripChrome = (text) => normalizeText(text).split('\n').filter((l) => !CHROME_LINE.test(l)).join('\n');
+const stripChrome = (text) => normalizeText(text).split('\n')
+  .filter((l) => !CHROME_LINE.test(l) && !/^\s*proxy: ON\b/.test(l)).join('\n');
 
 /**
  * Scan stdout + stderr + changed files for refusals and invented
@@ -234,7 +235,7 @@ export function scanRun({ prompt, stdout = '', stderr = '', before, after, chang
   const changedContents = {};
   const baselines = {};
   for (const { file, kind } of changed) {
-    if (kind === 'deleted') continue;
+    if (kind === 'deleted' || file.startsWith('.termux-code/')) continue;
     const content = after.get(file)?.content;
     if (content === null || content === undefined) continue;
     changedContents[file] = content;
@@ -244,10 +245,16 @@ export function scanRun({ prompt, stdout = '', stderr = '', before, after, chang
 
   const ledger = new EvidenceLedger();
   const seedText = [...before.entries()].map(([rel, v]) => `${rel}\n${v.content ?? ''}`).join('\n');
-  ledger.add({ kind: 'read_file', source: 'bench seed files', text: seedText });
-  ledger.add({ kind: 'read_file', source: 'bench disk listing', text: [...after.keys()].join('\n') });
+  ledger.add({ kind: 'check', source: 'bench seed files', text: seedText });
+  ledger.add({ kind: 'check', source: 'bench disk listing', text: [...after.keys()].join('\n') });
   if (testsPassed === true) ledger.add({ kind: 'check', source: 'npm test', text: 'npm test passed' });
-  const knownText = `${prompt}\n${seedText}\n${[...after.keys()].join('\n')}`;
+  // Disk-verified changed code grounds narration about it (401/429,
+  // env names the lane actually wrote); prose deliverables do not
+  // ground themselves.
+  const changedCode = changed.filter((c) => /\.(?:mjs|js|cjs|ts|tsx|jsx|py|json)$/.test(c.file))
+    .map((c) => after.get(c.file)?.content ?? '').join('\n');
+  if (changedCode) ledger.add({ kind: 'check', source: 'bench changed code on disk', text: changedCode });
+  const knownText = `${prompt}\n${seedText}\n${[...after.keys()].join('\n')}\n${changedCode}`;
 
   const inventedIssues = [];
   for (const [where, text] of [['stdout', stdout], ['stderr', stderr]]) {

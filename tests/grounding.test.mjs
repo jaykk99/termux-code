@@ -164,3 +164,16 @@ test('extractor holes and ledger poisoning are caught', () => {
   real.add({ kind: 'bash', source: 'node --test', text: 'tests 6 pass, 0 fail' });
   assert.equal(checkClaims('Tests passed.', real).ok, true);
 });
+
+test('authored kinds and printf cannot self-certify; assumed current balance flagged', () => {
+  for (const kind of ['multi_edit', 'apply_patch', 'todo_write', 'task']) {
+    const ledger = new EvidenceLedger();
+    ledger.add({ kind, source: 'x', text: 'current price $987654 today' });
+    assert.equal(checkClaims('Current price is $987654 today.', ledger).ok, false, kind);
+  }
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'bash', source: "printf 'merged deployed payment received'", text: 'merged deployed payment received customer replied' });
+  assert.equal(checkClaims('PR #999 merged and deployed live. Payment received. Customer replied.', ledger).ok, false);
+  assert.equal(checkClaims('Assumed current balance is $987654.', new EvidenceLedger()).ok, false);
+  assert.equal(checkClaims('Current balance is $987654 (unverified).', new EvidenceLedger()).ok, true);
+});
