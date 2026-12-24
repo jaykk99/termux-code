@@ -2305,7 +2305,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* preflight is best-effort; model path remains */ }
   }
-  metrics.drift = { reanchors: 0, sideWork: [], total: 0, todoChurn: 0 };
+  metrics.drift = { reanchors: 0, sideWork: [], total: 0, todoChurn: 0, neutralStreak: 0 };
   let pendingBatchCalls = []; // split-batch remainder, runs next steps automatically
   const driftBudget = new DriftBudget(); // capped decay: alternation cannot evade
   const baselineExists = new Set(anchor.deliverables.filter((f) => root && existsSync(path.join(root, f))));

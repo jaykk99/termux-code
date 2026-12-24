@@ -127,12 +127,12 @@ describe('changed=touched existence split (audit 388)', () => {
 
 import { RepeatedEditGuard } from '../lib/loop-breaker.mjs';
 describe('distinct-file rotation farming (audit 388)', () => {
-  it('40 distinct paths since check holds the 41st new path', () => {
+  it('160 distinct paths since check holds the 161st new path', () => {
     const g = new RepeatedEditGuard();
-    for (let i = 0; i < 40; i++) g.record({ name: 'write_file', args: { path: `casino${i}.mjs`, content: 'x' } });
-    const held = g.shouldHold({ name: 'write_file', args: { path: 'casino40.mjs', content: 'x' } });
+    for (let i = 0; i < 160; i++) g.record({ name: 'write_file', args: { path: `casino${i}.mjs`, content: 'x' } });
+    const held = g.shouldHold({ name: 'write_file', args: { path: 'casino160.mjs', content: 'x' } });
     assert.equal(held?.kind, 'distinct-total');
     g.noteCheckPassed();
-    assert.equal(g.shouldHold({ name: 'write_file', args: { path: 'casino40.mjs', content: 'x' } }), null);
+    assert.equal(g.shouldHold({ name: 'write_file', args: { path: 'casino160.mjs', content: 'x' } }), null);
   });
 });

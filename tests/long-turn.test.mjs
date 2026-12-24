@@ -91,7 +91,7 @@ test('diagnostics distinguish actual calls from budget and count returned result
   assert.equal(runErrors.fixed,0);
   assert.equal(runErrors.unresolved,0);
   assert.match(runId,/^run-/);
-  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'.',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null,taskGoal:'List workspace',deliverables:[],plainChat:false,drift:{reanchors:0,sideWork:[],total:0,todoChurn:0},fileLines:{},routesUsed:[]});
+  assert.deepEqual(rest,{completionCalls:2,toolResults:1,verification:'not_run',stopReason:'model_answer',summaryFiles:[],summaryChecks:[],summaryPlan:[],summaryPrinted:true,observedCheck:null,reportSteps:[{tool:'list_dir',target:'.',ok:true,result:'ok · README.md'}],reportRoutes:[{route:'mock/test',status:'used',reason:'',count:2}],reportSideWork:[],reportPrompt:'List workspace',pathMisses:[],pathMissCount:0,argRepairs:[],searchGap:null,taskGoal:'List workspace',deliverables:[],plainChat:false,drift:{reanchors:0,sideWork:[],total:0,todoChurn:0,neutralStreak:1},fileLines:{},routesUsed:[]});
 });
 test('empty replies do not count as successful answers', async () => {
   const metrics = {};
