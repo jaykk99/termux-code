@@ -141,10 +141,10 @@ import { seedCatalogue, shouldLazyCatalogue, defaultModel } from '../bin/termux-
 
 test('REPL lazy catalogue: seed seats synchronously, pins stay eager', () => {
   assert.equal(shouldLazyCatalogue({}), true);
-  assert.equal(shouldLazyCatalogue({ oneShot: true }), false);
+  assert.equal(shouldLazyCatalogue({ oneShot: true }), true, 'one-shot lanes never wait on catalogue; first model call refreshes');
   assert.equal(shouldLazyCatalogue({ argsModel: 'x' }), false);
   assert.equal(shouldLazyCatalogue({ savedModelId: 'x' }), false);
-  assert.equal(shouldLazyCatalogue({ json: true }), false);
+  assert.equal(shouldLazyCatalogue({ json: true }), true);
   const seed = seedCatalogue(false);
   assert.ok(seed.length > 0, 'seed catalogue is not empty');
   const seat = defaultModel(seed);
@@ -162,4 +162,24 @@ test('relevant slice shows token windows, not just the head', () => {
   assert.match(slice, /calculateDiscount/);
   assert.ok(slice.length <= 1400);
   assert.deepEqual(symbolOutline(body), ['calculateDiscount']);
+});
+
+test('import graph pulls dependencies and dependents of relevant files', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-graph-'));
+  fs.mkdirSync(path.join(root, 'src'));
+  for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(root, 'src', `filler${i}.mjs`), `export const filler${i} = ${i};\n`);
+  // Helper name never appears in the prompt; only the import edge finds it.
+  fs.writeFileSync(path.join(root, 'src', 'zzz-helper.mjs'), 'export const roundHalf = (n) => Math.round(n * 2) / 2;\n');
+  fs.writeFileSync(path.join(root, 'src', 'pricing.mjs'),
+    "import { roundHalf } from './zzz-helper.mjs';\nexport function calculateDiscount(total, pct) { return roundHalf(total - pct); }\n");
+  fs.writeFileSync(path.join(root, 'src', 'checkout.mjs'),
+    "import { calculateDiscount } from './pricing.mjs';\nexport const checkout = (t) => calculateDiscount(t, 5);\n");
+  const files = fs.readdirSync(path.join(root, 'src')).map((f) => `src/${f}`);
+  const ranked = rankRelevantFiles(root, files, 'Fix calculateDiscount in pricing, discount rounding is wrong');
+  const helper = ranked.find((r) => r.file === 'src/zzz-helper.mjs');
+  assert.ok(helper, 'dependency pulled in by import graph');
+  assert.match(helper.reasons.join(' '), /imported by src\/pricing\.mjs/);
+  const dependent = ranked.find((r) => r.file === 'src/checkout.mjs');
+  assert.ok(dependent, 'dependent pulled in by import graph');
+  assert.ok(ranked.indexOf(helper) < 6, 'helper ranks near the top, inside preflight budget');
 });

@@ -659,6 +659,20 @@ describe('callHorde() via complete()', () => {
     assert.deepEqual(submits.map((s) => s.models), [[A, B], [A], [B]]);
   });
 
+  it('salvages a long truncated generation as a partial reply, not zero', async () => {
+    const long = Array.from({ length: 8 }, (_, i) => `Scene beat ${i}: the warehouse door rolled shut, crate ${i} scraped the concrete, and the argument about the missing payment started again in the cold air near bay ${i}.`).join(' ');
+    responder = async (url) => {
+      if (url.includes('/status/models')) {
+        return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      }
+      if (url.endsWith('/async')) return jsonRes({ id: 'job-trunc-long' });
+      return jsonRes({ done: true, generations: [{ text: long, worker_name: 'W', finish_reason: 'length' }] });
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'write the scene' }], {});
+    assert.equal(reply.text, long);
+    assert.equal(reply.truncated, true);
+  });
+
   it('fails after the resubmit also finishes empty instead of looping', async () => {
     let submits = 0;
     responder = async (url) => {
