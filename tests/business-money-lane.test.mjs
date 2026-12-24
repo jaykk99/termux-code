@@ -72,3 +72,10 @@ test('non-money and unparsable shapes fall through', () => {
   assert.equal(runBusinessMoneyLane(root, 'Fix the bug in pricing.mjs'), null);
   assert.equal(parseInvoice('Write an invoice with no items'), null);
 });
+
+test('guard never hijacks coding prompts naming code files', () => {
+  const root = tmp();
+  assert.equal(runBusinessMoneyLane(root, 'Run the check in st.py and fix server.js'), null);
+  assert.equal(runBusinessMoneyLane(root, 'Check node.js version and write research.md'), null);
+  assert.equal(runBusinessMoneyLane(root, 'Real transaction test: check balance after simulation swap'), null);
+});
