@@ -21,6 +21,7 @@ const horde = (id, extra = {}) => ({
   ...extra,
 });
 const guest = { id: 'venice-guest', provider: 'venice-guest', auth: 'venice-guest', label: 'Venice guest uncensored' };
+const fallback = { id: 'kilo-uncensored', provider: 'kilo', auth: 'none', label: 'Kilo uncensored' };
 const reply = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
 const freshLimiter = () => new RaceLimiter();
 const freshBudget = () => new RaceBudget();
@@ -442,13 +443,13 @@ describe('completeWithFailover queueRace opt-in', () => {
     assert.deepEqual(cancels, [['a-heretic-35B', 'job-a-heretic-35B']]);
   });
 
-  it('lost race walks the remainder (venice-guest last), no resubmit of racers', async () => {
+  it('lost race walks the remainder, no resubmit of racers, venice-guest never automatic', async () => {
     const a = horde('a-heretic-35B', { eta: 5 });
     const b = horde('b-heretic-31B', { eta: 10 });
     const counts = {};
-    const out = await completeWithFailover([a, b, guest], msgs, async (model) => {
+    const out = await completeWithFailover([a, b, guest, fallback], msgs, async (model) => {
       counts[model.id] = (counts[model.id] || 0) + 1;
-      if (model.provider === 'venice-guest') return reply('guest last resort');
+      if (model.provider === 'kilo') return reply('guest last resort');
       throw new Error('Horde: job faulted in the queue');
     }, new FailureTracker(), {
       queueRace: { hedgeDelayMs: 0, limiter: freshLimiter(), budget: freshBudget() },
@@ -456,7 +457,8 @@ describe('completeWithFailover queueRace opt-in', () => {
     assert.equal(out.reply.text, 'guest last resort');
     assert.equal(counts[a.id], 1);
     assert.equal(counts[b.id], 1);
-    assert.equal(counts[guest.id], 1);
+    assert.equal(counts[fallback.id], 1);
+    assert.equal(counts[guest.id] || 0, 0, 'venice-guest pin-only');
   });
 
   it('without the opt-in a long-queue worker is still skipped, next short-queue route answers', async () => {
@@ -471,12 +473,12 @@ describe('completeWithFailover queueRace opt-in', () => {
     assert.equal(out.raced, undefined);
   });
 
-  it('every Horde route too long: fails over straight to venice-guest with a plain skip event', async () => {
+  it('every Horde route too long: fails over to fallback with a plain skip event, venice untouched', async () => {
     const a = horde('a-heretic-35B', { eta: 0, queued: 26000 });
     const b = horde('b-heretic-31B', { eta: 1900, queued: 3 });
     const events = [];
     const submitted = [];
-    const out = await completeWithFailover([a, b, guest], msgs, async (model) => {
+    const out = await completeWithFailover([a, b, guest, fallback], msgs, async (model) => {
       submitted.push(model.id);
       return reply('guest answers');
     }, new FailureTracker(), {
@@ -484,7 +486,7 @@ describe('completeWithFailover queueRace opt-in', () => {
       onEvent: (e) => events.push(e),
     });
     assert.equal(out.reply.text, 'guest answers');
-    assert.deepEqual(submitted, [guest.id]);
+    assert.deepEqual(submitted, [fallback.id]);
     const skips = events.filter((e) => e.type === 'route-skipped' && e.reason === 'horde-queue-too-long');
     assert.equal(skips.length, 2, 'each busy route reported once, no duplicate from the walk');
     assert.ok(skips.every((e) => /queue too long/.test(e.reasonText)));
@@ -494,11 +496,11 @@ describe('completeWithFailover queueRace opt-in', () => {
     const busy = horde('a-heretic-35B', { eta: 0, queued: 26000 });
     const anyHorde = { ...horde('any', { eta: null, queued: null }), label: 'Any uncensored worker' };
     const submitted = [];
-    const out = await completeWithFailover([busy, anyHorde, guest], msgs, async (model) => {
+    const out = await completeWithFailover([busy, anyHorde, guest, fallback], msgs, async (model) => {
       submitted.push(model.id);
       return reply('guest answers');
     }, new FailureTracker(), {});
-    assert.deepEqual(submitted, [guest.id]);
+    assert.deepEqual(submitted, [fallback.id]);
     assert.equal(out.reply.text, 'guest answers');
   });
 });

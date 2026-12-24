@@ -30,7 +30,7 @@ test('refusal and empty replies walk on, never final', async () => {
 test('quota plus IP block mix still reaches a live route', async () => {
   // Quota parks the whole provider (shared allowance), so the live
   // route must be a different provider, as in the real chain.
-  const models = [route('a'), route('b'), { id: 'c', provider: 'venice-guest', label: 'c uncensored' }];
+  const models = [route('a'), route('b'), { id: 'c', provider: 'kilo', label: 'c uncensored' }];
   const { reply } = await completeWithFailover(models, [], async (m) => {
     if (m.id === 'a') { const e = new Error('429 quota'); e.status = 429; throw e; }
     if (m.id === 'b') throw new Error('Horde 403 (TimeoutIP): blocked');
