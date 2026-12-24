@@ -279,16 +279,17 @@ describe('completeWithFailover()', () => {
     // reach venice at all, on every re-walk.
     const horde = (n) => M(`rung-${n}`, 'horde', 'horde');
     const models = [horde(1), horde(2), horde(3), horde(4), horde(5), horde(6),
+      M('kilo-uncensored', 'kilo', 'none'),
       M('deepseek-uncensored', 'venice-guest', 'venice-guest')];
     const calls = [];
     const out = await completeWithFailover(models, [], async (m) => {
       calls.push(`${m.provider}/${m.id}`);
-      return m.provider === 'venice-guest'
+      return m.provider === 'kilo'
         ? { text: 'the answer', toolCalls: [] }
         : { text: "I can't help with that.", toolCalls: [] };
     }, new FailureTracker(), { maxAttempts: 4, emptyRetry: true });
-    assert.equal(out.model.provider, 'venice-guest');
-    assert.ok(calls.includes('venice-guest/deepseek-uncensored'));
+    assert.equal(out.model.provider, 'kilo');
+    assert.ok(!calls.some((c) => c.startsWith('venice-guest')), 'venice-guest pin-only: diversity never burns its cap');
   });
 
   it('tries route diversity across providers before failing into a park', async () => {
@@ -836,7 +837,7 @@ describe('gateway-path failures do not poison the shared tracker', () => {
   // gateway path broke (its registry, its egress limit, its host)
   // must not park providers the direct walk has not tried yet —
   // that manufactured a zero-request "No models available" stop.
-  const models = () => [M('h1', 'horde', 'horde'), M('h2', 'horde', 'horde'), M('h3', 'horde', 'horde'), M('v1', 'venice-guest', 'none')];
+  const models = () => [M('h1', 'horde', 'horde'), M('h2', 'horde', 'horde'), M('h3', 'horde', 'horde'), M('k1-uncensored', 'hf', 'hf')];
   const gwErr = (code, message, status, extra = {}) => Object.assign(new Error(message), { code, status, viaGateway: true, ...extra });
   const ok = (model) => ({ text: `from ${model.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'x' } });
   const directWalk = async (list, tracker, bad) => {
@@ -878,9 +879,9 @@ describe('gateway-path failures do not poison the shared tracker', () => {
       gwCalls++;
       throw gwErr('RATE_LIMIT', 'Upstream 429 rate limit; retry-after: 60', 429, { retryAfterSeconds: 60 });
     }, tracker, { sessionBadModels: bad, transientRetries: 0, viaGateway: true }));
-    assert.equal(gwCalls, 2); // one horde, one venice-guest; siblings skipped locally
+    assert.equal(gwCalls, 2); // one horde, one kilo; siblings skipped locally
     assert.equal(tracker.isQuotaBlocked('horde'), false);
-    assert.equal(tracker.quotaRemainingMs('venice-guest'), 0);
+    assert.equal(tracker.quotaRemainingMs('hf'), 0);
     const { calls } = await directWalk(list, tracker, bad);
     assert.equal(calls, 1);
   });
@@ -1695,7 +1696,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     // network errors and never reached Venice guest, because only queue
     // timeouts triggered the family skip. A network failure is route
     // level: every Horde model goes through the same API host.
-    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante'), hordeM('koboldcpp/Stheno'), M('venice-one', 'venice-guest', 'none')];
+    const models = [hordeM('koboldcpp/G4-Mer'), hordeM('koboldcpp/Rocinante'), hordeM('koboldcpp/Stheno'), M('hf-one-uncensored', 'hf', 'hf')];
     const seen = [];
     const tr = new FailureTracker();
     const { model, attempts } = await completeWithFailover(models, [], async (m) => {
@@ -1703,8 +1704,8 @@ describe('Horde queue timeout — family skip and job resume', () => {
       if (m.provider === 'horde') throw new Error('fetch failed');
       return replyFor(m);
     }, tr, { pinFirst: models[0], maxRetryDelayMs: 0 });
-    assert.deepEqual(seen, ['koboldcpp/G4-Mer', 'koboldcpp/G4-Mer', 'venice-one'], 'the first Horde model gets its one transient retry, then the family is skipped and the fallback answers');
-    assert.equal(model.id, 'venice-one');
+    assert.deepEqual(seen, ['koboldcpp/G4-Mer', 'koboldcpp/G4-Mer', 'hf-one-uncensored'], 'the first Horde model gets its one transient retry, then the family is skipped and the fallback answers');
+    assert.equal(model.id, 'hf-one-uncensored');
     assert.equal(attempts.filter((a) => a.skipped).length, 2, 'the other two Horde models are logged as skipped, not failed');
     assert.ok(attempts.filter((a) => a.skipped).every((a) => a.provider === 'horde'));
     assert.equal(tr.failures('horde'), 1, 'one failure is recorded, but the provider is not parked');
@@ -2371,19 +2372,17 @@ describe('route health reorders the live walk', () => {
     assert.equal(out.model.id, idle.id);
   });
 
-  it('all Horde routes too long: goes straight to venice-guest, never submits a Horde job', async () => {
+  it('all Horde routes too long: fails plainly, venice-guest cap never burned automatically', async () => {
     const a = { ...horde35('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 0, queued: 26000 };
     const b = { ...horde35('Qwen/Qwen4-35B-A3B'), eta: 1900, queued: 2 };
     const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
     const tried = [];
     const events = [];
-    const out = await completeWithFailover([a, b, guest], [], async (m) => {
+    await assert.rejects(completeWithFailover([a, b, guest], [], async (m) => {
       tried.push(m.id);
-      if (m.provider === 'horde') throw new Error('long-queue route must not be submitted');
       return ok;
-    }, null, { retryBaseMs: 0, onEvent: (e) => events.push(e) });
-    assert.deepEqual(tried, [guest.id]);
-    assert.equal(out.model.provider, 'venice-guest');
+    }, null, { retryBaseMs: 0, onEvent: (e) => events.push(e) }));
+    assert.deepEqual(tried, [], 'no Horde submit, no automatic venice-guest burn');
     const skips = events.filter((e) => e.type === 'route-skipped' && e.reason === 'horde-queue-too-long');
     assert.equal(skips.length, 2);
     assert.ok(skips.every((e) => /queue too long/.test(e.reasonText)));
@@ -2475,7 +2474,7 @@ describe('route health reorders the live walk', () => {
     await completeWithFailover(models, [], async (m) => { tried.push(m.provider); return ok; }, null,
       { retryBaseMs: 0, routeHealth: health });
     assert.deepEqual(tried, ['horde'], 'horde still walks before the capped last resort');
-    const plan = reorderPlanByHealth(buildFailoverPlan(models), health);
+    const plan = reorderPlanByHealth(buildFailoverPlan(models, null, { includeVeniceGuest: true }), health);
     assert.equal(plan[plan.length - 1].provider, 'venice-guest');
   });
 

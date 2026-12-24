@@ -19,7 +19,8 @@ describe('better models first everywhere', () => {
     assert.equal(modelTier(M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'venice-guest', { free: true })), 3);
     assert.equal(modelTier(M('olafangensan-glm-4.7-flash-heretic', 'venice-guest', 'venice-guest', { free: true })), 3);
     assert.equal(modelTier(M('venice-uncensored-1-2', 'venice-guest', 'venice-guest', { free: true })), 1);
-    const plan = buildFailoverPlan(guest, null).filter((m) => m.provider === 'venice-guest');
+    const plan = buildFailoverPlan(guest, null, { includeVeniceGuest: true }).filter((m) => m.provider === 'venice-guest');
+    assert.deepEqual(buildFailoverPlan(guest, null), [], 'venice-guest is pin-only, never automatic');
     assert.deepEqual(plan.map((m) => m.id), guest.map((m) => m.id));
   });
 
@@ -43,7 +44,7 @@ describe('better models first everywhere', () => {
       M('Judas-Uncensored-3.2-1B', 'horde', 'horde', { free: true }),
       ...guest,
       M('0bserverx/Qwen3.8-27B-Heretic:free', 'hf', 'hf', { free: true, tools: true }),
-    ], null);
+    ], null, { includeVeniceGuest: true });
     const ordered = orderRoutes(pool, 'heavy');
     assert.equal(ordered.at(-1).provider, 'venice-guest');
     const guestOrder = ordered.filter((m) => m.provider === 'venice-guest').map((m) => m.id);
@@ -69,18 +70,16 @@ describe('shared long-queue skip and status', () => {
 describe('venice-guest per-model failover', () => {
   const guestModels = directModels({}).filter((m) => m.provider === 'venice-guest');
 
-  it('a failed guest model tries the next guest model before parking the shared route', async () => {
+  it('a failed pinned guest model does not burn sibling guest models', async () => {
     const tracker = new FailureTracker();
     const tried = [];
-    const out = await completeWithFailover(guestModels, [], async (m) => {
+    await assert.rejects(completeWithFailover(guestModels, [], async (m) => {
       tried.push(m.id);
-      if (m.id === 'deepseek-v4-1-flash-uncensored') throw new Error('request timed out');
-      return { text: 'answer from next guest model', toolCalls: [], assistantMessage: { role: 'assistant', content: 'answer from next guest model' } };
-    }, tracker, {});
-    assert.deepEqual(tried, ['deepseek-v4-1-flash-uncensored', 'olafangensan-glm-4.7-flash-heretic']);
-    assert.equal(out.model.id, 'olafangensan-glm-4.7-flash-heretic');
+      throw new Error('request timed out');
+    }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
+    assert.deepEqual(tried, ['deepseek-v4-1-flash-uncensored'], 'pinned guest: exactly one cap spend, no sibling burn');
     assert.ok(tracker.modelParked?.('venice-guest', 'deepseek-v4-1-flash-uncensored'), 'failed guest model parked');
-    assert.equal(tracker.isQuotaBlocked?.('venice-guest'), false, 'shared route stays open for the next guest model');
+    assert.equal(tracker.isQuotaBlocked?.('venice-guest'), true, 'failed pinned guest parks the shared route');
   });
 
   it('a capped guest model parks the whole shared route immediately', async () => {
@@ -88,19 +87,19 @@ describe('venice-guest per-model failover', () => {
     let calls = 0;
     const err = new Error('venice-guest daily cap reached');
     err.capped = true;
-    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw err; }, tracker, {}), FailoverError);
+    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw err; }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
     assert.equal(calls, 1, 'no other guest model burns the shared cap');
     assert.ok(tracker.quotaRemainingMs('venice-guest') > 60_000);
   });
 
-  it('when the last guest model fails, the whole guest route is parked so outage walks skip it', async () => {
+  it('when a pinned guest model fails, the whole guest route is parked so outage walks skip it', async () => {
     const tracker = new FailureTracker();
     let calls = 0;
-    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw new Error('unusable reply'); }, tracker, {}), FailoverError);
-    assert.equal(calls, 3, 'all three guest models get one attempt each');
+    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw new Error('unusable reply'); }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
+    assert.equal(calls, 1, 'one pinned guest attempt, siblings never burn the shared cap');
     assert.ok(tracker.quotaRemainingMs('venice-guest') > VENICE_GUEST_PARK_MS - 5_000);
-    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw new Error('unusable reply'); }, tracker, {}), FailoverError);
-    assert.equal(calls, 3, 'parked guest route is not re-asked');
+    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw new Error('unusable reply'); }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
+    assert.equal(calls, 1, 'parked guest route is not re-asked');
   });
 });
 
