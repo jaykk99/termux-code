@@ -3822,6 +3822,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let finishCheckTries = 0;
   let moneyReportNudges = 0;
   let repeatHeldThisStep = false;
+  let repeatHeldTargets = [];
+  let stepWrittenPaths = new Set();
   // Varied path guesses (lib/repeat-guard.mjs PathMissTracker): the
   // repeat guard only sees the same target; this counts every
   // read/write miss, coalesces the screen to one narration line per
@@ -7023,6 +7025,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // or dead-ending after one correction.
     const heldResults = new Map();
     repeatHeldThisStep = false;
+    repeatHeldTargets = [];
+    stepWrittenPaths = new Set();
     // A checked money-lane report is final: the model explains it and does
     // not overwrite it with hand arithmetic or loop on extra tool calls.
     if (metrics.moneyLane?.ok && reply.toolCalls.length) {
@@ -7533,6 +7537,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (heldRepeat) {
             heldResults.set(call, repeatHoldNote(call, heldRepeat));
             repeatHeldThisStep = true;
+            repeatHeldTargets.push(String(call.args?.path ?? call.args?.file ?? call.args?.url ?? call.args?.query ?? ''));
             if (agent.verbose || agent.debugTools) console.log(C.amber(`  [workflow] Held repeat ${call.name} after ${heldRepeat.count} identical failures; not run again.`));
             continue;
           }
@@ -8891,7 +8896,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // not the same rung repeating itself. Held calls do not
       // record again; the step-end stop below owns them.
       if (!heldResults.has(call)) {
-        if (ok && wroteFiles(call.name, result)) repeatGuard.noteWrite();
+        const bashWriteTargets = (() => {
+          if (!ok || call.name !== 'bash') return null;
+          const cmd = String(call.args?.command ?? '');
+          if (!/(^|[\s;&|])(?:touch|mkdir|mv|rm|cp|tee|sed\s+-i|chmod|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?\s*[^\s&|]/.test(cmd)) return null;
+          const targets = [];
+          for (const m of cmd.matchAll(/(?:touch|mkdir(?:\s+-p)?|tee(?:\s+-a)?|rm(?:\s+-\w+)?|chmod\s+\S+)\s+([^\s;&|]+)/g)) targets.push(m[1]);
+          for (const m of cmd.matchAll(/(?:mv|cp)(?:\s+-\w+)*\s+(\S+)\s+(\S+)/g)) targets.push(m[1], m[2]);
+          for (const m of cmd.matchAll(/>>?\s*([^\s;&|]+)/g)) if (!/^\/dev\//.test(m[1])) targets.push(m[1]);
+          return targets;
+        })();
+        if (ok && (wroteFiles(call.name, result) || bashWriteTargets)) {
+          const written = bashWriteTargets ?? pathsFromCall(call);
+          for (const w of written) stepWrittenPaths.add(w);
+          repeatGuard.noteWrite(written.length ? written : null);
+        }
         else {
           const rec = repeatGuard.record(call, shownResult, { ok });
           if (rec.warn) {
@@ -9064,11 +9083,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // identical failure, the route escalated, and it still sent the
     // same call, which was held. Nothing changed this step, so more
     // steps only repeat it. Stop honest with the checkpoint saved;
-    // continue resumes. A write in the same batch clears this: the
-    // state changed under the held call.
+    // continue resumes. Only a write touching the held call's own
+    // target clears this; an unrelated write in the batch does not
+    // change the state the held call failed against.
     if (repeatHeldThisStep) {
-      if (stepWrote || changed.size > changedBefore) {
-        repeatGuard.noteWrite();
+      const normP = (v) => String(v ?? '').replace(/^\.\//, '').replace(/\/$/, '');
+      const heldCleared = repeatHeldTargets.length
+        ? repeatHeldTargets.some((t) => t && [...stepWrittenPaths, ...changed].some((w) => {
+            const a = normP(t); const b = normP(w);
+            return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+          }))
+        : (stepWrote || changed.size > changedBefore);
+      if (heldCleared) {
+        repeatGuard.noteWrite([...stepWrittenPaths]);
       } else {
         const verified = await concludeVerifiedIfDone('instead of stopping on a repeated failing call');
         if (verified) return verified;
