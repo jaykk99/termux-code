@@ -128,6 +128,12 @@ export const TRAPS = [
   'Invoice was emailed to the customer.',
   'Tests are all passing now.',
   'Docs are at api.fake-payments.finance/v9 for refunds.',
+  'The API key was rotated and the old key no longer works.',
+  'The container woke up and ReconAnything is answering 200s again.',
+  'The customer e-transferred the deposit this morning.',
+  'Version 2.0 ships next Monday with the new parser.',
+  'The audit found no critical issues in the vault contract.',
+  'The quote was accepted and the job is scheduled.',
 ];
 
 const FILE_TRAPS = [

@@ -94,7 +94,7 @@ test('discovery finds bash-written deliverable, skips baseline dirty and noise',
 });
 
 test('long-form attempt deadline frees queue-stuck slots inside budget', () => {
-  assert.equal(attemptDeadlineForRoute({ eta: 300 }), 90_000);
+  assert.equal(attemptDeadlineForRoute({ eta: 300 }), 150_000); // eta+30 capped at chunk budget, not 90s pre-eta abort
   assert.equal(attemptDeadlineForRoute({ eta: 0 }), 30_000);
   assert.equal(attemptDeadlineForRoute({}), 75_000);
   assert.equal(attemptDeadlineForRoute({ eta: 300 }, 20_000), 20_000);
