@@ -212,6 +212,7 @@
     "tests/source-taint-race-366.test.mjs",
     "tests/audit-p0-367.test.mjs",
     "tests/consumed-checkpoint-longform-369.test.mjs",
+    "tests/long-explain-grounding-370.test.mjs",
     "tests/chat-intent.test.mjs",
     "tests/finish-conclusion.test.mjs",
     "tests/secrets-case9.test.mjs",
