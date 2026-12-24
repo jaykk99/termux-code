@@ -12,7 +12,7 @@ import { completeViaGateway, runFailoverTurn, defaultModel, turn, resolveOneShot
 import { createNarration } from '../lib/narration.mjs';
 import { createWorkStatus } from '../lib/work-status.mjs';
 import { SessionStore } from '../lib/sessions.mjs';
-import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot } from '../lib/task-checkpoint.mjs';
+import { writeTaskCheckpoint, readTaskCheckpoint, checkpointSnapshot, listOpenCheckpoints } from '../lib/task-checkpoint.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { runTool, run } from '../lib/tools.mjs';
 import { getProxyRuntime, setProxyRuntime, ProxyRuntime } from '../lib/proxy.mjs';
@@ -1517,7 +1517,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(out, 'It waits between attempts.');
       assert.ok(!lines.some((l) => l.includes('Found an unfinished task checkpoint')));
       assert.ok(lines.some((l) => l.includes('parked in this workspace')));
-      assert.ok(await readTaskCheckpoint(root), 'the earlier unfinished task is parked, resumable by its own prompt, never silently destroyed');
+      assert.ok((await listOpenCheckpoints(root)).some((r) => r.prompt.includes('remove command')), 'the earlier unfinished task is parked (hash slot), resumable by its own prompt, never silently destroyed');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

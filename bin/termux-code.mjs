@@ -1851,6 +1851,38 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     printAnswer(chatIntent.exact);
     return chatIntent.exact;
   }
+  // Checkpoint before turn-path lanes (2026-12-24): one-shot early
+  // lanes checkpointed in bin (#374) but REPL turn lanes returned
+  // before saveTaskCheckpoint existed, so a kill during a lane (or
+  // a partial lane ending) left no record of this task, and a
+  // parked other task could be overwritten with nothing saved for
+  // either. Write the substantive task first; a verified lane
+  // conclusion clears it in turn(), a partial keeps it resumable.
+  if (root && !agent.isSubagent && !chatIntent.chat
+      && (progress.coding || progress.outputFile || progress.urls?.length
+        || isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest)
+        || outageEligibleTask({ request: originalRequest, resumed: Boolean(resumedTask) }))) {
+    try {
+      await writeTaskCheckpoint(root, checkpointSnapshot(progress, {
+        prompt: redactSecrets(resumedTask?.prompt || originalRequest),
+        promptHash: resumedTask?.promptHash || null,
+        promptPath: activeBigPrompt?.path ?? resumedTask?.promptPath ?? null,
+        stopReason: 'lane_start',
+        sessionId: agent.sessionId ?? null,
+        plan: planSteps.length ? planSteps : resumedTask?.plan,
+        modules: resumedTask?.modules ?? [],
+        changedFiles: resumedTask?.changedFiles ?? [],
+        checks: resumedTask?.checks ?? [],
+        parkedRoutes: resumedTask?.parkedRoutes ?? [],
+        unverified: resumedTask?.unverified ?? null,
+        hordeJobs: resumedTask?.hordeJobs || [],
+        partial: resumedTask?.partial || null,
+        failurePacket: resumedTask?.failurePacket || null,
+        buildState: resumedTask?.buildState || null,
+        externalEffects,
+      }));
+    } catch { /* checkpoint is best effort; lanes still run */ }
+  }
   // Pre-model fast lanes (CC quote, Node LTS facts, plain git/ls asks)
   // run their tool without the per-call gate the turn loop applies, so
   // the owner's explicit rules are enforced here instead: a deny rule
@@ -7934,6 +7966,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // model can cite and save real content instead of an excerpt.
             saveFetchChars: Boolean(progress.outputFile),
             changedFiles: [...changed],
+            // compare_quotes binds source+figures to pages actually
+            // fetched this turn; model-supplied source/time alone
+            // never ranks as verified.
+            fetchedEvidence: evidenceLedger.entries
+              .filter((e) => e.kind === 'fetch' && /^https:\/\//i.test(String(e.source || '')))
+              .map((e) => ({ url: e.source, text: e.evidenceText || '' })),
             // The read_resource and search_tools tools resolve against the same live
             // list the namespaced MCP tools use; search_tools also marks schemas loaded.
             mcpServers: agent.mcpServers || [],
@@ -9827,6 +9865,22 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // after edits and a failed check, with no checkpoint to resume from).
   if (root && !agent.isSubagent) {
     let recovered = await readTaskCheckpoint(root, sessionId);
+    // Parked-task adoption: the session file may hold a different
+    // task while this prompt continues a parked one (relocated to
+    // its hash slot on overwrite). Scan open checkpoints whenever
+    // the session record does not relate, not only when it is absent.
+    if (recovered && !agent.statelessOneShot) {
+      let lastUserText1 = '';
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText1 = messages[i].content; break; }
+      }
+      if (!checkpointRelates(recovered, lastUserText1, { strict: Boolean(recovered.sessionId && recovered.sessionId !== sessionId) })) {
+        const open = await listOpenCheckpoints(root).catch(() => []);
+        const parkedMatch = open.find((r) => r.promptHash !== recovered.promptHash
+          && checkpointRelates(r, lastUserText1, { strict: r.sessionId !== sessionId }));
+        if (parkedMatch) { recovered = parkedMatch; parkedOtherTask = true; }
+      }
+    }
     if (!recovered && !agent.statelessOneShot) {
       // Relaunch orphan fix: the killed session's checkpoint is keyed
       // by ITS session id; a fresh relaunch mints a new one and used
@@ -10026,6 +10080,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     ? agent.buildBudgetMs
     : originalDeadlineMs !== null ? Math.max(1000, originalDeadlineMs - turnNow()) : null;
   hotTaskDepth += 1;
+  // Stale flush from a prior turn must never resurrect its
+  // concluded checkpoint during this turn's lanes or after it.
+  if (!agent.isSubagent) activeCheckpointFlush = null;
   try {
     // Keep checkpoint storage improvements separate from recon execution.
     const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
@@ -10401,6 +10458,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         } catch { /* the checkpoint is best effort; the partial report still prints */ }
       }
       hotTaskDepth = Math.max(0, hotTaskDepth - 1);
+      activeCheckpointFlush = null;
       await printTaskSummary();
       throw err;
     }
@@ -10431,8 +10489,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     if (root && !agent.isSubagent) {
       try {
         const existing = await readTaskCheckpoint(root, sessionId);
-        if (!existing) {
-          const lastUser = [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+        const lastUser0 = [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+        // A parked different task is not this task's checkpoint:
+        // write B anyway (relocation parks A), never report resume
+        // pointing at A.
+        if (!existing || !(resumedCheckpoint || checkpointRelates(existing, lastUser0))) {
+          const lastUser = lastUser0;
           const progress = createTaskProgress(resumedCheckpoint?.prompt || lastUser);
           if (progress.coding || progress.outputFile || outageEligibleTask({ request: lastUser })) {
             await writeTaskCheckpoint(root, checkpointSnapshot(progress, {
@@ -10463,10 +10525,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       } catch { /* recovery must never break the session */ }
     }
     hotTaskDepth = Math.max(0, hotTaskDepth - 1);
+    activeCheckpointFlush = null;
     await printTaskSummary();
     return null;
   }
   hotTaskDepth = Math.max(0, hotTaskDepth - 1);
+  activeCheckpointFlush = null;
   agent.narrationController?.stop();
   await flushRunErrors(agent.metrics);
   const reason = agent.metrics?.stopReason;
@@ -10495,9 +10559,17 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // task-checkpoint-unsaved.json open, so a later related prompt would
   // resume a finished task). Only a concluded reason clears; anything
   // else keeps the record for the next run.
-  if (root && !agent.isSubagent && !parkedOtherTask &&
+  if (root && !agent.isSubagent &&
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
-    await clearTaskCheckpoint(root, sessionId);
+    // Clear only this task's record: with a parked other task the
+    // session file is this task's once it checkpointed (the parked
+    // record relocated to its hash slot), but a concluded plain
+    // chat that never checkpointed must not delete the parked one.
+    const sessionRecord = parkedOtherTask && !resumedCheckpoint
+      ? await readTaskCheckpoint(root, sessionId).catch(() => null) : null;
+    const sessionIsParkedOther = Boolean(sessionRecord && !checkpointRelates(sessionRecord,
+      [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || ''));
+    if (!sessionIsParkedOther) await clearTaskCheckpoint(root, sessionId);
     if (adoptedFromSessionId) await clearTaskCheckpoint(root, adoptedFromSessionId); // orphan never resurrects a finished task
     if (resumedCheckpoint?.promptHash) await clearCheckpointsByPromptHash(root, resumedCheckpoint.promptHash);
   }
@@ -11261,17 +11333,35 @@ async function main(workspaceOverride = null) {
       let earlyPreExisting = false;
       let earlyPromptHash = null;
       try {
-        const parked = (await listOpenCheckpoints(root).catch(() => []))
-          .find((r) => checkpointRelates(r, prompt)) || await readTaskCheckpoint(root, null);
-        earlyPromptHash = parked?.promptHash || null;
-        earlyPreExisting = Boolean(parked && checkpointRelates(parked, prompt));
-        if (!parked || checkpointRelates(parked, prompt)) {
-          const progress = createTaskProgress(prompt);
-          if (progress.coding || progress.outputFile) {
-            const snap = checkpointSnapshot(progress, { prompt, sessionId: null, stopReason: 'early_lane' });
-            earlyPromptHash = earlyPromptHash || snap.promptHash;
-            earlyCheckpointWritten = Boolean(await writeTaskCheckpoint(root, snap));
-          }
+        // Unsaved slot and relating record are different things: a
+        // relating record in a session slot must not license
+        // overwriting a different task in unsaved, a different
+        // parked hash must never be cleared by this lane's Done,
+        // and a rich relating record must not downgrade to a bare
+        // snapshot. Writing relocates a different unsaved task to
+        // its parked hash slot (lib/task-checkpoint.mjs).
+        const unsaved = await readTaskCheckpoint(root, null).catch(() => null);
+        const relating = (await listOpenCheckpoints(root).catch(() => []))
+          .find((r) => checkpointRelates(r, prompt)) || null;
+        earlyPreExisting = Boolean(unsaved && checkpointRelates(unsaved, prompt));
+        const progress = createTaskProgress(prompt);
+        if (progress.coding || progress.outputFile
+            || isMoneyReportTask(prompt) || isMoneyActionTask(prompt)) {
+          const snap = checkpointSnapshot(progress, {
+            prompt: relating?.prompt || prompt,
+            promptHash: relating?.promptHash || null,
+            promptPath: relating?.promptPath ?? null,
+            sessionId: null, stopReason: 'early_lane',
+            plan: relating?.plan ?? [], modules: relating?.modules ?? [],
+            changedFiles: relating?.changedFiles ?? [], checks: relating?.checks ?? [],
+            parkedRoutes: relating?.parkedRoutes ?? [], unverified: relating?.unverified ?? null,
+            hordeJobs: relating?.hordeJobs || [], partial: relating?.partial || null,
+            failurePacket: relating?.failurePacket || null,
+            buildState: relating?.buildState || null,
+            externalEffects: relating?.externalEffects || [],
+          });
+          earlyPromptHash = snap.promptHash;
+          earlyCheckpointWritten = Boolean(await writeTaskCheckpoint(root, snap));
         }
       } catch { /* checkpoint best effort, lane still runs */ }
       try {
