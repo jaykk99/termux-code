@@ -79,9 +79,13 @@ describe('hf provider registration', () => {
   });
 
   it('resolves through resolveModel with the trusted URL', async () => {
-    const model = await resolveModel(
+    assert.equal(await resolveModel(
       { id: 'AEON-7/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-BF16', provider: 'hf', source: 'direct' },
       {}
+    ), null, 'keyless HF is a dead route, never resolves');
+    const model = await resolveModel(
+      { id: 'AEON-7/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-BF16', provider: 'hf', source: 'direct' },
+      { HF_TOKEN: 'x' }
     );
     assert.ok(model);
     assert.equal(model.url, 'https://api-inference.huggingface.co/models');

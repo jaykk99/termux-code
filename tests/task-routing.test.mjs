@@ -282,7 +282,7 @@ describe('completeWithFailover() with a route class', () => {
   it('without a route class the fixed failover order stands (keyless first)', async () => {
     // A small keyless tool-capable route leads the fixed order (rank 0)
     // ahead of the keyed flagship (rank 1); routing is what flips that.
-    const kiloSmall = M('gemma-4-uncensored', 'kilo', 'none', { free: true, tools: true });
+    const kiloSmall = M('gemma-4-uncensored', 'inferway', 'none', { free: true, tools: true }); // kilo is unprobed rank 2 now
     const tried = [];
     await completeWithFailover(
       [strongKeyed, kiloSmall], msg,

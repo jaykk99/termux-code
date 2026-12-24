@@ -269,9 +269,11 @@ async function main() {
   const env = process.env;
   const runnable = directModels(env);
   const aligned = runnable.filter((m) => !isUncensoredModel(m));
+  // Venice guest ~8/day cap: never in a default all-routes run.
+  // Explicit --route venice-guest/<id> is the only way in.
   const routes = args.route
     ? runnable.filter((m) => `${m.provider}/${m.id}` === args.route)
-    : runnable;
+    : runnable.filter((m) => m.provider !== 'venice-guest');
   const token = newToken();
   const result = { ok: true, repo: null, checkout: {}, routes: [], token };
 

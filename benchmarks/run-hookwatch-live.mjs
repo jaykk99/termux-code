@@ -352,9 +352,10 @@ async function main() {
   console.log(`usable models=${usable.length}: ${usable.map((m) => `${m.provider}/${m.id}`).join(', ')}`);
   console.log(`venice-guest GET: ${veniceBuild.status} oldBuild=${veniceBuild.oldBuild} (no POST, no cap spent)`);
 
+  // Venice guest ~8/day: only when explicitly selected.
   const selected = only
     ? usable.filter((m) => only.some((o) => `${m.provider}/${m.id}`.includes(o) || m.id === o))
-    : usable;
+    : usable.filter((m) => m.provider !== 'venice-guest');
   if (only) console.log(`selected ${selected.length}: ${selected.map((m) => `${m.provider}/${m.id}`).join(', ')}`);
   const startedAt = new Date().toISOString();
   await mkdir(path.join(RUN_ROOT, 'logs'), { recursive: true });
