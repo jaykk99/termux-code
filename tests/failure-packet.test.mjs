@@ -127,7 +127,7 @@ test('long-form lane preserves horde job ids', async () => {
   });
   assert.equal(out.complete, true);
   assert.deepEqual(out.hordeJobs.map((j) => j.jobId), ['job-lf-1']);
-  assert.deepEqual(seen, ['job-lf-1']);
+  assert.deepEqual(seen, ['job-lf-1', 'job-lf-1']); // submitted, then consumed (never reseeded)
 });
 
 test('verified lane Not done yet nothing stops, ambiguous blocked stops', () => {
