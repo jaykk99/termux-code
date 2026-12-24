@@ -5275,7 +5275,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (cleanScreen) {
           const line = (agent._snagDeduper ||= createNarrationDeduper())
-            .note('provider-nothing-answered', '  Snag: nothing answered this time. Retrying automatically.');
+            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing automatically.');
           if (line) console.log(C.amber(line));
         } else if (!metrics.hordePause) console.log(
           '\n' +
@@ -5291,7 +5291,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.providerFailureCategory = unavailable.category;
         if (cleanScreen) {
           const line = (agent._snagDeduper ||= createNarrationDeduper())
-            .note('provider-nothing-answered', '  Snag: nothing answered this time. Retrying automatically.');
+            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing automatically.');
           if (line) console.log(C.amber(line));
         }
         else {
