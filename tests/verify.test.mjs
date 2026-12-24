@@ -265,9 +265,9 @@ describe('observedCheckStatus', () => {
   });
 
   it('recognizes plain shell file checks and rejects masked fallbacks', () => {
-    assert.equal(observedCheckStatus('test -s hello.txt', 'exit 0\n'), 'passed');
-    assert.equal(observedCheckStatus('test -s hello.txt && wc -l < hello.txt', 'exit 0\n1\n'), 'passed');
-    assert.equal(observedCheckStatus('test -f hello.txt && test -s hello.txt', 'exit 0\n'), 'passed');
+    assert.equal(observedCheckStatus('test -s hello.txt', 'exit 0\n'), 'existence_only');
+    assert.equal(observedCheckStatus('test -s hello.txt && wc -l < hello.txt', 'exit 0\n1\n'), 'existence_only');
+    assert.equal(observedCheckStatus('test -f hello.txt && test -s hello.txt', 'exit 0\n'), 'existence_only');
     assert.equal(observedCheckStatus('test -f hello.txt', 'exit 1\n'), 'failed');
     assert.equal(observedCheckStatus('test -s hello.txt && echo ok || echo missing', 'exit 0\nmissing\n'), null, 'fallback masks a failed test');
     assert.equal(observedCheckStatus('test -s ../secret', 'exit 0\n'), null);
