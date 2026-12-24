@@ -32,8 +32,9 @@ test('failure packet carries exact evidence, bounded, redacted, refusals 0', () 
   assert.equal(validateFailurePacket(packet).promptHash, promptHashOf('fix money'));
 });
 
-test('escalation ladder advances on no-progress, not provider wait', () => {
-  assert.equal(nextEscalationLevel({ level: 1, providerWait: true }), 1);
+test('escalation ladder advances on no-progress and repeated provider wait', () => {
+  assert.equal(nextEscalationLevel({ level: 0, providerWait: true }), 0);
+  assert.equal(nextEscalationLevel({ level: 1, providerWait: true }), 2);
   assert.equal(nextEscalationLevel({ level: 1, noProgress: true }), 2);
   assert.equal(nextEscalationLevel({ level: 3, sameFingerprint: true }), 4);
   assert.match(escalationStrategy(3), /rollback to last green/);
