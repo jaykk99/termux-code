@@ -9658,7 +9658,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ? `${loopFirstCall.name}${loopFirstCall.args?.path ? ` ${loopFirstCall.args.path}` : ''}`
       : 'the same reply';
     const loopExemptOnly = reply?.toolCalls?.length > 0
-      && reply.toolCalls.every((c) => ['process', 'recon_anything', 'checkpoint'].includes(c.name));
+      && reply.toolCalls.every((c) => ['process', 'recon_anything', 'todo_write', 'checkpoint'].includes(c.name));
     let loopShape = stepSignature(reply?.toolCalls, reply?.text);
     if (stagedPromptContext && reply?.toolCalls?.length === 1) {
       const onlyCall = reply.toolCalls[0];
@@ -9793,8 +9793,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.drift.reanchors += 1;
         const missing = anchor.deliverables.filter((f) => !changed.has(f));
         messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'todo churn' }] }) });
-        stillWorking = true;
-        continue;
+        // No continue: module-ceiling / loop guards below still own
+        // this step; churn note rides along. 
       }
     } else if (drift.served) todoChurn = 0;
     if (drift.drift) {

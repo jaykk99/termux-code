@@ -7,7 +7,7 @@ import { autoContinueDecision, progressSignature } from '../lib/not-done.mjs';
 describe('models live-probed 2026-12-24 (audit 385)', () => {
   it('Super-Nova and Gemma E4B Ultra pinned as depth, settings exact', () => {
     assert.ok(HORDE_PREFERRED_ORDER.includes('koboldcpp/L3-Super-Nova-RP-8B'));
-    assert.equal(HORDE_PREFERRED_ORDER.at(-1), 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic');
+    assert.ok(!HORDE_PREFERRED_ORDER.some((id) => /E4B/.test(id)), 'weak E4B dynamic only, not pinned');
     assert.equal(HORDE_MODEL_SETTINGS['koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'].maxTokens, 512);
   });
 });
