@@ -10560,7 +10560,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         lastSignature = decision.signature;
         if (cleanScreenEnabled(agent)) {
           const deduper = (agent._snagDeduper ||= createNarrationDeduper());
-          const line = deduper.note(`continuing|${String(decision.target || 'next step').replace(/\d+/g, '#')}`,
+          const line = deduper.note(`continuing|${decision.target || 'next step'}`,
             `  Continuing on: ${decision.target || 'the next step'} (attempt ${continuations + 1}, strategy level ${decision.escalationLevel ?? 0})...`);
           if (line) console.log(C.amber(line));
         } else console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (auto-continue ${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices})`));

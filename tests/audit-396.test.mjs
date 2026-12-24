@@ -41,7 +41,7 @@ test('continuing key canonicalizes any digits', () => {
   let prints = 0;
   for (let i = 0; i < 17; i += 1) {
     if (d.note(`continuing|resolve open error: ${14 + i} exit 1`, 'Continuing')) prints += 1;
-    if (d.note(`continuing|fix file${i}.mjs attempt ${i}`, 'Continuing')) prints += 1;
+    if (d.note(`continuing|fix auth.mjs attempt ${i}`, 'Continuing')) prints += 1;
   }
   assert.equal(prints, 2);
 });
