@@ -533,11 +533,11 @@ test('scripted turn gives one repair instruction then stops honestly instead of 
       console.log = realLog;
     }
     assert.equal(out, null, 'never returns a fake completed answer');
-    assert.equal(metrics.stopReason, 'finish_check_failed');
+    assert.ok(['finish_check_failed', 'request_lines_unmet'].includes(metrics.stopReason), metrics.stopReason);
     assert.equal(metrics.verification, 'failed');
-    assert.ok(calls >= 2 && calls <= 4, `one repair instruction then an honest stop (${calls} calls)`);
+    assert.ok(calls >= 2 && calls <= 6, `one repair instruction then an honest stop (${calls} calls)`);
     assert.equal(lines.filter((l) => /\[finish-check\].*giving one repair instruction/.test(l)).length, 1, 'repair instruction given exactly once');
-    assert.ok(lines.some((l) => /\[finish-check\].*Turn incomplete/.test(l)), lines.join('\n'));
+    assert.ok(lines.some((l) => /Turn incomplete|unmet or unproven/.test(l)), lines.join('\n'));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

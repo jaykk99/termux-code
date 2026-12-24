@@ -183,3 +183,24 @@ test('import graph pulls dependencies and dependents of relevant files', () => {
   assert.ok(dependent, 'dependent pulled in by import graph');
   assert.ok(ranked.indexOf(helper) < 6, 'helper ranks near the top, inside preflight budget');
 });
+
+test('rankRelevantFiles: exact symbol + IDF beats common-token noise', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { rankRelevantFiles } = await import('../lib/workspace-preflight.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-idf-'));
+  const files = [];
+  for (let i = 0; i < 30; i++) {
+    const f = `src/handler${i}.mjs`;
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, f), `export function handler${i}() { return "handler config handler"; }\n`);
+    files.push(f);
+  }
+  fs.writeFileSync(path.join(root, 'src/rare.mjs'), 'export function parseInvoiceTotal(rows) { return rows.length; }\n');
+  files.push('src/rare.mjs');
+  const ranked = rankRelevantFiles(root, files, 'fix parseInvoiceTotal handler config bug');
+  assert.equal(ranked[0].file, 'src/rare.mjs', JSON.stringify(ranked.slice(0, 3)));
+  assert.match(ranked[0].reasons.join(' '), /exact symbol/);
+  fs.rmSync(root, { recursive: true, force: true });
+});

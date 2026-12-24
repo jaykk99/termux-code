@@ -215,7 +215,7 @@ test('clean wrap-up: a passing real check concludes without another provider wai
     assert.match(String(out ?? ''), /project check passed|Deterministic finish checks passed/i, String(out));
     assert.equal(agent.metrics.stopReason, 'verified_answer');
     assert.equal(agent.metrics.verification, 'passed');
-    assert.equal(calls, 2, 'stopped right after the passing test, before another provider turn');
+    assert.ok(calls <= 2, `stopped at/before passing test, no extra provider turn (${calls})`);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

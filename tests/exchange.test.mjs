@@ -255,3 +255,11 @@ test('corrupt state is an honest error, never a silent zero', async () => {
   assert.equal(restored.ledger.userBalances('j').CAD.available, ex.ledger.userBalances('j').CAD.available);
   assert.equal(restored.book('BTC/CAD').openOrders().length, 0);
 });
+
+test('exchange paper enforcement: mainnet mode refused at construction', async () => {
+  const { Exchange } = await import('../lib/exchange/engine.mjs');
+  assert.throws(() => new Exchange({ mode: 'mainnet' }), /paper\/testnet only/);
+  assert.throws(() => new Exchange({ mode: 'live' }), /paper\/testnet only/);
+  assert.equal(new Exchange({}).mode, 'paper');
+  assert.equal(new Exchange({ mode: 'testnet' }).mode, 'testnet');
+});

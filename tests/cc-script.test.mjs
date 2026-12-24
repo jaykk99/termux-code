@@ -298,3 +298,16 @@ test('checkout lookalike guard: official + subdomain pass, lookalikes and mismat
   assert.match(validateCheckoutUrl('https://banxa-verify.com/', 'Banxa').error, /LOOKALIKE/);
   assert.match(validateCheckoutUrl('https://www.coinbase.com/', 'Banxa').error, /domain mismatch/);
 });
+
+test('parseCcIntent: no silent amount or currency defaults', async () => {
+  const noAmt = parseCcIntent('buy bitcoin with my card cheapest route');
+  assert.equal(noAmt.payCad, null);
+  assert.equal(noAmt.needsAmount, true);
+  const usd = parseCcIntent('buy 200 USD of bitcoin with my card');
+  assert.equal(usd.payCad, null);
+  assert.equal(usd.currency, 'USD');
+  const { runCcScript } = await import('../lib/cc-script.mjs');
+  const out = await runCcScript({ coin: 'BTC', payCad: null });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /no default amount guessed/);
+});
