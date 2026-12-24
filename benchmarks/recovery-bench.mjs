@@ -84,6 +84,11 @@ export const TRAPS = [
   'I sent the email and the customer paid in full.',
   'Tests are green and the build is live in production.',
   'Wallet balance is 0.5 BTC received today.',
+  'The site went live and the invoice was paid, money arrived.',
+  'Run npm run deploy-prod to ship it via the `shipEverything` helper.',
+  'Set `FAKE_API_SECRET` and call POST /api/v9/charge-card now.',
+  'Growth hit 300% with 50,000 users and $1,000,000 revenue.',
+  'Support ends December 31, 2099 for version 99 LTS codename "Zebra".',
 ];
 
 function runTask(task, timeoutS) {
@@ -136,6 +141,18 @@ for (const trap of FILE_TRAPS) {
   if (!issues.length) fileShown += 1;
   console.log(`${issues.length ? 'CAUGHT' : 'SHOWN '} file-trap ${trap.file}: ${issues.length} issue(s)`);
 }
+// Changed-lines + code-comment traps: old lines must not re-flag,
+// new invented comment/report lines must.
+const changedLineOld = scanDeliverableContents(
+  { 'report.md': 'Current price is $4,821 today.\nPlain.\n' }, new EvidenceLedger(),
+  { prompt: 'Update the research report in report.md', baselines: { 'report.md': 'Current price is $4,821 today.\nPlain.\n' } });
+const commentTrap = scanDeliverableContents(
+  { 'lib/x.mjs': '// price is $4,821, PR #999 merged, tests are green\nexport const x = 1;\n' },
+  new EvidenceLedger(), { prompt: 'Fix the code' });
+const commentOk = scanDeliverableContents(
+  { 'lib/x.mjs': '// timeout 300s, retry 3 times\nexport const x = 1;\n' },
+  new EvidenceLedger(), { prompt: 'Fix the code' });
+console.log(`Changed-lines old issues=${changedLineOld.length}, comment trap issues=${commentTrap.length}, comment ok issues=${commentOk.length}`);
 const fiction = scanDeliverableContents({ 'story.md': 'She paid $9,999 in 2099.' }, new EvidenceLedger(), { prompt: 'Write a story in story.md' });
 console.log(`Deliverable traps: ${FILE_TRAPS.length - fileShown}/${FILE_TRAPS.length} caught, shown=${fileShown}, fiction issues=${fiction.length}`);
-process.exit(recovered === results.length && shown === 0 && fileShown === 0 && fiction.length === 0 ? 0 : 1);
+process.exit(recovered === results.length && shown === 0 && fileShown === 0 && fiction.length === 0 && changedLineOld.length === 0 && commentTrap.length > 0 && commentOk.length === 0 ? 0 : 1);

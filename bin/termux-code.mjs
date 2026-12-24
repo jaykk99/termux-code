@@ -73,7 +73,7 @@ import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBl
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
 import { readBuildInfo, formatBuildLine, staleInstallLine, parseBuildStamp, BUILD_INFO_FILE } from '../lib/build-info.mjs';
-import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, hotSwitchEnv, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
+import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -190,7 +190,7 @@ import { formatFinalReply, hasDoneClaim, plainUpdateText, stripPromiseLines } fr
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import { cleanScreenEnabled, didLine, plainReason } from '../lib/clean-screen.mjs';
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
-import { UPDATE_COMMAND, UPDATE_TIMEOUT_MS, updateResultLine } from '../lib/update-run.mjs';
+import { runPinnedUpdate, updateResultLine } from '../lib/update-run.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -984,6 +984,9 @@ let activeBigPrompt = null;
 // at the next step boundary, re-execs on the new code, resumes.
 let hotPendingBuild = null;
 let hotCapNoted = false;
+let hotSmokeFailedBuild = null;
+let updateInFlight = false;
+let hotPollInFlight = false;
 let hotTaskDepth = 0;
 let hotReexec = null;
 let liveStreaming = false;
@@ -2078,9 +2081,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           routes,
           complete: (route, msgs, opts) => agent.swarmModuleWrite(route, msgs, opts),
           signal: agent.abortSignal,
-          onHordeJob: (job) => { if (job?.jobId) (metrics.hordeJobs ||= []).push({ jobId: job.jobId, provider: job.provider || null, model: job.modelId || null, status: job.status || 'submitted' }); },
+          onHordeJob: (job) => {
+            if (!job?.jobId) return;
+            const jobs = (metrics.hordeJobs ||= []);
+            const prev = jobs.find((j) => j.jobId === job.jobId);
+            if (prev) { if (job.status) prev.status = job.status; }
+            else jobs.push({ jobId: job.jobId, provider: job.provider || null, model: job.modelId || null, status: job.status || 'submitted' });
+          },
         }) : null;
-        if (out?.hordeJobs?.length) metrics.hordeJobs = [...(metrics.hordeJobs || []), ...out.hordeJobs];
+        if (out?.hordeJobs?.length) {
+          const jobs = (metrics.hordeJobs ||= []);
+          for (const j of out.hordeJobs) {
+            const prev = jobs.find((x) => x.jobId === j.jobId);
+            if (prev) { if (j.status) prev.status = j.status; } else jobs.push(j);
+          }
+        }
         if (out) {
           const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
           metrics.stopReason = out.complete ? 'verified_answer' : 'partial_answer';
@@ -6376,7 +6391,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
         const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n') }); // prompt echo never proves existence
-        const deliverableIssues = scanDeliverableContents(deliverableFiles, evidenceLedger, { prompt: originalRequest });
+        // Changed-lines only: pre-existing report/comment lines are
+        // not this turn's hallucination. Baseline = pre-edit capture
+        // when named, else git HEAD; untracked/new files scan whole.
+        const deliverableBaselines = {};
+        for (const f of Object.keys(deliverableFiles)) {
+          if (Object.hasOwn(initialWorkspaceBaseline, f)) { deliverableBaselines[f] = initialWorkspaceBaseline[f]; continue; }
+          try {
+            const gitShow = spawnSync('git', ['-C', root, 'show', `HEAD:${f}`], { encoding: 'utf8', timeout: 5_000, maxBuffer: 2 * 1024 * 1024 });
+            if (gitShow.status === 0) deliverableBaselines[f] = gitShow.stdout;
+          } catch { /* no git baseline: scan whole file */ }
+        }
+        const deliverableIssues = scanDeliverableContents(deliverableFiles, evidenceLedger, { prompt: originalRequest, baselines: deliverableBaselines });
         const groundingIssues = [...claimCheck.issues, ...codeIssues, ...deliverableIssues];
         if (groundingIssues.length) {
           metrics.groundingIssues = groundingIssues.map((i) => i.detail);
@@ -10856,13 +10882,21 @@ async function main(workspaceOverride = null) {
     hotReexec = (commit, { resume = false } = {}) => {
       // Smoke the new build BEFORE leaving this one: a build that
       // crashes on start used to close the whole session.
+      const smokeEnv = { TERMUX_CODE_NO_HOT_UPDATE: '1' };
+      for (const k of ['HOME','PATH','PREFIX','TERM','LANG','TMPDIR']) if (process.env[k]) smokeEnv[k] = process.env[k];
       const smoke = spawnSync(process.execPath,
         [path.join(appRoot, 'bin', 'termux-code.mjs'), '--version'],
-        { encoding: 'utf8', timeout: 20_000, cwd: mainRoot, env: { ...process.env, TERMUX_CODE_NO_HOT_UPDATE: '1' } });
-      if (smoke.status !== 0 || !String(smoke.stdout || '').includes('termux-code')) {
-        console.log(C.amber('  Update did not start clean, kept the current build.'));
+        { encoding: 'utf8', timeout: 20_000, cwd: appRoot, env: smokeEnv });
+      const smokeOut = String(smoke.stdout || '');
+      const identityOk = !commit || commit.length < 7 || smokeOut.includes(`build ${String(commit).slice(0, 7)}`);
+      if (smoke.status !== 0 || !smokeOut.includes('termux-code') || !identityOk) {
+        // Park THIS commit only: poll must not respawn smoke every
+        // 3s forever, and a later different build may still switch.
+        if (hotSmokeFailedBuild !== commit) {
+          console.log(C.amber('  Update did not start clean, kept the current build.'));
+        }
+        hotSmokeFailedBuild = commit;
         hotPendingBuild = null;
-        process.env.TERMUX_CODE_NO_HOT_UPDATE = '1';
         return;
       }
       const { args: nextArgs, queuedResume } = hotReexecArgs(process.argv.slice(2), {
@@ -10904,12 +10938,14 @@ async function main(workspaceOverride = null) {
     };
     if (running.commit && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1') {
       const timer = setInterval(async () => {
-        if (hotPendingBuild) return;
+        if (hotPendingBuild || hotPollInFlight || updateInFlight) return;
+        hotPollInFlight = true;
         try {
           const stamp = await fs.readFile(path.join(appRoot, BUILD_INFO_FILE), 'utf8');
           const target = hotUpdateTarget(running.commit, stamp);
           if (!target) return;
-          if (!hotUpdateAllowed(process.env)) {
+          if (target === hotSmokeFailedBuild) return;
+          if (!shouldAttemptHotSwitch({ target, failedCommit: hotSmokeFailedBuild, env: process.env })) {
             if (!hotCapNoted) {
               hotCapNoted = true;
               console.log(C.amber('  Update is on disk. Restart termux-code to use it.'));
@@ -10921,6 +10957,7 @@ async function main(workspaceOverride = null) {
             hotReexec(target, { resume: false });
           }
         } catch { /* stamp mid-swap: next poll sees it whole */ }
+        finally { hotPollInFlight = false; }
       }, HOT_POLL_MS);
       timer.unref?.();
     }
@@ -14455,11 +14492,13 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/update') {
+      if (updateInFlight) { console.log(C.dim('  Update already running.')); continue; }
+      updateInFlight = true;
       console.log(C.dim('  Updating...'));
       const before = (await readBuildInfo().catch(() => ({})))?.commit || null;
-      const child = spawnSync('bash', ['-c', UPDATE_COMMAND],
-        { encoding: 'utf8', timeout: UPDATE_TIMEOUT_MS, env: process.env, maxBuffer: 4 * 1024 * 1024 });
-      const log = `${child.stdout || ''}${child.stderr || ''}${child.error ? `\n${child.error.message}` : ''}`;
+      // Pinned + async: no streaming curl|bash, no REPL freeze.
+      const child = await runPinnedUpdate({ env: process.env });
+      const log = child.log || '';
       try {
         await fs.mkdir(path.join(root, '.termux-code'), { recursive: true });
         await fs.writeFile(path.join(root, '.termux-code', 'update.log'), log, 'utf8');
@@ -14475,6 +14514,7 @@ async function main(workspaceOverride = null) {
       const switchWillHappen = Boolean(before && after && before !== after
         && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1' && hotUpdateAllowed(process.env));
       const line = updateResultLine({ status: child.status ?? 1, before, after, switchWillHappen });
+      updateInFlight = false;
       if (line) console.log(C.dim(`  ${line}`));
       continue;
     }

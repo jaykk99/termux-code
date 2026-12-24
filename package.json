@@ -304,6 +304,7 @@
     "tests/write-gate.test.mjs",
     "tests/failure-packet.test.mjs",
     "tests/money-grounding-checkpoint2.test.mjs",
-    "tests/deliverable-grounding-queue.test.mjs"
+    "tests/deliverable-grounding-queue.test.mjs",
+    "tests/update-race-deliverable2.test.mjs"
   ]
 }
