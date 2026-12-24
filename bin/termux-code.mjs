@@ -9856,6 +9856,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   }
   let resumedCheckpoint = null;
   let parkedOtherTask = false;
+  let parkedPromptHash = null;
   let adoptedFromSessionId = null;
   // Sub-agents leave checkpoints alone. A stateless one-shot reads only
   // its own 'unsaved' record (sessionId null): it never touches another
@@ -9878,7 +9879,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const open = await listOpenCheckpoints(root).catch(() => []);
         const parkedMatch = open.find((r) => r.promptHash !== recovered.promptHash
           && checkpointRelates(r, lastUserText1, { strict: r.sessionId !== sessionId }));
-        if (parkedMatch) { recovered = parkedMatch; parkedOtherTask = true; }
+        if (parkedMatch) { parkedPromptHash = recovered.promptHash || null; recovered = parkedMatch; parkedOtherTask = true; }
       }
     }
     if (!recovered && !agent.statelessOneShot) {
@@ -9939,6 +9940,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         // It stays resumable by its own prompt/continue; clearing it
         // here is how unfinished work silently vanished.
         parkedOtherTask = true;
+        parkedPromptHash = recovered.promptHash || null;
         if (!cleanScreenEnabled(agent)) console.log(C.dim('  [recovery] An earlier unfinished task is parked in this workspace; this prompt starts its own task.'));
       }
     }
@@ -10567,8 +10569,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     // chat that never checkpointed must not delete the parked one.
     const sessionRecord = parkedOtherTask && !resumedCheckpoint
       ? await readTaskCheckpoint(root, sessionId).catch(() => null) : null;
-    const sessionIsParkedOther = Boolean(sessionRecord && !checkpointRelates(sessionRecord,
-      [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || ''));
+    const sessionIsParkedOther = Boolean(sessionRecord && parkedPromptHash
+      && sessionRecord.promptHash === parkedPromptHash);
     if (!sessionIsParkedOther) await clearTaskCheckpoint(root, sessionId);
     if (adoptedFromSessionId) await clearTaskCheckpoint(root, adoptedFromSessionId); // orphan never resurrects a finished task
     if (resumedCheckpoint?.promptHash) await clearCheckpointsByPromptHash(root, resumedCheckpoint.promptHash);

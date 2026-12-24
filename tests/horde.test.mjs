@@ -92,7 +92,7 @@ describe('pickHordeUncensoredModels()', () => {
     );
   });
 
-  it('picks the Dec 17 marker-less rungs with moving queues, keeping unprobed sibling quants out', () => {
+  it('picks the Dec 17 marker-less rungs with moving queues, IQ4 sibling probed 2026-12-24 admitted', () => {
     // Verified live 2026-12-17 by refusal probe (direct instructions,
     // no refusal). Without the allowlist entries the guest pick would
     // drop them — none of the names carries a marker. Long moving queues
@@ -108,6 +108,7 @@ describe('pickHordeUncensoredModels()', () => {
     ];
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
+      'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
       'koboldcpp/demigod-goliath-120b',
       'koboldcpp/Llama-3-Lumimaid-8B-v0.1',

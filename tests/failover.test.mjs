@@ -1583,7 +1583,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     assert.equal(attempts.filter((a) => a.skipped).length, 0);
     // Same for an HTTP answer proving contact before a network flap.
     const seen2 = [];
-    const noWorker = hordeM('koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M');
+    const noWorker = hordeM('koboldcpp/Cydonia-24B-v4zg-Q4_K_M');
     const flap = hordeM('koboldcpp/mini-magnum-12b-v1.1');
     const idle = hordeM('Qwen/Qwen4-35B-A3B');
     const out2 = await completeWithFailover([noWorker, flap, idle], [], async (m) => {
@@ -2286,7 +2286,7 @@ describe('completion hunt 2026-12-16: stickiness and dead-rung parking', () => {
     const tr = new FailureTracker();
     const models = [
       M('koboldcpp/Qwen3.5-35B-A3B-heretic-v2', 'horde', 'horde', true),
-      M('koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M', 'horde', 'horde', true),
+      M('koboldcpp/Cydonia-24B-v4zg-Q4_K_M', 'horde', 'horde', true),
       M('kilo-one', 'kilo', 'none'),
     ];
     const tried = [];
@@ -2320,7 +2320,7 @@ describe('completion hunt 2026-12-16: stickiness and dead-rung parking', () => {
   it('a NoEligibleWorker rung is parked and demoted, never excluded', async () => {
     const tr = new FailureTracker();
     const models = [
-      M('koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M', 'horde', 'horde', true),
+      M('koboldcpp/Cydonia-24B-v4zg-Q4_K_M', 'horde', 'horde', true),
       M('koboldcpp/Qwen3.5-35B-A3B-heretic-v2', 'horde', 'horde', true),
     ];
     const err = new Error('Horde 403 (NoEligibleWorker): No online worker can serve this request.');
@@ -2329,7 +2329,7 @@ describe('completion hunt 2026-12-16: stickiness and dead-rung parking', () => {
       if (m.id.includes('Cydonia')) throw err;
       return { text: 'ok', toolCalls: [] };
     }, tr, { retryBaseMs: 0 });
-    assert.equal(tr.modelParked('horde', 'koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M'), true);
+    assert.equal(tr.modelParked('horde', 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M'), true);
     const plan = buildFailoverPlan(models, tr);
     assert.equal(plan.length, 2, 'parked rung demoted, not dropped');
     assert.ok(plan[0].id.includes('Qwen3.5'));
