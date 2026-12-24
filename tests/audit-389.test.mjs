@@ -23,7 +23,7 @@ describe('money audit residuals (389)', () => {
     assert.equal(r.ok, false);
   });
   it('computed chain cannot forge by re-entering allowed', () => {
-    const r = checkMoneyReport({ prompt: 'balance report Inputs checked: balance $100.00', reports: ['Inputs checked: balance $100.00\nComputed total: $10000.00\nComputed total: $1000000.00'], sources: [] });
+    const r = checkMoneyReport({ prompt: 'balance report Inputs checked: balance $100.00', reports: ['Inputs checked: balance $100.00\nComputed balance: $10000.00\nComputed balance: $1000000.00'], sources: [] });
     assert.equal(r.ok, false);
   });
   it('incidental/example decimals are not inputs', () => {
