@@ -38,15 +38,16 @@ describe('queue preflight', () => {
     assert.match(skipped[1].reason, /queue too long: eta 1900s/);
   });
 
-  it('keeps ordinary long moving queues eligible; skips only extreme queued/eta', () => {
+  it('race gate skips eta over 120 when a fast route exists; all-busy races best two', () => {
     const moving = horde('moving-heretic-35B', { eta: 150, queued: 5000, workers: 4 });
     const queuedOnly = horde('queued-only-heretic-35B', { eta: 0, queued: 25001, workers: 4 });
     const slowEta = horde('slow-eta-heretic-35B', { eta: 1801, queued: 2, workers: 4 });
     const good = horde('good-heretic-35B', { eta: 10, queued: 12, workers: 4 });
     const { eligible, skipped } = preflightRoutes([queuedOnly, slowEta, good, moving]);
-    assert.deepEqual(eligible.map((m) => m.id), ['good-heretic-35B', 'moving-heretic-35B']);
-    assert.match(skipped[0].reason, /queue too long: 25001 queued jobs/);
-    assert.match(skipped[1].reason, /queue too long: eta 1801s/);
+    assert.deepEqual(eligible.map((m) => m.id), ['good-heretic-35B']);
+    assert.equal(skipped.length, 3);
+    const allBusy = preflightRoutes([slowEta, moving]);
+    assert.deepEqual(allBusy.eligible.map((m) => m.id), ['moving-heretic-35B']);
   });
 
   it('skips parked/cooling/backoff/no-worker routes; unknown eta is not busy', () => {

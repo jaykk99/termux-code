@@ -73,7 +73,7 @@ describe('live provider health and scoring', () => {
     const m = M('a');
     assert.equal(h.learnedHedgeMs(m), 8_000);
     h.recordHedge(m, 8_000, 'primary-answered');
-    assert.ok(h.learnedHedgeMs(m) < 8_000, 'fast answer shrinks the window');
+    assert.ok(h.learnedHedgeMs(m) > 8_000, 'primary answered widens the window');
     h.recordHedge(m, 20_000, 'hedge-won');
     assert.ok(h.learnedHedgeMs(m) <= 20_000);
   });
