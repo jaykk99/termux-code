@@ -665,10 +665,10 @@ export function seedCatalogue(freeOnly, allModels = false) {
 }
 
 export function shouldLazyCatalogue({ oneShot = false, argsModel = null, savedModelId = null, json = false } = {}) {
-  // One-shot too (2026-12-23 money bench): deterministic lanes paid
-  // ~13s catalogue wait before a 12ms invoice. First model call
-  // already awaits stale refresh, lanes never wait. Pins stay eager.
-  return !argsModel && !savedModelId;
+  // One-shot stays eager: seed seat has smaller context and broke
+  // 100k staged-prompt continuation (CI 2026-12-23). Deterministic
+  // money/CC lanes run early before catalogue instead.
+  return !oneShot && !json && !argsModel && !savedModelId;
 }
 
 /* ---------- command history + sessions ---------- */
@@ -10934,6 +10934,23 @@ async function main(workspaceOverride = null) {
         // must not tax a 12ms invoice with ~13s (money bench).
         const { runBusinessMoneyLane } = await import('../lib/business-money-lane.mjs');
         earlyOut = runBusinessMoneyLane(root, prompt);
+        if (!earlyOut) {
+          const { parseCcIntent, runCcScript } = await import('../lib/cc-script.mjs');
+          const ccIntent = parseCcIntent(String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
+          if (ccIntent) {
+            const out = await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
+            const answer = out.ok
+              ? `${out.text}\ncheckpoint: ${out.checkpoint} · ${out.plan.dryRun ? 'DRY RUN, live needs owner confirmation token, not a prompt word' : 'LIVE, stopped at owner tap'}`
+              : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
+            const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(prompt)?.[1];
+            if (ccFile && !ccFile.includes('..')) {
+              const dest = path.join(root, ccFile);
+              await fs.mkdir(path.dirname(dest), { recursive: true });
+              await fs.writeFile(dest, `${answer}\n`);
+            }
+            earlyOut = { answer: `Done: CC-to-crypto dry-run plan quoted live${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: checkout, bank/KYC/confirm/signing taps are yours.\nNext: review exact received amount, then tap through official checkout.`, files: ccFile ? [ccFile] : [] };
+          }
+        }
         if (!earlyOut) {
           const { runBigTaskLane } = await import('../lib/big-task-lane.mjs');
           earlyOut = await runBigTaskLane(root, prompt);

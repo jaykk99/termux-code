@@ -141,10 +141,10 @@ import { seedCatalogue, shouldLazyCatalogue, defaultModel } from '../bin/termux-
 
 test('REPL lazy catalogue: seed seats synchronously, pins stay eager', () => {
   assert.equal(shouldLazyCatalogue({}), true);
-  assert.equal(shouldLazyCatalogue({ oneShot: true }), true, 'one-shot lanes never wait on catalogue; first model call refreshes');
+  assert.equal(shouldLazyCatalogue({ oneShot: true }), false, 'one-shot seat context must match catalogue');
   assert.equal(shouldLazyCatalogue({ argsModel: 'x' }), false);
   assert.equal(shouldLazyCatalogue({ savedModelId: 'x' }), false);
-  assert.equal(shouldLazyCatalogue({ json: true }), true);
+  assert.equal(shouldLazyCatalogue({ json: true }), false);
   const seed = seedCatalogue(false);
   assert.ok(seed.length > 0, 'seed catalogue is not empty');
   const seat = defaultModel(seed);
