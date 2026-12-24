@@ -47,7 +47,7 @@ test('wallet address validation rejects mixed bech32 and bad SOL key length, war
   assert.equal(validateCoinAddress('BTC', 'BC1QAR0SRRR7XFKVY5L643LYDNW9RE59GTZZWF5MDQ').ok, true);
   assert.equal(validateCoinAddress('BTC', 'Bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq').ok, false);
   assert.equal(validateCoinAddress('SOL', '11111111111111111111111111111111111111111111').ok, false);
-  assert.equal(validateCoinAddress('SOL', '11111111111111111111111111111111').ok, true);
+  assert.equal(validateCoinAddress('SOL', '11111111111111111111111111111111').ok, false);
   const lower = validateCoinAddress('ETH', ADDR.toLowerCase());
   assert.equal(lower.ok, true);
   assert.match(lower.warnings.join(' '), /No EIP-55/);

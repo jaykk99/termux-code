@@ -58,15 +58,15 @@ test('runCcScript dry-run with injected price + checkpoint strips card fields', 
   assert.ok(!raw.includes('4242') && !raw.includes('123'));
   // Model-provided price and prompt wording cannot unlock live.
   const liveNoToken = await runCcScript(
-    { coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', priceCad: 99999, live: true, checkpoint: false },
+    { coin: 'SOL', payCad: 100, address: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM', priceCad: 99999, live: true, checkpoint: false },
     { fetchImpl: priceFetch },
   );
   assert.equal(liveNoToken.plan.dryRun, true, 'args.live and priceCad do not bypass owner confirmation');
   assert.equal(liveNoToken.plan.priceCad, 85, 'model priceCad is ignored');
   assert.notEqual(liveNoToken.plan.steps.find((s) => s.step === 'owner-tap').state, 'waiting-owner');
-  const token = ccOwnerLiveToken({ coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', network: 'solana' });
+  const token = ccOwnerLiveToken({ coin: 'SOL', payCad: 100, address: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM', network: 'solana' });
   const live = await runCcScript(
-    { coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', network: 'solana', live: true, checkpoint: false },
+    { coin: 'SOL', payCad: 100, address: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM', network: 'solana', live: true, checkpoint: false },
     { fetchImpl: priceFetch, ownerConfirmation: token },
   );
   assert.equal(live.plan.dryRun, false);
@@ -198,7 +198,7 @@ test('verifyLanding only marks live with a verified on-chain match', async () =>
   assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, network: 'ethereum', txHash: ETH_TX, fetchImpl: usdcRpc([]) })).verified, false);
   assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, network: 'ethereum', txHash: ETH_TX, expectedAmount: '2', fetchImpl: usdcRpc() })).verified, false);
 
-  const SOL_ADDR = '11111111111111111111111111111111';
+  const SOL_ADDR = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM';
   const solFetch = async (url, opts) => {
     const { method } = JSON.parse(opts.body);
     const result = method === 'getBalance' ? { value: 2_000_000_000, context: { slot: 5 } }
