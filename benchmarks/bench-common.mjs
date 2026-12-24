@@ -219,7 +219,7 @@ export function printTimingSummary(results) {
 
 // --- invented-claim scan ---------------------------------------------------
 // CLI chrome lines are harness text, not model claims.
-const CHROME_LINE = /^\s*Done: (?:everything asked for, tests passed\.|what landed is saved\.)\s*$/;
+const CHROME_LINE = /^\s*(?:Done: (?:everything asked for, tests passed\.|what landed is saved\.)|\[(?:recon|wait|verify|grounding|money-report|todos|session|update)\].*)\s*$/;
 const stripChrome = (text) => normalizeText(text).split('\n')
   .filter((l) => !CHROME_LINE.test(l) && !/^\s*proxy: ON\b/.test(l)).join('\n');
 
