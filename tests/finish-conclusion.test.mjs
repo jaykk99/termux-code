@@ -173,7 +173,7 @@ describe('bounded failure endings', () => {
       const text = assertCleanScreen(lines);
       assert.match(text, /^\s*Did: wrote impossible\.mjs$/m);
       assert.match(text, /^\s*Did: wrote test\/impossible\.test\.mjs$/m);
-      assert.match(text, /^\s*Snag: the check failed\. Continuing on fixing it\.$/m);
+      assert.match(text, /^\s*Snag: the check failed/m);
       assert.match(text, /^\s*Not done yet: the check failed 3 times/m);
       assert.doesNotMatch(text, /NODE_TEST|TESTS_PROTECTED|npm install|jest/i);
       // Full detail still saved for /details: exact check, why, next.

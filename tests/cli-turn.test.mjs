@@ -844,7 +844,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'provider_error');
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Snag: the check failed\. Continuing on fixing it\.$/m);
+      assert.match(text, /^\s*Snag: the check failed/m);
       assert.match(text, /^\s*Did: ran the tests, they passed$/m);
       assert.doesNotMatch(text, /Checks: npm run lint failed|HTTP 503|kilo/);
       // The outstanding check is still named exactly, in the saved

@@ -1161,7 +1161,7 @@ describe('local test evidence in the real CLI', () => {
       assert.equal(payload.outcome.toolResults, 5);
       // Clean screen: snag + honest not-done naming the missing lint
       // check, no raw check dump; exact failure stays in the report.
-      assert.match(result.stderr, /Snag: the check failed\. Continuing on fixing it\./);
+      assert.match(result.stderr, /Snag: the check failed/);
       assert.match(result.stderr, /Did: wrote math\.mjs/);
       assert.match(result.stderr, /Not done yet: the check failed and no passing rerun followed/);
       assert.match(result.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
@@ -1197,7 +1197,7 @@ describe('local test evidence in the real CLI', () => {
         const result = await runCli(['--yes', '--json', '-p', 'Run the fixture checks and report their outcome.'], ctx);
         // Clean screen: snag for the failed check, Did for the pass,
         // no raw exit dumps; the exact commands stay in the report.
-        assert.match(result.stderr, /Snag: the check failed\. Continuing on fixing it\./);
+        assert.match(result.stderr, /Snag: the check failed/);
         assert.match(result.stderr, /Did: ran the tests, they passed/);
         assert.doesNotMatch(result.stderr, /Command failed|Command succeeded|# Full task report/);
         const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');

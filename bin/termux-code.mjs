@@ -114,7 +114,7 @@ import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.m
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
-import { checkpointRelates, clearTaskCheckpoint, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, mergeHordeJobEvent, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
+import { checkpointRelates, clearTaskCheckpoint, clearCheckpointsByPromptHash, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, mergeHordeJobEvent, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
 import { parseAgentHooks } from '../lib/subagent-config.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
@@ -189,7 +189,7 @@ import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import { formatFinalReply, hasDoneClaim, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
-import { cleanScreenEnabled, didLine, plainReason } from '../lib/clean-screen.mjs';
+import { cleanScreenEnabled, didLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper } from '../lib/clean-screen.mjs';
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
 import { runPinnedUpdate, updateResultLine } from '../lib/update-run.mjs';
 import {
@@ -2088,6 +2088,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           routes,
           complete: (route, msgs, opts) => agent.swarmModuleWrite(route, msgs, opts),
           signal: agent.abortSignal,
+          budgetMs: Number.isFinite(agent.deadlineMs) ? Math.max(30_000, Math.min(300_000, agent.deadlineMs - Date.now() - 5_000)) : 240_000,
           resumeBinding: resumedTask?.partial?.target ? resumedTask.partial : null,
           seedJobs: resumedTask?.hordeJobs || [],
           onPartial: (partial) => { metrics.partial = partial; },
@@ -6940,7 +6941,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         return null;
       }
       metrics.verification = 'failed';
-      if (cleanScreen) console.log(C.dim('  Snag: the check failed. Continuing on fixing it.'));
+      metrics.lastCheckFailure = { command: verifyCmd, exit: exitCodeOf(output), outputTail: String(output || '').slice(-2000) };
+      if (cleanScreen) {
+        const deduper = (agent._snagDeduper ||= createNarrationDeduper());
+        const line = deduper.note(checkFailureKey(verifyCmd, output),
+          snagLine({ name: 'run_tests', args: { command: verifyCmd } }, { result: output, attempt: verifyAttempts, cap: verifyLimit }));
+        if (line) console.log(C.dim(`  ${line}`));
+      }
       else console.log(toolResult(output.split('\n').slice(-12).join('\n'), { ok: false }));
       let failureText = failureMessage(v.command, output, verifyAttempts, verifyLimit, changed);
       // Reviewer on first verify-fail only: idle flagship, else
@@ -8804,7 +8811,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // screen. Verbose/debug shows it in full.
       const heldRaw = heldResults.has(call) && /^(?:INVALID_ARGS|REPEAT_ERROR|UNKNOWN_TOOL|RESEARCH_REPEAT|INVENTED_PROMPT_PATH):/.test(String(result ?? ''));
       if (cleanScreen) {
-        const line = didLine(call, { ok, result: shownResult });
+        let line = didLine(call, { ok, result: shownResult });
+        if (line && line.startsWith('Snag:')) {
+          const deduper = (agent._snagDeduper ||= createNarrationDeduper());
+          line = deduper.note(checkFailureKey(call.args?.command || call.name, shownResult), line);
+        }
         if (line) console.log(C.dim(`  ${line}`));
       } else if ((unrecoveredMiss || heldRaw) && !agent.verbose && !agent.debugTools) {
         if (miss.screenLine) console.log(`  ${C.grey('⎿')}  ${C.dim(miss.screenLine)}`);
@@ -9838,7 +9849,20 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
       if (checkpointRelates(recovered, lastUserText, { strict: Boolean(recovered.sessionId && recovered.sessionId !== sessionId) })) {
         resumedCheckpoint = recovered;
-        if (recovered.sessionId && recovered.sessionId !== sessionId) adoptedFromSessionId = recovered.sessionId;
+        if (recovered.sessionId !== sessionId) {
+          adoptedFromSessionId = recovered.sessionId ?? null;
+          // Lineage transfer now, not at conclusion: copy the adopted
+          // record under this session, then clear the orphan. Before,
+          // a mid-turn checkpoint under the new session left the old
+          // orphan open too, and a later relaunch could resurrect the
+          // stale copy (older jobs/partial) over the newer one. Kill
+          // between copy and clear still leaves both, newest wins by
+          // updated stamp in listOpenCheckpoints order.
+          try {
+            const moved = await writeTaskCheckpoint(root, { ...recovered, sessionId, updated: new Date().toISOString() });
+            if (moved) { await clearTaskCheckpoint(root, adoptedFromSessionId); adoptedFromSessionId = null; }
+          } catch { /* orphan kept; conclusion clear still applies */ }
+        }
         if (isSameTaskPrompt(recovered.prompt, lastUserText)) {
           const progress = checkpointProgressLine(recovered);
           console.log(C.amber(`  [task] Same prompt recognized; continuing the existing task${progress ? ` (${progress})` : ''}, not restarting from zero.`));
@@ -10269,7 +10293,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           agent.escalateRoute?.();
         }
         lastSignature = decision.signature;
-        console.log(C.amber(cleanScreenEnabled(agent) ? `  Continuing on: ${decision.target || 'the next step'}...` : `  [auto-continue] ${autoContinueNarration(decision)} (auto-continue ${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices})`));
+        if (cleanScreenEnabled(agent)) {
+          const deduper = (agent._snagDeduper ||= createNarrationDeduper());
+          const line = deduper.note(`continuing|${decision.fingerprint || decision.target || ''}`,
+            `  Continuing on: ${decision.target || 'the next step'} (attempt ${continuations + 1}, strategy level ${decision.escalationLevel ?? 0})...`);
+          if (line) console.log(C.amber(line));
+        } else console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (auto-continue ${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices})`));
         // Snapshot recorded facts: runTurn resets metrics, and the
         // final report must carry every continuation's work.
         const prior = {
@@ -10470,6 +10499,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
     await clearTaskCheckpoint(root, sessionId);
     if (adoptedFromSessionId) await clearTaskCheckpoint(root, adoptedFromSessionId); // orphan never resurrects a finished task
+    if (resumedCheckpoint?.promptHash) await clearCheckpointsByPromptHash(root, resumedCheckpoint.promptHash);
   }
   if (root && !agent.isSubagent && typeof answer === 'string') {
     await recordWebAnswerEvidence({ root, runId: agent.runId || null, text: answer }).catch(() => {});
@@ -11222,6 +11252,28 @@ async function main(workspaceOverride = null) {
     if (!earlyBlocked('write_file') && !earlyBlocked('run_tests')) {
       const started = Date.now();
       let earlyOut = null;
+      // Checkpoint BEFORE the lane: kill mid-swarm/money/big-build
+      // used to lose the task entirely (lane ran before any session
+      // or checkpoint existed). Never overwrite a parked different
+      // task; lane success clears only the record written here, a
+      // lane miss leaves it for the normal turn to own/conclude.
+      let earlyCheckpointWritten = false;
+      let earlyPreExisting = false;
+      let earlyPromptHash = null;
+      try {
+        const parked = (await listOpenCheckpoints(root).catch(() => []))
+          .find((r) => checkpointRelates(r, prompt)) || await readTaskCheckpoint(root, null);
+        earlyPromptHash = parked?.promptHash || null;
+        earlyPreExisting = Boolean(parked && checkpointRelates(parked, prompt));
+        if (!parked || checkpointRelates(parked, prompt)) {
+          const progress = createTaskProgress(prompt);
+          if (progress.coding || progress.outputFile) {
+            const snap = checkpointSnapshot(progress, { prompt, sessionId: null, stopReason: 'early_lane' });
+            earlyPromptHash = earlyPromptHash || snap.promptHash;
+            earlyCheckpointWritten = Boolean(await writeTaskCheckpoint(root, snap));
+          }
+        }
+      } catch { /* checkpoint best effort, lane still runs */ }
       try {
         // Business money first: invoice/subscription/pipeline/CC
         // guards are exact-cents local work; startup catalogue/MCP
@@ -11258,7 +11310,17 @@ async function main(workspaceOverride = null) {
           earlyOut = await runSwarmLane(root, prompt);
         }
       } catch { earlyOut = null; }
+      if (!earlyOut && earlyCheckpointWritten && !earlyPreExisting) {
+        // Lane miss: normal turn owns checkpointing from here. A
+        // fresh early record left behind made the turn a resumed
+        // coding task that could never conclude on model_answer.
+        await clearTaskCheckpoint(root, null).catch(() => {});
+      }
       if (earlyOut) {
+        if (/^Done:/m.test(earlyOut.answer || '')) {
+          if (earlyCheckpointWritten) await clearTaskCheckpoint(root, null).catch(() => {});
+          if (earlyPromptHash) await clearCheckpointsByPromptHash(root, earlyPromptHash).catch(() => {});
+        }
         profileLap('early-lane-done');
         stdoutWrite(`${earlyOut.answer}\n\nelapsed ${Date.now() - started}ms`);
         return;
@@ -12962,7 +13024,7 @@ async function main(workspaceOverride = null) {
                 (m.provider === 'freeai' || m.provider === 'horde')),
               { taskKind: 'general' }),
             swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
-              baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
+              baseTools: false, signal: opts.signal, timeouts, verbose: false, maxTokens: opts.maxTokens, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
             }),
           };
           const ctl = new AbortController();
@@ -13404,7 +13466,7 @@ async function main(workspaceOverride = null) {
               (m.provider === 'freeai' || m.provider === 'horde')),
             { taskKind: 'general' }),
           swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
-            baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
+            baseTools: false, signal: opts.signal, timeouts, verbose: false, maxTokens: opts.maxTokens, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
           }) });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
@@ -15910,6 +15972,7 @@ async function main(workspaceOverride = null) {
         signal: opts.signal,
         timeouts,
         verbose: false,
+        maxTokens: opts.maxTokens,
         onHordeJob: opts.onHordeJob,
         onJobId: opts.onJobId,
         resumeHordeJobId: opts.resumeHordeJobId,
