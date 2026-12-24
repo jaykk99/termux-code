@@ -1508,6 +1508,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       process.stdout.write('\n');
       return;
     }
+    if (streamedThisReply && value.startsWith(streamedThisReply)) {
+      // Stream gate held a risky claim sentence for the grounding/
+      // money gates; print only the qualified remainder.
+      const rest = value.slice(streamedThisReply.length);
+      if (rest.trim()) process.stdout.write(rest.endsWith('\n') ? rest : rest + '\n');
+      return;
+    }
     if (liveStreaming) {
       process.stdout.write('\n');
       streamRendered(shown, { cols: width() - 2 });

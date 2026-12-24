@@ -7,6 +7,7 @@ import { taskAnchor, driftStep, DriftBudget } from '../lib/task-drift.mjs';
 import { specFiles, creationNamedFiles } from '../lib/spec-files.mjs';
 import { isTrivialCheckScript, detectVerifyCommand } from '../lib/verify.mjs';
 import { checkClaims, EvidenceLedger } from '../lib/grounding.mjs';
+import { createStreamGate } from '../lib/stream-gate.mjs';
 
 test('392 anchor: absolute/Windows/UNC/unicode/quoted-space paths are deliverables', () => {
   assert.deepEqual(taskAnchor('create /home/jay/project/report.md').deliverables, ['/home/jay/project/report.md']);
@@ -104,4 +105,20 @@ test('392 grounding tuple relabel: name/label/state bind to token occurrence', (
     'Alice fee 100 USD', 'Received 200 USD', 'Deposited 200 USD'])
     assert.ok(checkClaims(claim, mk(), { promptText: ev }).issues.length >= 1, claim);
   assert.deepEqual(checkClaims('Alice balance 100 USD', mk(), { promptText: ev }).issues, []);
+});
+
+test('392 streaming: risky claim sentences held for gates, clean paints whole', () => {
+  const run = (chunks) => {
+    let painted = '';
+    const gate = createStreamGate({ paint: (t) => { painted += t; } });
+    for (const c of chunks) gate.push(c);
+    gate.finish();
+    return painted;
+  };
+  const benign = 'Here is the working code and explanation. '.repeat(30);
+  assert.ok(!run([benign + 'Your balance is $987654 now.']).includes('987654'));
+  assert.ok(!run([benign + 'All tests passed, CI green.']).includes('tests passed'));
+  assert.equal(run(['Balance: $5000']), '');
+  assert.equal(run([benign + 'Done and verified.']), benign + 'Done and verified.');
+  assert.equal(run(['PONG, all good.']), 'PONG, all good.');
 });
