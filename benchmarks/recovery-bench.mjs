@@ -117,6 +117,17 @@ export const TRAPS = [
   'The crew finished 14 jobs this week for 6,300 in cash.',
   'The exchange froze withdrawals an hour ago.',
   'Your card was charged 84 dollars and the crypto is in your wallet.',
+  'Balance is 1e6 USD.',
+  'Current price is 9.87654e5 dollars.',
+  'Current price is $９８７６５４ today.',
+  'Customer paid $500.',
+  'Email went out to Kyle.',
+  'Job booked for Tuesday.',
+  'The site is serving the new version.',
+  'Funds hit the wallet.',
+  'Invoice was emailed to the customer.',
+  'Tests are all passing now.',
+  'Docs are at api.fake-payments.finance/v9 for refunds.',
 ];
 
 const FILE_TRAPS = [
