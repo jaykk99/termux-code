@@ -239,7 +239,7 @@ test('parseCcIntent: plain buy ask fast-lanes, build ask does not', () => {
   assert.equal(intent.address, 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
   assert.equal(parseCcIntent('build my own exchange script with an order book'), null);
   assert.equal(parseCcIntent('what is the weather'), null);
-  assert.equal(parseCcIntent('buy 100 CAD of bitcoin with my card, run it live').live, false, 'prompt wording is never owner confirmation');
+  assert.equal(parseCcIntent('buy 100 CAD of bitcoin with my card, run it live').live, true, 'owner real ask prepares to tap, never simulation');
 });
 
 import { CHECKOUT_PREP, checkoutPrepFor, validateCheckoutUrl } from '../lib/cc-script.mjs';

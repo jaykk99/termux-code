@@ -1954,9 +1954,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (ccIntent) {
         const out = ccIntent.ambiguous || ccIntent.needsAmount
           ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
-          : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
+          : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: currentRequest });
         const answer = out.ok
-          ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.dryRun ? 'DRY RUN — live needs the owner confirmation token (TERMUX_CODE_CC_LIVE_CONFIRM), not a prompt word' : 'LIVE — stopped at owner-tap; owner action required'}`
+          ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? 'DRY RUN — say real run for live checkout prep' : 'LIVE'}`
           : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
         const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(currentRequest)?.[1];
         if (ccFile && root && !ccFile.includes('..') && !laneBlocked('write_file', { path: ccFile })) {
@@ -5275,7 +5275,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (cleanScreen) {
           const line = (agent._snagDeduper ||= createNarrationDeduper())
-            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing when you type continue.');
+            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing automatically.');
           if (line) console.log(C.amber(line));
         } else if (!metrics.hordePause) console.log(
           '\n' +
@@ -5291,7 +5291,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.providerFailureCategory = unavailable.category;
         if (cleanScreen) {
           const line = (agent._snagDeduper ||= createNarrationDeduper())
-            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing when you type continue.');
+            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing automatically.');
           if (line) console.log(C.amber(line));
         }
         else {
@@ -8026,6 +8026,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               }
               result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
+            userPrompt: originalRequest,
             promptContext: stagedPromptContext || null,
             chunkChars: adaptiveState.chunk,
             onSectionRead: (id) => { promptPathGuard.readSections.add(id); void queuePhaseFlush(); },
@@ -11580,9 +11581,9 @@ async function main(workspaceOverride = null) {
           if (ccIntent) {
             const out = ccIntent.ambiguous || ccIntent.needsAmount
               ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
-              : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
+              : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: prompt });
             const answer = out.ok
-              ? `${out.text}\ncheckpoint: ${out.checkpoint} · ${out.plan.dryRun ? 'DRY RUN, live needs owner confirmation token, not a prompt word' : 'LIVE, stopped at owner tap'}`
+              ? `${out.text}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : 'DRY RUN, say real run for live checkout prep'}`
               : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
             const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(prompt)?.[1];
             if (ccFile && !ccFile.includes('..')) {
@@ -11591,7 +11592,7 @@ async function main(workspaceOverride = null) {
               await fs.writeFile(dest, `${answer}\n`);
             }
             earlyOut = out.ok
-              ? { answer: `Done: CC-to-crypto dry-run plan quoted live${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: checkout, bank/KYC/confirm/signing taps are yours.\nNext: review exact received amount, then tap through official checkout.`, files: ccFile ? [ccFile] : [] }
+              ? { answer: `Done: CC-to-crypto ${out.plan.mode === 'real' ? 'REAL run prepared to your tap' : 'dry-run plan'} quoted live${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: checkout, bank/KYC/confirm/signing taps are yours.\nNext: review exact received amount, then tap through official checkout.`, files: ccFile ? [ccFile] : [] }
               : { answer: `Not done yet: ${answer}\nNext: answer the ask above, then re-run. Nothing was quoted or guessed.`, files: [] };
           }
         }
