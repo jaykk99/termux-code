@@ -135,7 +135,7 @@ test('CLI status command prints plain output with healthy routes and no prompts'
   const hits = [];
   const server = http.createServer((req, res) => {
     hits.push(req.url);
-    if (req.url === '/horde') {
+    if (req.url === '/horde' || req.url === '/inferway') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end('{"data":[]}');
     } else if (req.url === '/guest') {
@@ -155,6 +155,7 @@ test('CLI status command prints plain output with healthy routes and no prompts'
     TERMUX_CODE_NO_UPDATE: '1',
     TERMUX_CODE_STATUS_PROBE_TIMEOUT_MS: '2000',
     HORDE_STATUS_URL: `${base}/horde`,
+    INFERWAY_MODELS_URL: `${base}/inferway`,
     VENICE_GUEST_ENDPOINT: `${base}/guest`,
   });
   try {

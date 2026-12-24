@@ -36,7 +36,11 @@ test('driftStep flags unrelated writes and late research, never exploration', ()
   // and a plan anchored on it are drift continuing, not exploration.
   assert.equal(driftStep({ calls: [{ name: 'read_file', args: { path: 'fs_utils.mjs' } }], anchor, changedFiles: ['fs_utils.mjs'] }).drift, true);
   assert.equal(driftStep({ calls: [{ name: 'todo_write', args: { todos: [{ content: 'Create complete fs_utils.mjs' }] } }], anchor }).drift, true);
-  assert.equal(driftStep({ calls: [{ name: 'todo_write', args: { todos: [{ content: 'Write math.mjs' }] } }], anchor }).served, true);
+  // A todo mentioning the deliverable is neutral, not progress:
+  // mention-as-served let drift/serve-token/drift loop to budget.
+  const todoStep = driftStep({ calls: [{ name: 'todo_write', args: { todos: [{ content: 'Write math.mjs' }] } }], anchor });
+  assert.equal(todoStep.served, false);
+  assert.equal(todoStep.drift, false);
   assert.equal(driftStep({ calls: [{ name: 'list_dir', args: { path: '.' } }], anchor }).served, false);
   // gemma-4-31B heretic is weak for heavy work despite its size label.
   assert.equal(modelTier({ id: 'koboldcpp/gemma-4-31B-it-heretic', label: 'gemma' }), 1);

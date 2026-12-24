@@ -52,6 +52,7 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
       directModels({}, {}).map((m) => `${m.provider}/${m.id}`),
       [
         'inferway/qwen/qwen4-35b-a3b-uncensored',
+        'inferway/inferway/qwen3.8-27b-uncensored',
         'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
