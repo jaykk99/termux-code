@@ -13,7 +13,7 @@ const CARD = '4242 4242 4242 4242';
 const SEED = 'seed phrase: ' + Array(11).fill('abandon').join(' ') + ' about';
 
 test('buyCalc uses exact BigInt fee and spread math with full breakdown', () => {
-  const c = buyCalc({ payCad: 100, priceCad: 66189.05, providerFeePct: 3.99, spreadPct: 0.5, coin: 'BTC' });
+  const c = buyCalc({ payCad: 100, priceCad: 66189.05, providerFeePct: 3.99, spreadPct: 0.5, fixedFeeCad: 0, networkFeeCoin: 0, coin: 'BTC' });
   assert.equal(c.ok, true);
   assert.equal(c.exact.feeCad, '3.99');
   assert.equal(c.exact.netCad, '96.01');
@@ -22,10 +22,10 @@ test('buyCalc uses exact BigInt fee and spread math with full breakdown', () => 
   assert.equal(c.feeCad, 3.99);
   assert.ok(Math.abs(c.totalCostPct - 4.46) < 0.05, String(c.totalCostPct));
   assert.match(c.exact.formula, /spreadPct\/100/);
-  assert.equal(buyCalc({ payCad: 100, priceCad: 66000, providerFeePct: -1 }).ok, false);
+  assert.equal(buyCalc({ payCad: 100, priceCad: 66000, providerFeePct: -1, spreadPct: 0, fixedFeeCad: 0, networkFeeCoin: 0 }).ok, false);
 });
 
-test('live prices carry source and time for both providers', async () => {
+test('live prices carry source and time, stale fallback refused', async () => {
   const at = new Date('2026-12-19T12:00:00Z');
   const cg = await fetchPrices(['BTC'], {
     now: () => at,
@@ -39,9 +39,8 @@ test('live prices carry source and time for both providers', async () => {
     now: () => at,
     fetchImpl: async () => (++n === 1 ? { ok: false, status: 429, json: async () => ({}) } : { ok: true, json: async () => ({ result: { XXBTZCAD: { c: ['66100'] } } }) }),
   });
-  assert.equal(kr.prices.BTC.source, 'api.kraken.com');
-  assert.equal(kr.prices.BTC.updatedAt, at.toISOString());
-  assert.equal(kr.prices.BTC.timeBasis, 'fetch time (last trade)');
+  assert.equal(kr.ok, false, 'Kraken last-trade of unknown age is refused, never relabelled fresh');
+  assert.match(kr.error, /no stale fallback/);
 });
 
 test('wallet address validation rejects mixed bech32 and bad SOL key length, warns on missing checksum', () => {

@@ -29,17 +29,17 @@ test('pickRoute: best received, direct-wallet preference inside tolerance', () =
 
 test('buildCcPlan: checkout fields, owner taps, warnings, no card anywhere', () => {
   const rows = rankProviders({ coin: 'ETH', payCad: 100, priceCad: 2200 });
-  const plan = buildCcPlan({ coin: 'ETH', payCad: 100, address: ETH_ADDR, network: 'ethereum', priceCad: 2200, priceSource: 'test', fetchedAt: 'now', rows, swapTo: 'SOL' });
+  const plan = buildCcPlan({ coin: 'ETH', payCad: 100, address: ETH_ADDR, network: 'ethereum', priceCad: 2200, priceSource: 'test', fetchedAt: new Date().toISOString(), rows, swapTo: 'SOL' });
   assert.equal(plan.checkout.domainVerified, true);
   assert.ok(plan.checkout.ownerTap.some((s) => /3DS/.test(s)));
   assert.ok(plan.checkout.automatable.some((s) => /official domain/.test(s)));
   assert.equal(plan.swapLeg.to, 'SOL');
   assert.ok(!JSON.stringify(plan).includes('4242'));
-  const bad = buildCcPlan({ coin: 'BTC', payCad: 100, address: ETH_ADDR, priceCad: 66000, rows: rankProviders({ coin: 'BTC', payCad: 100, priceCad: 66000 }) });
-  assert.ok(bad.warnings.some((w) => /ADDRESS PROBLEM/.test(w)));
+  const bad = buildCcPlan({ coin: 'BTC', payCad: 100, address: ETH_ADDR, network: 'bitcoin', priceCad: 66000, priceSource: 'test', fetchedAt: new Date().toISOString(), rows: rankProviders({ coin: 'BTC', payCad: 100, priceCad: 66000 }) });
+  assert.ok([...(bad.warnings||[]), ...(bad.errors||[])].some((w) => /ADDRESS PROBLEM|address/i.test(w)));
 });
 
-const priceFetch = async () => ({ ok: true, json: async () => ({ bitcoin: { cad: 66000 }, ethereum: { cad: 2200 }, solana: { cad: 85 } }) });
+const priceFetch = async () => { const ts = Math.floor(Date.now()/1000); return { ok: true, json: async () => ({ bitcoin: { cad: 66000, last_updated_at: ts }, ethereum: { cad: 2200, last_updated_at: ts }, solana: { cad: 85, last_updated_at: ts } }) }; };
 
 test('runCcScript dry-run with injected price + checkpoint strips card fields', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-script-'));
@@ -64,9 +64,9 @@ test('runCcScript dry-run with injected price + checkpoint strips card fields', 
   assert.equal(liveNoToken.plan.dryRun, true, 'args.live and priceCad do not bypass owner confirmation');
   assert.equal(liveNoToken.plan.priceCad, 85, 'model priceCad is ignored');
   assert.notEqual(liveNoToken.plan.steps.find((s) => s.step === 'owner-tap').state, 'waiting-owner');
-  const token = ccOwnerLiveToken({ coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', network: '' });
+  const token = ccOwnerLiveToken({ coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', network: 'solana' });
   const live = await runCcScript(
-    { coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', live: true, checkpoint: false },
+    { coin: 'SOL', payCad: 100, address: '11111111111111111111111111111111', network: 'solana', live: true, checkpoint: false },
     { fetchImpl: priceFetch, ownerConfirmation: token },
   );
   assert.equal(live.plan.dryRun, false);
@@ -190,12 +190,12 @@ test('verifyLanding only marks live with a verified on-chain match', async () =>
     }[method];
     return { ok: true, json: async () => ({ result }) };
   };
-  const usdc = await verifyLanding({ coin: 'USDC', address: ETH_ADDR, txHash: ETH_TX, expectedAmount: '1', fetchImpl: usdcRpc() });
+  const usdc = await verifyLanding({ coin: 'USDC', address: ETH_ADDR, network: 'ethereum', txHash: ETH_TX, expectedAmount: '1', fetchImpl: usdcRpc() });
   assert.equal(usdc.verified, true);
   assert.equal(usdc.tokenDeltaRaw, '1000000');
   assert.equal(usdc.tokenBalanceRaw, '2500000');
-  assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, txHash: ETH_TX, fetchImpl: usdcRpc([]) })).verified, false);
-  assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, txHash: ETH_TX, expectedAmount: '2', fetchImpl: usdcRpc() })).verified, false);
+  assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, network: 'ethereum', txHash: ETH_TX, fetchImpl: usdcRpc([]) })).verified, false);
+  assert.equal((await verifyLanding({ coin: 'USDC', address: ETH_ADDR, network: 'ethereum', txHash: ETH_TX, expectedAmount: '2', fetchImpl: usdcRpc() })).verified, false);
 
   const SOL_ADDR = '11111111111111111111111111111111';
   const solFetch = async (url, opts) => {
@@ -221,7 +221,7 @@ test('money tool cc_run + exchange_demo one call each', async () => {
   assert.match(out, /DRY RUN/);
   assert.match(out, /receive 0\.0014/);
   const demo = await runMoneyTool({ action: 'exchange_demo', payCad: 100, priceCad: 66000 }, {
-    fetchImpl: async () => ({ ok: true, json: async () => ({ bitcoin: { cad: 66000 }, ethereum: { cad: 2200 }, solana: { cad: 85 } }) }),
+    fetchImpl: priceFetch,
   });
   const parsed = JSON.parse(demo);
   assert.equal(parsed.mode, 'paper');
@@ -271,7 +271,7 @@ test('checkout prep: field/tap checklist per provider, unverified label, no card
 
   // Plan carries the checklist + a passing URL check for its route.
   const rows = rankProviders({ coin: 'BTC', payCad: 100, priceCad: 66000 });
-  const plan = buildCcPlan({ coin: 'BTC', payCad: 100, address: BTC_ADDR, priceCad: 66000, priceSource: 'test', fetchedAt: 'now', rows });
+  const plan = buildCcPlan({ coin: 'BTC', payCad: 100, address: BTC_ADDR, priceCad: 66000, priceSource: 'test', fetchedAt: new Date().toISOString(), rows });
   assert.equal(plan.checkout.prep.provider, plan.route.provider);
   assert.equal(plan.checkout.urlCheck.ok, true);
 });

@@ -5,7 +5,7 @@ import { runMoneyTool, secretRefusalNote, detectSecrets } from '../lib/money.mjs
 import { secretWarning } from '../lib/secrets-vault.mjs';
 
 test('buyCalc exact $100 BTC Coinbase shape', () => {
-  const c = buyCalc({ payCad: 100, priceCad: 66189.05, providerFeePct: 3.99, spreadPct: 0.5, coin: 'BTC' });
+  const c = buyCalc({ payCad: 100, priceCad: 66189.05, providerFeePct: 3.99, spreadPct: 0.5, fixedFeeCad: 0, networkFeeCoin: 0, coin: 'BTC' });
   assert.equal(c.ok, true);
   assert.ok(Math.abs(c.receiveCoin - 0.00144333) < 0.0000001, c.receiveCoin);
   assert.ok(c.totalCostPct > 4 && c.totalCostPct < 5);
@@ -39,17 +39,17 @@ test('buyPlan stops at card entry, domain+address checked', () => {
   assert.match(plan, /\/vault show/);
 });
 
-test('fetchPrices parses CoinGecko, Kraken fallback', async () => {
-  const ok = await fetchPrices(['BTC'], { fetchImpl: async () => ({ ok: true, json: async () => ({ bitcoin: { cad: 66000, usd: 45000, last_updated_at: 1797637258 } }) }) });
+test('fetchPrices parses fresh CoinGecko, refuses stale Kraken fallback', async () => {
+  const ok = await fetchPrices(['BTC'], { fetchImpl: async () => ({ ok: true, json: async () => ({ bitcoin: { cad: 66000, usd: 45000, last_updated_at: Math.floor(Date.now()/1000) } }) }) });
   assert.equal(ok.prices.BTC.cad, 66000);
   let n = 0;
   const fb = await fetchPrices(['BTC'], { fetchImpl: async () => (++n === 1 ? { ok: false, status: 429, json: async () => ({}) } : { ok: true, json: async () => ({ result: { XXBTZCAD: { c: ['66100'] } } }) }) });
-  assert.equal(fb.source, 'api.kraken.com');
-  assert.equal(fb.prices.BTC.cad, 66100);
+  assert.equal(fb.ok, false);
+  assert.match(fb.error, /no stale fallback/);
 });
 
 test('money tool cc_compare one call with injected price', async () => {
-  const out = await runMoneyTool({ action: 'cc_compare', coin: 'SOL', payCad: 100, priceCad: 83.47 });
+  const out = await runMoneyTool({ action: 'cc_compare', coin: 'SOL', payCad: 100, priceCad: 1 }, { fetchImpl: async () => ({ ok: true, json: async () => ({ solana: { cad: 83.47, last_updated_at: Math.floor(Date.now()/1000) } }) }) });
   assert.match(out, /receive .* SOL/);
   assert.match(out, /Coinbase/);
 });
@@ -59,7 +59,7 @@ test('card is owner data: no refusal note, no vault warning, money tool accepts'
   assert.ok(detectSecrets(dummy).includes('card'));
   assert.equal(secretRefusalNote(`my card ${dummy}`), null);
   assert.equal(secretWarning('card', 'my-card'), '');
-  const out = await runMoneyTool({ action: 'buy_calc', coin: 'BTC', payCad: 100, priceCad: 66000, providerFeePct: 3.99, note: dummy });
+  const out = await runMoneyTool({ action: 'buy_calc', coin: 'BTC', payCad: 100, providerFeePct: 3.99, fixedFeeCad: 0, spreadPct: 0.5, networkFeeCoin: 0, note: dummy }, { fetchImpl: async () => ({ ok: true, json: async () => ({ bitcoin: { cad: 66000, last_updated_at: Math.floor(Date.now()/1000) } }) }) });
   assert.match(out, /receive/);
   assert.ok(!out.includes('4242'), 'card never echoed into tool output/report');
 });
