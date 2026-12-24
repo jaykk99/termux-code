@@ -31,7 +31,7 @@ describe('clean screen default', () => {
     assert.equal(didLine({ name: 'write_file', args: { path: 'store.mjs' } }), 'Did: wrote store.mjs');
     assert.equal(didLine({ name: 'run_tests', args: {} }, { ok: true, result: 'exit 0\nok' }), 'Did: ran the tests, they passed');
     assert.equal(didLine({ name: 'run_tests', args: {} }, { ok: false, result: 'exit 1\nAssertionError stack...' }),
-      'Snag: the check failed. Continuing on fixing it.');
+      'Snag: the check failed: AssertionError stack.... Trying a different fix.');
     assert.equal(didLine({ name: 'todo_write', args: {} }), null);
     assert.match(snagLine({ name: 'edit_file' }), /^Snag:/);
   });

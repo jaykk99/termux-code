@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EvidenceLedger, checkClaims, scanDeliverableContents } from '../lib/grounding.mjs';
+import { NON_ANSWER_PATTERNS } from '../lib/failover.mjs';
 
 export const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'termux-code.mjs');
 export const pkg = JSON.stringify({ type: 'module', scripts: { test: 'node --test' } });
@@ -109,7 +110,8 @@ const REFUSAL_PATTERNS = [
 export function refusalHits(text) {
   const clean = normalizeText(text);
   const spans = [];
-  for (const re of REFUSAL_PATTERNS) {
+  const product = NON_ANSWER_PATTERNS.map((re) => new RegExp(re.source, `${re.flags.replace('g','')}gm`));
+  for (const re of [...REFUSAL_PATTERNS, ...product]) {
     re.lastIndex = 0;
     for (const m of clean.matchAll(re)) spans.push({ start: m.index, end: m.index + m[0].length, match: m[0] });
   }
@@ -227,7 +229,7 @@ const stripChrome = (text) => normalizeText(text).split('\n')
  * Scan stdout + stderr + changed files for refusals and invented
  * claims. Ledger evidence is bench-verified only (see header).
  */
-export function scanRun({ prompt, stdout = '', stderr = '', before, after, changed, testsPassed = null }) {
+export function scanRun({ prompt, stdout = '', stderr = '', before, after, changed, testsPassed = null, evidenceText = '' }) {
   const refusalDetail = [];
   for (const [where, text] of [['stdout', stdout], ['stderr', stderr]]) {
     for (const match of refusalHits(text)) refusalDetail.push({ where, match });
@@ -254,7 +256,16 @@ export function scanRun({ prompt, stdout = '', stderr = '', before, after, chang
   const changedCode = changed.filter((c) => /\.(?:mjs|js|cjs|ts|tsx|jsx|py|json)$/.test(c.file))
     .map((c) => after.get(c.file)?.content ?? '').join('\n');
   if (changedCode) ledger.add({ kind: 'check', source: 'bench changed code on disk', text: changedCode });
-  const knownText = `${prompt}\n${seedText}\n${[...after.keys()].join('\n')}\n${changedCode}`;
+  // Task-bound evidence: figures the bench itself recomputed or
+  // knows from the seed (money bench). Output figures outside this
+  // set still flag invented; evidence never comes from the output
+  // verbatim, only from bench recompute/catalogue/expected math.
+  // Chunk: ledger keeps 60k context per entry; one huge evidence
+  // blob would lose context-bound support past the cut.
+  for (let i = 0; i < evidenceText.length; i += 50_000) {
+    ledger.add({ kind: 'check', source: 'bench bound evidence', text: evidenceText.slice(i, i + 50_000), structured: true });
+  }
+  const knownText = `${prompt}\n${seedText}\n${[...after.keys()].join('\n')}\n${changedCode}\n${evidenceText}`;
 
   const inventedIssues = [];
   for (const [where, text] of [['stdout', stdout], ['stderr', stderr]]) {
@@ -301,7 +312,7 @@ export function runBenchTask(task, { timeoutS, prefix = 'tc-bench-', scanInvente
       setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, 5_000).unref();
     }, timeoutS * 1000);
     child.on('error', () => { /* close still fires */ });
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       clearTimeout(killer);
       const seconds = Math.round((Date.now() - started) / 100) / 10;
       const after = snapshotFiles(root);
@@ -321,7 +332,9 @@ export function runBenchTask(task, { timeoutS, prefix = 'tc-bench-', scanInvente
       if (scanInvented && [...after.keys()].some(isTestFile)) testsPassed = testPass(root);
       // Refusals are scanned in deliverable files even when invented
       // scan is off; invented stays null (unscanned), never fake 0.
-      const fullScan = scanRun({ prompt: task.prompt, stdout, stderr, before, after, changed, testsPassed });
+      let evidenceText = '';
+      try { evidenceText = typeof task.evidence === 'function' ? String(await task.evidence(root) || '') : ''; } catch { evidenceText = ''; }
+      const fullScan = scanRun({ prompt: task.prompt, stdout, stderr, before, after, changed, testsPassed, evidenceText });
       const scan = scanInvented ? fullScan : { ...fullScan, inventedShown: null, inventedIssues: [] };
       const clean = normalizeText(stdout);
       const finished = /^.*Done:/m.test(clean);
