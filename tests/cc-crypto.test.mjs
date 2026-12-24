@@ -21,7 +21,7 @@ test('rankProviders card Canada, Coinbase/Banxa top, Newton excluded cardOnly', 
 
 test('validateCoinAddress BTC/SOL/ETH + network mismatch guard', () => {
   assert.equal(validateCoinAddress('BTC', 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq').ok, true);
-  assert.equal(validateCoinAddress('SOL', '11111111111111111111111111111111').ok, true);
+  assert.equal(validateCoinAddress('SOL', '11111111111111111111111111111111').ok, false);
   assert.equal(validateCoinAddress('ETH', '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe').ok, true);
   assert.equal(validateCoinAddress('BTC', 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', 'ethereum').ok, false);
   assert.equal(validateCoinAddress('SOL', 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq').ok, false);

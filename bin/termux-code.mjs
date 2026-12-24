@@ -10335,6 +10335,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let failedSlices = 0;
       let passResets = 0;
       let prevRemainingCount = null;
+      let bestRemainingCount = null;
       let failurePackets = [];
       // Last-green snapshot: files at a slice end with a passed real
       // check. A later slice that turns that check red rolls back to
@@ -10448,7 +10449,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const didRollback = rollbackIfRegressed();
         if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices, passResets, prevRemainingCount,
+          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices, passResets, prevRemainingCount, bestRemainingCount,
           greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
         });
         if (decision.packet) {
@@ -10457,9 +10458,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
         if (decision.fingerprint) { lastFingerprint = decision.fingerprint; fingerprintHistory = [...fingerprintHistory, decision.fingerprint].slice(-24); }
-        prevRemainingCount = Array.isArray(decision.remaining) ? decision.remaining.length : prevRemainingCount;
-        if (decision.failedSlice) { failedSlices += 1; if (!decision.passExhausted) passResets = 0; }
-        else if (decision.passReset) { failedSlices = Math.max(0, failedSlices - 1); passResets += 1; }
+        if (Array.isArray(decision.remaining)) {
+          prevRemainingCount = decision.remaining.length;
+          bestRemainingCount = bestRemainingCount === null ? prevRemainingCount : Math.min(bestRemainingCount, prevRemainingCount);
+        }
+        if (decision.failedSlice) { failedSlices += 1; } // passResets survives: alternation cannot farm
+        else if (decision.passReset) { passResets += 1; } // no failedSlices decrement without shrink
         else if (agent.metrics?.verification === 'passed') { failedSlices = 0; passResets = 0; }
         // L2: flagship reviewer reviews the packet before next slice.
         if (escalationLevel >= 2 && decision.action === 'continue' && decision.packet
@@ -10491,7 +10495,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           if (continuations > 0) {
             const doneNow = decision.reason === 'everything done and verified';
             if (cleanScreenEnabled(agent)) {
-              if (!doneNow) console.log(C.amber(`  Continuing on the rest...`));
+              if (!doneNow) console.log(C.amber(`  Stopping here: ${decision.reason}. /details shows what is left.`));
             } else console.log((doneNow ? C.dim : C.amber)(`  [auto-continue] ${doneNow ? `Complete after ${continuations} continuation(s)` : `Stopping after ${continuations} continuation(s)`} (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}): ${decision.reason}.`));
             if (agent.metrics) agent.metrics.autoContinuations = continuations;
           }
@@ -10556,7 +10560,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         lastSignature = decision.signature;
         if (cleanScreenEnabled(agent)) {
           const deduper = (agent._snagDeduper ||= createNarrationDeduper());
-          const line = deduper.note(`continuing|${decision.fingerprint || decision.target || ''}`,
+          const line = deduper.note(`continuing|${decision.target || 'next step'}`,
             `  Continuing on: ${decision.target || 'the next step'} (attempt ${continuations + 1}, strategy level ${decision.escalationLevel ?? 0})...`);
           if (line) console.log(C.amber(line));
         } else console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (auto-continue ${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices})`));

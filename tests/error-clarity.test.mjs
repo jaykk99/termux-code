@@ -35,7 +35,7 @@ test('provider-down case: plain provider line, own category, no code-defect word
     assert.match(plain.line, /Detail: category=provider_unavailable code=PROVIDER_UNAVAILABLE route=venice-guest\/qwen/);
     assert.doesNotMatch(plain.plain, /app error|bug/i);
 
-    assert.match(lines, /Still open: .*provider unavailable \(venice-guest\/qwen\)/);
+    assert.match(lines, /Still open: provider unavailable: no answer/); // stable identity, route in detail/json only
     assert.doesNotMatch(lines, /app error in/i);
     const json = JSON.parse(await readFile(summary.file, 'utf8'));
     const entry = json.errors[0];
