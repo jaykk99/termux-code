@@ -28,7 +28,8 @@ if (cmd === 'prices') {
   const started = Date.now();
   const live = await ex.refreshPrices(['BTC', 'ETH', 'SOL']);
   console.log('live prices:', live.ok ? JSON.stringify(live.prices) : live.error, `(${live.source || ''} ${live.fetchedAt || ''})`);
-  const btc = live.ok ? live.prices.BTC.cad : 66000;
+  if (!live.ok || !(live.prices?.BTC?.cad > 0)) { console.error('paper demo refused: live BTC price unavailable; no stale fallback price used'); process.exit(1); }
+  const btc = live.prices.BTC.cad;
   ex.deposit('j', 'CAD', '10000');
   ex.deposit('maker', 'BTC', '1');
   ex.deposit('maker', 'CAD', '10000');

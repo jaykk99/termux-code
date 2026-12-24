@@ -90,7 +90,7 @@ import {
 } from '../lib/permission-modes.mjs';
 import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
 import { writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
-import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPreview } from '../lib/rewind.mjs';
+import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, markCheckpointGreen, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPreview } from '../lib/rewind.mjs';
 import { runRewindCli } from '../lib/rewind-cli.mjs';
 import { createRunRecord, updateRunRecord, finalizeRun, newRunId, isRunId, startDetachedRun, runDir, runStatusCli, waitRunCli, stopRunCli, tasksCli, listRuns, formatRunLine } from '../lib/runs.mjs';
 import { createAuditTrail, denyRuleView, formatWriteSummary, auditView, parseAuditArgs, runAuditCli } from '../lib/audit-trail.mjs';
@@ -1887,7 +1887,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const { parseCcIntent, runCcScript } = await import('../lib/cc-script.mjs');
       const ccIntent = parseCcIntent(String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
       if (ccIntent) {
-        const out = await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
+        const out = ccIntent.ambiguous || ccIntent.needsAmount
+          ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
+          : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
         const answer = out.ok
           ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.dryRun ? 'DRY RUN — live needs the owner confirmation token (TERMUX_CODE_CC_LIVE_CONFIRM), not a prompt word' : 'LIVE — stopped at owner-tap; owner action required'}`
           : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
@@ -4917,7 +4919,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             reply = await completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
-              seedHordeJobs: resumedTask?.hordeJobs || [],
+              seedHordeJobs: firstSliceStep ? (resumedTask?.hordeJobs || []) : [], // seed once, never re-poll a consumed job each step
               promptHash: resumedTask?.promptHash || null,
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
@@ -6329,7 +6331,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // evidence, delete the claim, or label it unverified. Past
       // the bound the answer ships qualified, never fake-verified,
       // and never as a refusal.
-      if (agent.qualityGates && !progress.blocked && reply.text?.trim() && !progress.recon && !chatCitationsRequired(flow)) {
+      if (agent.qualityGates && !progress.blocked && reply.text?.trim() && !progress.recon) { // grounding unconditional; citation gate is additive
         workStatus.checkingClaims?.('checking claims against evidence');
         for (const f of flow.fetchedSources || []) {
           if (!evidenceLedger.entries.some((e) => e.source === f.url)) {
@@ -6337,13 +6339,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
         for (const c of metrics.summaryChecks || []) {
+          if (c.status !== 'passed') continue;
           evidenceLedger.add({ kind: 'check', source: c.command || 'check', text: `${c.command || ''} ${c.status || ''}` });
         }
         for (const [f, info] of Object.entries(metrics.fileLines || {})) {
           evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines` });
         }
-        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: `${originalRequest || ''}\n${[...changed].join('\n')}` });
         let codeIssues = [];
+        const changedContents = [];
         if (root && changed.size) {
           const files = {};
           for (const f of changed) {
@@ -6362,11 +6365,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
           codeIssues = codeGroundingIssues(files);
+          // Entities in changed code exist in the workspace (env
+          // names, URLs the code uses); reporting them is grounded.
+          // Numeric/action claims still need ledger evidence only.
+          for (const [f, text] of Object.entries(files)) changedContents.push(f, String(text).slice(0, 20000));
         }
+        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n') }); // prompt echo never proves existence
         const groundingIssues = [...claimCheck.issues, ...codeIssues];
         if (groundingIssues.length) {
           metrics.groundingIssues = groundingIssues.map((i) => i.detail);
-          if (groundingNudges < 2 && claimFinishNudge('grounding')) {
+          // Current-facts chat has its own bounded citation gate
+          // below; grounding labels there instead of double-nudging.
+          if (!chatCitationsRequired(flow) && groundingNudges < 2 && claimFinishNudge('grounding')) {
             groundingNudges += 1;
             if (!cleanScreen) console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) with no tool evidence; asking for evidence or an unverified label (round ${groundingNudges}/2).`));
             messages.push({ role: 'user', content: groundingNudge({ issues: groundingIssues }, { round: groundingNudges }) });
@@ -6862,7 +6872,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (verifyAttempts === 1 && !agent.isSubagent && typeof agent.flagshipReview === 'function') {
         try {
           const review = await agent.flagshipReview({ command: v.command, outputTail: output.slice(-6000), changed: [...changed] });
-          if (review) { failureText += reviewNote(review); metrics.flagshipReview = { used: true }; }
+          if (review) { failureText += reviewNote(review); metrics.flagshipReview = { used: true, cause: review.cause || null, fix: review.fix || null, files: review.files || [] }; }
         } catch { /* plain failure message stands */ }
       }
       messages.push({ role: 'user', content: failureText });
@@ -8150,7 +8160,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : shownResult);
       // Anti-hallucination ledger: every tool result is evidence;
       // final claims must map to it (lib/grounding.mjs).
-      if (ok) evidenceLedger.add({
+      if (ok && !isToolErrorResult(result) && !((call.name === 'bash' || call.name === 'run_tests') && exitCodeOf(result) !== 0)) evidenceLedger.add({
         kind: call.name === 'fetch_url' ? 'fetch' : call.name,
         source: call.name === 'fetch_url' ? finalUrlFromFetchResult(result, call.args?.url)
           : String(call.args?.path || call.args?.command || call.args?.url || call.args?.query || call.name),
@@ -9704,6 +9714,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   }
   let resumedCheckpoint = null;
   let parkedOtherTask = false;
+  let adoptedFromSessionId = null;
   // Sub-agents leave checkpoints alone. A stateless one-shot reads only
   // its own 'unsaved' record (sessionId null): it never touches another
   // session's checkpoint, and checkpointRelates still guards the resume,
@@ -9734,6 +9745,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
       if (checkpointRelates(recovered, lastUserText)) {
         resumedCheckpoint = recovered;
+        if (recovered.sessionId && recovered.sessionId !== sessionId) adoptedFromSessionId = recovered.sessionId;
         if (isSameTaskPrompt(recovered.prompt, lastUserText)) {
           const progress = checkpointProgressLine(recovered);
           console.log(C.amber(`  [task] Same prompt recognized; continuing the existing task${progress ? ` (${progress})` : ''}, not restarting from zero.`));
@@ -9956,38 +9968,80 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let greenSnapshot = null;
       const snapshotGreen = () => {
         const m = agent.metrics || {};
-        const passed = (m.summaryChecks || []).filter((c) => c?.status === 'passed' && c.command);
+        const passed = (m.summaryChecks || []).filter((c) => c?.status === 'passed' && c.command
+          && /\b(?:test|check|lint|build|verify)\b/i.test(c.command));
         if (!passed.length || m.finishCheck?.ok === false) return;
-        const files = new Map();
-        for (const f of (m.summaryFiles || []).slice(0, 24)) {
+        const files = new Map(); const skipped = [];
+        for (const f of (m.summaryFiles || [])) {
           if (!f?.path || f.path.startsWith('(') || f.path.includes('..')) continue;
+          if (files.size >= 64) { skipped.push(f.path); continue; }
           try {
             const full = path.join(root, f.path);
             const st = statSync(full);
             if (st.isFile() && st.size <= 262144) files.set(f.path, readFileSync(full, 'utf8'));
+            else if (st.isFile()) skipped.push(f.path); // large: excluded from rollback, never deleted
           } catch { files.set(f.path, null); }
         }
-        greenSnapshot = { id: `green-slice-${continuations}`, checks: passed.map((c) => c.command), files, rolledBack: false };
+        greenSnapshot = { id: `green-slice-${continuations}`, checks: passed.map((c) => c.command), files, skipped, rolledBack: false };
+        // Pin a durable rewind manifest as green so the packet's
+        // greenId survives a kill and prune cannot drop it.
+        const rels = [...files.keys()];
+        if (rels.length && root) {
+          createCheckpoint({ root, sessionId: sessionId || 'no-session', tool: 'write_file',
+            args: { paths: rels }, green: true, greenCheck: passed[0].command })
+            .then((r) => { if (r?.ok && greenSnapshot) greenSnapshot.id = r.id; })
+            .catch(() => {});
+        }
       };
       const rollbackIfRegressed = () => {
         const m = agent.metrics || {};
         if (!greenSnapshot || greenSnapshot.rolledBack) return false;
-        const regressed = (m.summaryChecks || []).some((c) =>
-          greenSnapshot.checks.includes(c?.command) && ['failed', 'timed_out', 'runner_error'].includes(c?.status));
-        if (!regressed) return false;
+        const normalizeCmd = (c) => String(c || '').trim().replace(/\s+/g, ' ')
+          .replace(/^npm\s+(?:run\s+)?test\b/, 'node --test').replace(/^node\s+--test\b/, 'node --test');
+        const regressedCheck = (m.summaryChecks || []).find((c) =>
+          greenSnapshot.checks.some((g) => normalizeCmd(g) === normalizeCmd(c?.command))
+          && ['failed', 'timed_out', 'runner_error'].includes(c?.status));
+        if (!regressedCheck) return false;
+        const restored = []; const failed = [];
         for (const f of (m.summaryFiles || [])) {
           if (!f?.path || f.path.includes('..')) continue;
+          // Never delete a file that was not snapshotted (large,
+          // beyond cap, or created after green): rollback restores
+          // known pre-images only.
+          if (!greenSnapshot.files.has(f.path)) continue;
           const full = path.join(root, f.path);
           try {
-            if (greenSnapshot.files.has(f.path)) {
-              const content = greenSnapshot.files.get(f.path);
-              if (content === null) rmSync(full, { force: true });
-              else { mkdirSync(path.dirname(full), { recursive: true }); writeFileSync(full, content); }
-            } else rmSync(full, { force: true });
-          } catch { /* rollback best effort, packet notes it */ }
+            const content = greenSnapshot.files.get(f.path);
+            if (content === null) rmSync(full, { force: true });
+            else {
+              mkdirSync(path.dirname(full), { recursive: true });
+              const tmp = `${full}.rollback-${process.pid}.tmp`;
+              writeFileSync(tmp, content); renameSync(tmp, full);
+            }
+            restored.push(f.path);
+          } catch { failed.push(f.path); }
         }
         greenSnapshot.rolledBack = true;
         m.rolledBackToGreen = greenSnapshot.id;
+        // Rerun proof: the regressed check runs again after rollback
+        // and its exit/output ride the failure packet.
+        let rerunExit = null; let rerunOutputTail = '';
+        // Rerun proof only for a scoped check. A bare full-suite
+        // command (npm test) would recurse into the whole suite
+        // from inside a turn/test and hang; record the skip plainly.
+        const scoped = /\bnode\s+--test\s+\S+/.test(regressedCheck.command)
+          || /\bnpm\s+(?:run\s+)?test\s+--\s+\S+/.test(regressedCheck.command)
+          || /\bnode\s+--check\s+\S+/.test(regressedCheck.command);
+        if (!scoped || process.env.TERMUX_CODE_ROLLBACK_RERUN === '1') {
+          rerunOutputTail = 'rerun skipped: check is not scoped to a file (full-suite rerun would recurse)';
+        } else {
+          try {
+            const out = spawnSync('sh', ['-c', regressedCheck.command], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 1024 * 1024,
+              env: { ...process.env, TERMUX_CODE_ROLLBACK_RERUN: '1' } });
+            rerunExit = out.status; rerunOutputTail = `${out.stdout || ''}${out.stderr || ''}`.slice(-600);
+          } catch (err) { rerunOutputTail = String(err?.message || err).slice(-600); }
+        }
+        m.rollbackProof = { greenId: greenSnapshot.id, restored, failed, rerunCommand: regressedCheck.command, rerunExit, rerunOutputTail };
         return true;
       };
       const writeRunLimits = (extra = {}) => {
@@ -10017,8 +10071,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (!cleanScreenEnabled(agent)) console.log(C.dim(review.line));
         if (agent.metrics) agent.metrics.selfReview = review.line;
         const budgetBoundary = agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent === true;
-        rollbackIfRegressed();
-        snapshotGreen();
+        const didRollback = rollbackIfRegressed();
+        if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
         const decision = autoContinueDecision(agent.metrics || {}, {
           continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint,
           greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
@@ -10029,6 +10083,21 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
         if (decision.fingerprint) lastFingerprint = decision.fingerprint;
+        // L2: flagship reviewer reviews the packet before next slice.
+        if (escalationLevel >= 2 && decision.action === 'continue' && decision.packet
+          && !agent.metrics?.flagshipReview?.cause && typeof agent.flagshipReview === 'function' && !agent.isSubagent) {
+          try {
+            const review = await agent.flagshipReview({
+              command: decision.packet.lastCheckFailure?.command || decision.target || 'auto-continue',
+              outputTail: decision.packet.lastCheckFailure?.outputTail || decision.packet.remaining?.join('; ') || '',
+              changed: (decision.packet.landedFiles || []).map((x) => x.path),
+            });
+            if (review && agent.metrics) {
+              agent.metrics.flagshipReview = { used: true, cause: review.cause || null, fix: review.fix || null, files: review.files || [] };
+              decision.packet.reviewer = agent.metrics.flagshipReview;
+            }
+          } catch { /* packet stands without review */ }
+        }
         if (decision.action !== 'continue') {
           const hardStop = /hard cap reached|hard ceiling/i.test(decision.reason) || decision.reason.includes('auto-continue cap reached');
           if (hardStop) {
@@ -10297,6 +10366,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   if (root && !agent.isSubagent && !parkedOtherTask &&
       (recoveredCoding ? reason === 'verified_answer' : CONCLUDED.has(reason))) {
     await clearTaskCheckpoint(root, sessionId);
+    if (adoptedFromSessionId) await clearTaskCheckpoint(root, adoptedFromSessionId); // orphan never resurrects a finished task
   }
   if (root && !agent.isSubagent && typeof answer === 'string') {
     await recordWebAnswerEvidence({ root, runId: agent.runId || null, text: answer }).catch(() => {});
@@ -11022,7 +11092,9 @@ async function main(workspaceOverride = null) {
           const { parseCcIntent, runCcScript } = await import('../lib/cc-script.mjs');
           const ccIntent = parseCcIntent(String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
           if (ccIntent) {
-            const out = await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
+            const out = ccIntent.ambiguous || ccIntent.needsAmount
+              ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
+              : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null });
             const answer = out.ok
               ? `${out.text}\ncheckpoint: ${out.checkpoint} · ${out.plan.dryRun ? 'DRY RUN, live needs owner confirmation token, not a prompt word' : 'LIVE, stopped at owner tap'}`
               : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
@@ -11032,7 +11104,9 @@ async function main(workspaceOverride = null) {
               await fs.mkdir(path.dirname(dest), { recursive: true });
               await fs.writeFile(dest, `${answer}\n`);
             }
-            earlyOut = { answer: `Done: CC-to-crypto dry-run plan quoted live${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: checkout, bank/KYC/confirm/signing taps are yours.\nNext: review exact received amount, then tap through official checkout.`, files: ccFile ? [ccFile] : [] };
+            earlyOut = out.ok
+              ? { answer: `Done: CC-to-crypto dry-run plan quoted live${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: checkout, bank/KYC/confirm/signing taps are yours.\nNext: review exact received amount, then tap through official checkout.`, files: ccFile ? [ccFile] : [] }
+              : { answer: `Not done yet: ${answer}\nNext: answer the ask above, then re-run. Nothing was quoted or guessed.`, files: [] };
           }
         }
         if (!earlyOut) {
