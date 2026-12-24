@@ -109,7 +109,7 @@ import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, se
 import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResult, sourceDateFromFetchResult, fetchedAtFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues, scanDeliverableContents, stripComments } from '../lib/grounding.mjs';
-import { discoverChangedDeliverables } from '../lib/deliverable-discovery.mjs';
+import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliverable-discovery.mjs';
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
@@ -1424,6 +1424,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // grounding gate subtracts this, so bash-written reports scan
   // but pre-existing dirty files are not this turn's hallucination.
   const turnStartDirty = root ? dirtyFiles(root).catch(() => new Set()) : Promise.resolve(new Set());
+  // Fingerprint/HEAD/clock baseline: baseline-dirty rewrites,
+  // committed-mid-turn and non-git discovery all need it.
+  const turnBaseline = root ? captureTurnBaseline(root) : null;
   const restoredFiles = new Set();
   const runWebBudget = agent.webBudget && typeof agent.webBudget === 'object'
     ? agent.webBudget
@@ -2309,7 +2312,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let pendingBatchCalls = []; // split-batch remainder, runs next steps automatically
   const driftBudget = new DriftBudget(); // capped decay: alternation cannot evade
   const baselineExists = new Set(anchor.deliverables.filter((f) => root && existsSync(path.join(root, f))));
-  let prevMissing = anchor.deliverables.filter((f) => !baselineExists.has(f));
+  let prevMissing = anchor.deliverables.filter((f) => !baselineExists.has(f) || (anchor.updateDeliverables ?? []).includes(f));
   let todoChurn = 0; // todo_write steps with no served work between
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
   // elapsed for the wait line, repeated-shape loop detection, and
@@ -4810,7 +4813,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages[0] = { ...messages[0], content: withTaskAnchor(
         withRuntimePlanning(messages[0].content, localPlan),
         { ...anchor, checkCommand: agent.verify?.command ?? anchor.checkCommand },
-        { doneFiles: [...changed], openPlan: openStep, verified: metrics.verification === 'passed' || observedCheck === 'passed' },
+        { doneFiles: [...changed].filter((f) => root && existsSync(path.join(root, f))), openPlan: openStep, verified: metrics.verification === 'passed' || observedCheck === 'passed' },
       ) };
     }
     if (localPlan && metrics.runtimePlanning !== localPlan.phase) {
@@ -6325,15 +6328,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (root) {
           // Bash-written money deliverables never entered `changed`:
           // discover from git diff too, extract PDF/XLSX/DOCX text.
-          const discoveredMoney = discoverChangedDeliverables(root, { knownChanged: changed, baselineDirty: await turnStartDirty });
+          const discoveredMoney = discoverChangedDeliverables(root, { knownChanged: changed, baselineDirty: await turnStartDirty, baseline: turnBaseline });
           for (const file of new Set([...changed, ...discoveredMoney])) {
             if (!/\.(?:md|txt|json|csv|tsv|html?|ya?ml|xml|pdf|xlsx|xlsm|docx|ods|odt)$/i.test(file)) continue;
             try {
+              const st = await fs.stat(path.join(root, file));
               if (BINARY_DELIVERABLE_RE.test(file)) {
+                if (st.size > 16_000_000) { reportTexts.push({ path: file, text: `UNSCANNED oversize money deliverable ${file}` }); continue; }
                 const text = extractDeliverableText(file, await fs.readFile(path.join(root, file)));
-                if (text) reportTexts.push({ path: file, text });
+                reportTexts.push({ path: file, text: text || `UNSCANNED money deliverable ${file} with no extractable text` });
+              } else if (st.size > 1_000_000) {
+                reportTexts.push({ path: file, text: `UNSCANNED oversize money deliverable ${file}` });
               } else {
-                reportTexts.push({ path: file, text: await fs.readFile(path.join(root, file), 'utf8') });
+                const body = await fs.readFile(path.join(root, file), 'utf8');
+                reportTexts.push({ path: file, text: body.replace(/\0/g, ' ') });
               }
             } catch { /* deleted or unreadable */ }
           }
@@ -6408,12 +6416,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines`, structured: true });
         }
         let codeIssues = [];
+        const unscannedDeliverables = [];
         let deliverableFiles = {};
         const changedContents = [];
         // Diff-discovery: bash-written deliverables never entered
         // the tool-reported changed set and shipped unscanned.
         const discovered = root
-          ? discoverChangedDeliverables(root, { knownChanged: changed, baselineDirty: await turnStartDirty })
+          ? discoverChangedDeliverables(root, { knownChanged: changed, baselineDirty: await turnStartDirty, baseline: turnBaseline })
           : [];
         const scanChanged = new Set([...changed, ...discovered]);
         if (root && scanChanged.size) {
@@ -6426,14 +6435,36 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 // PDF/XLSX/DOCX money deliverables: extract text layer,
                 // invented figures inside scan like prose. Unreadable
                 // (scanned PDF) yields no text, never fake-clean proof.
-                if (st.size > 16_000_000) continue;
+                if (st.size > 16_000_000) { unscannedDeliverables.push(`${f} (oversize binary deliverable, ${st.size} bytes)`); continue; }
                 const text = extractDeliverableText(f, await fs.readFile(path.join(root, f)));
                 if (text) files[f] = text;
+                else unscannedDeliverables.push(`${f} (binary deliverable with no extractable text)`);
                 continue;
               }
-              if (st.size > 1_000_000) continue;
+              if (st.size > 1_000_000) {
+                // Oversize was a silent clean verdict: pad a report
+                // past 1MB and invented figures shipped unscanned.
+                // Scan head+tail, and flag prose/money files as
+                // unscanned-in-full so the verdict is unverified.
+                const fh = await fs.open(path.join(root, f), 'r');
+                try {
+                  const head = Buffer.alloc(500_000); const tail = Buffer.alloc(500_000);
+                  await fh.read(head, 0, 500_000, 0);
+                  await fh.read(tail, 0, 500_000, st.size - 500_000);
+                  files[f] = `${head.toString('utf8')}\n${tail.toString('utf8')}`;
+                } finally { await fh.close(); }
+                if (/\.(?:md|markdown|txt|html?|json|csv|tsv|ya?ml|xml)$/i.test(f))
+                  unscannedDeliverables.push(`${f} (oversize deliverable, ${st.size} bytes, middle unscanned)`);
+                continue;
+              }
               const body = await fs.readFile(path.join(root, f), 'utf8');
-              if (body.includes('\0')) continue;
+              if (body.includes('\0')) {
+                // NUL byte flipped a text deliverable to skipped.
+                files[f] = body.replace(/\0/g, ' ');
+                if (/\.(?:md|markdown|txt|html?|json|csv|tsv|ya?ml|xml)$/i.test(f))
+                  unscannedDeliverables.push(`${f} (deliverable contains NUL bytes)`);
+                continue;
+              }
               files[f] = body;
             } catch { /* deleted */ }
           }
@@ -6442,6 +6473,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           for (const [f, text] of Object.entries({ ...files })) {
             for (const m of String(text).matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
               const target = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1]));
+              if (target.startsWith('../') || target === '..') continue; // outside workspace: never scan/qualify-rewrite it
               for (const cand of [target, `${target}.mjs`, `${target}.js`]) {
                 if (!(cand in files) && existsSync(path.join(root, cand))) {
                   try { files[cand] = await fs.readFile(path.join(root, cand), 'utf8'); } catch { /* ignore */ }
@@ -6473,7 +6505,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           } catch { /* no git baseline: scan whole file */ }
         }
         const deliverableIssues = scanDeliverableContents(deliverableFiles, evidenceLedger, { prompt: originalRequest, baselines: deliverableBaselines });
-        const groundingIssues = [...claimCheck.issues, ...codeIssues, ...deliverableIssues];
+        const groundingIssues = [...claimCheck.issues, ...codeIssues, ...deliverableIssues,
+          ...unscannedDeliverables.map((u) => ({ kind: 'unscanned-deliverable', path: u.split(' ')[0], detail: `${u} could not be fully scanned for invented claims — shrink/split it or label it unverified; an unscanned deliverable is never a clean verdict` }))];
         if (groundingIssues.length) {
           metrics.groundingIssues = groundingIssues.map((i) => i.detail);
           // Current-facts chat has its own bounded citation gate
@@ -7754,6 +7787,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       outputVerifiedBeforeStep;
     let stepWrote = false;
     let stepRelevantWrite = false;
+    const stepIneffectiveCalls = new Set(); // held/failed: no served credit
     let stepAllNoWork = reply.toolCalls.length > 0;
     promptPathGuard.beginStep();
     for (const call of reply.toolCalls) {
@@ -8795,6 +8829,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.
       if (ok && isToolErrorResult(result)) ok = false;
+      if (!ok || heldResults.has(call)) stepIneffectiveCalls.add(call);
       if (/^Error: write gate blocked /.test(String(result ?? ''))) {
         (metrics.blockedWrites ||= []).push(String(result).split('\n')[0]);
       }
@@ -9846,8 +9881,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       existsNow,
       baselineExists: [...baselineExists],
       missingAtStart: prevMissing,
+      ineffectiveCalls: stepIneffectiveCalls,
+      heldCalls: new Set(heldResults.keys()),
     });
-    prevMissing = drift.missingNow ?? anchor.deliverables.filter((f) => !(existsNow.includes(f) && (changed.has(f) || baselineExists.has(f))));
+    prevMissing = drift.missingNow ?? anchor.deliverables.filter((f) => !(existsNow.includes(f) && (changed.has(f) || (baselineExists.has(f) && !(anchor.updateDeliverables ?? []).includes(f)))));
     const todoOnly = reply.toolCalls.length > 0 &&
       reply.toolCalls.every((c) => c.name === 'todo_write' || c.name === 'todo');
     if (todoOnly && !drift.served) {
