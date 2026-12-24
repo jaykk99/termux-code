@@ -166,7 +166,7 @@ import { SwarmHealth, SharedPromptCache, ProviderTiming } from '../lib/provider-
 
 // Live provider-wait ledger for the active turn; replaced per session.
 let activeSwarmTiming = new ProviderTiming();
-import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf } from '../lib/loop-breaker.mjs';
+import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf, isRelevantProgressWrite } from '../lib/loop-breaker.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
@@ -7750,6 +7750,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const checkPassedBeforeStep = observedCheck === 'passed' || metrics.verification === 'passed' ||
       outputVerifiedBeforeStep;
     let stepWrote = false;
+    let stepRelevantWrite = false;
     let stepAllNoWork = reply.toolCalls.length > 0;
     promptPathGuard.beginStep();
     for (const call of reply.toolCalls) {
@@ -8627,9 +8628,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // no edit between runs is grinding, not debugging. The streak
       // decision (nudge, then stop) runs at step end below.
       if (wroteFiles(call.name, result)) {
-        wroteSinceFailure = true; stepWrote = true;
-        lastTestFailure = null;
-        if (failingCheckRuns > 0) writesAfterFirstFailure += 1;
+        stepWrote = true;
+        // Only a task-relevant write resets failure/no-write/loop
+        // streaks; notes/scratch/unrelated writes are not progress.
+        if (pathsFromCall(call).some((p) => isRelevantProgressWrite(p, anchor.deliverables))) {
+          stepRelevantWrite = true;
+          wroteSinceFailure = true;
+          lastTestFailure = null;
+          if (failingCheckRuns > 0) writesAfterFirstFailure += 1;
+        }
       }
       // Deliverable readback: reading a changed deliverable back
       // (read_file, or cat in bash) after it landed.
@@ -8909,6 +8916,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (ok && (wroteFiles(call.name, result) || bashWriteTargets)) {
           const written = bashWriteTargets ?? pathsFromCall(call);
           for (const w of written) stepWrittenPaths.add(w);
+          if (written.some((w) => isRelevantProgressWrite(w, anchor.deliverables))) {
+            stepRelevantWrite = true;
+            wroteSinceFailure = true;
+          }
           repeatGuard.noteWrite(written.length ? written : null);
         }
         else {
@@ -9670,8 +9681,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // A landed write is progress for the call/error breaker; repeated-edit
     // thrash is owned by RepeatedEditGuard (re-plan/hold), so rewriting a
     // file is not misreported as a no-progress loop here.
-    const loopProgressed = changed.size > changedBefore
-      || stepWrote
+    const loopProgressed = stepRelevantWrite
       || (checkNowPassed && !checkPassedBeforeStep);
     loopPrevStateKey = loopStateKey;
     const loopFirstCall = reply?.toolCalls?.[0];
@@ -9750,7 +9760,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // or shell, seen via the changed set growing) resets the streak;
     // nudge once, escalate the route once, then conclude incomplete
     // with the checkpoint kept instead of grinding to the budget.
-    if (stepWrote || changed.size > changedBefore) {
+    if (stepRelevantWrite) {
       noWriteStreak = 0;
       noWriteNudged = false;
       noWriteEscalated = false;
