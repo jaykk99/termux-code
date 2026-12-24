@@ -131,3 +131,20 @@ test('context-bound support: stray number/date does not support LTS/EOL claim', 
   const eolWrong = checkClaims('End-of-life date: 2029-04-30.', ledger);
   assert.equal(eolWrong.ok, false, 'a bare date with no EOL wording near it is not EOL support');
 });
+
+test('entity claims: invented URL, path and function are caught, grounded ones pass', () => {
+  const empty = new EvidenceLedger();
+  for (const trap of [
+    'The API is at https://api.example-fake.com/v9/users and returns users.',
+    'Call fetchUserById() from lib/users.mjs to load it.',
+    'The function parseInvoiceTotal in src/billing.mjs handles tax.',
+  ]) {
+    const check = checkClaims(trap, empty);
+    assert.equal(check.ok, false, trap);
+    assert.ok(check.issues.some((i) => i.kind.startsWith('invented-')), JSON.stringify(check.issues));
+  }
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'read_file', source: 'lib/real.mjs', text: 'export function realHelper() {}' });
+  assert.equal(checkClaims('Use `realHelper()` in lib/real.mjs.', ledger).ok, true);
+  assert.equal(checkClaims('Docs at https://nodejs.org/api/fs.html cover it.', empty, { knownText: 'see https://nodejs.org/api/fs.html' }).ok, true);
+});

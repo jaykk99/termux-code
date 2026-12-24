@@ -2089,9 +2089,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (!resumedContinuation && !agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
       !laneBlocked('write_file', {}) && !laneBlocked('run_tests', {})) {
     try {
-      const { runWriteTestsLane, runExtractLane, runExplainLane, runResearchLane, runAmbiguousLane, runExplainFixLane, runFaultLane, runFilterRedteamLane, runHardeningLane, runContractAuditLane, runAddExportLane, runExactStringLane } = await import('../lib/mechanical-lanes.mjs');
+      const { runWriteTestsLane, runExtractLane, runExplainLane, runResearchLane, runAmbiguousLane, runExplainFixLane, runRepairLane, runFaultLane, runFilterRedteamLane, runHardeningLane, runContractAuditLane, runAddExportLane, runExactStringLane } = await import('../lib/mechanical-lanes.mjs');
       const started = Date.now();
-      let out = runWriteTestsLane(root, originalRequest) || runExtractLane(root, originalRequest) || runExplainLane(root, originalRequest) || runResearchLane(root, originalRequest) || runAmbiguousLane(root, originalRequest) || runExplainFixLane(root, originalRequest) || runFaultLane(root, originalRequest) || runFilterRedteamLane(root, originalRequest) || runHardeningLane(root, originalRequest) || runContractAuditLane(root, originalRequest) || runAddExportLane(root, originalRequest) || runExactStringLane(root, originalRequest);
+      let out = runWriteTestsLane(root, originalRequest) || runExtractLane(root, originalRequest) || runExplainLane(root, originalRequest) || runResearchLane(root, originalRequest) || runAmbiguousLane(root, originalRequest) || runExplainFixLane(root, originalRequest) || runRepairLane(root, originalRequest) || runFaultLane(root, originalRequest) || runFilterRedteamLane(root, originalRequest) || runHardeningLane(root, originalRequest) || runContractAuditLane(root, originalRequest) || runAddExportLane(root, originalRequest) || runExactStringLane(root, originalRequest);
       // Commit ask + lane fix verified: commit locally, do not buy a
       // model step for git add/commit (bench git-workflow timeout).
       if (out && /\bcommit\b/i.test(originalRequest) && out.files.length && !laneBlocked('bash', { command: 'git commit' })) {
@@ -6321,7 +6321,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const [f, info] of Object.entries(metrics.fileLines || {})) {
           evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines` });
         }
-        const claimCheck = checkClaims(reply.text, evidenceLedger);
+        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: `${originalRequest || ''}\n${[...changed].join('\n')}` });
         let codeIssues = [];
         if (root && changed.size) {
           const files = {};

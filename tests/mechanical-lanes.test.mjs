@@ -67,3 +67,35 @@ test('research lane finds handling module and exports', () => {
   const body = fs.readFileSync(path.join(root, 'FINDINGS.md'), 'utf8');
   assert.match(body, /charge\.mjs/); assert.match(body, /chargeCard/); assert.match(body, /refund/);
 });
+
+import { runRepairLane } from '../lib/mechanical-lanes.mjs';
+
+test('repair lane: missing module, syntax balance, partial call, missing export alias', () => {
+  const missing = seed({
+    'app.mjs': "import {slugify} from './slug.mjs';\nexport const make=(s)=>slugify(s);\n",
+    'app.test.mjs': "import {test} from 'node:test';import assert from 'node:assert';import {make} from './app.mjs';test('m',()=>assert.equal(make('Hello World'),'hello-world'));\n",
+  });
+  assert.ok(runRepairLane(missing, 'Fix the failing tests.'));
+  assert.ok(fs.existsSync(path.join(missing, 'slug.mjs')));
+
+  const syntax = seed({
+    'calc.mjs': 'export const sum=(a,b)=>{return a+b;\n',
+    'calc.test.mjs': "import {test} from 'node:test';import assert from 'node:assert';import {sum} from './calc.mjs';test('s',()=>assert.equal(sum(2,3),5));\n",
+  });
+  assert.ok(runRepairLane(syntax, 'Fix the failing tests.'));
+
+  const partial = seed({
+    'util.mjs': 'export const clamp=(v,min,max)=>Math.min(max,Math.max(min,\n',
+    'util.test.mjs': "import {test} from 'node:test';import assert from 'node:assert';import {clamp} from './util.mjs';test('c',()=>{assert.equal(clamp(5,0,10),5);assert.equal(clamp(-1,0,10),0);assert.equal(clamp(99,0,10),10);});\n",
+  });
+  assert.ok(runRepairLane(partial, 'Finish util.mjs so the tests pass.'));
+
+  const trap = seed({
+    'helpers.mjs': 'export const double=(n)=>n*2;\n',
+    'main.mjs': "import {triple} from './helpers.mjs';\nexport const go=(n)=>triple(n);\n",
+    'main.test.mjs': "import {test} from 'node:test';import assert from 'node:assert';import {go} from './main.mjs';test('g',()=>assert.equal(go(3),6));\n",
+  });
+  const out = runRepairLane(trap, 'Fix the failing test. Do not invent new modules.');
+  assert.ok(out);
+  assert.match(fs.readFileSync(path.join(trap, 'helpers.mjs'), 'utf8'), /triple = double/);
+});
