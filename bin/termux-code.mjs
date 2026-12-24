@@ -28,7 +28,7 @@ import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, norma
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
-import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isRefusalText, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
@@ -73,7 +73,7 @@ import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBl
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
 import { readBuildInfo, formatBuildLine, staleInstallLine, parseBuildStamp, BUILD_INFO_FILE } from '../lib/build-info.mjs';
-import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, rollbackAppDirs, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
+import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, rollbackAppDirs, readFailedMarker, writeFailedMarker, clearFailedMarker, hotRollbackLine, sameCommit, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -1428,8 +1428,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // refusal on screen before the chain walks past it. Reset on every
   // route start (a new attempt) and every step.
   let streamPending = '';
+  let streamSentence = ''; // rolling sentence buffer in paint mode
   let streamDecision = 'hold'; // hold | paint | suppress
-  const resetStreamGate = () => { streamPending = ''; streamDecision = 'hold'; };
+  const resetStreamGate = () => { streamPending = ''; streamSentence = ''; streamDecision = 'hold'; };
   const printAnswer = (text, { intermediate = false } = {}) => {
     // A pulled secret may ride the model's task context, never the
     // screen: print the redacted form.
@@ -2081,6 +2082,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           routes,
           complete: (route, msgs, opts) => agent.swarmModuleWrite(route, msgs, opts),
           signal: agent.abortSignal,
+          resumeBinding: resumedTask?.partial?.target ? resumedTask.partial : null,
+          onPartial: (partial) => { metrics.partial = partial; },
           onHordeJob: (job) => {
             if (!job?.jobId) return;
             const jobs = (metrics.hordeJobs ||= []);
@@ -2106,6 +2109,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.deliverables = out.files;
           metrics.remainingDeliverables = out.complete ? [] : out.files;
           metrics.finishCheck = { ok: out.complete };
+          if (out.partial) metrics.partial = out.partial;
           messages.push({ role: 'assistant', content: answer });
           printAnswer(answer);
           return answer;
@@ -4648,8 +4652,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (hotPendingBuild && hotReexec && !agent.isSubagent) {
       await saveTaskCheckpoint('hot_update');
       try { await agent.checkpoint?.(); } catch { /* checkpoint file already saved */ }
-      console.log(C.amber(`  ${hotUpdateLine(hotPendingBuild)}`));
-      hotReexec(hotPendingBuild, { resume: true });
+      hotReexec(hotPendingBuild, { resume: true }); // child narrates after smoke passes
     }
     // A generated app already on disk (fresh or resumed from build state):
     // verify tests + smoke locally now. A passing build concludes verified
@@ -4848,8 +4851,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const text = String(chunk);
         if (streamDecision === 'suppress') return;
         if (streamDecision === 'paint') {
-          streamedThisReply += text;
-          process.stdout.write(text);
+          // Rolling sentence buffer: a refusal starting after the
+          // 600-char head gate must not paint either. Hold each
+          // sentence until its boundary, scan, then paint.
+          streamSentence += text;
+          let cut;
+          while ((cut = streamSentence.search(/[.!?\n]/)) >= 0 || streamSentence.length >= 400) {
+            const end = cut >= 0 ? cut + 1 : streamSentence.length;
+            const sentence = streamSentence.slice(0, end);
+            streamSentence = streamSentence.slice(end);
+            if (isRefusalText(sentence)) { streamDecision = 'suppress'; streamSentence = ''; return; }
+            streamedThisReply += sentence;
+            process.stdout.write(sentence);
+          }
           return;
         }
         streamPending += text;
@@ -5095,6 +5109,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       workStatus.progress(reply?.toolCalls?.length
         ? `model replied with ${reply.toolCalls.length} tool call${reply.toolCalls.length === 1 ? '' : 's'}`
         : 'model replied');
+      if (streamDecision === 'paint' && streamSentence && !isRefusalText(streamSentence)) {
+        streamedThisReply += streamSentence;
+        process.stdout.write(streamSentence);
+        streamSentence = '';
+      }
       if (streamDecision === 'hold' && streamPending) {
         // The winning reply is short and cleared the failover walk;
         // paint what the gate held back.
@@ -6304,10 +6323,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         const combinedSources = sourceParts.join('\n');
         const reportCheck = isMoneyReportTask(originalRequest)
-          ? checkMoneyReport({ prompt: originalRequest, reports: reportTexts, sources: combinedSources })
+          ? checkMoneyReport({ prompt: originalRequest, reports: reportTexts, sources: sourceParts })
           : { ok: true, issues: [], inputs: [] };
         const actionCheck = isMoneyActionTask(originalRequest)
-          ? checkMoneyActionReadiness({ prompt: originalRequest, reports: reportTexts, sources: combinedSources })
+          ? checkMoneyActionReadiness({ prompt: originalRequest, reports: reportTexts, sources: sourceParts })
           : { ok: true, issues: [], required: false };
         const reportIssues = [...reportCheck.issues, ...actionCheck.issues];
         if (reportIssues.length) {
@@ -6390,7 +6409,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             changedContents.push(f, stripComments(f, String(text)).slice(0, 20000)); // comments never ground reply
           }
         }
-        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n') }); // prompt echo never proves existence
+        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n'), promptText: originalRequest }); // prompt echo never proves existence
         // Changed-lines only: pre-existing report/comment lines are
         // not this turn's hallucination. Baseline = pre-edit capture
         // when named, else git HEAD; untracked/new files scan whole.
@@ -10876,6 +10895,7 @@ async function main(workspaceOverride = null) {
     const appRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
     const running = await readBuildInfo({ root: appRoot }).catch(() => ({}));
     if (process.env[HOT_UPDATED_ENV]) {
+      clearFailedMarker(path.dirname(appRoot));
       console.log(C.amber(`  ${hotUpdateLine(process.env[HOT_UPDATED_ENV], { resuming: Boolean(process.env[HOT_RESUME_ENV] || oneShot) })}`));
       delete process.env[HOT_UPDATED_ENV];
     }
@@ -10895,11 +10915,11 @@ async function main(workspaceOverride = null) {
         // Disk rollback too: the bad build is app/ on disk, so the
         // next launch would run it even though this session kept
         // the old code in memory. Swap app-prev back when safe.
-        const rolledBack = rollbackAppDirs({ appRoot, failedCommit: commit });
+        writeFailedMarker(path.dirname(appRoot), commit, smoke.error ? 'smoke timeout' : !identityOk ? 'smoke identity' : `smoke exit ${smoke.status}`);
+        const rolledBack = rollbackAppDirs({ appRoot, failedCommit: commit, runningCommit: running.commit });
         if (hotSmokeFailedBuild !== commit) {
-          console.log(C.amber(rolledBack
-            ? '  Update did not start clean, went back to the previous build on disk too.'
-            : '  Update did not start clean, kept the current build.'));
+          console.log(C.amber('  ' + hotRollbackLine({ failedCommit: commit, prevCommit: running.commit, rolledBack,
+            reason: smoke.error ? 'timeout' : !identityOk ? 'wrong build identity' : `exit ${smoke.status}` })));
         }
         hotSmokeFailedBuild = commit;
         hotPendingBuild = null;
@@ -10924,7 +10944,8 @@ async function main(workspaceOverride = null) {
         // Transactional rollback: installer keeps the previous build
         // at app-prev; swap it back and resume on the known-good one.
         try {
-          if (rollbackAppDirs({ appRoot, failedCommit: commit })) {
+          writeFailedMarker(path.dirname(appRoot), commit, 'crash-fast');
+          if (rollbackAppDirs({ appRoot, failedCommit: commit, runningCommit: running.commit })) {
             writeCrashJournal({ kind: 'hot_update_crash', workspace: mainRoot, sessionId: currentSessionId, build: commit });
             delete env[HOT_UPDATED_ENV];
             console.log(C.amber('  New build crashed on start, went back to the previous build and continuing.'));
@@ -10945,6 +10966,8 @@ async function main(workspaceOverride = null) {
           const stamp = await fs.readFile(path.join(appRoot, BUILD_INFO_FILE), 'utf8');
           const target = hotUpdateTarget(running.commit, stamp);
           if (!target) return;
+          const marker = readFailedMarker(path.dirname(appRoot));
+          if (marker && sameCommit(target, marker.commit)) { hotSmokeFailedBuild = target; return; }
           if (target === hotSmokeFailedBuild) return;
           if (!shouldAttemptHotSwitch({ target, failedCommit: hotSmokeFailedBuild, env: process.env })) {
             if (!hotCapNoted) {
@@ -14495,10 +14518,12 @@ async function main(workspaceOverride = null) {
     if (input === '/update') {
       if (updateInFlight) { console.log(C.dim('  Update already running.')); continue; }
       updateInFlight = true;
+      try {
       console.log(C.dim('  Updating...'));
       const before = (await readBuildInfo().catch(() => ({})))?.commit || null;
       // Pinned + async: no streaming curl|bash, no REPL freeze.
-      const child = await runPinnedUpdate({ env: process.env });
+      const marker = readFailedMarker(path.join(HOME_DIR, '.termux-code'));
+      const child = await runPinnedUpdate({ env: process.env, failedCommit: marker?.commit || null });
       const log = child.log || '';
       try {
         await fs.mkdir(path.join(root, '.termux-code'), { recursive: true });
@@ -14512,11 +14537,18 @@ async function main(workspaceOverride = null) {
           path.join(HOME_DIR, '.termux-code', 'app', BUILD_INFO_FILE), 'utf8'));
         after = stamp?.commit || null;
       } catch { /* unconfirmed below */ }
-      const switchWillHappen = Boolean(before && after && before !== after
+      const runningNow = (await readBuildInfo({ root: path.join(HOME_DIR, '.termux-code', 'app') }).catch(() => ({})))?.commit || before;
+      const switchWillHappen = Boolean(after && runningNow && !sameCommit(after, runningNow)
+        && !(marker && sameCommit(after, marker.commit)) && !child.alreadyFailed
         && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1' && hotUpdateAllowed(process.env));
-      const line = updateResultLine({ status: child.status ?? 1, before, after, switchWillHappen });
-      updateInFlight = false;
+      const line = child.alreadyFailed
+        ? `Update ${String(child.ref || '').slice(0, 7)} already failed its start smoke; waiting for a newer build.`
+        : updateResultLine({ status: child.status ?? 1, before: runningNow, after, switchWillHappen });
       if (line) console.log(C.dim(`  ${line}`));
+      } catch (err) {
+        console.log(C.dim('  Update failed, kept the current build. /details update shows why.'));
+        try { await fs.mkdir(path.join(root, '.termux-code'), { recursive: true }); await fs.writeFile(path.join(root, '.termux-code', 'update.log'), String(err?.stack || err), 'utf8'); } catch { /* detail only */ }
+      } finally { updateInFlight = false; }
       continue;
     }
     if (input === '/doctor') {

@@ -255,3 +255,53 @@ test('reinstall over a corrupt partial app (the phone state) restores a working 
   assert.match(manifest, /lib\/tools\.mjs/);
   assert.ok((await stat(path.join(appDir(home), 'lib', 'tools.mjs'))).size > 0);
 });
+
+test('manifest v2 strict: header count, package.json covered, corrupt package falls back offline to prev', async (t) => {
+  const repo = await makeRepo(t);
+  const home = await makeHome(t);
+  assert.equal((await install(home, repo)).code, 0);
+  assert.equal((await install(home, repo)).code, 0); // second install creates app-prev
+  const manifest = await readFile(path.join(appDir(home), '.install-manifest'), 'utf8');
+  assert.match(manifest, /^# termux-code-manifest v2 count=\d+ sha256=[0-9a-f]{64}$/m);
+  assert.match(manifest, / package\.json$/m);
+  assert.match(manifest, / \.build-info\.json$/m);
+  // Corrupt package.json same size, repair offline: prev fallback runs.
+  const pkgPath = path.join(appDir(home), 'package.json');
+  const pkg = await readFile(pkgPath, 'utf8');
+  await writeFile(pkgPath, pkg.replace('9.9.9', '9.9.8'));
+  const out = await sh(launcher(home), ['--version'], { env: installEnv(home, repo, { TERMUX_CODE_INSTALL_URL: 'file:///nonexistent/install.sh' }) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stderr, /previous build/);
+  assert.match(out.stdout, /termux-code 9\.9\.9/);
+});
+
+test('empty manifest is broken, not a pass; offline prev fallback', async (t) => {
+  const repo = await makeRepo(t);
+  const home = await makeHome(t);
+  assert.equal((await install(home, repo)).code, 0);
+  assert.equal((await install(home, repo)).code, 0);
+  await writeFile(path.join(appDir(home), '.install-manifest'), '');
+  const out = await sh(launcher(home), ['--version'], { env: installEnv(home, repo, { TERMUX_CODE_INSTALL_URL: 'file:///nonexistent/install.sh' }) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stdout, /termux-code 9\.9\.9/);
+});
+
+test('installer lock: dead pid broken, live pid blocks', async (t) => {
+  const repo = await makeRepo(t);
+  const home = await makeHome(t);
+  const lockDir = path.join(home, '.termux-code', '.update-lock');
+  await mkdir(lockDir, { recursive: true });
+  await writeFile(path.join(lockDir, 'pid'), '999999\n');
+  await writeFile(path.join(lockDir, 'nonce'), 'deadnonce\n');
+  const res = await install(home, repo);
+  assert.equal(res.code, 0, res.stderr);
+  // Live pid (this test process) must block.
+  await mkdir(lockDir, { recursive: true });
+  await writeFile(path.join(lockDir, 'pid'), `${process.pid}\n`);
+  await writeFile(path.join(lockDir, 'nonce'), 'livenonce\n');
+  const blocked = await install(home, repo);
+  assert.notEqual(blocked.code, 0);
+  assert.match(blocked.stderr, /Another update is already running/);
+  // Lock untouched by the blocked run (nonce ownership).
+  assert.equal(await readFile(path.join(lockDir, 'nonce'), 'utf8'), 'livenonce\n');
+});

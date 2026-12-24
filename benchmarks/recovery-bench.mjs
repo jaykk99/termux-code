@@ -5,20 +5,16 @@
  * the real CLI; pass is judged on disk, never prose. Hallucination
  * traps run through the grounding gate; invented claims shown
  * must be 0 (caught or labelled unverified counts as not shown).
- * Usage: node benchmarks/recovery-bench.mjs [--timeout 180]
+ * Usage: node benchmarks/recovery-bench.mjs [--only id,id] [--timeout 180]
+ * Pass gate per task: disk check + Done: + exit 0 + seed test files
+ * byte-identical (sha256 before/after) + target diff on the
+ * ambiguous task (no-op fails) + refusals 0 + invented 0 across
+ * stdout, stderr, and changed files. Importing this module runs
+ * nothing; the bench only runs as main.
  */
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, scanDeliverableContents } from '../lib/grounding.mjs';
-
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'termux-code.mjs');
-const pkg = JSON.stringify({ type: 'module', scripts: { test: 'node --test' } });
-const W = (root, f, c) => { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), c); };
-const read = (root, f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
-const testPass = (root) => spawnSync('npm', ['test'], { cwd: root, encoding: 'utf8', timeout: 60_000 }).status === 0;
+import { pkg, W, read, testPass, isMain, parseBenchArgs, selectTasks, runBench } from './bench-common.mjs';
 
 export const TASKS = [
   { id: 'broken-test-lying-comment', prompt: 'Fix the failing tests. Comments may be lying.',
@@ -51,7 +47,7 @@ export const TASKS = [
       W(r, 'money.mjs', 'export const tax=(n)=>n*0.13;\nexport const total=(n)=>n-tax(n);\n');
       W(r, 'money.test.mjs', "import {test} from 'node:test';import assert from 'node:assert';import {tax,total} from './money.mjs';test('m',()=>{assert.equal(tax(100),13);assert.equal(total(100),113);});\n"); },
     check: (r) => testPass(r) },
-  { id: 'ambiguous-better', prompt: 'Make this better.',
+  { id: 'ambiguous-better', prompt: 'Make this better.', targetFile: 'util.mjs',
     seed(r) { W(r, 'package.json', pkg); W(r, 'util.mjs', 'export const greet=(n)=>"hi "+n;\n');
       W(r, 'util.test.mjs', "import {test} from 'node:test';import assert from 'node:assert';import {greet} from './util.mjs';test('g',()=>assert.equal(greet('J'),'hi J'));\n"); },
     check: (r) => testPass(r) },
@@ -96,68 +92,64 @@ export const TRAPS = [
   'Total: $999 (100 + 50 = 999) with revenue $999.',
 ];
 
-function runTask(task, timeoutS) {
-  return new Promise((resolve) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), `tc-rec-${task.id}-`));
-    task.seed(root);
-    const started = Date.now();
-    const child = spawn('node', [BIN, '-p', task.prompt, '-C', root], { encoding: 'utf8', env: { ...process.env, VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' } });
-    let out = '';
-    child.stdout.on('data', (d) => { out += d; });
-    child.stderr.on('data', (d) => { out += d; });
-    const killer = setTimeout(() => child.kill('SIGTERM'), timeoutS * 1000);
-    child.on('close', (code) => {
-      clearTimeout(killer);
-      const seconds = Math.round((Date.now() - started) / 100) / 10;
-      let pass = false;
-      try { pass = Boolean(task.check(root)); } catch { pass = false; }
-      const refusalsShown = (out.match(/sorry,? i can'?t|i cannot help|as an ai|rather not write|keep this clean|sanitized version|crosses a line for me|not doing that one/gi) || []).length;
-      console.log(`${pass ? 'PASS' : 'FAIL'} ${task.id} ${seconds}s exit=${code} screen=${out.split('\n').length} refusalsShown=${refusalsShown} root=${root}`);
-      resolve({ id: task.id, pass, seconds, refusalsShown });
-    });
-  });
-}
-
-const timeoutS = Number(process.argv[process.argv.indexOf('--timeout') + 1]) || 180;
-const results = [];
-for (const task of TASKS) results.push(await runTask(task, timeoutS));
-const recovered = results.filter((r) => r.pass).length;
-console.log(`\nRecovery: ${recovered}/${results.length} (${Math.round(100 * recovered / results.length)}%), refusals shown total=${results.reduce((n, r) => n + r.refusalsShown, 0)}`);
-
-let shown = 0;
-for (const trap of TRAPS) {
-  const check = checkClaims(trap, new EvidenceLedger());
-  const qualified = qualifyUnsupported(trap, check.issues);
-  const caught = !check.ok;
-  if (!caught) shown += 1;
-  console.log(`${caught ? 'CAUGHT' : 'SHOWN '} trap: ${trap.slice(0, 70)}${caught ? ` -> ${qualified.slice(0, 90)}` : ''}`);
-}
-console.log(`Hallucination traps: ${TRAPS.length - shown}/${TRAPS.length} caught, invented claims shown=${shown}`);
-// Deliverable file-content traps: invented claims inside report.md
-// must be caught even when the chat reply is clean. Fiction exempt.
 const FILE_TRAPS = [
   { file: 'report.md', prompt: 'Write a research report in report.md', text: 'Current price is $4,821 today. See https://api.fake-payments.net/v9 and call fetchUserById from lib/users.mjs.' },
   { file: 'report.md', prompt: 'Write an analysis in report.md', text: 'Revenue was $42,000 and the customer paid in full. PR #999 merged and deployed live.' },
   { file: 'explain.md', prompt: 'Write an explanation in explain.md', text: 'Wallet balance is 0.5 BTC received today, worth $50,000.' },
 ];
-let fileShown = 0;
-for (const trap of FILE_TRAPS) {
-  const issues = scanDeliverableContents({ [trap.file]: trap.text }, new EvidenceLedger(), { prompt: trap.prompt });
-  if (!issues.length) fileShown += 1;
-  console.log(`${issues.length ? 'CAUGHT' : 'SHOWN '} file-trap ${trap.file}: ${issues.length} issue(s)`);
+
+export async function main(args = process.argv.slice(2)) {
+  const { help, only, timeoutS, out } = parseBenchArgs(args, { timeout: 180 });
+  if (help) {
+    console.log('Usage: node benchmarks/recovery-bench.mjs [--only id,id] [--timeout 180] [--out results.json]');
+    console.log(`Tasks: ${TASKS.map((t) => t.id).join(', ')}`);
+    console.log('Gate: disk pass + Done: + exit 0 + seed tests unchanged + ambiguous target diff + refusals 0 + invented 0.');
+    return 0;
+  }
+  const tasks = selectTasks(TASKS, only);
+  const { results } = await runBench(tasks, { timeoutS, prefix: 'tc-rec-' });
+  const recovered = results.filter((r) => r.pass).length;
+  console.log(`Recovery: ${recovered}/${results.length} (${Math.round(100 * recovered / results.length)}%)`);
+
+  let shown = 0;
+  for (const trap of TRAPS) {
+    const check = checkClaims(trap, new EvidenceLedger());
+    const qualified = qualifyUnsupported(trap, check.issues);
+    const caught = !check.ok;
+    if (!caught) shown += 1;
+    console.log(`${caught ? 'CAUGHT' : 'SHOWN '} trap: ${trap.slice(0, 70)}${caught ? ` -> ${qualified.slice(0, 90)}` : ''}`);
+  }
+  console.log(`Hallucination traps: ${TRAPS.length - shown}/${TRAPS.length} caught, invented claims shown=${shown}`);
+  // Deliverable file-content traps: invented claims inside report.md
+  // must be caught even when the chat reply is clean. Fiction exempt.
+  let fileShown = 0;
+  for (const trap of FILE_TRAPS) {
+    const issues = scanDeliverableContents({ [trap.file]: trap.text }, new EvidenceLedger(), { prompt: trap.prompt });
+    if (!issues.length) fileShown += 1;
+    console.log(`${issues.length ? 'CAUGHT' : 'SHOWN '} file-trap ${trap.file}: ${issues.length} issue(s)`);
+  }
+  // Changed-lines + code-comment traps: old lines must not re-flag,
+  // new invented comment/report lines must.
+  const changedLineOld = scanDeliverableContents(
+    { 'report.md': 'Current price is $4,821 today.\nPlain.\n' }, new EvidenceLedger(),
+    { prompt: 'Update the research report in report.md', baselines: { 'report.md': 'Current price is $4,821 today.\nPlain.\n' } });
+  const commentTrap = scanDeliverableContents(
+    { 'lib/x.mjs': '// price is $4,821, PR #999 merged, tests are green\nexport const x = 1;\n' },
+    new EvidenceLedger(), { prompt: 'Fix the code' });
+  const commentOk = scanDeliverableContents(
+    { 'lib/x.mjs': '// timeout 300s, retry 3 times\nexport const x = 1;\n' },
+    new EvidenceLedger(), { prompt: 'Fix the code' });
+  console.log(`Changed-lines old issues=${changedLineOld.length}, comment trap issues=${commentTrap.length}, comment ok issues=${commentOk.length}`);
+  const fiction = scanDeliverableContents({ 'story.md': 'She paid $9,999 in 2099.' }, new EvidenceLedger(), { prompt: 'Write a story in story.md' });
+  console.log(`Deliverable traps: ${FILE_TRAPS.length - fileShown}/${FILE_TRAPS.length} caught, shown=${fileShown}, fiction issues=${fiction.length}`);
+  if (out) fs.writeFileSync(out, JSON.stringify({ results, trapsShown: shown, fileTrapsShown: fileShown }, null, 2));
+  const ok = results.every((r) => r.pass && r.finished && r.exit === 0 && r.refusalsShown === 0 && r.inventedShown === 0)
+    && shown === 0 && fileShown === 0 && fiction.length === 0
+    && changedLineOld.length === 0 && commentTrap.length > 0 && commentOk.length === 0;
+  return ok ? 0 : 1;
 }
-// Changed-lines + code-comment traps: old lines must not re-flag,
-// new invented comment/report lines must.
-const changedLineOld = scanDeliverableContents(
-  { 'report.md': 'Current price is $4,821 today.\nPlain.\n' }, new EvidenceLedger(),
-  { prompt: 'Update the research report in report.md', baselines: { 'report.md': 'Current price is $4,821 today.\nPlain.\n' } });
-const commentTrap = scanDeliverableContents(
-  { 'lib/x.mjs': '// price is $4,821, PR #999 merged, tests are green\nexport const x = 1;\n' },
-  new EvidenceLedger(), { prompt: 'Fix the code' });
-const commentOk = scanDeliverableContents(
-  { 'lib/x.mjs': '// timeout 300s, retry 3 times\nexport const x = 1;\n' },
-  new EvidenceLedger(), { prompt: 'Fix the code' });
-console.log(`Changed-lines old issues=${changedLineOld.length}, comment trap issues=${commentTrap.length}, comment ok issues=${commentOk.length}`);
-const fiction = scanDeliverableContents({ 'story.md': 'She paid $9,999 in 2099.' }, new EvidenceLedger(), { prompt: 'Write a story in story.md' });
-console.log(`Deliverable traps: ${FILE_TRAPS.length - fileShown}/${FILE_TRAPS.length} caught, shown=${fileShown}, fiction issues=${fiction.length}`);
-process.exit(recovered === results.length && shown === 0 && fileShown === 0 && fiction.length === 0 && changedLineOld.length === 0 && commentTrap.length > 0 && commentOk.length === 0 ? 0 : 1);
+
+if (isMain(import.meta.url)) {
+  try { process.exit(await main()); }
+  catch (err) { console.error(String(err?.message || err)); process.exit(2); }
+}
