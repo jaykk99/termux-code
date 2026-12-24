@@ -4796,7 +4796,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages[0] = { ...messages[0], content: withTaskAnchor(
         withRuntimePlanning(messages[0].content, localPlan),
         { ...anchor, checkCommand: agent.verify?.command ?? anchor.checkCommand },
-        { doneFiles: [...changed], openPlan: openStep },
+        { doneFiles: [...changed], openPlan: openStep, verified: metrics.verification === 'passed' || observedCheck === 'passed' },
       ) };
     }
     if (localPlan && metrics.runtimePlanning !== localPlan.phase) {

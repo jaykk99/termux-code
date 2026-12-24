@@ -108,3 +108,17 @@ test('models 2026-12-24: live-probed winners admitted, dead marker rungs denied'
   const many = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, params: 8 }));
   assert.equal(selectHordeRungs(many, 24).length, 24);
 });
+
+test('stay-on-task contract: anchor carries done/not-done/evidence, append drift caught', async () => {
+  const { taskAnchor, withTaskAnchor, driftStep } = await import('../lib/task-drift.mjs');
+  const anchor = taskAnchor('Write report.md with the total, then run npm test', { checkCommand: 'npm test' });
+  const sys = withTaskAnchor('sys', anchor, { openPlan: 'write report.md' });
+  assert.match(sys, /Done means: every deliverable written and read back and npm test passing/);
+  assert.match(sys, /Not done yet: report\.md/);
+  assert.match(sys, /Evidence rule: never state a number, path, URL, price, name, or test result/);
+  assert.match(sys, /work ONLY this step/);
+  const drift = driftStep({ anchor, calls: [{ name: 'append_file', args: { path: 'side-quest.md', content: 'x' } }] });
+  assert.equal(drift.drift, true);
+  const served = driftStep({ anchor, calls: [{ name: 'append_file', args: { path: 'report.md', content: 'x' } }] });
+  assert.equal(served.drift, false);
+});
