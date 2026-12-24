@@ -8,7 +8,7 @@ import { EvidenceLedger, scanDeliverableContents, addedLinesOnly } from '../lib/
 import { hordeJobList } from '../lib/task-checkpoint.mjs';
 
 const SHA = 'a'.repeat(40);
-const INSTALLER = `#!/usr/bin/env bash\n# termux-code installer\nREF="\${TERMUX_CODE_REF:-}"\n${'# pad\n'.repeat(300)}echo ok\n`;
+const INSTALLER = `#!/usr/bin/env bash\n# termux-code installer\nmain() {\nREF="\${TERMUX_CODE_REF:-}"\n${'# pad\n'.repeat(300)}echo ok\n}\nmain "$@"\n`;
 
 function fakeSpawn(calls) {
   return (cmd, args, opts) => {
