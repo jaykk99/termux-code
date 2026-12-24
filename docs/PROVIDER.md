@@ -6,7 +6,10 @@ answer, or an honest waiting state — never a raw error dump or a dead stop
 while a route might recover.
 
 ## Routes, in order
-1. AI Horde (main leg): anonymous, uncensored allowlist only (`lib/uncensored.mjs`).
+1. Inferway guest (front rung): keyless, `qwen/qwen4-35b-a3b-uncensored`
+   + `inferway/qwen3.8-27b-uncensored`, text tool protocol only, 429 parks
+   (never rotate). Other Inferway uncensored listings are 401 key-gated.
+2. AI Horde (main leg): anonymous, uncensored allowlist only (`lib/uncensored.mjs`).
    Live catalogue from `https://aihorde.net/api/v2/status/models?type=text`,
    refreshed with TTL; a flaky fetch never shrinks the chain. Queue-aware:
    workers whose live queue is too long (`queued` > 100 or `eta` > 60s) are
@@ -16,8 +19,8 @@ while a route might recover.
    routes. Idle rungs first, early-abandon queues nobody picks up, resume
    polling a submitted job instead of resubmitting. A generating job gets its
    deadline extended once; poll socket hang-ups retry the same job.
-2. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
-3. venice-guest (last resort only): Cloudflare Worker, three guest-usable
+3. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
+4. venice-guest (last resort only): Cloudflare Worker, three guest-usable
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
    Heretic, Venice Uncensored 1.2), one shared ~8 requests/day cap, ~1 min per
    reply. Never first, never burned by tests or doctor probes; a spent budget

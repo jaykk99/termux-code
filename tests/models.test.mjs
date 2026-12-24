@@ -414,7 +414,6 @@ describe('live model-list fetchers (mocked fetch)', () => {
         'Qwen/Qwen4-35B-A3B',
         'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
         'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
-        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
         // Busy rungs by queue length: preference does not rescue a rung
         // deep in a queue, Skyfall's pin included.
         'koboldcpp/gemma-4-31B-it-heretic',
@@ -427,10 +426,10 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.equal(models[0].eta, 0);
       assert.equal(models[1].params, 35);
       assert.equal(models[2].params, 24);
-      assert.equal(models[3].params, 2);
-      assert.equal(models[5].eta, 1224, 'queue state rides on the model for the chain');
-      assert.equal(models[5].queued, 752);
-      assert.equal(models[5].jobs, 3);
+      assert.equal(models[3].params, 31);
+      assert.equal(models[4].eta, 1224, 'queue state rides on the model for the chain');
+      assert.equal(models[4].queued, 752);
+      assert.equal(models[4].jobs, 3);
     });
 
     it('keeps preferred order inside the idle bucket: a small eta does not demote a preferred rung', async () => {
@@ -444,7 +443,6 @@ describe('live model-list fetchers (mocked fetch)', () => {
       const models = await fetchHordeLiveModels({});
       assert.deepEqual(models.map((m) => m.id), [
         'Qwen/Qwen4-35B-A3B',
-        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
         'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
       ]);
     });
@@ -481,7 +479,6 @@ describe('live model-list fetchers (mocked fetch)', () => {
         'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
         'koboldcpp/L3-Super-Nova-RP-8B',
         'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
-        'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
       ]);
       assert.equal(models[1].workers, 6);
       assert.equal(models[1].params, 31);
@@ -663,8 +660,7 @@ describe('keyed uncensored catalogue (Venice, Naga, OpenRouter, DeepInfra, LLM7)
     const keyed = directModels({ LLM7_API_KEY: 'x' }).filter((m) => m.provider === 'llm7');
     assert.deepEqual(keyed.map((m) => m.id).sort(), [
       'deepseek-v4.1-flash-uncensored',
-      'gemma-4-uncensored',
-      'glm-5-3-flash-uncensored',
+      'glm-5.3-uncensored',
     ]);
   });
 
@@ -683,7 +679,7 @@ describe('keyed uncensored catalogue (Venice, Naga, OpenRouter, DeepInfra, LLM7)
     assert.equal(v?.url, PROVIDERS.venice.url);
     const n = await resolveModel({ id: 'gryphe/mythomax-l2-13b', provider: 'naga', source: 'direct' }, { NAGA_API_KEY: 'x' });
     assert.ok(n && n.provider === 'naga');
-    const gemma = { id: 'gemma-4-uncensored', provider: 'llm7', source: 'direct' };
+    const gemma = { id: 'glm-5.3-uncensored', provider: 'llm7', source: 'direct' };
     assert.equal(await resolveModel(gemma, EMPTY_ENV), null);
     assert.ok(await resolveModel(gemma, { LLM7_API_KEY: 'x' }));
   });
