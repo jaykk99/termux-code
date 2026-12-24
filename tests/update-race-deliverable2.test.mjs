@@ -95,10 +95,11 @@ test('cancelHordeJob passes a bounded abort signal', async () => {
 });
 
 test('race-lost jobs never reseed from checkpoint', () => {
+  const at = new Date().toISOString();
   const jobs = hordeJobList([
-    { jobId: 'loser', status: 'submitted' },
-    { jobId: 'loser', status: 'race-lost' },
-    { jobId: 'alive', status: 'queued' },
+    { jobId: 'loser', status: 'submitted', submittedAt: at },
+    { jobId: 'loser', status: 'race-lost', submittedAt: at },
+    { jobId: 'alive', status: 'queued', submittedAt: at },
   ]);
   assert.deepEqual(jobs.map((j) => j.jobId), ['alive']);
 });
