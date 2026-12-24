@@ -8302,7 +8302,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // records) are authored, never credible evidence; only
         // harness-fetched money actions stay credible.
         kind: authoredPath || bashWrites
-          || (call.name === 'money' && ['compare_quotes','buy_calc','preview_tx','receipt_record','receipts_list','wealth_report','exchange_demo'].includes(call.args?.action))
+          || (call.name === 'money' && ['compare_quotes','buy_calc','cc_plan','preview_tx','receipt_record','receipts_list','wealth_report','exchange_demo'].includes(call.args?.action))
           ? 'write' : call.name === 'fetch_url' ? 'fetch' : call.name,
         source: call.name === 'fetch_url' ? finalUrlFromFetchResult(result, call.args?.url)
           : String(call.args?.path || call.args?.command || call.args?.url || call.args?.query || call.name),
@@ -10151,6 +10151,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let escalationLevel = 0;
       let lastFingerprint = null;
       let fingerprintHistory = [];
+      let failedSlices = 0;
+      let prevRemainingCount = null;
       let failurePackets = [];
       // Last-green snapshot: files at a slice end with a passed real
       // check. A later slice that turns that check red rolls back to
@@ -10264,7 +10266,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const didRollback = rollbackIfRegressed();
         if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory,
+          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices, prevRemainingCount,
           greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
         });
         if (decision.packet) {
@@ -10273,6 +10275,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
         if (decision.fingerprint) { lastFingerprint = decision.fingerprint; fingerprintHistory = [...fingerprintHistory, decision.fingerprint].slice(-24); }
+        prevRemainingCount = Array.isArray(decision.remaining) ? decision.remaining.length : prevRemainingCount;
+        if (decision.failedSlice) failedSlices += 1;
+        else if (agent.metrics?.verification === 'passed') failedSlices = 0;
         // L2: flagship reviewer reviews the packet before next slice.
         if (escalationLevel >= 2 && decision.action === 'continue' && decision.packet
           && !agent.metrics?.flagshipReview?.cause && typeof agent.flagshipReview === 'function' && !agent.isSubagent) {

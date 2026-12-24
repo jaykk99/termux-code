@@ -43,7 +43,7 @@ describe('slice E uncensored flagships', () => {
     assert.equal(hordeParams('GLM-Steam-320B-A18B-v2'), 320);
     assert.equal(modelTier({ id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', provider: 'horde' }), 3);
     assert.equal(modelTier({ id: 'Qwen/Qwen3.8-Flash-Next', provider: 'horde' }), 3);
-    assert.equal(isWeakRung({ id: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', provider: 'horde' }), true);
+    assert.equal(isWeakRung({ id: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', provider: 'horde' }), true);
   });
 
   it('cap selection never cuts a busy flagship for idle small rungs', () => {
@@ -58,7 +58,7 @@ describe('slice E uncensored flagships', () => {
     const rows = [
       { name: ' koboldcpp/gemma-4-31B-it-heretic', count: 4, eta: 0 },
       { name: 'koboldcpp/gemma-4-31B-it-heretic', count: 8, eta: 0 },
-      { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
+      { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 0 },
       { name: 'Qwen/Qwen3.8-Flash-Next', count: 4, eta: 10 },
       { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 20 },
     ];
@@ -66,7 +66,7 @@ describe('slice E uncensored flagships', () => {
       'Qwen/Qwen3.8-Flash-Next',
       'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
       'koboldcpp/gemma-4-31B-it-heretic',
-      'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
+      'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
     ]);
   });
 });

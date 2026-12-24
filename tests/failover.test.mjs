@@ -1545,7 +1545,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     // rung for two re-walks. A flap after a successful submit is not
     // a dead route.
     const busy = { ...hordeM('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic'), eta: 50 };
-    const flap = { ...hordeM('koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1'), eta: 12 };
+    const flap = { ...hordeM('koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M'), eta: 12 };
     const idle = { ...hordeM('Qwen/Qwen4-35B-A3B'), eta: 0 };
     const seen = [];
     const { model, attempts } = await completeWithFailover([busy, flap, idle], [], async (m) => {
@@ -1584,7 +1584,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
     // Same for an HTTP answer proving contact before a network flap.
     const seen2 = [];
     const noWorker = hordeM('koboldcpp/Cydonia-24B-v4zg-Q4_K_M');
-    const flap = hordeM('koboldcpp/mini-magnum-12b-v1.1');
+    const flap = hordeM('koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M');
     const idle = hordeM('Qwen/Qwen4-35B-A3B');
     const out2 = await completeWithFailover([noWorker, flap, idle], [], async (m) => {
       seen2.push(m.id);

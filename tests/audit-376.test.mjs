@@ -25,7 +25,7 @@ test('snag fingerprint canonical across stopReason/wording/tail shift, history e
   const metrics = { stopReason: 'verification_failed', verification: 'failed',
     summaryFiles: [{ path: 'a.js', lines: 10 }], summaryChecks: [{ command: 'npm test', status: 'failed' }],
     lastCheckFailure: base.lastCheckFailure, deliverables: ['a.js'] };
-  const d = autoContinueDecision(metrics, { continuations: 6, escalationLevel: 1,
+  const d = autoContinueDecision(metrics, { continuations: 6, failedSlices: 6, escalationLevel: 1,
     fingerprintHistory: [errorFingerprint(base)] });
   assert.equal(d.action, 'stop');
   assert.match(d.reason, /failed-slice budget|escalation/);

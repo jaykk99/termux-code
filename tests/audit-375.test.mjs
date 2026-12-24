@@ -89,8 +89,6 @@ test('models 2026-12-24: live-probed winners admitted, dead marker rungs denied'
   for (const id of [
     'koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic',
     'koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic-Q3_K_M.gguf',
-    'koboldcpp/mini-magnum-12b-v1.1',
-    'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
     'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
     'koboldcpp/debug-Vesper-26B-A4B-Nocturne.i1-Q4_K_M_hb16',
     'lmstudio/devstral-small-2-24b-instruct-2512',
@@ -103,6 +101,9 @@ test('models 2026-12-24: live-probed winners admitted, dead marker rungs denied'
     'koboldcpp/Cydonia-24B-v4.3-heretic-Q4_K_M',
     'koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650',
     'koboldcpp/Qwen4-35B-A3B',
+    // Denied in #378 after failing fully-working probe twice.
+    'koboldcpp/mini-magnum-12b-v1.1',
+    'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
   ]) assert.equal(isUncensoredModel({ provider: 'horde', id }), false, id);
   // Rung cap keeps 24: new winners not cut by idle small rungs.
   const many = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, params: 8 }));

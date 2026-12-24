@@ -54,9 +54,9 @@ describe('uncensored-first catalogue', () => {
     const rows = catalogueModels(ENV).filter((m) => m.free === true);
     const ids = rows.map((m) => m.id);
     assert.ok(ids.includes('deepseek-v4.1-flash-uncensored'));
-    assert.ok(ids.includes('glm-5-3-flash-uncensored'));
+    assert.ok(ids.includes('glm-5.3-uncensored'));
     assert.ok(ids.includes(PREFERRED_DEFAULT));
-    const llm7 = rows.find((m) => m.id === 'glm-5-3-flash-uncensored');
+    const llm7 = rows.find((m) => m.id === 'glm-5.3-uncensored');
     assert.equal(llm7.envKey, 'LLM7_API_KEY');
     assert.equal(llm7.url, 'https://api.llm7.io/v1/chat/completions');
   });
