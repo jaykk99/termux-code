@@ -8298,7 +8298,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ['todo_write','task','web_search','search','fetch_url','remember','json_query','http_request','money','cc_crypto','wallet'].includes(call.name) ? JSON.stringify(call.args ?? {}) : '',
       ].filter((x) => typeof x === 'string' && x).join('\n');
       if (ok && !isToolErrorResult(result) && !((call.name === 'bash' || call.name === 'run_tests') && exitCodeOf(result) !== 0)) evidenceLedger.add({
-        kind: authoredPath || bashWrites ? 'write' : call.name === 'fetch_url' ? 'fetch' : call.name,
+        // Money figures derived from model args (or paper/unverified
+        // records) are authored, never credible evidence; only
+        // harness-fetched money actions stay credible.
+        kind: authoredPath || bashWrites
+          || (call.name === 'money' && ['compare_quotes','buy_calc','preview_tx','receipt_record','receipts_list','wealth_report','exchange_demo'].includes(call.args?.action))
+          ? 'write' : call.name === 'fetch_url' ? 'fetch' : call.name,
         source: call.name === 'fetch_url' ? finalUrlFromFetchResult(result, call.args?.url)
           : String(call.args?.path || call.args?.command || call.args?.url || call.args?.query || call.name),
         text: call.name === 'web_search' ? String(result ?? '').split('\n').filter((l) => !/Query phrasings run|lead only/i.test(l)).join('\n') : String(result ?? ''),
@@ -8852,7 +8857,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         let line = didLine(call, { ok, result: shownResult });
         if (line && line.startsWith('Snag:')) {
           const deduper = (agent._snagDeduper ||= createNarrationDeduper());
-          line = deduper.note(checkFailureKey(call.args?.command || call.name, shownResult), line);
+          line = deduper.note(checkFailureKey(call.args?.command || call.name, shownResult, line), line);
         }
         if (line) console.log(C.dim(`  ${line}`));
       } else if ((unrecoveredMiss || heldRaw) && !agent.verbose && !agent.debugTools) {
@@ -10058,6 +10063,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         console.log(C.dim(doneAll ? '  Done: everything asked for, tests passed.' : '  Done: what landed is saved.'));
         console.log(C.dim(doneAll ? '  Not done yet: nothing.' : `  Not done yet: ${plainReason(left)}`));
         console.log(C.dim(doneAll ? '  Next: nothing. /details shows the full report.' : '  Next: type continue and it picks up where it left off. /details shows the full report.'));
+        // Flowchart report node, one capped evidence line: changed
+        // files + check that actually ran, from recorded facts only.
+        const changedNames = (metrics.summaryFiles || []).map((f) => f?.path).filter((f) => f && f !== '(project files)');
+        const lastCheck = (metrics.summaryChecks || []).filter((c) => c?.command).at(-1);
+        if (changedNames.length || lastCheck) {
+          const shown = changedNames.slice(0, 3).join(', ') + (changedNames.length > 3 ? ` +${changedNames.length - 3} more` : '');
+          console.log(C.dim(`  Changed: ${shown || 'none'}${lastCheck ? ` · Checked: ${lastCheck.command} ${lastCheck.status}` : ''}`));
+        }
       } else {
         console.log('\n' + lastTaskChecklistLines.map((line) => C.dim('  ' + line)).join('\n'));
         if (writesLine) console.log(C.dim('  ' + writesLine));
@@ -10137,6 +10150,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let escalated = false;
       let escalationLevel = 0;
       let lastFingerprint = null;
+      let fingerprintHistory = [];
       let failurePackets = [];
       // Last-green snapshot: files at a slice end with a passed real
       // check. A later slice that turns that check red rolls back to
@@ -10250,7 +10264,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const didRollback = rollbackIfRegressed();
         if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint,
+          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory,
           greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
         });
         if (decision.packet) {
@@ -10258,7 +10272,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           if (agent.metrics) { agent.metrics.failurePacket = decision.packet; agent.metrics.failurePackets = failurePackets; }
         }
         if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
-        if (decision.fingerprint) lastFingerprint = decision.fingerprint;
+        if (decision.fingerprint) { lastFingerprint = decision.fingerprint; fingerprintHistory = [...fingerprintHistory, decision.fingerprint].slice(-24); }
         // L2: flagship reviewer reviews the packet before next slice.
         if (escalationLevel >= 2 && decision.action === 'continue' && decision.packet
           && !agent.metrics?.flagshipReview?.cause && typeof agent.flagshipReview === 'function' && !agent.isSubagent) {
