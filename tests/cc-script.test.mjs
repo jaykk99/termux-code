@@ -107,7 +107,7 @@ test('a resumed CC task never appends the same landing receipt twice', async () 
   const combinedFetch = async (url) => {
     if (String(url).includes('mempool.space')) {
       if (String(url).includes('/tx/')) {
-        return { ok: true, json: async () => ({ status: { confirmed: true, block_height: 900000 }, vout: [{ scriptpubkey_address: BTC_ADDR, value: 200000 }] }) };
+        return { ok: true, json: async () => ({ status: { confirmed: true, block_height: 900000, block_time: Math.floor(Date.now()/1000) }, vout: [{ scriptpubkey_address: BTC_ADDR, value: 200000 }] }) };
       }
       return { ok: true, json: async () => ({ chain_stats: { funded_txo_sum: 250000, spent_txo_sum: 50000 } }) };
     }
