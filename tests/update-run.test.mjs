@@ -1,14 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { UPDATE_COMMAND, updateResultLine } from '../lib/update-run.mjs';
+import { updateResultLine } from '../lib/update-run.mjs';
 
 describe('/update seam', () => {
-  it('command has pipefail so a failed download cannot look like success', () => {
-    assert.match(UPDATE_COMMAND, /pipefail/);
-    // Same shape against a dead URL must exit nonzero.
-    assert.throws(() => execFileSync('bash', ['-c',
-      'set -o pipefail; curl -fsSL http://127.0.0.1:9/nope.sh | bash'], { stdio: 'pipe' }));
+  it('no streaming curl pipe in the update seam', async () => {
+    const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../lib/update-run.mjs', import.meta.url), 'utf8'));
+    assert.ok(!/curl[^\n]*\|\s*bash/.test(src));
+    assert.ok(!src.includes('spawnSync'));
   });
   it('one plain line per outcome', () => {
     assert.match(updateResultLine({ status: 22, before: 'aaaaaaa1', after: null }),

@@ -14,6 +14,15 @@
 set -uo pipefail
 
 REPO="${TERMUX_CODE_REPO:-https://github.com/jaykk99/termux-code.git}"
+# Repo override is a supply-chain surface: reject transport-command
+# and option injection shapes always; pinned mode requires the
+# canonical repo (local-repo tests run unpinned).
+case "$REPO" in
+  -*|ext::*|fd::*) echo "Refusing unsafe TERMUX_CODE_REPO." >&2; exit 1 ;;
+esac
+if [ -n "${TERMUX_CODE_REF:-}" ] && [ "$REPO" != "https://github.com/jaykk99/termux-code.git" ]; then
+  echo "Pinned update requires the canonical repo." >&2; exit 1
+fi
 HOME_DIR="${HOME:?HOME is not set}"
 BASE="$HOME_DIR/.termux-code"
 DEST="$BASE/app"
@@ -118,6 +127,25 @@ if ! clone_once; then
   say "Download stalled or failed; retrying once."
   if ! clone_once; then
     fail_keep_old "Download failed or was interrupted."
+  fi
+fi
+
+# Pinned ref (/update): script and code must be the same commit.
+# A moving main between ls-remote and clone must not swap in a
+# different build than the installer that was verified.
+REF="${TERMUX_CODE_REF:-}"
+if [ -n "$REF" ]; then
+  case "$REF" in
+    *[!a-f0-9]*|'') fail_keep_old "Pinned update ref is not a commit sha." ;;
+  esac
+  if [ "${#REF}" -ne 40 ]; then fail_keep_old "Pinned update ref is not a commit sha."; fi
+  if ! git -C "$STAGE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null; then
+    fail_keep_old "Could not fetch the pinned update commit."
+  fi
+  git -C "$STAGE" checkout --quiet --detach FETCH_HEAD 2>/dev/null || fail_keep_old "Could not check out the pinned update commit."
+  HEAD_NOW="$(git -C "$STAGE" rev-parse HEAD 2>/dev/null || true)"
+  if [ "$HEAD_NOW" != "$REF" ]; then
+    fail_keep_old "Downloaded copy does not match the pinned update commit."
   fi
 fi
 
@@ -271,9 +299,12 @@ if [ -n "\$broken" ]; then
     exit 1
   fi
   echo "termux-code install is damaged (missing or incomplete: \$broken). Repairing..." >&2
-  if TERMUX_CODE_REPAIR_TRIED=1 bash -c 'curl -fsSL "\$1" | bash' _ "\$INSTALL_URL" && [ -f "\$APP/bin/termux-code.mjs" ] && [ -f "\$APP/lib/tools.mjs" ]; then
+  REPAIR_TMP="\$(mktemp 2>/dev/null || echo /tmp/tc-repair-\$\$.sh)"
+  if curl -fsSL "\$INSTALL_URL" -o "\$REPAIR_TMP" && [ -s "\$REPAIR_TMP" ] && head -1 "\$REPAIR_TMP" | grep -q bash && TERMUX_CODE_REPAIR_TRIED=1 bash "\$REPAIR_TMP" && [ -f "\$APP/bin/termux-code.mjs" ] && [ -f "\$APP/lib/tools.mjs" ]; then
+    rm -f "\$REPAIR_TMP"
     exec node "\$APP/bin/termux-code.mjs" "\$@"
   fi
+  rm -f "\$REPAIR_TMP"
   echo "Repair did not finish. Run it manually: curl -fsSL \$INSTALL_URL | bash" >&2
   exit 1
 fi
