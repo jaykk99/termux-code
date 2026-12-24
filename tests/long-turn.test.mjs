@@ -5,7 +5,7 @@ import { FailoverError } from '../lib/failover.mjs';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkpointSnapshot, checkpointPath, writeTaskCheckpoint, readTaskCheckpoint } from '../lib/task-checkpoint.mjs';
+import { checkpointSnapshot, checkpointPath, writeTaskCheckpoint, readTaskCheckpoint, listOpenCheckpoints } from '../lib/task-checkpoint.mjs';
 
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 
@@ -409,7 +409,7 @@ test('a stateless run about other work parks, never destroys, an earlier unsaved
     }, {},
     { metrics, verify: { enabled: false }, statelessOneShot: true, oneShot: true, checkpoint: async () => {} });
   assert.equal(result, 'done');
-  await fs.access(checkpointPath(root)); // parked: unfinished work is never silently destroyed
+  assert.ok((await listOpenCheckpoints(root)).some((r) => r.prompt.includes('markdown parser')), 'parked in hash slot: unfinished work is never silently destroyed');
 });
 
 test('one-shot with a named session names the --resume command in the recovery line', async (t) => {

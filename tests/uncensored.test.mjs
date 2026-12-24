@@ -65,7 +65,8 @@ describe('isUncensoredModel()', () => {
       assert.equal(isUncensoredModel({ id, provider: 'horde' }), true, id);
     }
     assert.equal(isUncensoredModel({ id: 'aphrodite/TheDrummer/Skyfall-31B-v9', provider: 'horde' }), false);
-    assert.equal(isUncensoredModel({ id: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', provider: 'horde' }), false);
+    // IQ4_XS sibling was probed live 2026-12-24 and admitted exact-id.
+    assert.equal(isUncensoredModel({ id: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', provider: 'horde' }), true);
     assert.equal(isUncensoredModel({ id: 'koboldcpp/Llama-3-Lumimaid-8B-v0.2', provider: 'horde' }), false);
   });
 
