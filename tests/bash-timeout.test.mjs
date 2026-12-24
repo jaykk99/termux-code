@@ -66,7 +66,7 @@ describe('command timeouts', () => {
   it('run_tests accepts the same bounded timeout', async () => {
     const pkgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-timeout-pkg-'));
     await fs.writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({
-      scripts: { test: 'node -e "setTimeout(() => console.log(\'suite-ok\'), 1200)"' },
+      scripts: { test: 'node -e "require(\'assert\'); setTimeout(() => console.log(\'suite-ok\'), 1200)"' },
     }));
     try {
       const out = await runTool('run_tests', { timeout_s: 5 }, { root: pkgDir, approve });

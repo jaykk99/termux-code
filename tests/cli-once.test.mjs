@@ -261,7 +261,7 @@ it('finishes verified when the provider dies after a passing check', async () =>
   const ctx = await sandbox(stub.url);
   try {
     await fs.writeFile(path.join(ctx.project, 'package.json'),
-      JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node -e "console.log(1)"' } }), 'utf8');
+      JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node -e "require(\'assert\'); console.log(1)"' } }), 'utf8');
     const out = await runCli(['--yes', '--json', '--provider-wait', '5', '--session', 'wait-limit-verified',
       '-p', 'Fix the counter bug in this project and run the tests'], ctx);
     const result = JSON.parse(out.stdout);

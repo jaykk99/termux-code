@@ -97,7 +97,7 @@ async function runDirs(project) {
 
 async function writePackage(project) {
   await fs.writeFile(path.join(project, 'package.json'),
-    JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node -e "process.exit(0)"' } }), 'utf8');
+    JSON.stringify({ name: 'fixture', private: true, scripts: { test: 'node -e "require(\'assert\'); process.exit(0)"' } }), 'utf8');
 }
 
 describe('D6 headless and background runs', () => {

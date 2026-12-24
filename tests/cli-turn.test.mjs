@@ -1071,7 +1071,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     const messages = codingMessages();
     try {
       await writeFile(path.join(root, 'package.json'), JSON.stringify({
-        scripts: { test: `node -e "console.log('Test Suites: 1 passed, 1 total'); console.log('Tests: 4 passed, 4 total')"` },
+        scripts: { test: `node -e "require('assert'); console.log('Test Suites: 1 passed, 1 total'); console.log('Tests: 4 passed, 4 total')"` },
       }));
       const call = (name, args = {}) => ({
         text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },
@@ -1221,7 +1221,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     let calls = 0;
     try {
       await writeFile(path.join(root, 'package.json'), JSON.stringify({
-        scripts: { test: `node -e "console.log('Test Suites: 1 passed, 1 total'); console.log('Tests: 4 passed, 4 total')"` },
+        scripts: { test: `node -e "require('assert'); console.log('Test Suites: 1 passed, 1 total'); console.log('Tests: 4 passed, 4 total')"` },
       }));
       const call = (name, args = {}) => ({
         text: '', toolCalls: [{ name, args }], assistantMessage: { role: 'assistant', content: '' },

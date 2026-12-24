@@ -516,7 +516,7 @@ describe('verify', () => {
     await fs.writeFile(path.join(d, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
     assert.equal(await detectVerifyCommand(d), 'npm test');
     const m = await tmpdir();
-    await fs.writeFile(path.join(m, 'Makefile'), 'all:\n\techo\ntest:\n\techo ok\n');
+    await fs.writeFile(path.join(m, 'Makefile'), 'all:\n\techo\ntest:\n\tgo test ./...\n');
     assert.equal(await detectVerifyCommand(m), 'make test');
     const g = await tmpdir();
     await fs.writeFile(path.join(g, 'go.mod'), 'module x\n');

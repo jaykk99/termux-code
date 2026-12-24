@@ -153,7 +153,7 @@ describe('natural stop in the turn loop', () => {
     let calls = 0;
     try {
       await writeFile(path.join(root, 'package.json'), JSON.stringify({
-        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+        scripts: { test: `node -e "require('assert'); console.log('Tests: 4 passed, 4 total')"` },
       }));
       const replies = [
         call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
@@ -188,7 +188,7 @@ describe('natural stop in the turn loop', () => {
     let calls = 0;
     try {
       await writeFile(path.join(root, 'package.json'), JSON.stringify({
-        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+        scripts: { test: `node -e "require('assert'); console.log('Tests: 4 passed, 4 total')"` },
       }));
       const replies = [
         call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
@@ -223,7 +223,7 @@ describe('natural stop in the turn loop', () => {
     let calls = 0;
     try {
       await writeFile(path.join(root, 'package.json'), JSON.stringify({
-        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+        scripts: { test: `node -e "require('assert'); console.log('Tests: 4 passed, 4 total')"` },
       }));
       const replies = [
         call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
@@ -420,7 +420,7 @@ describe('gates and stale verification (overnight 2026-12-15)', () => {
     const metrics = {};
     try {
       await writeFile(path.join(root, 'package.json'), JSON.stringify({
-        scripts: { test: `node -e "console.log('Tests: 4 passed, 4 total')"` },
+        scripts: { test: `node -e "require('assert'); console.log('Tests: 4 passed, 4 total')"` },
       }));
       const replies = [
         call('write_file', { path: 'todo.js', content: 'export const remove = () => true;' }),
