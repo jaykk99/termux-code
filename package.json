@@ -304,6 +304,7 @@
     "tests/venice-guest-worker.test.mjs",
     "tests/venice-guest.test.mjs",
     "tests/write-gate.test.mjs",
+    "tests/failed-hallucination-364.test.mjs",
     "tests/failure-packet.test.mjs",
     "tests/money-grounding-checkpoint2.test.mjs",
     "tests/deliverable-grounding-queue.test.mjs",

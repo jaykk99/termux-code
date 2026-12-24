@@ -44,8 +44,16 @@ say()  { printf '\033[38;5;179m ›\033[0m %s\n' "$1"; }
 warn() { printf '\033[38;5;174m›\033[0m %s\n' "$1" >&2; }
 
 release_lock() {
-  if [ "$LOCK_HELD" = "1" ] && [ "$(cat "$LOCK/nonce" 2>/dev/null || true)" = "$LOCK_NONCE" ]; then
-    rm -rf "$LOCK"
+  if [ "$LOCK_HELD" = "1" ]; then
+    # Rename aside, verify nonce there, delete only that path:
+    # check-then-rm could delete a replacement holder lock.
+    if mv "$LOCK" "$LOCK.release.$$" 2>/dev/null; then
+      if [ "$(cat "$LOCK.release.$$/nonce" 2>/dev/null || true)" = "$LOCK_NONCE" ]; then
+        rm -rf "$LOCK.release.$$"
+      else
+        mv "$LOCK.release.$$" "$LOCK" 2>/dev/null || true
+      fi
+    fi
   fi
   LOCK_HELD=0
 }
@@ -58,6 +66,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+fail_post_swap() {
+  warn "$1"
+  warn "The new build is already on disk at $DEST and the previous build is at $BASE/app-prev."
+  warn "Recovery: run the installer again, or move app-prev back over app."
+  exit 1
+}
 fail_keep_old() {
   warn "$1"
   if [ -d "$DEST" ]; then
@@ -95,28 +109,54 @@ mkdir -p "$BASE"
 # One update at a time: two /update sessions used to delete each
 # other's staging (glob rm) and race the swap. mkdir is atomic;
 # a lock older than 10 minutes is stale (killed phone) and broken.
+lock_write_owner() {
+  printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null || return 1
+  printf '%s\n' "$LOCK_NONCE" > "$LOCK/nonce" 2>/dev/null || return 1
+  printf '{"pid":%s,"nonce":"%s"}\n' "$$" "$LOCK_NONCE" > "$LOCK/owner.json" 2>/dev/null || return 1
+  [ "$(cat "$LOCK/nonce" 2>/dev/null || true)" = "$LOCK_NONCE" ] || return 1
+  LOCK_HELD=1
+  return 0
+}
 acquire_lock() {
   if mkdir "$LOCK" 2>/dev/null; then
-    printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null || true
-    printf '%s\n' "$LOCK_NONCE" > "$LOCK/nonce" 2>/dev/null || true
-    printf '{"pid":%s,"nonce":"%s"}\n' "$$" "$LOCK_NONCE" > "$LOCK/owner.json" 2>/dev/null || true
-    LOCK_HELD=1
-    return 0
+    if lock_write_owner; then return 0; fi
+    rm -rf "$LOCK"
+    return 1
   fi
+  waited=0
+  while [ "$waited" -lt 50 ]; do
+    lock_pid="$(cat "$LOCK/pid" 2>/dev/null || true)"
+    case "$lock_pid" in ''|*[!0-9]*) lock_pid="" ;; esac
+    if [ -n "$lock_pid" ]; then break; fi
+    if [ ! -d "$LOCK" ]; then
+      if mkdir "$LOCK" 2>/dev/null; then
+        if lock_write_owner; then return 0; fi
+        rm -rf "$LOCK"
+      fi
+      return 1
+    fi
+    lock_mtime="$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || echo 0)"
+    now_s="$(date +%s 2>/dev/null || echo 0)"
+    if [ "$lock_mtime" -gt 0 ] && [ "$now_s" -gt 0 ] && [ $((now_s - lock_mtime)) -gt 5 ]; then break; fi
+    sleep 0.1 2>/dev/null || sleep 1
+    waited=$((waited + 1))
+  done
   lock_pid="$(cat "$LOCK/pid" 2>/dev/null || true)"
   case "$lock_pid" in ''|*[!0-9]*) lock_pid="" ;; esac
   if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
     return 1
   fi
-  # Dead/ownerless lock: rename aside atomically, exactly one wins.
   if mv "$LOCK" "$LOCK.dead.$$" 2>/dev/null; then
+    stolen_pid="$(cat "$LOCK.dead.$$/pid" 2>/dev/null || true)"
+    case "$stolen_pid" in ''|*[!0-9]*) stolen_pid="" ;; esac
+    if [ -n "$stolen_pid" ] && [ "$stolen_pid" != "$$" ] && kill -0 "$stolen_pid" 2>/dev/null; then
+      mv "$LOCK.dead.$$" "$LOCK" 2>/dev/null || true
+      return 1
+    fi
     rm -rf "$LOCK.dead.$$"
     if mkdir "$LOCK" 2>/dev/null; then
-      printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null || true
-      printf '%s\n' "$LOCK_NONCE" > "$LOCK/nonce" 2>/dev/null || true
-      printf '{"pid":%s,"nonce":"%s"}\n' "$$" "$LOCK_NONCE" > "$LOCK/owner.json" 2>/dev/null || true
-      LOCK_HELD=1
-      return 0
+      if lock_write_owner; then return 0; fi
+      rm -rf "$LOCK"
     fi
   fi
   return 1
@@ -268,6 +308,9 @@ rm -rf "$SMOKE_HOME"
 if [ -d "$DEST" ]; then
   mv "$DEST" "$OLD" || fail_keep_old "Could not set the old install aside."
 fi
+if [ -e "$DEST" ]; then
+  fail_keep_old "Install directory reappeared during update; refusing to nest the new build inside it."
+fi
 if ! mv "$STAGE" "$DEST"; then
   fail_keep_old "Could not move the new install into place."
 fi
@@ -384,25 +427,71 @@ verify_app() {
       } catch { clean = false; }
       if (clean) { try { writeManifest(); broken = verify(); } catch {} }
     }
-    if (broken) console.log(broken);
+    console.log(broken ? broken : "OK");
   ' 2>/dev/null
 }
 BASE_DIR="\$(dirname "\$APP")"
+update_lock_live() {
+  lock_pid="\$(cat "\$BASE_DIR/.update-lock/pid" 2>/dev/null || true)"
+  case "\$lock_pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "\$lock_pid" 2>/dev/null
+}
+newest_parked_old() {
+  newest=""
+  for parked in "\$BASE_DIR"/.app-old.*; do
+    [ -d "\$parked/bin" ] || continue
+    if [ -z "\$newest" ] || [ "\$parked" -nt "\$newest" ]; then newest="\$parked"; fi
+  done
+  printf '%s' "\$newest"
+}
+recover_mid_swap() {
+  update_lock_live && return 0
+  parked="\$(newest_parked_old)"
+  [ -n "\$parked" ] || return 0
+  [ "\$(verify_app "\$parked" 0)" = "OK" ] || return 0
+  if [ ! -d "\$APP" ]; then
+    if mv "\$parked" "\$APP" 2>/dev/null; then
+      echo "termux-code restored the previous install from an interrupted update." >&2
+    fi
+    return 0
+  fi
+  if [ "\$(verify_app "\$APP" 1)" = "OK" ]; then
+    rm -rf "\$BASE_DIR/.app-prev-trash.launcher"
+    if [ -d "\$BASE_DIR/app-prev" ]; then mv "\$BASE_DIR/app-prev" "\$BASE_DIR/.app-prev-trash.launcher" 2>/dev/null || return 0; fi
+    if mv "\$parked" "\$BASE_DIR/app-prev" 2>/dev/null; then
+      rm -rf "\$BASE_DIR/.app-prev-trash.launcher"
+    elif [ -d "\$BASE_DIR/.app-prev-trash.launcher" ]; then
+      mv "\$BASE_DIR/.app-prev-trash.launcher" "\$BASE_DIR/app-prev" 2>/dev/null || true
+    fi
+  fi
+}
 fallback_prev() {
-  # Offline recovery: verified app-prev swaps in, broken parked.
-  [ -d "\$BASE_DIR/app-prev/bin" ] || return 1
-  [ -z "\$(verify_app "\$BASE_DIR/app-prev" 0)" ] || return 1
+  update_lock_live && return 1
+  candidate="\$(newest_parked_old)"
+  if [ -z "\$candidate" ] || [ "\$(verify_app "\$candidate" 0)" != "OK" ]; then
+    candidate="\$BASE_DIR/app-prev"
+  fi
+  [ -d "\$candidate/bin" ] || return 1
+  [ "\$(verify_app "\$candidate" 0)" = "OK" ] || return 1
   rm -rf "\$BASE_DIR/app-broken"
   if [ -d "\$APP" ]; then mv "\$APP" "\$BASE_DIR/app-broken" || return 1; fi
-  if ! mv "\$BASE_DIR/app-prev" "\$APP"; then
+  if ! mv "\$candidate" "\$APP"; then
     if [ -d "\$BASE_DIR/app-broken" ]; then mv "\$BASE_DIR/app-broken" "\$APP" 2>/dev/null || true; fi
     return 1
   fi
-  echo "termux-code went back to the previous build (app-prev) so it can start offline." >&2
+  echo "termux-code went back to the previous build so it can start offline." >&2
   return 0
 }
+waited_lock=0
+while update_lock_live && [ "\$waited_lock" -lt 180 ]; do
+  if [ "\$waited_lock" = "0" ]; then echo "termux-code update in progress; waiting for it to finish..." >&2; fi
+  sleep 1
+  waited_lock=\$((waited_lock + 1))
+done
+recover_mid_swap
 broken="\$(verify_app "\$APP" 1)"
-if [ -n "\$broken" ]; then
+if [ -z "\$broken" ]; then broken="install manifest (verify failed)"; fi
+if [ "\$broken" != "OK" ]; then
   if fallback_prev; then exec node "\$APP/bin/termux-code.mjs" "\$@"; fi
   if [ -n "\${TERMUX_CODE_REPAIR_TRIED:-}" ] || ! command -v curl >/dev/null 2>&1; then
     echo "termux-code install is damaged (missing or incomplete: \$broken)." >&2
@@ -412,7 +501,7 @@ if [ -n "\$broken" ]; then
   fi
   echo "termux-code install is damaged (missing or incomplete: \$broken). Repairing..." >&2
   REPAIR_TMP="\$(mktemp 2>/dev/null || echo /tmp/tc-repair-\$\$.sh)"
-  if curl -fsSL "\$INSTALL_URL" -o "\$REPAIR_TMP" && [ -s "\$REPAIR_TMP" ] && head -1 "\$REPAIR_TMP" | grep -q bash && tail -2 "\$REPAIR_TMP" | grep -q '^main ' && TERMUX_CODE_REPAIR_TRIED=1 bash "\$REPAIR_TMP" && [ -z "\$(verify_app "\$APP" 0)" ]; then
+  if curl -fsSL "\$INSTALL_URL" -o "\$REPAIR_TMP" && [ -s "\$REPAIR_TMP" ] && head -1 "\$REPAIR_TMP" | grep -q bash && tail -2 "\$REPAIR_TMP" | grep -q '^main ' && TERMUX_CODE_REPAIR_TRIED=1 bash "\$REPAIR_TMP" && [ "\$(verify_app "\$APP" 0)" = "OK" ]; then
     rm -f "\$REPAIR_TMP"
     exec node "\$APP/bin/termux-code.mjs" "\$@"
   fi
@@ -432,14 +521,28 @@ fi
 restarts=0
 while :; do
   started=\$(date +%s 2>/dev/null || echo 0)
+  boot_ok_before="\$(cat "\$BASE_DIR/.boot-ok.json" 2>/dev/null || true)"
+  app_commit_before="\$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([a-f0-9]*\)".*/\1/p' "\$APP/.build-info.json" 2>/dev/null | head -1)"
   node "\$APP/bin/termux-code.mjs" "\$@"
   status=\$?
   elapsed=\$(( \$(date +%s 2>/dev/null || echo 0) - started ))
+  boot_ok_after="\$(cat "\$BASE_DIR/.boot-ok.json" 2>/dev/null || true)"
+  booted=0
+  if [ -n "\$boot_ok_after" ] && [ "\$boot_ok_after" != "\$boot_ok_before" ]; then
+    case "\$boot_ok_after" in *"\"commit\":\"\$app_commit_before\""*) booted=1 ;; esac
+    if [ -z "\$app_commit_before" ]; then booted=1; fi
+  fi
   case "\$status" in
     129|134|137|139|143) ;;
+    1|2)
+      if [ "\$booted" = "0" ] && [ "\$elapsed" -lt 600 ] && [ -z "\${TERMUX_CODE_PREV_TRIED:-}" ] && grep -q "boot-ok" "\$APP/bin/termux-code.mjs" 2>/dev/null && fallback_prev; then
+        TERMUX_CODE_PREV_TRIED=1; export TERMUX_CODE_PREV_TRIED
+        continue
+      fi
+      exit "\$status" ;;
     *) exit "\$status" ;;
   esac
-  if [ "\$elapsed" -lt 10 ] && [ -z "\${TERMUX_CODE_PREV_TRIED:-}" ] && fallback_prev; then
+  if [ "\$booted" = "0" ] && [ "\$elapsed" -lt 600 ] && [ -z "\${TERMUX_CODE_PREV_TRIED:-}" ] && fallback_prev; then
     TERMUX_CODE_PREV_TRIED=1; export TERMUX_CODE_PREV_TRIED
     continue
   fi
@@ -454,9 +557,9 @@ while :; do
   sleep 1
 done
 LAUNCHER
-chmod +x "$LAUNCHER_TMP" || fail_keep_old "Updated on disk, but the launcher could not be made executable."
-mv "$LAUNCHER_TMP" "$BIN_DIR/termux-code" || fail_keep_old "Updated on disk, but the launcher could not be installed."
-[ -x "$BIN_DIR/termux-code" ] || fail_keep_old "Updated on disk, but the launcher is not executable."
+chmod +x "$LAUNCHER_TMP" || fail_post_swap "Updated on disk, but the launcher could not be made executable."
+mv "$LAUNCHER_TMP" "$BIN_DIR/termux-code" || fail_post_swap "Updated on disk, but the launcher could not be installed."
+[ -x "$BIN_DIR/termux-code" ] || fail_post_swap "Updated on disk, but the launcher is not executable."
 release_lock
 
 # --- gateway ----------------------------------------------------------------

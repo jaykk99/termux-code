@@ -73,7 +73,7 @@ import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBl
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
 import { readBuildInfo, formatBuildLine, staleInstallLine, parseBuildStamp, BUILD_INFO_FILE } from '../lib/build-info.mjs';
-import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, rollbackAppDirs, readFailedMarker, writeFailedMarker, clearFailedMarker, hotRollbackLine, sameCommit, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
+import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, rollbackAppDirs, readFailedMarker, writeFailedMarker, clearFailedMarker, hotRollbackLine, sameCommit, writeBootOk, readBootOk, crashedBeforeBoot, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -108,6 +108,7 @@ import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, se
 import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResult, sourceDateFromFetchResult, fetchedAtFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues, scanDeliverableContents, stripComments } from '../lib/grounding.mjs';
+import { discoverChangedDeliverables } from '../lib/deliverable-discovery.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
@@ -983,6 +984,7 @@ let activeBigPrompt = null;
 // app dir + build stamp; this process polls the stamp, checkpoints
 // at the next step boundary, re-execs on the new code, resumes.
 let hotPendingBuild = null;
+let runningBuildCommit = null;
 let hotCapNoted = false;
 let hotSmokeFailedBuild = null;
 let updateInFlight = false;
@@ -1414,6 +1416,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // money/task lines gate on it too.
   const cleanScreen = cleanScreenEnabled(agent);
   const changed = new Set();
+  // Dirty set at turn start: deliverable diff-discovery at the
+  // grounding gate subtracts this, so bash-written reports scan
+  // but pre-existing dirty files are not this turn's hallucination.
+  const turnStartDirty = root ? dirtyFiles(root).catch(() => new Set()) : Promise.resolve(new Set());
   const restoredFiles = new Set();
   const runWebBudget = agent.webBudget && typeof agent.webBudget === 'object'
     ? agent.webBudget
@@ -6382,10 +6388,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         let codeIssues = [];
         let deliverableFiles = {};
         const changedContents = [];
-        if (root && changed.size) {
+        // Diff-discovery: bash-written deliverables never entered
+        // the tool-reported changed set and shipped unscanned.
+        const discovered = root
+          ? discoverChangedDeliverables(root, { knownChanged: changed, baselineDirty: await turnStartDirty })
+          : [];
+        const scanChanged = new Set([...changed, ...discovered]);
+        if (root && scanChanged.size) {
           const files = {};
-          for (const f of changed) {
-            try { files[f] = await fs.readFile(path.join(root, f), 'utf8'); } catch { /* deleted */ }
+          for (const f of scanChanged) {
+            try {
+              const st = await fs.stat(path.join(root, f));
+              if (!st.isFile() || st.size > 1_000_000) continue;
+              const body = await fs.readFile(path.join(root, f), 'utf8');
+              if (body.includes('\0')) continue;
+              files[f] = body;
+            } catch { /* deleted */ }
           }
           // Pull import targets that exist so invented-export is
           // judged against real exports, not an empty map.
@@ -6409,7 +6427,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             changedContents.push(f, stripComments(f, String(text)).slice(0, 20000)); // comments never ground reply
           }
         }
-        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n'), promptText: originalRequest }); // prompt echo never proves existence
+        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...scanChanged, ...changedContents].join('\n'), promptText: originalRequest }); // prompt echo never proves existence
         // Changed-lines only: pre-existing report/comment lines are
         // not this turn's hallucination. Baseline = pre-edit capture
         // when named, else git HEAD; untracked/new files scan whole.
@@ -10894,8 +10912,16 @@ async function main(workspaceOverride = null) {
   {
     const appRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
     const running = await readBuildInfo({ root: appRoot }).catch(() => ({}));
+    // Boot-ok: this build reached real startup. Slow-start crash
+    // rollback keys off this, not elapsed time alone (phone starts
+    // can pass 15s before the prompt). Install layout only.
+    if (running.commit && path.basename(appRoot) === 'app') writeBootOk(path.dirname(appRoot), running.commit);
+    runningBuildCommit = running.commit || null;
     if (process.env[HOT_UPDATED_ENV]) {
-      clearFailedMarker(path.dirname(appRoot));
+      // Clear only a marker for this booted commit, never a newer
+      // failed build's marker, and only after boot-ok above.
+      const marker = readFailedMarker(path.dirname(appRoot));
+      if (marker && running.commit && sameCommit(marker.commit, running.commit)) clearFailedMarker(path.dirname(appRoot));
       console.log(C.amber(`  ${hotUpdateLine(process.env[HOT_UPDATED_ENV], { resuming: Boolean(process.env[HOT_RESUME_ENV] || oneShot) })}`));
       delete process.env[HOT_UPDATED_ENV];
     }
@@ -10904,9 +10930,16 @@ async function main(workspaceOverride = null) {
       // crashes on start used to close the whole session.
       const smokeEnv = { TERMUX_CODE_NO_HOT_UPDATE: '1' };
       for (const k of ['HOME','PATH','PREFIX','TERM','LANG','TMPDIR']) if (process.env[k]) smokeEnv[k] = process.env[k];
-      const smoke = spawnSync(process.execPath,
+      let smoke = spawnSync(process.execPath,
         [path.join(appRoot, 'bin', 'termux-code.mjs'), '--version'],
         { encoding: 'utf8', timeout: 20_000, cwd: appRoot, env: smokeEnv });
+      if (smoke.error?.code === 'ETIMEDOUT') {
+        // Slow phone is not a broken build: one longer retry before
+        // parking the commit.
+        smoke = spawnSync(process.execPath,
+          [path.join(appRoot, 'bin', 'termux-code.mjs'), '--version'],
+          { encoding: 'utf8', timeout: 45_000, cwd: appRoot, env: smokeEnv });
+      }
       const smokeOut = String(smoke.stdout || '');
       const identityOk = !commit || commit.length < 7 || smokeOut.includes(`build ${String(commit).slice(0, 7)}`);
       if (smoke.status !== 0 || !smokeOut.includes('termux-code') || !identityOk) {
@@ -10935,11 +10968,17 @@ async function main(workspaceOverride = null) {
       // minted a fresh session and orphaned the task checkpoint.
       if (currentSessionId) env.TERMUX_CODE_SESSION_ID = currentSessionId;
       const startedAt = Date.now();
+      const bootOkBefore = readBootOk(path.dirname(appRoot));
       const child = spawnSync(process.execPath,
         [path.join(appRoot, 'bin', 'termux-code.mjs'), ...nextArgs],
         { stdio: 'inherit', cwd: mainRoot, env });
       const elapsedMs = Date.now() - startedAt;
-      if (hotChildCrashedFast({ status: child.status, signal: child.signal, elapsedMs }) &&
+      const bootOkAfter = readBootOk(path.dirname(appRoot));
+      // Fresh boot-ok only: a stale marker from an earlier run of
+      // the same commit must not mask a crash-before-boot now.
+      const freshBootOk = bootOkAfter && (bootOkAfter.at !== bootOkBefore?.at || bootOkAfter.pid !== bootOkBefore?.pid)
+        ? bootOkAfter.commit : null;
+      if (crashedBeforeBoot({ status: child.status, signal: child.signal, elapsedMs, commit, bootOkCommit: freshBootOk }) &&
           !process.env.TERMUX_CODE_HOT_ROLLED_BACK) {
         // Transactional rollback: installer keeps the previous build
         // at app-prev; swap it back and resume on the known-good one.
@@ -14520,7 +14559,7 @@ async function main(workspaceOverride = null) {
       updateInFlight = true;
       try {
       console.log(C.dim('  Updating...'));
-      const before = (await readBuildInfo().catch(() => ({})))?.commit || null;
+      const before = runningBuildCommit || (await readBuildInfo().catch(() => ({})))?.commit || null;
       // Pinned + async: no streaming curl|bash, no REPL freeze.
       const marker = readFailedMarker(path.join(HOME_DIR, '.termux-code'));
       const child = await runPinnedUpdate({ env: process.env, failedCommit: marker?.commit || null });
@@ -14540,8 +14579,9 @@ async function main(workspaceOverride = null) {
       // Compare against the pre-update running commit: reading the
       // app dir after the swap always equals `after`, which made
       // every real update report "Already on the latest build".
+      const markerAfter = readFailedMarker(path.join(HOME_DIR, '.termux-code'));
       const switchWillHappen = Boolean(after && before && !sameCommit(after, before)
-        && !(marker && sameCommit(after, marker.commit)) && !child.alreadyFailed
+        && !(markerAfter && sameCommit(after, markerAfter.commit)) && !child.alreadyFailed
         && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1' && hotUpdateAllowed(process.env));
       const line = child.alreadyFailed
         ? `Update ${String(child.ref || '').slice(0, 7)} already failed its start smoke; waiting for a newer build.`

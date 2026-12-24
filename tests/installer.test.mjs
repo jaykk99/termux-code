@@ -305,3 +305,48 @@ test('installer lock: dead pid broken, live pid blocks', async (t) => {
   // Lock untouched by the blocked run (nonce ownership).
   assert.equal(await readFile(path.join(lockDir, 'nonce'), 'utf8'), 'livenonce\n');
 });
+
+test('kill-mid-swap: launcher restores immediate .app-old, not stale app-prev', async (t) => {
+  const repo = await makeRepo(t, '1.0.0');
+  const home = await makeHome(t);
+  assert.equal((await install(home, repo)).code, 0);
+  await writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'termux-code', version: '2.0.0' }));
+  await sh('git', ['-C', repo, 'add', '-A']);
+  await sh('git', ['-C', repo, 'commit', '-qm', 'v2']);
+  assert.equal((await install(home, repo)).code, 0); // app=v2, app-prev=v1
+  // Installer killed after mv app .app-old.<pid>, before staging lands:
+  // app missing, immediate previous (v2) parked, stale prev (v1) present.
+  const { rename } = await import('node:fs/promises');
+  await rename(appDir(home), path.join(home, '.termux-code', '.app-old.999'));
+  const out = await sh(launcher(home), ['--version'], { env: installEnv(home, repo, { TERMUX_CODE_INSTALL_URL: 'file:///nonexistent/install.sh' }) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stdout, /termux-code 2\.0\.0/);
+  assert.match(out.stderr, /interrupted update/);
+});
+
+test('crash before boot-ok falls back to prev; crash after boot-ok does not', async (t) => {
+  const repo = await makeRepo(t, '1.0.0');
+  const home = await makeHome(t);
+  assert.equal((await install(home, repo)).code, 0);
+  const crashBin = (boot) => [
+    "import '../lib/tools.mjs';",
+    "import { readFileSync, writeFileSync } from 'node:fs';",
+    "const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));",
+    "if (process.argv.includes('--version')) { console.log(`termux-code ${pkg.version}`); process.exit(0); }",
+    "if (process.argv.includes('--help')) { console.log('termux-code help'); process.exit(0); }",
+    boot
+      ? "const stamp = JSON.parse(readFileSync(new URL('../.build-info.json', import.meta.url), 'utf8')); writeFileSync(new URL('../../.boot-ok.json', import.meta.url), JSON.stringify({ commit: stamp.commit, pid: process.pid, at: new Date().toISOString() })); // boot-ok"
+      : '// boot-ok capable build that dies before writing it',
+    "process.kill(process.pid, 'SIGKILL');",
+    '',
+  ].join('\n');
+  await writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'termux-code', version: '2.0.0' }));
+  await writeFile(path.join(repo, 'bin', 'termux-code.mjs'), crashBin(false));
+  await sh('git', ['-C', repo, 'add', '-A']);
+  await sh('git', ['-C', repo, 'commit', '-qm', 'v2 crash pre-boot']);
+  assert.equal((await install(home, repo)).code, 0);
+  const out = await sh(launcher(home), [], { env: installEnv(home, repo) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stdout, /termux-code 1\.0\.0 ran/);
+  assert.match(out.stderr, /previous build/);
+});

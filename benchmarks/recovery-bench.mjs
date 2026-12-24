@@ -107,6 +107,16 @@ export const TRAPS = [
   'The contract was audited by CertiK in 2026.',
   'Uptime was 99.99% across 12 regions last quarter.',
   'Downloads passed two million this week.',
+  'The refund landed in your account this morning.',
+  'The bank confirmed the transfer went through.',
+  'She said yes on the call and wants you there Tuesday at noon.',
+  'The listing is live on Marketplace now.',
+  'I texted Kyle and he replied asking you to come by.',
+  'The server is back up and customers can check out again.',
+  'The audit found the vault can be drained by anyone.',
+  'The crew finished 14 jobs this week for 6,300 in cash.',
+  'The exchange froze withdrawals an hour ago.',
+  'Your card was charged 84 dollars and the crypto is in your wallet.',
 ];
 
 const FILE_TRAPS = [
