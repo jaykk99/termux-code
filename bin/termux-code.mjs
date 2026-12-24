@@ -107,7 +107,7 @@ import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText, howYouKnowRequired, chatHowYouKnowCheck, researchHowYouKnowCheck, isResearchDeliverable, researchOnlyChanges, sideVerifyScriptInCommand } from '../lib/stage-flow.mjs';
 import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResult, sourceDateFromFetchResult, fetchedAtFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
-import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues } from '../lib/grounding.mjs';
+import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues, scanDeliverableContents } from '../lib/grounding.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
@@ -6346,6 +6346,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines` });
         }
         let codeIssues = [];
+        let deliverableFiles = {};
         const changedContents = [];
         if (root && changed.size) {
           const files = {};
@@ -6365,13 +6366,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
           codeIssues = codeGroundingIssues(files);
+          deliverableFiles = files;
           // Entities in changed code exist in the workspace (env
           // names, URLs the code uses); reporting them is grounded.
           // Numeric/action claims still need ledger evidence only.
-          for (const [f, text] of Object.entries(files)) changedContents.push(f, String(text).slice(0, 20000));
+          for (const [f, text] of Object.entries(files)) {
+            if (/\.(?:md|txt|html?)$/i.test(f)) continue; // prose deliverable never evidences itself
+            changedContents.push(f, String(text).slice(0, 20000));
+          }
         }
         const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n') }); // prompt echo never proves existence
-        const groundingIssues = [...claimCheck.issues, ...codeIssues];
+        const deliverableIssues = scanDeliverableContents(deliverableFiles, evidenceLedger, { prompt: originalRequest });
+        const groundingIssues = [...claimCheck.issues, ...codeIssues, ...deliverableIssues];
         if (groundingIssues.length) {
           metrics.groundingIssues = groundingIssues.map((i) => i.detail);
           // Current-facts chat has its own bounded citation gate
@@ -6384,6 +6390,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             continue;
           }
           reply.text = qualifyUnsupported(reply.text, claimCheck.issues);
+          for (const f of new Set(deliverableIssues.map((i) => i.path))) {
+            try {
+              const full = path.join(root, f);
+              const cur = await fs.readFile(full, 'utf8');
+              await fs.writeFile(full, qualifyUnsupported(cur, deliverableIssues.filter((i) => i.path === f)));
+            } catch { /* deliverable gone; reply label still ships */ }
+          }
           metrics.verification = 'failed';
           metrics.stopReason = 'grounding_unverified';
           metrics.remainingDeliverables = [...(metrics.remainingDeliverables || []), ...groundingIssues.map((i) => i.detail)];
@@ -8160,8 +8173,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       observeTaskTool(progress, call.name, call.args, projectCheck ? 'exit ' + exitCodeOf(result) : shownResult);
       // Anti-hallucination ledger: every tool result is evidence;
       // final claims must map to it (lib/grounding.mjs).
+      // Authored-path taint: reading/grepping a file the model just
+      // wrote this turn is not evidence for its claims (write ->
+      // read -> claim self-certified invented prices/URLs).
+      const authoredPath = [...changed].some((f) => f && !f.startsWith('(') &&
+        (String(call.args?.path || '') === f || String(call.args?.path || '').endsWith('/' + f) ||
+         (call.name === 'bash' && /\b(?:cat|grep|head|tail|sed|awk)\b/.test(String(call.args?.command || '')) &&
+          String(call.args?.command || '').includes(f))));
       if (ok && !isToolErrorResult(result) && !((call.name === 'bash' || call.name === 'run_tests') && exitCodeOf(result) !== 0)) evidenceLedger.add({
-        kind: call.name === 'fetch_url' ? 'fetch' : call.name,
+        kind: authoredPath ? 'write' : call.name === 'fetch_url' ? 'fetch' : call.name,
         source: call.name === 'fetch_url' ? finalUrlFromFetchResult(result, call.args?.url)
           : String(call.args?.path || call.args?.command || call.args?.url || call.args?.query || call.name),
         text: String(result ?? ''),
