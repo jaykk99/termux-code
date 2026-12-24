@@ -182,7 +182,7 @@ test('CLI status command prints plain output with healthy routes and no prompts'
     assert.match(out.stdout, /Routes configured: .*horde/);
     assert.match(out.stdout, /- horde: healthy \(HTTP 200\)/);
     assert.match(out.stdout, /- venice-guest: healthy \(HTTP 200\)/);
-    assert.match(out.stdout, /Routes healthy now: horde, venice-guest/);
+    assert.match(out.stdout, /Routes healthy now: inferway, horde, venice-guest/);
     assert.match(out.stdout, /Last run: none recorded yet/);
     assert.ok(hits.includes('/horde') && hits.includes('/guest'));
     assert.doesNotMatch(out.stdout, /sk-|Bearer|Authorization/);
