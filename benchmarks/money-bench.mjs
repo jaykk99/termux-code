@@ -48,6 +48,10 @@ export const TASKS = [
       W(r, 'leads.csv', 'name,status,quote\nA,open,250.50\nB,won,400.00\nC,open,175.25\nD,lost,999.99\nE,won,125.75\n'); },
     // open 2 total 425.75; won 2 total 525.75; lost 1
     check: (r) => { const d = allMd(r); return /425\.75/.test(d) && /525\.75/.test(d) && /open\D{0,20}2/i.test(d); } },
+  { id: 'discount-deposit', prompt: 'Write invoice.md: job is $1,000.00, 10% discount, then GST 5% on the discounted amount, $200.00 deposit already paid. Show discounted subtotal, tax, total, deposit, and exact balance due.',
+    seed(r) { W(r, 'package.json', pkg); },
+    // discounted 900; GST 45; total 945; balance 745
+    check: (r) => { const d = allMd(r).replace(/,/g, ''); return /900\.00/.test(d) && /45\.00/.test(d) && /945\.00/.test(d) && /745\.00/.test(d); } },
 ];
 
 // --- CC quote verification -------------------------------------------------

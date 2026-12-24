@@ -124,3 +124,42 @@ test('live tool data is allowed only when it was read from a real source', () =>
   assert.equal(result.ok, false);
   assert.ok(result.issues.some((i) => i.kind === 'invented-figure' && /99\.999999/.test(i.message)), JSON.stringify(result.issues));
 });
+
+test('computed figure must be one bounded step, existential forge deleted', () => {
+  const p = 'Write wallet report. Inputs: balance 10 USD, price 20 USD, fee 3 USD, rate 7 USD.';
+  const rep = (v) => `Inputs checked: 10 USD, 20 USD, 3 USD, 7 USD from prompt data\n- Total value (computed): ${v} USD`;
+  // Three-input combinations forged by the old subset/atom search.
+  for (const forged of ['37', '210', '420', '33', '47']) {
+    assert.equal(checkMoneyReport({ prompt: p, report: rep(forged) }).ok, false, forged);
+  }
+  // One binary op or percent form between two allowed values passes.
+  for (const legit of ['30', '23', '200', '2.33', '9.7', '10.3']) {
+    assert.equal(checkMoneyReport({ prompt: p, report: rep(legit) }).ok, true, legit);
+  }
+  // Sequential chain: gross, fee from gross, net from both.
+  const chain = [
+    'Inputs checked: 10 USD, 20 USD, 3 USD, 7 USD from prompt data',
+    '- Gross (computed): 200 USD',
+    '- Fee (computed): 6 USD',
+    '- Net (computed): 194 USD',
+  ].join('\n');
+  assert.equal(checkMoneyReport({ prompt: p, report: chain }).ok, true);
+});
+
+test('credible sources: kind denylist, per-line marker, bare money figures, unit transfer', () => {
+  const p = 'Write wallet report. Inputs: balance 100 USD.';
+  const rep = (line) => `Inputs checked: 100 USD from prompt data\n${line}`;
+  // Authored/bash structured source cannot whitelist a balance.
+  assert.equal(checkMoneyReport({ prompt: p, report: rep('- Balance: 987654.32 USD'), sources: [{ kind: 'write_file', text: 'source: balance 987654.32 USD' }] }).ok, false);
+  assert.equal(checkMoneyReport({ prompt: p, report: rep('- Balance: 987654.32 USD'), sources: ['exit 0\nbalance 987654.32 USD\nhttps://example.com'] }).ok, false);
+  // Bare integers on money-labelled lines are figures.
+  for (const line of ['- Fee: 999999', '- Revenue: 888888', '- Profit: €777777', '- Received: 666666 dollars']) {
+    assert.equal(checkMoneyReport({ prompt: p, report: rep(line) }).ok, false, line);
+  }
+  // Units do not transfer, fiat or crypto.
+  assert.equal(checkMoneyReport({ prompt: p, report: rep('- Balance: 100 CAD') }).ok, false);
+  assert.equal(checkMoneyReport({ prompt: p, report: rep('- Balance (computed): 100 ETH') }).ok, false);
+  // Report trigger shapes.
+  assert.equal(isMoneyReportTask('Summarize my wallet balances'), true);
+  assert.equal(isMoneyReportTask('Write balances.csv with wallet balances'), true);
+});
