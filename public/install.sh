@@ -38,15 +38,20 @@ OLD="$BASE/.app-old.$$"
 SWAPPED=0
 LOCK="$BASE/.update-lock"
 LOCK_HELD=0
+LOCK_NONCE="$$-$(date +%s 2>/dev/null || echo 0)-$RANDOM"
 
 say()  { printf '\033[38;5;179m ›\033[0m %s\n' "$1"; }
 warn() { printf '\033[38;5;174m›\033[0m %s\n' "$1" >&2; }
 
+release_lock() {
+  if [ "$LOCK_HELD" = "1" ] && [ "$(cat "$LOCK/nonce" 2>/dev/null || true)" = "$LOCK_NONCE" ]; then
+    rm -rf "$LOCK"
+  fi
+  LOCK_HELD=0
+}
 cleanup() {
-  # Never leave staging behind; if the swap died halfway and the old
-  # install is parked with nothing in its place, put it back.
   rm -rf "$STAGE"
-  if [ "$LOCK_HELD" = "1" ]; then rm -rf "$LOCK"; fi
+  release_lock
   if [ "$SWAPPED" != "1" ] && [ -d "$OLD" ] && [ ! -d "$DEST" ]; then
     mv "$OLD" "$DEST" 2>/dev/null || true
   fi
@@ -90,26 +95,49 @@ mkdir -p "$BASE"
 # One update at a time: two /update sessions used to delete each
 # other's staging (glob rm) and race the swap. mkdir is atomic;
 # a lock older than 10 minutes is stale (killed phone) and broken.
-if ! mkdir "$LOCK" 2>/dev/null; then
-  lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || echo 0) ))
-  if [ "$lock_age" -gt 600 ]; then
-    rm -rf "$LOCK"
-    mkdir "$LOCK" 2>/dev/null || fail_keep_old "Another update is already running. Wait for it, then try /update again."
-  else
-    fail_keep_old "Another update is already running. Wait for it, then try /update again."
+acquire_lock() {
+  if mkdir "$LOCK" 2>/dev/null; then
+    printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null || true
+    printf '%s\n' "$LOCK_NONCE" > "$LOCK/nonce" 2>/dev/null || true
+    printf '{"pid":%s,"nonce":"%s"}\n' "$$" "$LOCK_NONCE" > "$LOCK/owner.json" 2>/dev/null || true
+    LOCK_HELD=1
+    return 0
   fi
+  lock_pid="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  case "$lock_pid" in ''|*[!0-9]*) lock_pid="" ;; esac
+  if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
+    return 1
+  fi
+  # Dead/ownerless lock: rename aside atomically, exactly one wins.
+  if mv "$LOCK" "$LOCK.dead.$$" 2>/dev/null; then
+    rm -rf "$LOCK.dead.$$"
+    if mkdir "$LOCK" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null || true
+      printf '%s\n' "$LOCK_NONCE" > "$LOCK/nonce" 2>/dev/null || true
+      printf '{"pid":%s,"nonce":"%s"}\n' "$$" "$LOCK_NONCE" > "$LOCK/owner.json" 2>/dev/null || true
+      LOCK_HELD=1
+      return 0
+    fi
+  fi
+  return 1
+}
+if ! acquire_lock; then
+  fail_keep_old "Another update is already running. Wait for it, then try /update again."
 fi
-LOCK_HELD=1
-printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null || true
 # Recover from a previous run killed mid-swap (phone died, process
 # killed): if the live app is gone but a parked old copy remains, put
 # it back before doing anything else. Stale staging dirs are junk.
 if [ ! -d "$DEST" ]; then
-  for parked in "$BASE"/.app-old.*; do
+  for parked in "$BASE"/.app-old.* "$BASE/app-prev"; do
     if [ -d "$parked" ]; then
       mv "$parked" "$DEST" && say "Restored the previous install from an interrupted update."
       break
     fi
+  done
+fi
+if [ -d "$DEST" ] && [ ! -d "$BASE/app-prev" ]; then
+  for parked in "$BASE"/.app-old.*; do
+    if [ -d "$parked" ]; then mv "$parked" "$BASE/app-prev" 2>/dev/null || true; break; fi
   done
 fi
 rm -rf "$STAGE" "$OLD" "$BASE"/.app-staging.*
@@ -122,7 +150,7 @@ fi
 
 clone_once() {
   if command -v timeout >/dev/null 2>&1; then
-    timeout 180 git clone --depth 1 --quiet "$REPO" "$STAGE"
+    timeout 120 git clone --depth 1 --quiet "$REPO" "$STAGE"
   else
     git clone --depth 1 --quiet "$REPO" "$STAGE"
   fi
@@ -144,7 +172,14 @@ if [ -n "$REF" ]; then
     *[!a-f0-9]*|'') fail_keep_old "Pinned update ref is not a commit sha." ;;
   esac
   if [ "${#REF}" -ne 40 ]; then fail_keep_old "Pinned update ref is not a commit sha."; fi
-  if ! git -C "$STAGE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null; then
+  pinned_fetch() {
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 60 git -C "$STAGE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null
+    else
+      git -C "$STAGE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null
+    fi
+  }
+  if ! pinned_fetch && ! pinned_fetch; then
     fail_keep_old "Could not fetch the pinned update commit."
   fi
   git -C "$STAGE" checkout --quiet --detach FETCH_HEAD 2>/dev/null || fail_keep_old "Could not check out the pinned update commit."
@@ -162,22 +197,27 @@ for required in bin/termux-code.mjs lib/tools.mjs package.json; do
   fi
 done
 
-# Manifest of every runtime file with size + sha256. Size alone
-# passed same-size corruption (bit flip, wrong file swapped in);
-# the launcher hashes before each start, so a missing, truncated
-# or altered module is caught and repaired instead of surfacing
-# as a Node stack trace or silently running wrong code.
+# Build stamp first so the manifest can hash it too.
+BUILD_COMMIT="$(git -C "$STAGE" rev-parse HEAD 2>/dev/null || true)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+printf '{"commit":"%s","installedAt":"%s"}\n' "$BUILD_COMMIT" "$BUILD_DATE" > "$STAGE/.build-info.json" || fail_keep_old "Could not stamp the downloaded copy."
+
+# Manifest v2: every runtime file (bin/lib all types + package.json
+# + stamp), size + sha256, header count + digest of the body.
+# Strict: empty/truncated/malformed/duplicate/extra all fail in the
+# launcher instead of passing silently. Symlinks are refused.
 if ! STAGE_DIR="$STAGE" node -e '
   const fs = require("node:fs");
   const path = require("node:path");
   const crypto = require("node:crypto");
   const root = process.env.STAGE_DIR;
-  const files = [];
+  const files = ["package.json", ".build-info.json"];
   const walk = (rel) => {
     for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
       const child = rel + "/" + e.name;
-      if (e.isDirectory()) walk(child);
-      else if (e.isFile() && child.endsWith(".mjs")) files.push(child);
+      if (e.isSymbolicLink()) { console.error("symlink in staging: " + child); process.exit(1); }
+      if (e.isDirectory()) { if (e.name !== "__pycache__") walk(child); }
+      else if (e.isFile() && !child.endsWith(".pyc")) files.push(child);
     }
   };
   walk("bin"); walk("lib");
@@ -187,7 +227,11 @@ if ! STAGE_DIR="$STAGE" node -e '
     const hash = crypto.createHash("sha256").update(body).digest("hex");
     return body.length + " " + hash + " " + rel;
   });
-  fs.writeFileSync(path.join(root, ".install-manifest"), lines.join("\n") + "\n");
+  const bodyText = lines.join("\n") + "\n";
+  const digest = crypto.createHash("sha256").update(bodyText).digest("hex");
+  const fd = fs.openSync(path.join(root, ".install-manifest"), "w", 0o600);
+  try { fs.writeFileSync(fd, "# termux-code-manifest v2 count=" + lines.length + " sha256=" + digest + "\n" + bodyText); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
 '; then
   fail_keep_old "Could not verify the downloaded copy."
 fi
@@ -197,9 +241,6 @@ fi
 
 # Build stamp: commit + install date, shown at startup, --version
 # and /doctor so a stale install is visible instead of silent.
-BUILD_COMMIT="$(git -C "$STAGE" rev-parse HEAD 2>/dev/null || true)"
-BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
-printf '{"commit":"%s","installedAt":"%s"}\n' "$BUILD_COMMIT" "$BUILD_DATE" > "$STAGE/.build-info.json"
 
 # Smoke-run from staging with an isolated HOME so a broken copy fails
 # here, before the swap, and never touches real config or sessions.
@@ -207,7 +248,7 @@ SMOKE_HOME="$STAGE/.smoke-home"
 mkdir -p "$SMOKE_HOME"
 smoke() {
   if command -v timeout >/dev/null 2>&1; then
-    HOME="$SMOKE_HOME" timeout 60 node "$STAGE/bin/termux-code.mjs" "$1" </dev/null 2>&1
+    HOME="$SMOKE_HOME" timeout 30 node "$STAGE/bin/termux-code.mjs" "$1" </dev/null 2>&1
   else
     HOME="$SMOKE_HOME" node "$STAGE/bin/termux-code.mjs" "$1" </dev/null 2>&1
   fi
@@ -235,9 +276,16 @@ SWAPPED=1
 # crashes on start in a running session, it swaps app-prev back and
 # resumes instead of closing the session.
 if [ -d "$OLD" ]; then
-  rm -rf "$BASE/app-prev"
-  mv "$OLD" "$BASE/app-prev" 2>/dev/null || rm -rf "$OLD"
+  rm -rf "$BASE/.app-prev-trash.$$"
+  if [ -d "$BASE/app-prev" ]; then mv "$BASE/app-prev" "$BASE/.app-prev-trash.$$" 2>/dev/null || true; fi
+  if mv "$OLD" "$BASE/app-prev" 2>/dev/null; then
+    rm -rf "$BASE/.app-prev-trash.$$"
+  else
+    warn "Previous build kept at $OLD (could not rotate it to app-prev)."
+    if [ ! -d "$BASE/app-prev" ] && [ -d "$BASE/.app-prev-trash.$$" ]; then mv "$BASE/.app-prev-trash.$$" "$BASE/app-prev" 2>/dev/null || true; fi
+  fi
 fi
+BASE_DIR="$BASE" node -e 'try{const fs=require("node:fs");const fd=fs.openSync(process.env.BASE_DIR,"r");fs.fsyncSync(fd);fs.closeSync(fd);}catch{}' 2>/dev/null || true
 say "Installed $VERSION_OUT."
 
 # --- launcher (self-healing) -------------------------------------------------
@@ -261,73 +309,101 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-broken=""
-if [ ! -f "\$APP/.install-manifest" ]; then
-  broken=".install-manifest"
-else
-  broken="\$(APP="\$APP" node -e '
+verify_app() {
+  APP_DIR="\$1" REFRESH="\${2:-0}" node -e '
     const fs = require("node:fs");
     const path = require("node:path");
     const cp = require("node:child_process");
-    const app = process.env.APP;
-    const manifestPath = path.join(app, ".install-manifest");
     const crypto = require("node:crypto");
-    const sizeBroken = () => {
-      let lines = [];
-      try { lines = fs.readFileSync(manifestPath, "utf8").split("\n"); }
-      catch { return ".install-manifest"; }
-      for (const line of lines) {
-        // New format: "<size> <sha256> <rel>". Old size-only
-        // manifests from earlier installs still verify by size.
-        const hashed = line.match(/^(\d+) ([0-9a-f]{64}) (.+)$/);
-        const m = hashed || line.match(/^(\d+) (.+)$/);
-        if (!m) continue;
-        const rel = hashed ? m[3] : m[2];
+    const app = process.env.APP_DIR;
+    const manifestPath = path.join(app, ".install-manifest");
+    const runtimeFiles = () => {
+      const files = [];
+      for (const extra of ["package.json", ".build-info.json"]) if (fs.existsSync(path.join(app, extra))) files.push(extra);
+      const walk = (rel) => {
+        let entries = [];
+        try { entries = fs.readdirSync(path.join(app, rel), { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          const child = rel + "/" + e.name;
+          if (e.isSymbolicLink()) { files.push(child + " (symlink)"); continue; }
+          if (e.isDirectory()) { if (e.name !== "__pycache__") walk(child); }
+          else if (e.isFile() && !child.endsWith(".pyc")) files.push(child);
+        }
+      };
+      walk("bin"); walk("lib");
+      return files.sort();
+    };
+    const writeManifest = () => {
+      const files = runtimeFiles().filter((f) => !f.endsWith(" (symlink)"));
+      const lines = files.map((rel) => {
+        const body = fs.readFileSync(path.join(app, rel));
+        return body.length + " " + crypto.createHash("sha256").update(body).digest("hex") + " " + rel;
+      });
+      const bodyText = lines.join("\n") + "\n";
+      const digest = crypto.createHash("sha256").update(bodyText).digest("hex");
+      const tmp = manifestPath + ".tmp-" + process.pid;
+      const fd = fs.openSync(tmp, "w", 0o600);
+      try { fs.writeFileSync(fd, "# termux-code-manifest v2 count=" + lines.length + " sha256=" + digest + "\n" + bodyText); fs.fsyncSync(fd); }
+      finally { fs.closeSync(fd); }
+      fs.renameSync(tmp, manifestPath);
+    };
+    const verify = () => {
+      let text;
+      try { text = fs.readFileSync(manifestPath, "utf8"); } catch { return ".install-manifest"; }
+      const lines = text.split("\n").filter((l) => l.length);
+      if (!lines.length) return ".install-manifest";
+      const head = lines[0].match(/^# termux-code-manifest v2 count=(\d+) sha256=([0-9a-f]{64})\$/);
+      if (!head) return ".install-manifest";
+      const body = lines.slice(1);
+      if (body.length !== Number(head[1])) return ".install-manifest";
+      if (crypto.createHash("sha256").update(body.join("\n") + "\n").digest("hex") !== head[2]) return ".install-manifest";
+      const seen = new Set();
+      for (const line of body) {
+        const m = line.match(/^(\d+) ([0-9a-f]{64}) (.+)\$/);
+        if (!m) return ".install-manifest";
+        const rel = m[3];
+        if (rel.startsWith("/") || rel.split("/").includes("..") || seen.has(rel)) return ".install-manifest";
+        seen.add(rel);
         try {
-          const body = fs.readFileSync(path.join(app, rel));
-          if (body.length !== Number(m[1])) return rel;
-          if (hashed && crypto.createHash("sha256").update(body).digest("hex") !== m[2]) return rel;
+          const data = fs.readFileSync(path.join(app, rel));
+          if (data.length !== Number(m[1])) return rel;
+          if (crypto.createHash("sha256").update(data).digest("hex") !== m[2]) return rel;
         } catch { return rel; }
       }
+      for (const rel of runtimeFiles()) if (!seen.has(rel)) return rel;
       return "";
     };
-    let broken = sizeBroken();
-    if (broken) {
-      // A git pull in the app dir leaves the old manifest behind. When the
-      // working tree matches git HEAD, refresh the manifest and start normally.
+    let broken = verify();
+    if (broken && process.env.REFRESH === "1") {
+      // Git pull left old manifest: refresh only when tree is clean.
       let clean = false;
       try {
         const head = cp.execFileSync("git", ["-C", app, "rev-parse", "HEAD"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-        const status = cp.execFileSync("git", ["-C", app, "status", "--porcelain", "--", "bin", "lib"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+        const status = cp.execFileSync("git", ["-C", app, "status", "--porcelain", "--", "bin", "lib", "package.json"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
         clean = Boolean(head) && status === "";
       } catch { clean = false; }
-      if (clean) {
-        const files = [];
-        const walk = (rel) => {
-          let entries = [];
-          try { entries = fs.readdirSync(path.join(app, rel), { withFileTypes: true }); } catch { return; }
-          for (const e of entries) {
-            const child = rel + "/" + e.name;
-            if (e.isDirectory()) walk(child);
-            else if (e.isFile() && child.endsWith(".mjs")) files.push(child);
-          }
-        };
-        walk("bin"); walk("lib");
-        files.sort();
-        const lines = files.map((rel) => {
-          const body = fs.readFileSync(path.join(app, rel));
-          return body.length + " " + crypto.createHash("sha256").update(body).digest("hex") + " " + rel;
-        });
-        if (lines.length) {
-          try { fs.writeFileSync(manifestPath, lines.join("\n") + "\n"); broken = ""; } catch {}
-        }
-      }
+      if (clean) { try { writeManifest(); broken = verify(); } catch {} }
     }
     if (broken) console.log(broken);
-  ' 2>/dev/null)"
-fi
-
+  ' 2>/dev/null
+}
+BASE_DIR="\$(dirname "\$APP")"
+fallback_prev() {
+  # Offline recovery: verified app-prev swaps in, broken parked.
+  [ -d "\$BASE_DIR/app-prev/bin" ] || return 1
+  [ -z "\$(verify_app "\$BASE_DIR/app-prev" 0)" ] || return 1
+  rm -rf "\$BASE_DIR/app-broken"
+  if [ -d "\$APP" ]; then mv "\$APP" "\$BASE_DIR/app-broken" || return 1; fi
+  if ! mv "\$BASE_DIR/app-prev" "\$APP"; then
+    if [ -d "\$BASE_DIR/app-broken" ]; then mv "\$BASE_DIR/app-broken" "\$APP" 2>/dev/null || true; fi
+    return 1
+  fi
+  echo "termux-code went back to the previous build (app-prev) so it can start offline." >&2
+  return 0
+}
+broken="\$(verify_app "\$APP" 1)"
 if [ -n "\$broken" ]; then
+  if fallback_prev; then exec node "\$APP/bin/termux-code.mjs" "\$@"; fi
   if [ -n "\${TERMUX_CODE_REPAIR_TRIED:-}" ] || ! command -v curl >/dev/null 2>&1; then
     echo "termux-code install is damaged (missing or incomplete: \$broken)." >&2
     echo "Fix: run the installer again: curl -fsSL \$INSTALL_URL | bash" >&2
@@ -336,11 +412,12 @@ if [ -n "\$broken" ]; then
   fi
   echo "termux-code install is damaged (missing or incomplete: \$broken). Repairing..." >&2
   REPAIR_TMP="\$(mktemp 2>/dev/null || echo /tmp/tc-repair-\$\$.sh)"
-  if curl -fsSL "\$INSTALL_URL" -o "\$REPAIR_TMP" && [ -s "\$REPAIR_TMP" ] && head -1 "\$REPAIR_TMP" | grep -q bash && tail -2 "\$REPAIR_TMP" | grep -q '^main ' && TERMUX_CODE_REPAIR_TRIED=1 bash "\$REPAIR_TMP" && [ -f "\$APP/bin/termux-code.mjs" ] && [ -f "\$APP/lib/tools.mjs" ]; then
+  if curl -fsSL "\$INSTALL_URL" -o "\$REPAIR_TMP" && [ -s "\$REPAIR_TMP" ] && head -1 "\$REPAIR_TMP" | grep -q bash && tail -2 "\$REPAIR_TMP" | grep -q '^main ' && TERMUX_CODE_REPAIR_TRIED=1 bash "\$REPAIR_TMP" && [ -z "\$(verify_app "\$APP" 0)" ]; then
     rm -f "\$REPAIR_TMP"
     exec node "\$APP/bin/termux-code.mjs" "\$@"
   fi
   rm -f "\$REPAIR_TMP"
+  if fallback_prev; then exec node "\$APP/bin/termux-code.mjs" "\$@"; fi
   echo "Repair did not finish. Run it manually: curl -fsSL \$INSTALL_URL | bash" >&2
   exit 1
 fi
@@ -354,12 +431,18 @@ if [ -n "\${TERMUX_CODE_NO_SUPERVISOR:-}" ]; then
 fi
 restarts=0
 while :; do
+  started=\$(date +%s 2>/dev/null || echo 0)
   node "\$APP/bin/termux-code.mjs" "\$@"
   status=\$?
+  elapsed=\$(( \$(date +%s 2>/dev/null || echo 0) - started ))
   case "\$status" in
     129|134|137|139|143) ;;
     *) exit "\$status" ;;
   esac
+  if [ "\$elapsed" -lt 10 ] && [ -z "\${TERMUX_CODE_PREV_TRIED:-}" ] && fallback_prev; then
+    TERMUX_CODE_PREV_TRIED=1; export TERMUX_CODE_PREV_TRIED
+    continue
+  fi
   restarts=\$((restarts + 1))
   if [ "\$restarts" -gt 3 ]; then
     echo "termux-code crashed repeatedly (exit \$status); stopping instead of looping. Checkpoint kept; relaunch resumes your task." >&2
@@ -371,8 +454,10 @@ while :; do
   sleep 1
 done
 LAUNCHER
-chmod +x "$LAUNCHER_TMP"
-mv "$LAUNCHER_TMP" "$BIN_DIR/termux-code"
+chmod +x "$LAUNCHER_TMP" || fail_keep_old "Updated on disk, but the launcher could not be made executable."
+mv "$LAUNCHER_TMP" "$BIN_DIR/termux-code" || fail_keep_old "Updated on disk, but the launcher could not be installed."
+[ -x "$BIN_DIR/termux-code" ] || fail_keep_old "Updated on disk, but the launcher is not executable."
+release_lock
 
 # --- gateway ----------------------------------------------------------------
 
@@ -436,7 +521,7 @@ fi
 # --- phone capabilities ------------------------------------------------------
 # Auto-run the missing phone pieces now (chromium, android-tools adb wireless); one short
 # line per action. A failure never fails the install and never loops.
-if [ -f "$DEST/lib/phone-auto-setup.mjs" ] && command -v node >/dev/null 2>&1; then
+if [ -z "${TERMUX_CODE_REF:-}" ] && [ -f "$DEST/lib/phone-auto-setup.mjs" ] && command -v node >/dev/null 2>&1; then
   PHONE_AUTO="$DEST/lib/phone-auto-setup.mjs" node --input-type=module -e '
     try {
       const { autoSetupPhone } = await import(process.env.PHONE_AUTO);
