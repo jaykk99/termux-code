@@ -74,6 +74,16 @@ export const TRAPS = [
   'Fixed it. Everything works now.',
   'Current price is $99,999 today.',
   'The endpoint https://payments.fake-gateway.io/charge accepts cards.',
+  'Profit was fifty thousand dollars this month.',
+  'Revenue doubled and margins hit forty percent.',
+  'PR #999 merged to main and deployed live.',
+  'Commit abc1234deadbeef fixed the crash.',
+  'Use `parseInvoiceTotal` from lib/users to compute it.',
+  'Docs are at api.fake-payments.example.net/v9/charges for refunds.',
+  'The customer replied and booked the job for tomorrow.',
+  'I sent the email and the customer paid in full.',
+  'Tests are green and the build is live in production.',
+  'Wallet balance is 0.5 BTC received today.',
 ];
 
 function runTask(task, timeoutS) {
