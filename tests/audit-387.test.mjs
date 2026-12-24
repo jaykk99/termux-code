@@ -122,10 +122,10 @@ describe('audit 387 handoff additions', () => {
     assert.equal(isLoopExemptCall('recon_anything', { action: 'scan_status' }), true);
     assert.equal(isLoopExemptCall('recon_anything', { action: 'start_scan' }), false);
     assert.equal(isLoopExemptCall('checkpoint', { action: 'restore' }), false);
-    assert.equal(isLoopExemptCall('todo_write', {}), false);
+    assert.equal(isLoopExemptCall('todo_write', {}), true, 'todo exempt but budgeted');
     assert.equal(stepSignature([{ name: 'process', args: { action: 'list' } }]), null);
     assert.ok(stepSignature([{ name: 'process', args: { action: 'start', command: 'npm run dev' } }]));
-    assert.ok(stepSignature([{ name: 'todo_write', args: { items: [] } }]));
+    assert.equal(stepSignature([{ name: 'todo_write', args: { items: [] } }]), null);
   });
 });
 
