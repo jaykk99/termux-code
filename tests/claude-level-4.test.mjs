@@ -40,11 +40,11 @@ function seed(files) {
   return dir;
 }
 
-test('ambiguous triage: checked, no change, tests pass', () => {
+test('ambiguous triage: checked, safe tidy, tests pass', () => {
   const dir = seed({ 'greet.mjs': "export const greet=(n)=>'hi '+n;\n",
     'greet.test.mjs': "import {test} from 'node:test';import assert from 'node:assert';import {greet} from './greet.mjs';test('g',()=>assert.equal(greet('a'),'hi a'));\n" });
   const out = runAmbiguousLane(dir, 'Make this better.');
-  assert.ok(out && /No change made/.test(out.answer));
+  assert.ok(out && /safe improvement/.test(out.answer) && out.files.length === 1);
   assert.equal(runAmbiguousLane(dir, 'Make greet.mjs handle empty names better please now'), null);
 });
 
