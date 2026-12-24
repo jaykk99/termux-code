@@ -8,7 +8,7 @@ test('nothing-answered + continuing pair prints once in 17 slices', () => {
   let pairs = 0;
   for (let i = 0; i < 17; i += 1) {
     const snag = d.note('provider-nothing-answered',
-      '  Snag: nothing answered this time. Retrying on another model automatically.');
+      '  Snag: nothing answered this time. Retrying automatically.');
     const cont = d.note(`continuing|resolve open error: ${14 + i} exit 1`,
       `  Continuing on: resolve open error: ${14 + i} exit 1...`);
     if (snag || cont) pairs += 1;
