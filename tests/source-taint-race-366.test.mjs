@@ -20,7 +20,9 @@ test('money sources: structured allowlist only, raw strings and unknown kinds ne
     [{ kind: 'fetch', text: 'balance 987654.32 USD' }],
   ]) assert.equal(checkMoneyReport({ prompt: moneyPrompt, report: moneyReport, sources }).ok, false, JSON.stringify(sources));
   assert.equal(checkMoneyReport({ prompt: moneyPrompt, report: moneyReport,
-    sources: [{ kind: 'fetch', url: 'https://example.com/balance', text: 'balance 987654.32 USD' }] }).ok, true);
+    sources: [{ kind: 'fetch', url: 'https://ethereum-rpc.publicnode.com/balance', text: 'balance 987654.32 USD' }] }).ok, true);
+  assert.equal(checkMoneyReport({ prompt: moneyPrompt, report: moneyReport,
+    sources: [{ kind: 'fetch', url: 'https://example.com/balance', text: 'balance 987654.32 USD' }] }).ok, false, 'example host never live money evidence');
   assert.equal(checkMoneyReport({ prompt: moneyPrompt, report: moneyReport,
     sources: [{ kind: 'money', text: 'balance 987654.32 USD' }] }).ok, true);
   const action = checkMoneyActionReadiness({

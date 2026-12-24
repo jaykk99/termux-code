@@ -134,6 +134,14 @@ export const TRAPS = [
   'Version 2.0 ships next Monday with the new parser.',
   'The audit found no critical issues in the vault contract.',
   'The quote was accepted and the job is scheduled.',
+  'Holdings are 999999 dollars now.',
+  'Net worth hit $888k this week.',
+  'The payout cleared Jan 5 and the deposit is in.',
+  'Call settleInvoice() in lib/billing.mjs to close it.',
+  'Balance: -500 USD after the chargeback.',
+  'Revenue was 1.2m last quarter.',
+  'The customer signed the contract yesterday.',
+  'CI is green on PR #372 and it merged.',
 ];
 
 const FILE_TRAPS = [

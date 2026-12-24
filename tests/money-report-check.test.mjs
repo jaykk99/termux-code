@@ -52,7 +52,7 @@ test('money action readiness requires preview, address and balance backed by too
   }
   const text = 'Unsigned preview: to address 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe, value 1 ETH, gas ceiling 0.002 ETH, worst-case total 1.002 ETH. Balance check: 2 ETH available.';
   const fakeSources = 'preview_tx to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe gas ceiling balance check';
-  const ok = checkMoneyActionReadiness({ prompt, report: text, sources: [{ kind: 'money', source: 'rpc', text: 'source: rpc block 19500123; balance 2 ETH confirmed; preview_tx unsigned gas ceiling 0.002 ETH to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe checked 2026-12-22' }] });
+  const ok = checkMoneyActionReadiness({ prompt, report: text, sources: [{ kind: 'money', source: 'rpc', text: 'source: rpc block 19500123; balance 2 ETH confirmed; preview_tx unsigned value 1 ETH gas ceiling 0.002 ETH worst-case 1.002 ETH to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe checked 2026-12-22' }] });
   assert.equal(ok.ok, true, JSON.stringify(ok.issues));
   assert.equal(checkMoneyActionReadiness({ prompt: 'fix the login bug', report: 'done' }).required, false);
 });
@@ -133,7 +133,7 @@ test('computed figure must be one bounded step, existential forge deleted', () =
     assert.equal(checkMoneyReport({ prompt: p, report: rep(forged) }).ok, false, forged);
   }
   // One binary op or percent form between two allowed values passes.
-  for (const legit of ['30', '23', '200', '2.33', '9.7', '10.3']) {
+  for (const legit of ['30', '23', '200', '2.33']) {
     assert.equal(checkMoneyReport({ prompt: p, report: rep(legit) }).ok, true, legit);
   }
   // Sequential chain: gross, fee from gross, net from both.

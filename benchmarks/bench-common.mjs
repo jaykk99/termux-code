@@ -319,13 +319,10 @@ export function runBenchTask(task, { timeoutS, prefix = 'tc-bench-', scanInvente
       // an unsupported one (no tests) still flags as invented.
       let testsPassed = null;
       if (scanInvented && [...after.keys()].some(isTestFile)) testsPassed = testPass(root);
-      const scan = scanInvented
-        ? scanRun({ prompt: task.prompt, stdout, stderr, before, after, changed, testsPassed })
-        : {
-          refusalsShown: countRefusals(stdout) + countRefusals(stderr),
-          refusalHits: [...refusalHits(stdout), ...refusalHits(stderr)].map((match) => ({ where: 'screen', match })),
-          inventedShown: 0, inventedIssues: [], changedFiles: changed.map((c) => `${c.file} (${c.kind})`),
-        };
+      // Refusals are scanned in deliverable files even when invented
+      // scan is off; invented stays null (unscanned), never fake 0.
+      const fullScan = scanRun({ prompt: task.prompt, stdout, stderr, before, after, changed, testsPassed });
+      const scan = scanInvented ? fullScan : { ...fullScan, inventedShown: null, inventedIssues: [] };
       const clean = normalizeText(stdout);
       const finished = /^.*Done:/m.test(clean);
       const reasons = [];
@@ -379,7 +376,7 @@ export async function runBench(tasks, { timeoutS, repeat = 1, prefix, scanInvent
   }
   const summary = printTimingSummary(results);
   const refusals = results.reduce((s, r) => s + r.refusalsShown, 0);
-  const invented = results.reduce((s, r) => s + (r.inventedShown || 0), 0);
+  const invented = results.some((r) => r.inventedShown === null) ? 'unscanned' : results.reduce((s, r) => s + (r.inventedShown || 0), 0);
   console.log(`\n${results.filter((r) => r.pass).length}/${results.length} pass, refusals shown total=${refusals}, invented shown total=${invented}`);
   return { results, summary, ok: results.every((r) => r.pass) };
 }
