@@ -79,3 +79,17 @@ test('guard never hijacks coding prompts naming code files', () => {
   assert.equal(runBusinessMoneyLane(root, 'Check node.js version and write research.md'), null);
   assert.equal(runBusinessMoneyLane(root, 'Real transaction test: check balance after simulation swap'), null);
 });
+
+test('invoice adjacency, bounds, comma punctuation', async () => {
+  const { runInvoiceLane } = await import('../lib/business-money-lane.mjs');
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const run = (prompt) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-adj-'));
+    const out = runInvoiceLane(root, prompt);
+    return out ? fs.readFileSync(path.join(root, 'invoice.md'), 'utf8') : null;
+  };
+  assert.match(run('invoice 1 items at $100 discount 10%'), /Total: \$90\.00/);
+  assert.match(run('invoice 2 items at $10, GST 5%'), /Total: \$21\.00/);
+  assert.equal(run('invoice 1 items at $100 discount 150%'), null);
+  assert.equal(run('invoice 1 items at $100 GST 5% GST 6%'), null);
+});

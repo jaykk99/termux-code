@@ -14537,13 +14537,15 @@ async function main(workspaceOverride = null) {
           path.join(HOME_DIR, '.termux-code', 'app', BUILD_INFO_FILE), 'utf8'));
         after = stamp?.commit || null;
       } catch { /* unconfirmed below */ }
-      const runningNow = (await readBuildInfo({ root: path.join(HOME_DIR, '.termux-code', 'app') }).catch(() => ({})))?.commit || before;
-      const switchWillHappen = Boolean(after && runningNow && !sameCommit(after, runningNow)
+      // Compare against the pre-update running commit: reading the
+      // app dir after the swap always equals `after`, which made
+      // every real update report "Already on the latest build".
+      const switchWillHappen = Boolean(after && before && !sameCommit(after, before)
         && !(marker && sameCommit(after, marker.commit)) && !child.alreadyFailed
         && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1' && hotUpdateAllowed(process.env));
       const line = child.alreadyFailed
         ? `Update ${String(child.ref || '').slice(0, 7)} already failed its start smoke; waiting for a newer build.`
-        : updateResultLine({ status: child.status ?? 1, before: runningNow, after, switchWillHappen });
+        : updateResultLine({ status: child.status ?? 1, before, after, switchWillHappen });
       if (line) console.log(C.dim(`  ${line}`));
       } catch (err) {
         console.log(C.dim('  Update failed, kept the current build. /details update shows why.'));

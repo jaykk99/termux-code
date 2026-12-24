@@ -19,3 +19,12 @@ describe('/update seam', () => {
     assert.match(updateResultLine({ status: 0, before: null, after: null }), /could not be confirmed/);
   });
 });
+
+test('update env keeps proxy and Bro vars, drops unrelated secrets', async () => {
+  const { sanitizedUpdateEnv, updateResultLine } = await import('../lib/update-run.mjs');
+  const env = sanitizedUpdateEnv({ HOME: '/h', HTTPS_PROXY: 'http://p:3128', TERMUX_CODE_BRO_URL: 'http://127.0.0.1:8898', SECRET_KEY: 'nope' });
+  assert.equal(env.HTTPS_PROXY, 'http://p:3128');
+  assert.equal(env.TERMUX_CODE_BRO_URL, 'http://127.0.0.1:8898');
+  assert.equal(env.SECRET_KEY, undefined);
+  assert.match(updateResultLine({ status: 0, before: 'aaaaaaa111', after: 'bbbbbbb222', switchWillHappen: true }), /Updated to bbbbbbb, switching/);
+});
