@@ -107,7 +107,7 @@ import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText, howYouKnowRequired, chatHowYouKnowCheck, researchHowYouKnowCheck, isResearchDeliverable, researchOnlyChanges, sideVerifyScriptInCommand } from '../lib/stage-flow.mjs';
 import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResult, sourceDateFromFetchResult, fetchedAtFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
-import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues, scanDeliverableContents } from '../lib/grounding.mjs';
+import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues, scanDeliverableContents, stripComments } from '../lib/grounding.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
@@ -3176,7 +3176,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         completionState: completionState(metrics).state,
         externalEffects,
         buildState: activeBuildState,
-        hordeJobs: [...(metrics.hordeJobs || []), ...(resumedTask?.hordeJobs || [])],
+        hordeJobs: [...(resumedTask?.hordeJobs || []), ...(metrics.hordeJobs || [])], // fresh terminal status last
         failurePacket: metrics.failurePacket || resumedTask?.failurePacket || null,
         partial: (() => { const t = `${streamedThisReply || ''}${streamPending || ''}`.trim();
           return t.length >= 20 ? { text: t, target: progress.outputFile || null } : (resumedTask?.partial || null); })(),
@@ -6387,7 +6387,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // Numeric/action claims still need ledger evidence only.
           for (const [f, text] of Object.entries(files)) {
             if (/\.(?:md|txt|html?)$/i.test(f)) continue; // prose deliverable never evidences itself
-            changedContents.push(f, String(text).slice(0, 20000));
+            changedContents.push(f, stripComments(f, String(text)).slice(0, 20000)); // comments never ground reply
           }
         }
         const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n') }); // prompt echo never proves existence

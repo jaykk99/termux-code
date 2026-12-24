@@ -131,3 +131,75 @@ test('code comment scan: invented money/merge flagged, ordinary numbers not', ()
     { prompt: 'Fix the code', baselines: { 'lib/x.mjs': '// price is $4,821\nexport const x = 1;\n' } });
   assert.deepEqual(old, []);
 });
+
+import { runLongFormLane } from '../lib/long-form-lane.mjs';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+
+test('multi-job loser and winner superseded ids all cancelled', async () => {
+  const cancelled = [];
+  const out = await raceRoutes({
+    routes: [{ provider: 'horde', id: 'a' }, { provider: 'horde', id: 'b' }],
+    hedgeDelayMs: 0, limiter: new RaceLimiter(), budget: new RaceBudget(),
+    cancel: async (m, id) => { cancelled.push(id); return { cancelled: true }; },
+    submit: async (model, extra) => {
+      if (model.id === 'a') {
+        extra.onJobId('a1'); extra.onJobId('a2');
+        const e = new Error('queue timeout'); e.queueTimeout = true; e.hordeJobId = 'a2'; throw e;
+      }
+      extra.onJobId('b-old'); extra.onJobId('b-win');
+      await new Promise((r) => setTimeout(r, 10));
+      return { text: 'win' };
+    },
+  });
+  assert.equal(out.reply.text, 'win');
+  assert.deepEqual(cancelled.sort(), ['a1', 'a2', 'b-old']);
+});
+
+test('tombstone: stale submitted after cancelled never reseeds', () => {
+  assert.deepEqual(hordeJobList([
+    { jobId: 'j1', status: 'cancelled' }, { jobId: 'j1', status: 'submitted' },
+  ]), []);
+});
+
+test('README added claim scanned, json claim scanned, comma evidence passes', () => {
+  const readme = scanDeliverableContents(
+    { 'README.md': 'Current price is $4,821 today.\n' }, new EvidenceLedger(),
+    { prompt: 'Update install section' });
+  assert.ok(readme.length >= 1);
+  const json = scanDeliverableContents(
+    { 'report.json': '{"price": "$4,821", "url": "https://api.fake-payments.net/v9"}' },
+    new EvidenceLedger(), { prompt: 'Write report.json' });
+  assert.ok(json.length >= 1);
+  const ledger = new EvidenceLedger();
+  ledger.add({ kind: 'money_price', source: 'a.example.com', text: 'price $4,821 today' });
+  ledger.add({ kind: 'money_price', source: 'b.example.org', text: 'price $4,821 today' });
+  const ok = scanDeliverableContents(
+    { 'report.md': 'The current price is $4,821 today.\n' }, ledger,
+    { prompt: 'Write a research report in report.md' });
+  assert.deepEqual(ok, [], JSON.stringify(ok));
+});
+
+test('long-form fast fail refills, venice never submitted, refusals 0', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lf-refill-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const prose = Array.from({ length: 220 }, (_, i) => `word${'abcdefghij'[i % 10]}${'klmnopqrst'[Math.floor(i / 10) % 10]}`).join(' ');
+  const submitted = [];
+  const started = Date.now();
+  const out = await runLongFormLane(root, 'Write a story of at least 200 words in story.md', {
+    routes: [
+      { id: 'venice-guest', provider: 'venice-guest' },
+      { id: 'fast-fail', provider: 'horde' },
+      { id: 'winner', provider: 'horde' },
+    ],
+    hedgeMs: 10_000,
+    complete: async (route) => {
+      submitted.push(route.id);
+      if (route.id === 'fast-fail') throw new Error('queue timeout');
+      return { text: prose };
+    },
+  });
+  assert.ok(out?.complete, JSON.stringify(out));
+  assert.ok(Date.now() - started < 5_000, 'no dead hedge wait');
+  assert.deepEqual(submitted, ['fast-fail', 'winner']);
+  assert.ok(!/refus/i.test(out.answer));
+});
