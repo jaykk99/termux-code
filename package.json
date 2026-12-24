@@ -334,6 +334,8 @@
     "tests/audit-390.test.mjs",
     "tests/audit-391.test.mjs",
     "tests/audit-392.test.mjs",
-    "tests/audit-393.test.mjs"
+    "tests/audit-393.test.mjs",
+    "tests/cc-real-mode.test.mjs",
+    "tests/snag-pair-394.test.mjs"
   ]
 }

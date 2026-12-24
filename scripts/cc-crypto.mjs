@@ -25,7 +25,8 @@ if (cmd === 'run') {
     address: flag('address'), network: flag('network'),
     swapTo: flag('swap-to'),
     verifyTx: flag('verify-tx'), verifyAddress: has('verify'),
-  });
+    mode: has('live') || has('real') ? 'real' : has('dry-run') ? 'dry' : undefined,
+  }, { ownerTypedLive: has('live') || has('real') });
   if (!out.ok) { console.error(out.error); process.exit(1); }
   console.log(out.text);
   if (out.landing) console.log('Landing:', JSON.stringify(out.landing, null, 2));
@@ -42,6 +43,6 @@ if (cmd === 'run') {
   const cp = await loadCheckpoint();
   console.log(cp ? JSON.stringify(cp, null, 2) : 'No checkpoint saved yet. Run a dry run first.');
 } else {
-  console.error('usage: cc-crypto.mjs run --coin BTC --pay 100 --address ... --network ... | verify --coin BTC --address ... --tx hash | resume (dry-run; live needs owner token env, no --live flag)');
+  console.error('usage: cc-crypto.mjs run --coin BTC --pay 100 --address ... --network ... [--live = REAL prepare to your tap | --dry-run] | verify --coin BTC --address ... --tx hash | resume');
   process.exit(2);
 }
