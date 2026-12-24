@@ -224,12 +224,12 @@ test('validation drops unknown fields and wrong statuses', () => {
   const workspacePath = path.resolve('/tmp/example-workspace');
   assert.equal(validateTaskCheckpoint(null, workspacePath), null);
   assert.equal(validateTaskCheckpoint([], workspacePath), null);
-  assert.equal(validateTaskCheckpoint({ version: 1, workspace: workspacePath, status: 'open' }, workspacePath).status, 'open');
-  assert.equal(validateTaskCheckpoint({ version: 1, workspace: workspacePath, status: 'interrupted' }, workspacePath).status, 'interrupted');
+  assert.equal(validateTaskCheckpoint({ version: 1, workspace: workspacePath, status: 'open', updated: new Date().toISOString() }, workspacePath).status, 'open');
+  assert.equal(validateTaskCheckpoint({ version: 1, workspace: workspacePath, status: 'interrupted', updated: new Date().toISOString() }, workspacePath).status, 'interrupted');
   assert.equal(validateTaskCheckpoint({ version: 1, workspace: '/tmp/other', status: 'open' }, workspacePath), null);
-  assert.equal(validateTaskCheckpoint({ version: 1, workspace: workspacePath, status: 'open' }, undefined), null);
+  assert.equal(validateTaskCheckpoint({ version: 1, workspace: workspacePath, status: 'open', updated: new Date().toISOString() }, undefined), null);
   const cleaned = validateTaskCheckpoint(
-    { version: 1, workspace: workspacePath, status: 'open', coding: 'yes', extra: 'dropped', remainingUrls: ['https://a.test', 5] },
+    { version: 1, workspace: workspacePath, status: 'open', updated: new Date().toISOString(), coding: 'yes', extra: 'dropped', remainingUrls: ['https://a.test', 5] },
     workspacePath,
   );
   assert.equal(cleaned.coding, false);
@@ -475,7 +475,7 @@ test('a checkpoint without an output file has a null one and no unwritten line',
   assert.equal(snapshot.outputFile, null);
   assert.equal(snapshot.outputWritten, false);
   const cleaned = validateTaskCheckpoint(
-    { version: 1, workspace: path.resolve('/tmp/example-workspace'), status: 'open' },
+    { version: 1, workspace: path.resolve('/tmp/example-workspace'), status: 'open', updated: new Date().toISOString() },
     path.resolve('/tmp/example-workspace'),
   );
   assert.equal(cleaned.outputFile, null);
@@ -489,6 +489,7 @@ test('outputFile survives validate and stays inside the 8 KiB cap', () => {
       version: 1,
       workspace: path.resolve('/tmp/example-workspace'),
       status: 'open',
+      updated: new Date().toISOString(),
       outputFile: 'docs/guide.md',
       outputWritten: false,
     },
