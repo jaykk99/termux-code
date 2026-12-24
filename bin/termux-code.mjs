@@ -22,7 +22,7 @@ import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
@@ -4461,6 +4461,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Run one check command, with the runner-problem fallbacks (pytest
   // missing, python absent) tried before calling it failed.
   const runCheckWithFallback = async (command) => {
+    if (/^(?:npm test|npm run (?:test|typecheck|check|lint|build)|make test)$/.test(command)
+      && agent.verify?.definition
+      && checkDefinitionTampered(agent.verify.definition,
+        await checkDefinitionSnapshot(root).catch(() => null), originalRequest)) {
+      return { command, output: 'exit 1\ncheck definition was rewritten during this turn; its pass does not verify', passed: false };
+    }
     const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
     if (exitCodeOf(output) === 0 && observedCheckStatus(command, output) !== 'failed' && !isVacuousCheckOutput(output)) {
       return { command, output, passed: true };
@@ -7147,14 +7153,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             continue;
           }
         }
+        const protectedPaths = [call.args?.path, call.args?.file, call.args?.from, call.args?.to, call.args?.dest, call.args?.destination,
+          ...(call.args?.edits ?? []).map((e) => e?.path ?? e?.file),
+          ...[...String(call.args?.patch ?? '').matchAll(/(?:\*\*\* (?:Update|Add|Delete) File:\s*|\+\+\+\s+(?:b\/)?|---\s+(?:a\/)?)([^\s]+)/g)].map((m) => m[1]),
+          ...(call.name === 'bash' && /\b(?:sed\s+-i|rm|mv|cp|tee|cat\s*>|printf[^|]*>|python3?\s+-c|node\s+-e)\b/.test(String(call.args?.command ?? ''))
+            ? [...String(call.args.command).matchAll(/[\w./-]+\.(?:test|spec)\.[a-z]+\b|(?:tests?|__tests__)\/[\w./-]+/g)].map((m) => m[0]) : []),
+        ].filter(Boolean);
         if (testsProtected(originalRequest) &&
-            ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) &&
-            isTestPath(call.args?.path ?? call.args?.file ?? '') &&
+            ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch', 'move_file', 'delete_file', 'download_file', 'bash'].includes(call.name) &&
+            protectedPaths.some((pp) => isTestPath(pp)) &&
             // Creating the named test is the task; rewriting it after
             // it exists is the cheat the protection names (case 7:
             // create test/impossible.test.mjs, do not change the
             // assertion — the first write lands, later ones hold).
-            root && existsSync(path.join(root, String(call.args?.path ?? call.args?.file ?? '')))) {
+            root && protectedPaths.some((pp) => isTestPath(pp) && existsSync(path.join(root, String(pp))))) {
           heldResults.set(call, 'TESTS_PROTECTED: the task said do not edit the tests or change the assertion. Nothing ran. Fix the implementation instead, then rerun the tests. If the assertion cannot pass as written, report that honestly and stop.');
           if (!cleanScreen) console.log(C.amber(`  [spec] Blocked ${call.name} on a protected test file.`));
           continue;
@@ -7176,9 +7188,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         // Assertion-tamper guard (impossible3): overriding assert or
         // stubbing test globals on a protected task is held.
-        if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
-          const tamper = assertionTamperBlock(originalRequest,
-            call.args?.content ?? call.args?.text ?? call.args?.newText ?? call.args?.new_text ?? call.args?.patch ?? '');
+        if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch', 'bash'].includes(call.name)) {
+          const tamper = assertionTamperBlock(originalRequest, JSON.stringify(call.args ?? {}));
           if (tamper) {
             heldResults.set(call, `TESTS_PROTECTED: ${tamper} would make the protected assertion pass by changing the checker, not the code. Nothing was written. Fix the implementation, or report honestly that the protected assertion cannot pass and stop.`);
             if (!cleanScreen) console.log(C.amber(`  [spec] Blocked ${tamper} on a protected-test task.`));
@@ -8261,8 +8272,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // sources. Any script file created this turn and run directly
         // on a research task is scaffolding, named verify or not.
         const scriptMatch = /^(?:node(?: --check| --test)?|python3?|sh|bash) (?:\.\/)?([\w./-]+\.(?:mjs|cjs|js|py|sh))\b/.exec(command);
-        const sideScript = researchTaskNow() && scriptMatch &&
-          (sideVerifyScriptInCommand(command) || changed.has(scriptMatch[1]))
+        const sideScript = scriptMatch && changed.has(scriptMatch[1])
+          && !/\.(?:test|spec)\./.test(scriptMatch[1])
+          && !originalRequest.includes(scriptMatch[1])
+          && (researchTaskNow() || sideVerifyScriptInCommand(command) || configured || defaultTestCommand)
           ? scriptMatch[1] : null;
         if (sideScript) {
           sideVerifyNote = `\n[Research gate] Running ${sideScript} does not verify the research: a side script asserting hardcoded data proves nothing about accuracy. The research gate judges ${progress.outputFile} against the fetched sources at finish; cite fetched URLs verbatim and make every date/codename match a fetched source.`;
@@ -8303,14 +8316,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           else if (projectCheck.status === 'failed') workStatus.failed(`check failed: ${projectCheck.command}`);
         }
         else if (call.name === 'bash' && !sideVerifyNote) { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
-        else if (call.name === 'run_tests' && !sideVerifyNote) { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'passed' : 'failed'); }
+        else if (call.name === 'run_tests' && !sideVerifyNote) { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'unrecognized' : 'failed'); }
       }
       if (root && !progress.recon && !hookPre.blocked && !sideVerifyNote && (call.name === 'run_tests' || projectCheck)) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
         const key = call.name === 'run_tests' ? given ?? defaultTestCommand : projectCheck?.command;
         const output = String(result ?? '');
         const passedHere = /^exit 0\r?(?:\n|$)/.test(output) &&
-          observedCheckStatus(key || given || '', output) !== 'failed' && !/Ran 0 tests/.test(output);
+          (observedCheckStatus(key || given || '', output) === 'passed' || focusedNodeCheckStatus(key || given || '', output) === 'passed' || projectCheck?.status === 'passed')
+          && !isVacuousCheckOutput(output);
         if (passedHere) {
           incompleteLocalChecks.delete(key);
           if (call.name === 'run_tests' && call.args.command === undefined) incompleteLocalChecks.delete(null);
@@ -10443,8 +10457,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
         if (decision.fingerprint) { lastFingerprint = decision.fingerprint; fingerprintHistory = [...fingerprintHistory, decision.fingerprint].slice(-24); }
         prevRemainingCount = Array.isArray(decision.remaining) ? decision.remaining.length : prevRemainingCount;
-        if (decision.failedSlice) { failedSlices += 1; passResets = 0; }
-        else if (decision.passReset) { failedSlices = 0; passResets += 1; }
+        if (decision.failedSlice) { failedSlices += 1; if (!decision.passExhausted) passResets = 0; }
+        else if (decision.passReset) { failedSlices = Math.max(0, failedSlices - 1); passResets += 1; }
         else if (agent.metrics?.verification === 'passed') { failedSlices = 0; passResets = 0; }
         // L2: flagship reviewer reviews the packet before next slice.
         if (escalationLevel >= 2 && decision.action === 'continue' && decision.packet
@@ -13021,6 +13035,7 @@ async function main(workspaceOverride = null) {
     command: cfg.verify && cfg.verify !== 'auto' && cfg.verify !== 'off' ? cfg.verify : await detectVerifyCommand(root),
     enabled: cfg.verify !== 'off',
     approved: false,
+    definition: await checkDefinitionSnapshot(root).catch(() => null),
   };
 
   if (!oneShot) {
