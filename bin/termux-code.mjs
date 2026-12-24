@@ -10152,6 +10152,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let lastFingerprint = null;
       let fingerprintHistory = [];
       let failedSlices = 0;
+      let prevRemainingCount = null;
       let failurePackets = [];
       // Last-green snapshot: files at a slice end with a passed real
       // check. A later slice that turns that check red rolls back to
@@ -10265,7 +10266,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const didRollback = rollbackIfRegressed();
         if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices,
+          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices, prevRemainingCount,
           greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
         });
         if (decision.packet) {
@@ -10274,6 +10275,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
         if (decision.fingerprint) { lastFingerprint = decision.fingerprint; fingerprintHistory = [...fingerprintHistory, decision.fingerprint].slice(-24); }
+        prevRemainingCount = Array.isArray(decision.remaining) ? decision.remaining.length : prevRemainingCount;
         if (decision.failedSlice) failedSlices += 1;
         else if (agent.metrics?.verification === 'passed') failedSlices = 0;
         // L2: flagship reviewer reviews the packet before next slice.

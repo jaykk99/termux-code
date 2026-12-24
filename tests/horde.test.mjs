@@ -54,13 +54,13 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'google/gemma-4-31b', count: 4, eta: 5 },
       { name: 'koboldcpp/Judas-Uncensored-3.2-1B.Q8', count: 1, eta: 12 },
       // A 91s moving queue is waited on now, not pre-skipped.
-      { name: 'koboldcpp/mini-magnum-12b-v1.1', count: 1, eta: 91 },
+      { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M', count: 1, eta: 91 },
       { name: 'koboldcpp/offline-heretic', count: 0, eta: 0 },
     ];
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
       'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
-      'koboldcpp/mini-magnum-12b-v1.1',
+      'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
     ]);
   });
@@ -133,7 +133,6 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/Qwen3.5-35B-A3B-heretic-v2', count: 3, eta: 40 },
       { name: 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M', count: 1, eta: 20 },
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 10 },
-      { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
     // Slice E flagship-first: idle bucket by preferred order (Qwen4,
@@ -143,7 +142,6 @@ describe('pickHordeUncensoredModels()', () => {
       'Qwen/Qwen4-35B-A3B',
       'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
-      'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1',
       'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
     ]);
   });
