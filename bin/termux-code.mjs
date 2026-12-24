@@ -6345,8 +6345,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const [f, info] of Object.entries(metrics.fileLines || {})) {
           evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines` });
         }
-        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed].join('\n') }); // prompt echo never proves existence
         let codeIssues = [];
+        const changedContents = [];
         if (root && changed.size) {
           const files = {};
           for (const f of changed) {
@@ -6365,11 +6365,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
           }
           codeIssues = codeGroundingIssues(files);
+          // Entities in changed code exist in the workspace (env
+          // names, URLs the code uses); reporting them is grounded.
+          // Numeric/action claims still need ledger evidence only.
+          for (const [f, text] of Object.entries(files)) changedContents.push(f, String(text).slice(0, 20000));
         }
+        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...changed, ...changedContents].join('\n') }); // prompt echo never proves existence
         const groundingIssues = [...claimCheck.issues, ...codeIssues];
         if (groundingIssues.length) {
           metrics.groundingIssues = groundingIssues.map((i) => i.detail);
-          if (groundingNudges < 2 && claimFinishNudge('grounding')) {
+          // Current-facts chat has its own bounded citation gate
+          // below; grounding labels there instead of double-nudging.
+          if (!chatCitationsRequired(flow) && groundingNudges < 2 && claimFinishNudge('grounding')) {
             groundingNudges += 1;
             if (!cleanScreen) console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) with no tool evidence; asking for evidence or an unverified label (round ${groundingNudges}/2).`));
             messages.push({ role: 'user', content: groundingNudge({ issues: groundingIssues }, { round: groundingNudges }) });
