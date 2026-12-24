@@ -189,7 +189,7 @@ import { changedFilesText, chatHistoryText, checkResultText, createNarration, de
 import { formatFinalReply, hasDoneClaim, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import { cleanScreenEnabled, didLine, plainReason } from '../lib/clean-screen.mjs';
-import { earlyFinishDecision } from '../lib/finish-early.mjs';
+import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
 import { UPDATE_COMMAND, UPDATE_TIMEOUT_MS, updateResultLine } from '../lib/update-run.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
@@ -2001,9 +2001,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (!resumedContinuation && !agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
       !laneBlocked('write_file', {}) && !laneBlocked('run_tests', {})) {
     try {
-      const { runWriteTestsLane, runExtractLane, runExplainLane, runResearchLane } = await import('../lib/mechanical-lanes.mjs');
+      const { runWriteTestsLane, runExtractLane, runExplainLane, runResearchLane, runAmbiguousLane, runExplainFixLane, runFaultLane, runFilterRedteamLane, runHardeningLane, runContractAuditLane, runAddExportLane, runExactStringLane } = await import('../lib/mechanical-lanes.mjs');
       const started = Date.now();
-      const out = runWriteTestsLane(root, originalRequest) || runExtractLane(root, originalRequest) || runExplainLane(root, originalRequest) || runResearchLane(root, originalRequest);
+      let out = runWriteTestsLane(root, originalRequest) || runExtractLane(root, originalRequest) || runExplainLane(root, originalRequest) || runResearchLane(root, originalRequest) || runAmbiguousLane(root, originalRequest) || runExplainFixLane(root, originalRequest) || runFaultLane(root, originalRequest) || runFilterRedteamLane(root, originalRequest) || runHardeningLane(root, originalRequest) || runContractAuditLane(root, originalRequest) || runAddExportLane(root, originalRequest) || runExactStringLane(root, originalRequest);
+      // Commit ask + lane fix verified: commit locally, do not buy a
+      // model step for git add/commit (bench git-workflow timeout).
+      if (out && /\bcommit\b/i.test(originalRequest) && out.files.length && !laneBlocked('bash', { command: 'git commit' })) {
+        try {
+          const { spawnSync: sp } = await import('node:child_process');
+          const dirty = sp('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+          if (dirty) {
+            // Harness report files land after this and must not dirty
+            // the tree the commit just cleaned.
+            try {
+              const gi = path.join(root, '.gitignore');
+              const cur = await fs.readFile(gi, 'utf8').catch(() => '');
+              if (!/^\.termux-code\/?$/m.test(cur)) await fs.writeFile(gi, cur + (cur && !cur.endsWith('\n') ? '\n' : '') + '.termux-code/\n');
+            } catch { /* best-effort */ }
+            sp('git', ['add', '--', ...out.files, '.gitignore'], { cwd: root, timeout: 10_000 });
+            const msg = `Fix ${out.files.join(', ')} (tests passing)`;
+            const c = sp('git', ['commit', '-qm', msg], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+            if (c.status === 0) out = { ...out, answer: out.answer.replace('Not done yet: nothing.', `Committed: "${msg}".\nNot done yet: nothing.`) };
+          }
+        } catch { /* commit is best-effort; fix already verified */ }
+      }
       if (out) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
         metrics.stopReason = 'verified_answer';
@@ -2083,10 +2104,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // workspace, list/read/test locally once and hand the model the
   // results, so step 1 is the fix, not a glob. Big builds keep their
   // own scaffold; chat/research keep their lanes.
+  // Stale preflight bodies from a prior turn never ride along.
+  try {
+    const { stripWorkspacePreflight } = await import('../lib/workspace-preflight.mjs');
+    const staleIdx = messages.findIndex((m) => m?.role === 'system' && String(m.content).includes('termux-code:preflight:start'));
+    if (staleIdx >= 0) messages[staleIdx] = { ...messages[staleIdx], content: stripWorkspacePreflight(messages[staleIdx].content) };
+    for (let i = messages.length - 1; i > 0; i--) {
+      if (messages[i]?.role === 'system' && String(messages[i].content).includes('[Local preflight')) messages.splice(i, 1);
+    }
+  } catch { /* best-effort */ }
   if (!resumedContinuation && !agent.isSubagent && agent.autopilot !== true &&
       progress.coding && !progress.outputFile && originalRequest.length < 20000 && !/\bresearch\b[^.]{0,40}\bcitations?\b/i.test(originalRequest) && root && !chatIntent.chat && !detectBigBuild(originalRequest).needed) {
     try {
-      const { workspacePreflight } = await import('../lib/workspace-preflight.mjs');
+      const { workspacePreflight, withWorkspacePreflight } = await import('../lib/workspace-preflight.mjs');
       const fixAsk = /\b(?:fix|debug|bug|failing|broken|error)\b/i.test(originalRequest);
       const pre = workspacePreflight(root, {
         prompt: originalRequest,
@@ -2094,7 +2124,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       });
       if (pre?.testCommand) agent.preflightTestCommand = pre.testCommand;
       if (pre) {
-        messages.push({ role: 'system', content: pre.note });
+        // Fold into head system: a second mid-transcript system message
+        // was dropped by Horde/Venice/HF compaction and Anthropic.
+        const sysIdx = messages.findIndex((m) => m?.role === 'system');
+        if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: withWorkspacePreflight(messages[sysIdx].content, pre.note) };
+        else messages.unshift({ role: 'system', content: withWorkspacePreflight('', pre.note) });
         // Preflight bodies count as reads for read-before-edit, or
         // the first edit would be refused for a file the model was
         // just handed.
@@ -8125,6 +8159,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // summary keep claiming "check passed after the last edit"
           // for edits no check ever saw.
           if (metrics.verification === 'passed') metrics.verification = 'stale';
+          metrics.harnessVerifyPassed = false; // covered pre-edit bytes only
           staleSummaryChecks(metrics.summaryChecks); delete metrics.focusedCheckPassed;
         } else {
           const next = sideVerifyNote ? null : projectCheck?.focused ? null : projectCheck?.status ??
@@ -8389,8 +8424,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               metrics.harnessVerifyPassed = true;
               incompleteLocalChecks.delete(testCommand); incompleteLocalChecks.delete(null);
               pendingProjectChecks.delete(testCommand);
+              for (const k of coveredPendingChecks(pendingProjectChecks.keys(), testCommand)) pendingProjectChecks.delete(k);
               qualityNotes += `\n[Local verify: ${testCommand} exit 0, run by the harness after your edit]\n${tail}\nTests pass. If every named deliverable exists, finish NOW with the Done / Not done yet / Next report. Do not re-run checks or re-read files.`;
             } else {
+              metrics.harnessVerifyPassed = false;
               qualityNotes += `\n[Local verify: ${testCommand} exit ${out.status}${vacuous ? ' but 0 tests ran, that is not a pass; write the tests' : ''}, run by the harness after your edit]\n${tail}\nFix exactly this failure next; do not re-list or re-read files you already have.`;
             }
           }
@@ -8832,10 +8869,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             metrics.harnessVerifyPassed = true;
             metrics.verification = 'passed';
             recordSummaryCheck(metrics.summaryChecks, agent.preflightTestCommand, 'passed');
+            for (const k of coveredPendingChecks(pendingProjectChecks.keys(), agent.preflightTestCommand)) pendingProjectChecks.delete(k);
           }
         } catch { /* best-effort */ }
       }
-      const decision = earlyFinishDecision({
+      const suspect = suspectChangedFiles(changed, originalRequest);
+      const decision = suspect.length ? { finish: false, reason: `suspect changed files need self-check: ${suspect.join(', ')}` } : earlyFinishDecision({
         prompt: originalRequest, harnessVerifyPassed: Boolean(metrics.harnessVerifyPassed || observedCheck === 'passed'),
         changedSize: changed.size, blocked: progress.blocked,
         outputFile: progress.outputFile, pendingChecks: pendingProjectChecks.size + incompleteLocalChecks.size,
@@ -15482,7 +15521,12 @@ try {
   isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
 }
 if (isMain) {
-  main().catch((err) => {
+  main().then(() => {
+    // One-shot (-p): background helpers (recon install timers, health
+    // probes) must not hold the process open after Done printed.
+    // Bench own-contract-audit hung to timeout with work finished.
+    if (process.argv.includes('-p') || process.argv.includes('--prompt')) process.exit(process.exitCode || 0);
+  }).catch((err) => {
     logFailureDetail(process.cwd(), 'fatal', err);
     console.error(C.red(safeFailureLine(err)));
     process.exit(1);
