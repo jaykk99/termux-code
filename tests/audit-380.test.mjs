@@ -47,7 +47,8 @@ test('snag granularity: distinct failures distinct, same failure collapses, prin
     const l = `Snag: the check failed: AssertionError expected ${i} got ${i + 1}. Trying a different fix.`;
     if (d2.note(checkFailureKey('npm test', `AssertionError: expected ${i} got ${i + 1}`, l), l)) prints++;
   }
-  assert.ok(prints <= 8, `prints ${prints}`);
+  // 8 distinct + 1 collapsed overflow line (audit 386: never silent).
+  assert.ok(prints <= 9, `prints ${prints}`);
   // Exit class is part of fingerprint identity.
   const base = { lastCheckFailure: { command: 'npm test', exit: 1, outputTail: 'AssertionError: x' } };
   assert.notEqual(errorFingerprint(base),
