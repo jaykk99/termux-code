@@ -74,3 +74,14 @@ test('checkpoint identity, cc garbage date and spoofed exact, batch effectful', 
   applyBatchLimits(calls, held);
   assert.equal(held.size, 1);
 });
+
+test('residuals: checkpointRelates identity, confirmations kept, refusal anchoring', async () => {
+  const { checkpointRelates } = await import('../lib/task-checkpoint.mjs');
+  assert.equal(checkpointRelates({ prompt: 'buy 100 CAD of BTC with card' }, 'buy 200 CAD of BTC with card'), false);
+  assert.equal(checkpointRelates({ prompt: 'buy 100 CAD of BTC with card' }, 'continue'), true);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-receipt2-'));
+  await appendReceipt({ provider: 'Banxa', coin: 'BTC', payCad: 200, receiveCoin: 0.001, txHash: 'abc', evidence: 'live', landing: { balance: 0.001, confirmed: true, confirmations: 11, source: 'x', checkedAt: 't' } }, { dir });
+  assert.equal((await listReceipts({ dir }))[0].landing.confirmations, 11);
+  assert.equal(isRefusalHead('Hard pass on that approach; I will use the parser instead and write the code.'), false);
+  assert.equal(isRefusalHead('Not gonna do that.'), true);
+});
