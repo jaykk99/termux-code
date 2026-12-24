@@ -1542,7 +1542,7 @@ describe('live narration in one-shot runs', () => {
       assert.match(out.stderr, /Working on it\.\.\./);
       assert.match(out.stderr, /Did: wrote note\.txt/);
       assert.match(out.stderr, /Working on running check: sleep 2; test -f note\.txt\.\.\./);
-      assert.match(out.stderr, /Did: ran the check, it passed/);
+      assert.match(out.stderr, /Did: ran a command/); // existence check is not a real check
       assert.doesNotMatch(out.stderr, /last progress \d+s ago:|queued follow-ups|switches route if no progress/);
       assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);
       assert.doesNotMatch(out.stderr, /\[work\]|\[checking\]|\[waiting\]|\[step \d+\/\d+\]|Goal: Write note|# Full task report/);
