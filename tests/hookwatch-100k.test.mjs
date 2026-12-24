@@ -161,6 +161,57 @@ test('read_spec_section serves any section when the prompt says read the ENTIRE 
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
+test('100k wrapped inventory text is fully returned by bounded local section reads', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-wrapped-read-'));
+  try {
+    const input = Array.from({ length: 1000 }, (_, i) =>
+      ('inventory row ' + String(i).padStart(4, '0')).padEnd(99, 'x') + '\n').join('');
+    assert.equal(input.length, 100_000);
+    const staged = await stageBigPrompt(input, root);
+    const ctx = { ...staged, entireCorpus: true };
+    const lines = new Map();
+    const read = new Set();
+    const options = { root, promptContext: ctx, approve: async () => false,
+      onSectionRead: id => read.add(id) };
+    const first = ctx.sections[0];
+    await runTool('read_spec_section', { start_line: first.startLine, end_line: first.startLine }, options);
+    assert.equal(read.size, 0, 'partial section must not be recorded as complete');
+    for (const section of ctx.sections) {
+      const out = await runTool('read_spec_section', { section: section.id }, options);
+      assert.ok(out.length < 20_000);
+      for (const line of out.split('\n').slice(1)) {
+        const m = /^(\d+): (.*)$/.exec(line);
+        assert.ok(m, line);
+        lines.set(Number(m[1]), m[2]);
+      }
+    }
+    assert.equal([...lines.entries()].sort((a,b)=>a[0]-b[0]).map(([,line])=>line).join('\n'), input);
+    assert.equal(read.size, ctx.sections.length);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('100k single-line section never claims unread data or sends an unbounded result', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-single-line-'));
+  try {
+    const text = 'a'.repeat(99_980) + 'MARKER-END-123456789';
+    const input = text.padEnd(100_000, 'a');
+    const staged = await stageBigPrompt(input, root);
+    assert.equal(await fs.readFile(staged.absPath, 'utf8'), input);
+    const ctx = { ...staged, entireCorpus: true };
+    const guard = new PromptPathGuard();
+    const call = { name: 'read_spec_section', args: { section: ctx.sections[0].id } };
+    assert.equal(guard.check(call, ctx), null);
+    assert.deepEqual(guard.readSectionIds(), [], 'proposed tool call is not a read');
+    const out = await runTool(call.name, call.args, {
+      root, promptContext: ctx, approve: async () => false,
+      onSectionRead: id => guard.readSections.add(id),
+    });
+    assert.match(out, /incomplete/i);
+    assert.ok(out.length < 1000, 'no oversized physical line is returned');
+    assert.deepEqual(guard.readSectionIds(), []);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
 test('phase checkpoint writes atomically with promptSha, baseDir, phase, completed, readSections, files, commands and next', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hw-cp-'));
   try {
