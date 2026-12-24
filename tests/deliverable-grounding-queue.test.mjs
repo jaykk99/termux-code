@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EvidenceLedger, scanDeliverableContents } from '../lib/grounding.mjs';
 import { runLongFormLane, hedgeDelayForRoutes } from '../lib/long-form-lane.mjs';
+import { discoverTestCommand, workspacePreflight } from '../lib/workspace-preflight.mjs';
 
 test('deliverable scan catches invented price/url/function in report file', () => {
   const issues = scanDeliverableContents(
@@ -77,4 +78,20 @@ test('factual long-form deliverable with invented claim ships labelled, not comp
   assert.ok(out.groundingIssues.length >= 1);
   assert.match(fs.readFileSync(path.join(root, 'explain.md'), 'utf8'), /unverified/);
   assert.match(out.answer, /unverified/);
+});
+
+test('preflight never runs bare node --test over nested temp dirs', (t) => {
+  assert.equal(discoverTestCommand('/tmp', ['tc-bench/a.test.mjs', 'deep/nested/b.test.mjs']), null);
+  assert.equal(discoverTestCommand('/tmp', ['tests/a.test.mjs']), 'node --test tests/a.test.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-polluted-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (let i = 0; i < 60; i++) {
+    fs.mkdirSync(path.join(root, `bench-${i}`), { recursive: true });
+    fs.writeFileSync(path.join(root, `bench-${i}`, 'x.test.mjs'), "import {test} from 'node:test'; test('x', async () => { await new Promise(r => setTimeout(r, 5000)); });\n");
+    fs.writeFileSync(path.join(root, `bench-${i}`, 'x.mjs'), 'export const x = 1;\n');
+  }
+  const started = Date.now();
+  const pre = workspacePreflight(root, { prompt: 'Fix the repository code' });
+  assert.ok(Date.now() - started < 10_000, 'preflight must not execute nested temp tests');
+  assert.equal(pre.testCommand, null);
 });
