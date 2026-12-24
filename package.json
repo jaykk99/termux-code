@@ -314,6 +314,7 @@
     "tests/money-grounding-checkpoint2.test.mjs",
     "tests/deliverable-grounding-queue.test.mjs",
     "tests/update-race-deliverable2.test.mjs",
-    "tests/audit-372.test.mjs"
+    "tests/audit-372.test.mjs",
+    "tests/audit-373.test.mjs"
   ]
 }
