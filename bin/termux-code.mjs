@@ -73,7 +73,7 @@ import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBl
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
 import { readBuildInfo, formatBuildLine, staleInstallLine, parseBuildStamp, BUILD_INFO_FILE } from '../lib/build-info.mjs';
-import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
+import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, rollbackAppDirs, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -10892,8 +10892,14 @@ async function main(workspaceOverride = null) {
       if (smoke.status !== 0 || !smokeOut.includes('termux-code') || !identityOk) {
         // Park THIS commit only: poll must not respawn smoke every
         // 3s forever, and a later different build may still switch.
+        // Disk rollback too: the bad build is app/ on disk, so the
+        // next launch would run it even though this session kept
+        // the old code in memory. Swap app-prev back when safe.
+        const rolledBack = rollbackAppDirs({ appRoot, failedCommit: commit });
         if (hotSmokeFailedBuild !== commit) {
-          console.log(C.amber('  Update did not start clean, kept the current build.'));
+          console.log(C.amber(rolledBack
+            ? '  Update did not start clean, went back to the previous build on disk too.'
+            : '  Update did not start clean, kept the current build.'));
         }
         hotSmokeFailedBuild = commit;
         hotPendingBuild = null;
@@ -10917,14 +10923,9 @@ async function main(workspaceOverride = null) {
           !process.env.TERMUX_CODE_HOT_ROLLED_BACK) {
         // Transactional rollback: installer keeps the previous build
         // at app-prev; swap it back and resume on the known-good one.
-        const prev = path.join(path.dirname(appRoot), 'app-prev');
-        const broken = path.join(path.dirname(appRoot), 'app-broken');
         try {
-          if (existsSync(path.join(prev, 'bin', 'termux-code.mjs'))) {
+          if (rollbackAppDirs({ appRoot, failedCommit: commit })) {
             writeCrashJournal({ kind: 'hot_update_crash', workspace: mainRoot, sessionId: currentSessionId, build: commit });
-            rmSync(broken, { recursive: true, force: true });
-            renameSync(appRoot, broken);
-            renameSync(prev, appRoot);
             delete env[HOT_UPDATED_ENV];
             console.log(C.amber('  New build crashed on start, went back to the previous build and continuing.'));
             const retry = spawnSync(process.execPath,
