@@ -96,7 +96,7 @@ test('guestChain skips Horde workers whose queue is too long, and omits Horde wh
     fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
   };
   const built = await guestChain({}, deps);
-  assert.deepEqual(built.map((m) => `${m.provider}/${m.id}`), ['horde/w-good', 'kilo/k1']);
+  assert.deepEqual(built.map((m) => m.provider), ['inferway', 'horde', 'kilo'], 'Inferway proven front rung first');
 
   clearGuestChainCache();
   const allBusy = await guestChain({}, {
@@ -106,11 +106,11 @@ test('guestChain skips Horde workers whose queue is too long, and omits Horde wh
     ],
     fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
   });
-  assert.deepEqual(allBusy.map((m) => `${m.provider}/${m.id}`), ['kilo/k1'],
-    'all Horde routes too long: go straight to Kilo, never a long-queue or any-worker job');
+  assert.deepEqual(allBusy.map((m) => m.provider), ['inferway', 'kilo'],
+    'all Horde routes too long: Inferway then Kilo, never a long-queue or any-worker job');
 });
 
-test('guestChain: Horde live workers first, Kilo next, no HF leg; empty feeds fall back', async () => {
+test('guestChain: Inferway first, Horde workers, Kilo next, no HF leg; empty feeds fall back', async () => {
   clearGuestChainCache();
   const deps = {
     fetchHordeLiveModels: async () => [
@@ -120,7 +120,7 @@ test('guestChain: Horde live workers first, Kilo next, no HF leg; empty feeds fa
     fetchKiloModels: async () => [{ id: 'k1', provider: 'kilo', label: 'k1' }],
   };
   const built = await guestChain({}, deps);
-  assert.deepEqual(built.map((m) => m.provider), ['horde', 'horde', 'kilo']);
+  assert.deepEqual(built.map((m) => m.provider), ['inferway', 'horde', 'horde', 'kilo']);
   assert.ok(built.every((m) => m.provider !== 'hf'), 'the dead HF pool is not in the chain');
 
   clearGuestChainCache();
@@ -128,15 +128,15 @@ test('guestChain: Horde live workers first, Kilo next, no HF leg; empty feeds fa
     fetchHordeLiveModels: async () => [],
     fetchKiloModels: async () => [],
   });
-  assert.deepEqual(fallback.map((m) => `${m.provider}/${m.id}`), ['horde/any'],
-    'no live workers falls back to the any entry only');
+  assert.deepEqual(fallback.map((m) => m.provider), ['inferway', 'horde'],
+    'no live workers: Inferway plus any entry');
 
   clearGuestChainCache();
   const dead = await guestChain({}, {
     fetchHordeLiveModels: async () => { throw new Error('feed down'); },
     fetchKiloModels: async () => { throw new Error('feed down'); },
   });
-  assert.equal(dead[0].id, 'any', 'a dead feed still yields a usable chain');
+  assert.equal(dead[0].provider, 'inferway', 'a dead feed still yields a usable chain');
   assert.ok(dead.every((m) => m.provider !== 'hf'));
 });
 
@@ -317,7 +317,8 @@ test('guestChain: Venice joins first only when opted in with a key', async () =>
   const enabled = await guestChain({ GUEST_VENICE_ENABLED: '1', VENICE_API_KEY: 'k' }, deps);
   assert.equal(enabled[0].provider, 'venice');
   assert.equal(enabled[0].id, 'venice-uncensored-1-2');
-  assert.equal(enabled[1].provider, 'horde');
+  assert.equal(enabled[1].provider, 'inferway');
+  assert.equal(enabled[2].provider, 'horde');
 
   clearGuestChainCache();
   const off = await guestChain({}, deps);

@@ -562,7 +562,8 @@ describe('live model-list fetchers (mocked fetch)', () => {
         ],
       });
       const { models, prefs } = await fetchErrorInboxModels();
-      assert.deepEqual(models.map((m) => m.id), ['horde/any', 'kilo/dolphin-3.0']);
+      assert.deepEqual(models.map((m) => m.id), ['any', 'dolphin-3.0'], 'prefix stripped, key kept for round-trip');
+      assert.deepEqual(models.map((m) => m.key), ['horde/any', 'kilo/dolphin-3.0']);
       assert.equal(models[0].source, 'error-inbox');
       assert.equal(models[0].label, 'any (9/10 recent)');
       assert.deepEqual(models[0].stats, { ok: 9, fail: 1 });
@@ -583,8 +584,9 @@ describe('live model-list fetchers (mocked fetch)', () => {
           { key: 'hf/DavidAU/Qwen3-Heretic-Uncensored-GGUF', provider: 'hf', model: 'DavidAU/Qwen3-Heretic-Uncensored-GGUF', ok: 4, fail: 1, disabled: false },
         ],
       });
-      const { models } = await fetchErrorInboxModels();
-      assert.deepEqual(models.map((m) => m.id), ['hf/DavidAU/Qwen3-Heretic-Uncensored-GGUF']);
+      assert.deepEqual((await fetchErrorInboxModels({})).models, [], 'HF keyless is dead, gated out');
+      const { models } = await fetchErrorInboxModels({ HF_TOKEN: 'x' });
+      assert.deepEqual(models.map((m) => m.id), ['DavidAU/Qwen3-Heretic-Uncensored-GGUF']);
     });
 
     it('refuses an aligned hf model on the gateway even when the request claims error-inbox', async () => {
@@ -592,7 +594,11 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.equal(await resolveModel(aligned, EMPTY_ENV), null);
       assert.equal(await resolveModel({ ...aligned, id: 'hf/meta-llama/Llama-3.1-8B-Instruct' }, EMPTY_ENV), null);
       const curated = { id: 'hf/DavidAU/Qwen3-Heretic-Uncensored-GGUF', provider: 'hf', source: 'error-inbox' };
-      const model = await resolveModel(curated, EMPTY_ENV);
+      assert.equal(await resolveModel(curated, EMPTY_ENV), null, 'keyless HF never resolves');
+      responder = () => jsonRes({ ok: true, prefs: null, models: [
+        { key: 'hf/DavidAU/Qwen3-Heretic-Uncensored-GGUF', provider: 'hf', model: 'DavidAU/Qwen3-Heretic-Uncensored-GGUF', ok: 4, fail: 1, disabled: false },
+      ] });
+      const model = await resolveModel(curated, { HF_TOKEN: 'x' });
       assert.equal(model?.provider, 'hf');
       assert.equal(model?.auth, 'hf');
     });

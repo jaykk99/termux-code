@@ -158,7 +158,7 @@ import { requestsRealTransactionTest, isSimulationCommand, isRealTxCommand, desc
 import { moneyBrief, moneyInputsTable } from '../lib/money-brief.mjs';
 import { redactAllSecrets, redactDeep } from '../lib/secret-guard.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
-import { checkMoneyReport, isMoneyReportTask, isMoneyActionTask, checkMoneyActionReadiness, moneyReportNudge } from '../lib/money-report-check.mjs';
+import { checkMoneyReport, isMoneyReportTask, isMoneyActionTask, checkMoneyActionReadiness, moneyReportNudge, hasMoneyFigure } from '../lib/money-report-check.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
@@ -666,6 +666,11 @@ async function loadCatalogue(cfg, freeOnly, allModels = false) {
 export function seedCatalogue(freeOnly, allModels = false) {
   return freeInferenceModels(directModels(process.env, { includeStock: allModels }), freeOnly)
     .filter((m) => allModels || m.stock !== true)
+    // Venice guest rows enter only via the live catalogue, which
+    // drops rows the Worker build cannot serve. Seeding them here
+    // put unverified dead guest rungs in the REPL plan before the
+    // background refresh landed (cap ~8/day, pin/last-resort only).
+    .filter((m) => m.provider !== 'venice-guest')
     .filter(isUncensoredModel);
 }
 
@@ -2313,6 +2318,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const driftBudget = new DriftBudget(); // capped decay: alternation cannot evade
   const baselineExists = new Set(anchor.deliverables.filter((f) => root && existsSync(path.join(root, f))));
   let prevMissing = anchor.deliverables.filter((f) => !baselineExists.has(f) || (anchor.updateDeliverables ?? []).includes(f));
+  const driftKnownFiles = new Set(); // files read this turn: writes to them serve a no-deliverable task
   let todoChurn = 0; // todo_write steps with no served work between
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
   // elapsed for the wait line, repeated-shape loop detection, and
@@ -6322,7 +6328,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // gas figure that is not in the prompt data or a real source read this
       // turn. Derived figures must be labelled computed. Bounded repair, then
       // an honest incomplete stop; a fabricated balance never finishes done.
-      if (!progress.blocked && !progress.recon && !chatIntent.chat && (isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest))) {
+      if (!progress.blocked && !progress.recon && (isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest) || hasMoneyFigure(reply.text))) {
         const reportTexts = [];
         if (reply.text?.trim()) reportTexts.push(reply.text);
         if (root) {
@@ -6354,7 +6360,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         for (const fetched of flow.fetchedSources || []) {
           sourceParts.push({ kind: 'fetch', url: fetched.url ?? '', text: `${fetched.text ?? ''}${fetched.sourceDate ? `\nSource date: ${fetched.sourceDate}` : ''}` });
         }
-        const reportCheck = isMoneyReportTask(originalRequest)
+        const reportCheck = (isMoneyReportTask(originalRequest) || hasMoneyFigure(reply.text))
           ? checkMoneyReport({ prompt: originalRequest, reports: reportTexts, sources: sourceParts })
           : { ok: true, issues: [], inputs: [] };
         const actionCheck = isMoneyActionTask(originalRequest)
@@ -8461,7 +8467,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // Redirections to a file count as writes; `2>&1` stream merges do not.
         const shellText = String(call.args?.command ?? '').replace(/\d*>&\d|&>/g, '').replace(/\d*>\s*\/dev\/null/g, '');
         const shellWrite = call.name === 'bash' &&
-          /(^|[\s;&|])(?:sed\s+-i|tee|mv|rm|cp|chmod|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?/.test(shellText);
+          /(^|[\s;&|])(?:sed\s+-i|perl\s+-[a-z]*i|tee|mv|rm|cp|chmod|truncate|install|ln|rsync|patch|dd\b[^;&|]*\bof=|unzip|tar\s+-?x|npm\s+(?:install|i|run\s+build)(?:\s|$)|git\s+(?:commit|add|mv|rm|checkout|restore)\b|make(?:\s|$)|npx\s+prettier\b[^;&|]*--write)|>>?|(?:python3?|node|ruby|perl)\b[^;&|]*(?:open\([^)]*['"][wa]|writeFile|write_text|File\.write)/.test(shellText);
         if (wroteFiles(call.name, result) || shellWrite) {
           observedCheck = null;
           observedCheckCommand = null;
@@ -8914,8 +8920,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // write forgets that target's snags. A later regression
           // of the same failure prints again instead of silence
           // after a visible pass.
-          if (call.name === 'run_tests' || (call.name === 'bash'
-            && isRealCheckCommand(String(call.args?.command || '')))) {
+          if ((call.name === 'run_tests' || call.name === 'bash')
+            && isRealCheckCommand(String(call.args?.command || ''))
+            && observedCheckStatus(call.args?.command, result) === 'passed') {
             agent._snagDeduper.forget();
           } else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const target = call.args?.path || call.args?.file;
@@ -9872,6 +9879,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // and repeated drift escalates the route like thrash does.
     // Side work is recorded in metrics for the full report either way.
     const existsNow = anchor.deliverables.filter((f) => root && existsSync(path.join(root, f)));
+    for (const c of reply.toolCalls || []) {
+      if (['read_file', 'read_range', 'read_files', 'outline', 'file_info'].includes(c.name)) {
+        for (const k of ['path', 'file', 'file_path', 'filepath']) if (c.args?.[k]) driftKnownFiles.add(String(c.args[k]).replace(/^\.\//, ''));
+        for (const f of c.args?.files ?? c.args?.paths ?? []) driftKnownFiles.add(String(f?.path ?? f).replace(/^\.\//, ''));
+      }
+    }
     const drift = driftStep({
       calls: reply.toolCalls,
       anchor,
@@ -9883,6 +9896,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       missingAtStart: prevMissing,
       ineffectiveCalls: stepIneffectiveCalls,
       heldCalls: new Set(heldResults.keys()),
+      knownFiles: [...driftKnownFiles],
     });
     prevMissing = drift.missingNow ?? anchor.deliverables.filter((f) => !(existsNow.includes(f) && (changed.has(f) || (baselineExists.has(f) && !(anchor.updateDeliverables ?? []).includes(f)))));
     const todoOnly = reply.toolCalls.length > 0 &&
@@ -10286,6 +10300,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let lastFingerprint = null;
       let fingerprintHistory = [];
       let failedSlices = 0;
+      let passResets = 0;
       let prevRemainingCount = null;
       let failurePackets = [];
       // Last-green snapshot: files at a slice end with a passed real
@@ -10400,7 +10415,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const didRollback = rollbackIfRegressed();
         if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices, prevRemainingCount,
+          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices, passResets, prevRemainingCount,
           greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
         });
         if (decision.packet) {
@@ -10410,8 +10425,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
         if (decision.fingerprint) { lastFingerprint = decision.fingerprint; fingerprintHistory = [...fingerprintHistory, decision.fingerprint].slice(-24); }
         prevRemainingCount = Array.isArray(decision.remaining) ? decision.remaining.length : prevRemainingCount;
-        if (decision.failedSlice) failedSlices += 1;
-        else if (agent.metrics?.verification === 'passed') failedSlices = 0;
+        if (decision.failedSlice) { failedSlices += 1; passResets = 0; }
+        else if (decision.passReset) { failedSlices = 0; passResets += 1; }
+        else if (agent.metrics?.verification === 'passed') { failedSlices = 0; passResets = 0; }
         // L2: flagship reviewer reviews the packet before next slice.
         if (escalationLevel >= 2 && decision.action === 'continue' && decision.packet
           && !agent.metrics?.flagshipReview?.cause && typeof agent.flagshipReview === 'function' && !agent.isSubagent) {
