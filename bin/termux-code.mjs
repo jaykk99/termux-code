@@ -110,6 +110,7 @@ import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResul
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
 import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues, scanDeliverableContents, stripComments } from '../lib/grounding.mjs';
 import { discoverChangedDeliverables } from '../lib/deliverable-discovery.mjs';
+import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
@@ -161,7 +162,7 @@ import { checkMoneyReport, isMoneyReportTask, isMoneyActionTask, checkMoneyActio
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
-import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
+import { taskAnchor, withTaskAnchor, driftStep, driftNote, DriftBudget } from '../lib/task-drift.mjs';
 import { stepSignature, stallNarrationLine, ExemptStepBudget, isLoopExemptCall } from '../lib/stall.mjs';
 import { SwarmHealth, SharedPromptCache, ProviderTiming } from '../lib/provider-swarm.mjs';
 
@@ -2306,10 +2307,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   }
   metrics.drift = { reanchors: 0, sideWork: [], total: 0, todoChurn: 0 };
   let pendingBatchCalls = []; // split-batch remainder, runs next steps automatically
-  let driftStreak = 0;
-  let driftTotal = 0; // cumulative: drift/serve alternation must not evade the cap
+  const driftBudget = new DriftBudget(); // capped decay: alternation cannot evade
+  const baselineExists = new Set(anchor.deliverables.filter((f) => root && existsSync(path.join(root, f))));
+  let prevMissing = anchor.deliverables.filter((f) => !baselineExists.has(f));
   let todoChurn = 0; // todo_write steps with no served work between
-  let neutralStreak = 0; // neutral steps (reads/polls/support) with no served work
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
   // elapsed for the wait line, repeated-shape loop detection, and
   // one stuck narration per route per step.
@@ -6322,9 +6323,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const reportTexts = [];
         if (reply.text?.trim()) reportTexts.push(reply.text);
         if (root) {
-          for (const file of changed) {
-            if (!/\.(?:md|txt|json|csv|html|xlsx)$/i.test(file)) continue;
-            try { reportTexts.push({ path: file, text: await fs.readFile(path.join(root, file), 'utf8') }); } catch { /* deleted or unreadable */ }
+          // Bash-written money deliverables never entered `changed`:
+          // discover from git diff too, extract PDF/XLSX/DOCX text.
+          const discoveredMoney = discoverChangedDeliverables(root, { knownChanged: changed, baselineDirty: await turnStartDirty });
+          for (const file of new Set([...changed, ...discoveredMoney])) {
+            if (!/\.(?:md|txt|json|csv|tsv|html?|ya?ml|xml|pdf|xlsx|xlsm|docx|ods|odt)$/i.test(file)) continue;
+            try {
+              if (BINARY_DELIVERABLE_RE.test(file)) {
+                const text = extractDeliverableText(file, await fs.readFile(path.join(root, file)));
+                if (text) reportTexts.push({ path: file, text });
+              } else {
+                reportTexts.push({ path: file, text: await fs.readFile(path.join(root, file), 'utf8') });
+              }
+            } catch { /* deleted or unreadable */ }
           }
         }
         // Structured sources only: ledger entries carry the tool
@@ -6410,7 +6421,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           for (const f of scanChanged) {
             try {
               const st = await fs.stat(path.join(root, f));
-              if (!st.isFile() || st.size > 1_000_000) continue;
+              if (!st.isFile()) continue;
+              if (BINARY_DELIVERABLE_RE.test(f)) {
+                // PDF/XLSX/DOCX money deliverables: extract text layer,
+                // invented figures inside scan like prose. Unreadable
+                // (scanned PDF) yields no text, never fake-clean proof.
+                if (st.size > 16_000_000) continue;
+                const text = extractDeliverableText(f, await fs.readFile(path.join(root, f)));
+                if (text) files[f] = text;
+                continue;
+              }
+              if (st.size > 1_000_000) continue;
               const body = await fs.readFile(path.join(root, f), 'utf8');
               if (body.includes('\0')) continue;
               files[f] = body;
@@ -6444,6 +6465,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // when named, else git HEAD; untracked/new files scan whole.
         const deliverableBaselines = {};
         for (const f of Object.keys(deliverableFiles)) {
+          if (BINARY_DELIVERABLE_RE.test(f)) continue; // extracted text scans whole; no text baseline
           if (Object.hasOwn(initialWorkspaceBaseline, f)) { deliverableBaselines[f] = initialWorkspaceBaseline[f]; continue; }
           try {
             const gitShow = spawnSync('git', ['-C', root, 'show', `HEAD:${f}`], { encoding: 'utf8', timeout: 5_000, maxBuffer: 2 * 1024 * 1024 });
@@ -6465,6 +6487,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
           reply.text = qualifyUnsupported(reply.text, claimCheck.issues);
           for (const f of new Set(deliverableIssues.map((i) => i.path))) {
+            if (BINARY_DELIVERABLE_RE.test(f)) continue; // never rewrite binary; reply label + failed verification carry it
             try {
               const full = path.join(root, f);
               const cur = await fs.readFile(full, 'utf8');
@@ -9813,13 +9836,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // two in a row re-anchor to the next unfinished deliverable,
     // and repeated drift escalates the route like thrash does.
     // Side work is recorded in metrics for the full report either way.
+    const existsNow = anchor.deliverables.filter((f) => root && existsSync(path.join(root, f)));
     const drift = driftStep({
       calls: reply.toolCalls,
       anchor,
       changedFiles: [...changed],
       researchSteps: progress.researchTurns ?? 0,
       root,
+      existsNow,
+      baselineExists: [...baselineExists],
+      missingAtStart: prevMissing,
     });
+    prevMissing = drift.missingNow ?? anchor.deliverables.filter((f) => !(existsNow.includes(f) && (changed.has(f) || baselineExists.has(f))));
     const todoOnly = reply.toolCalls.length > 0 &&
       reply.toolCalls.every((c) => c.name === 'todo_write' || c.name === 'todo');
     if (todoOnly && !drift.served) {
@@ -9834,44 +9862,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // this step; churn note rides along. 
       }
     } else if (drift.served) todoChurn = 0;
+    const budgetHit = driftBudget.note({
+      drift: drift.drift,
+      served: drift.served && !drift.drift,
+      hasOpenDeliverable: prevMissing.length > 0,
+      hasGoal: Boolean(anchor.goal),
+    });
+    metrics.drift.total = driftBudget.total;
+    metrics.drift.neutralStreak = driftBudget.neutralStreak;
     if (drift.drift) {
-      driftStreak += 1;
-      driftTotal += 1;
-      metrics.drift.total = driftTotal;
       metrics.drift.sideWork.push(...drift.sideWork);
       for (const w of drift.sideWork) recordReportSideWork(metrics.reportSideWork, w.what, w.why);
-      if (driftStreak >= 2 || driftTotal >= 4) {
-        driftStreak = 0;
-        driftTotal = 0;
-        metrics.drift.reanchors += 1;
-        if (metrics.drift.reanchors >= 2) agent.escalateRoute?.();
-        const missing = anchor.deliverables.filter((f) => !changed.has(f));
+    }
+    if (budgetHit) {
+      metrics.drift.reanchors += 1;
+      if (metrics.drift.reanchors >= 2) agent.escalateRoute?.();
+      const missing = anchor.deliverables.filter((f) => !changed.has(f));
+      if (budgetHit === 'drift') {
         narration.note(`Back to your task: ${anchor.goal}`);
         if (!cleanScreen) console.log(C.amber(`  [task] Drift capped: back to your task — next deliverable ${missing[0] || 'the check'}.`));
         messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: drift.sideWork }) });
         stillWorking = true;
         continue;
       }
-    } else if (drift.served) {
-      driftStreak = 0;
-      neutralStreak = 0;
-      driftTotal = Math.max(0, driftTotal - 1); // served work decays, never fully resets, the cumulative budget
-      metrics.drift.total = driftTotal;
-    } else if (anchor.deliverables.length
-      && anchor.deliverables.some((f) => !changed.has(f))) {
-      // Neutral budget: endless reads/polls/support writes/todo
-      // churn variants looped to the step budget with no re-anchor
-      // (loop-exempt classes, exempt task shapes). Six neutral
-      // steps in a row re-anchor; served work resets the streak.
-      neutralStreak += 1;
-      metrics.drift.neutralStreak = neutralStreak;
-      if (neutralStreak >= 6) {
-        neutralStreak = 0;
-        metrics.drift.reanchors += 1;
-        if (metrics.drift.reanchors >= 2) agent.escalateRoute?.();
-        const missing = anchor.deliverables.filter((f) => !changed.has(f));
-        messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'neutral steps with no deliverable progress' }] }) });
-      }
+      messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'neutral steps with no deliverable progress' }] }) });
     }
       stillWorking = true;
     }
