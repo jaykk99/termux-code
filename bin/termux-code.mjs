@@ -2309,6 +2309,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let driftStreak = 0;
   let driftTotal = 0; // cumulative: drift/serve alternation must not evade the cap
   let todoChurn = 0; // todo_write steps with no served work between
+  let neutralStreak = 0; // neutral steps (reads/polls/support) with no served work
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
   // elapsed for the wait line, repeated-shape loop detection, and
   // one stuck narration per route per step.
@@ -5249,7 +5250,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (cleanScreen) {
-          console.log(C.amber('  Snag: nothing answered this time. Continuing when you type continue.'));
+          const line = (agent._snagDeduper ||= createNarrationDeduper())
+            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing when you type continue.');
+          if (line) console.log(C.amber(line));
         } else if (!metrics.hordePause) console.log(
           '\n' +
             box(lines.map((line, i) => (i > 1 ? C.dim(line) : line)), {
@@ -5262,7 +5265,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const unavailable = formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
         metrics.reportError = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
-        if (cleanScreen) console.log(C.amber('  Snag: nothing answered this time. Continuing when you type continue.'));
+        if (cleanScreen) {
+          const line = (agent._snagDeduper ||= createNarrationDeduper())
+            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing when you type continue.');
+          if (line) console.log(C.amber(line));
+        }
         else {
           console.log('\n' + box(wrap(unavailable.line, width() - 6), { title: C.red('provider unavailable'), colour: C.red }));
           console.log(C.dim('  /model to switch, or check the key for this provider.\n'));
@@ -6936,7 +6943,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         const [status, ...log] = output.split('\n');
         const tail = log.slice(-11).join('\n').slice(-6000);
-        if (cleanScreen) console.log(C.amber('  Snag: the check could not finish. Your edits are still saved.'));
+        if (cleanScreen) {
+          const line = (agent._snagDeduper ||= createNarrationDeduper())
+            .note(`verify-could-not-finish|${v.command}`, '  Snag: the check could not finish. Your edits are still saved.');
+          if (line) console.log(C.amber(line));
+        }
         else { console.log(toolResult(tail ? status + '\n' + tail : status, { ok: false })); console.log(C.amber('  [verify] ' + note)); }
         await reportTaskCheckpoint(metrics.stopReason);
         if (agent.checkpoint) await agent.checkpoint();
@@ -8837,7 +8848,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         let line = didLine(call, { ok, result: shownResult });
         if (line && line.startsWith('Snag:')) {
           const deduper = (agent._snagDeduper ||= createNarrationDeduper());
-          line = deduper.note(checkFailureKey(call.args?.command || call.name, shownResult, line), line);
+          line = deduper.note(checkFailureKey(
+            call.args?.command || call.args?.path || call.args?.file || call.name, shownResult, line), line);
+        } else if (ok && agent._snagDeduper) {
+          // Re-arm: a passing check forgets check snags, a landed
+          // write forgets that target's snags. A later regression
+          // of the same failure prints again instead of silence
+          // after a visible pass.
+          if (call.name === 'run_tests' || (call.name === 'bash'
+            && /\b(test|check|lint|build|verify)\b/i.test(String(call.args?.command || '')))) {
+            agent._snagDeduper.forget();
+          } else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+            const target = call.args?.path || call.args?.file;
+            if (target) agent._snagDeduper.forget(String(target).toLowerCase());
+          }
         }
         if (line) console.log(C.dim(`  ${line}`));
       } else if ((unrecoveredMiss || heldRaw) && !agent.verbose && !agent.debugTools) {
@@ -9817,8 +9841,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } else if (drift.served) {
       driftStreak = 0;
+      neutralStreak = 0;
       driftTotal = Math.max(0, driftTotal - 1); // served work decays, never fully resets, the cumulative budget
       metrics.drift.total = driftTotal;
+    } else if (anchor.deliverables.length
+      && anchor.deliverables.some((f) => !changed.has(f))) {
+      // Neutral budget: endless reads/polls/support writes/todo
+      // churn variants looped to the step budget with no re-anchor
+      // (loop-exempt classes, exempt task shapes). Six neutral
+      // steps in a row re-anchor; served work resets the streak.
+      neutralStreak += 1;
+      metrics.drift.neutralStreak = neutralStreak;
+      if (neutralStreak >= 6) {
+        neutralStreak = 0;
+        metrics.drift.reanchors += 1;
+        if (metrics.drift.reanchors >= 2) agent.escalateRoute?.();
+        const missing = anchor.deliverables.filter((f) => !changed.has(f));
+        messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'neutral steps with no deliverable progress' }] }) });
+      }
     }
       stillWorking = true;
     }
@@ -9877,6 +9917,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
 const CONCLUDED = new Set(['model_answer', 'verified_answer']);
 
 export async function turn(model, messages, rl, root, completeFn, gateway = {}, agent = {}) {
+  // Snag dedupe is per task, not per session: a deduper kept on the
+  // agent forever silenced the same failure in every later turn and,
+  // after 8 distinct snags in a session, silenced snags entirely.
+  // Fresh here; auto-continue slices of this task share it via agent.
+  agent._snagDeduper = createNarrationDeduper();
   const sessionId = agent.sessionId ?? null;
   // Deferred MCP tool loading: inject the short per-server index (no full
   // schemas) into the system prompt; search_tools loads chosen schemas.

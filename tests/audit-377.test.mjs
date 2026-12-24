@@ -30,7 +30,10 @@ test('bash write drift: side targets flagged, deliverable targets served, suppor
   assert.equal(bash('cp src/store.mjs side.mjs').drift, true);
   assert.equal(bash('echo x | tee side.txt').drift, true);
   assert.equal(bash('cat > src/store.mjs <<EOF\nx\nEOF').served, true);
-  assert.equal(bash('node --test src/store.test.mjs').served, true);
+  // Audit 386: test/cat naming a deliverable is neutral, not served
+  // (served-token alternation laundered cumulative drift).
+  assert.equal(bash('node --test src/store.test.mjs').served, false);
+  assert.equal(bash('node --test src/store.test.mjs').drift, false);
   const support = driftStep({ anchor, calls: [{ name: 'write_file', args: { path: 'README.md', content: 'x' } }] });
   assert.equal(support.drift, false);
   assert.equal(support.served, false, 'support write must not reset drift streak');
