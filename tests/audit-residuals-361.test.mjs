@@ -661,7 +661,7 @@ describe('grounding exemption laundering', () => {
 
   it('percent-change direction: from 250 to 200 up 20% is a mismatch', () => {
     const ledger = new EvidenceLedger();
-    ledger.add({ kind: 'tool', source: 'price-check', text: 'price from 250 to 200' });
+    ledger.add({ kind: 'money', source: 'price-check', text: 'price from 250 to 200' });
     const r = checkClaims('The price went from 250 to 200, up 20%.', ledger);
     assert.equal(r.ok, false);
     const mismatch = r.issues.find((i) => i.kind === 'derived-figure-mismatch');

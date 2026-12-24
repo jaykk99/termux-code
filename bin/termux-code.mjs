@@ -6320,14 +6320,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             try { reportTexts.push({ path: file, text: await fs.readFile(path.join(root, file), 'utf8') }); } catch { /* deleted or unreadable */ }
           }
         }
-        const sourceParts = [];
-        for (const message of messages) {
-          if (message?.role === 'tool' && message.content !== undefined) sourceParts.push(String(message.content ?? ''));
-        }
+        // Structured sources only: ledger entries carry the tool
+        // kind, so bash/read/search output can never whitelist a
+        // live figure with a marker word. Raw tool-message strings
+        // were printf-launderable.
+        const sourceParts = [...evidenceLedger.entries];
         for (const fetched of flow.fetchedSources || []) {
-          sourceParts.push(`${fetched.url ?? ''}\n${fetched.text ?? ''}${fetched.sourceDate ? `\nSource date: ${fetched.sourceDate}` : ''}`);
+          sourceParts.push({ kind: 'fetch', url: fetched.url ?? '', text: `${fetched.text ?? ''}${fetched.sourceDate ? `\nSource date: ${fetched.sourceDate}` : ''}` });
         }
-        const combinedSources = sourceParts.join('\n');
         const reportCheck = isMoneyReportTask(originalRequest)
           ? checkMoneyReport({ prompt: originalRequest, reports: reportTexts, sources: sourceParts })
           : { ok: true, issues: [], inputs: [] };
@@ -6380,10 +6380,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         for (const c of metrics.summaryChecks || []) {
           if (c.status !== 'passed') continue;
-          evidenceLedger.add({ kind: 'check', source: c.command || 'check', text: `${c.command || ''} ${c.status || ''}` });
+          // Structured harness check, added once: repeated grounding
+          // rounds must not stack duplicate check evidence.
+          if (evidenceLedger.entries.some((e) => e.kind === 'check' && e.source === (c.command || 'check'))) continue;
+          evidenceLedger.add({ kind: 'check', source: c.command || 'check', text: `${c.command || ''} ${c.status || ''}`, structured: true });
         }
         for (const [f, info] of Object.entries(metrics.fileLines || {})) {
-          evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines` });
+          if (evidenceLedger.entries.some((e) => e.kind === 'file' && e.source === f)) continue;
+          evidenceLedger.add({ kind: 'file', source: f, text: `${f} ${info?.lines ?? ''} lines`, structured: true });
         }
         let codeIssues = [];
         let deliverableFiles = {};
@@ -6427,7 +6431,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             changedContents.push(f, stripComments(f, String(text)).slice(0, 20000)); // comments never ground reply
           }
         }
-        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...scanChanged, ...changedContents].join('\n'), promptText: originalRequest }); // prompt echo never proves existence
+        const claimCheck = checkClaims(reply.text, evidenceLedger, { knownText: [...scanChanged, ...changedContents].join('\n'), promptText: originalRequest, knownTextTrustedTokens: false }); // prompt echo never proves existence
         // Changed-lines only: pre-existing report/comment lines are
         // not this turn's hallucination. Baseline = pre-edit capture
         // when named, else git HEAD; untracked/new files scan whole.
@@ -8243,23 +8247,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         (String(call.args?.path || '') === f || String(call.args?.path || '').endsWith('/' + f) ||
          (call.name === 'bash' && /\b(?:cat|grep|head|tail|sed|awk)\b/.test(String(call.args?.command || '')) &&
           String(call.args?.command || '').includes(f))));
+      // Bash that writes (redirect/heredoc/tee/cp/mv/sed -i) is
+      // authored content, not evidence, wherever it lands.
+      const bashWrites = call.name === 'bash' && /(?:^|[\s;&|])(?:tee|cp|mv|install|dd)\b|>>?\s*\S|<<<?\s*['"]?\w+|\bsed\s+-i\b|\bperl\s+-i\b/.test(String(call.args?.command || ''));
+      const authoredText = [
+        call.args?.content, call.args?.new_text, call.args?.newText, call.args?.new_string, call.args?.patch,
+        ...(Array.isArray(call.args?.edits) ? call.args.edits.map((e) => e?.new_text || e?.newText || e?.new_string || '') : []),
+        call.name === 'bash' || call.name === 'run_tests' ? call.args?.command : '',
+        ['todo_write','task','web_search','search','fetch_url','remember','json_query','http_request'].includes(call.name) ? JSON.stringify(call.args ?? {}) : '',
+      ].filter((x) => typeof x === 'string' && x).join('\n');
       if (ok && !isToolErrorResult(result) && !((call.name === 'bash' || call.name === 'run_tests') && exitCodeOf(result) !== 0)) evidenceLedger.add({
-        kind: authoredPath ? 'write' : call.name === 'fetch_url' ? 'fetch' : call.name,
+        kind: authoredPath || bashWrites ? 'write' : call.name === 'fetch_url' ? 'fetch' : call.name,
         source: call.name === 'fetch_url' ? finalUrlFromFetchResult(result, call.args?.url)
           : String(call.args?.path || call.args?.command || call.args?.url || call.args?.query || call.name),
-        text: String(result ?? ''),
+        text: call.name === 'web_search' ? String(result ?? '').split('\n').filter((l) => !/Query phrasings run|lead only/i.test(l)).join('\n') : String(result ?? ''),
+        authoredText,
       });
       if (ok && call.name === 'money' && call.args?.action === 'check_address') {
         const m = /^(0x[0-9a-fA-F]{40}) \([^)]*\) chainId (\d+) block (\d+): balance ([0-9.]+).*?Source (\S+) @ (\S+?)(?:\. Explorer: (\S+))? /.exec(String(result ?? ''));
         if (m && [1, 137, 56, 42161, 8453, 10].includes(Number(m[2]))) {
           metrics.wealthEvidence = [...(metrics.wealthEvidence || []), {
             kind: 'wallet-balance', address: m[1], amount: m[4], asset: 'native',
-            block: Number(m[3]), checkedAt: m[6], evidenceUrl: m[7] || m[5], source: m[5],
+            block: Number(m[3]), checkedAt: m[6], evidenceUrl: m[7] || m[5], source: m[5], harnessVerified: true,
           }];
         }
       }
       if (ok && call.name === 'money' && call.args?.action === 'wealth_report') {
-        if (Array.isArray(call.args.realEvidence)) metrics.wealthEvidence = [...(metrics.wealthEvidence || []), ...call.args.realEvidence];
+        // model realEvidence args never become wealth evidence
         if (Array.isArray(call.args.paperEvidence)) metrics.paperEvidence = [...(metrics.paperEvidence || []), ...call.args.paperEvidence];
       }
       // Multi-stage flow evidence: what this call proved. Advancing is

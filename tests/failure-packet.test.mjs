@@ -72,7 +72,8 @@ test('harder hallucination traps caught, supported claims pass', () => {
   for (const trap of traps) assert.equal(checkClaims(trap, new EvidenceLedger()).ok, false, trap);
   assert.deepEqual(spelledNumbersIn('fifty thousand'), ['50000']);
   const led = new EvidenceLedger();
-  led.add({ kind: 'bash', source: 'git log', text: '94daf88 Merge pull request #354, tests 10 pass, exit 0' });
+  led.add({ kind: 'bash', source: 'git log --oneline -5', text: 'exit 0\n94daf88 Merge pull request #354' });
+  led.add({ kind: 'check', source: 'npm test', text: 'npm test passed', structured: true });
   assert.equal(checkClaims('PR #354 merged to main. Tests are green.', led).ok, true);
 });
 

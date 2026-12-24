@@ -209,6 +209,7 @@
     "tests/research-verify-stall.test.mjs",
     "tests/installer.test.mjs",
     "tests/audit-residuals-361.test.mjs",
+    "tests/source-taint-race-366.test.mjs",
     "tests/chat-intent.test.mjs",
     "tests/finish-conclusion.test.mjs",
     "tests/secrets-case9.test.mjs",

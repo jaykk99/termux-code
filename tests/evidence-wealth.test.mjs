@@ -121,10 +121,10 @@ test('wealth proof: Real only from live evidence, paper never mixed', () => {
 
   const lines = wealthReportLines({
     realEvidence: [
-      { kind: 'wallet-balance', amount: '0.5', asset: 'ETH', address: ADDR, block: 123,
+      { kind: 'wallet-balance', harnessVerified: true, amount: '0.5', asset: 'ETH', address: ADDR, block: 123,
         checkedAt: '2026-12-17T16:00:00Z', evidenceUrl: 'https://etherscan.io/address/' + ADDR },
-      { kind: 'receipt', amount: '25', asset: 'CAD', checkedAt: '2026-12-17T16:00:00Z',
-        evidenceUrl: 'https://example.com/receipt/1' },
+      { kind: 'receipt', harnessVerified: true, amount: '25', asset: 'CAD', checkedAt: '2026-12-17T16:00:00Z',
+        evidenceUrl: 'https://payments.stripe.com/receipt/1' },
       { kind: 'wallet-balance', amount: '999', asset: 'ETH', note: 'simulated',
         evidenceUrl: 'https://etherscan.io/address/' + ADDR, block: 1 },
       { kind: 'tx', amount: '10', asset: 'USD', evidenceUrl: 'https://example.com/x', checkedAt: '2026-12-17T16:00:00Z' },
@@ -138,7 +138,7 @@ test('wealth proof: Real only from live evidence, paper never mixed', () => {
   assert.match(lines, /Not counted as real: tx 10/);
   assert.match(lines, /SIMULATION paper-trade: 10000 USD/);
   assert.ok(!/Real:.*10000/.test(lines), 'paper leaked into Real');
-  assert.equal(validateRealEvidence({ kind: 'tx', amount: 1, asset: 'ETH',
+  assert.equal(validateRealEvidence({ kind: 'tx', harnessVerified: true, amount: 1, asset: 'ETH',
     txHash: '0x' + 'cd'.repeat(32), evidenceUrl: 'https://etherscan.io/tx/0x' + 'cd'.repeat(32) }).ok, true);
 });
 
@@ -151,7 +151,7 @@ test('check_address reads block and returns explorer link, read methods only', a
       eth_getTransactionCount: '0x7', eth_gasPrice: '0x4a817c800', eth_blockNumber: '0x1234' }[method];
     return { json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
   };
-  const r = await checkAddress({ address: ADDR, rpcUrl: 'https://rpc.example/eth', fetchImpl,
+  const r = await checkAddress({ address: ADDR, rpcUrl: 'http://localhost:8545', fetchImpl,
     now: () => new Date('2026-12-17T16:00:00Z') });
   assert.equal(r.ok, true);
   assert.equal(r.block, 0x1234);
@@ -181,7 +181,7 @@ test('task report omits unverified Real $0 on money tasks with no recorded evide
   assert.doesNotMatch(mockOnly, /Real: \$0/);
   const withEvidence = taskReportText({
     reportPrompt: 'check my wallet',
-    wealthEvidence: [{ kind: 'wallet-balance', amount: '1', asset: 'ETH', address: ADDR,
+    wealthEvidence: [{ kind: 'wallet-balance', harnessVerified: true, amount: '1', asset: 'ETH', address: ADDR,
       block: 42, checkedAt: '2026-12-17T16:00:00Z', evidenceUrl: 'https://etherscan.io/address/' + ADDR }],
     paperEvidence: [{ kind: 'paper', amount: '777', asset: 'USD' }],
     reportSteps: [], summaryFiles: [], summaryChecks: [], summaryPlan: [],
