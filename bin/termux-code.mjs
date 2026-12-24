@@ -162,7 +162,7 @@ import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
 import { taskAnchor, withTaskAnchor, driftStep, driftNote } from '../lib/task-drift.mjs';
-import { stepSignature, stallNarrationLine } from '../lib/stall.mjs';
+import { stepSignature, stallNarrationLine, ExemptStepBudget, isLoopExemptCall } from '../lib/stall.mjs';
 import { SwarmHealth, SharedPromptCache, ProviderTiming } from '../lib/provider-swarm.mjs';
 
 // Live provider-wait ledger for the active turn; replaced per session.
@@ -190,7 +190,7 @@ import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import { formatFinalReply, hasDoneClaim, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
-import { cleanScreenEnabled, didLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper } from '../lib/clean-screen.mjs';
+import { cleanScreenEnabled, didLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper, isRealCheckCommand } from '../lib/clean-screen.mjs';
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
 import { runPinnedUpdate, updateResultLine } from '../lib/update-run.mjs';
 import {
@@ -2333,6 +2333,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ? Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) : undefined,
   });
   const repeatedEditGuard = new RepeatedEditGuard();
+  const exemptStepBudget = new ExemptStepBudget();
   let loopPrevStateKey = null;
   let stallNotedRoutes = new Set();
   if (progress.coding && !chatIntent.chat && (cleanScreen || originalRequest.length > 200 || (originalRequest.match(/[\w.-]+\/[\w.-]+\.(?:mjs|js|json)/g) || []).length >= 3)) {
@@ -8856,7 +8857,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // of the same failure prints again instead of silence
           // after a visible pass.
           if (call.name === 'run_tests' || (call.name === 'bash'
-            && /\b(test|check|lint|build|verify)\b/i.test(String(call.args?.command || '')))) {
+            && isRealCheckCommand(String(call.args?.command || '')))) {
             agent._snagDeduper.forget();
           } else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const target = call.args?.path || call.args?.file;
@@ -9682,7 +9683,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ? `${loopFirstCall.name}${loopFirstCall.args?.path ? ` ${loopFirstCall.args.path}` : ''}`
       : 'the same reply';
     const loopExemptOnly = reply?.toolCalls?.length > 0
-      && reply.toolCalls.every((c) => ['process', 'recon_anything', 'todo_write', 'checkpoint'].includes(c.name));
+      && reply.toolCalls.every((c) => isLoopExemptCall(c.name, c.args));
+    // Exempt polling/todo/checkpoint steps are budgeted: past the
+    // cap they feed the breaker as an ordinary repeated step
+    // instead of polling the whole step budget invisibly.
+    const exemptBudget = exemptStepBudget.note({
+      exemptOnly: loopExemptOnly,
+      progressed: loopProgressed,
+      milestone: checkNowPassed && !checkPassedBeforeStep,
+    });
+    const exemptOverBudget = loopExemptOnly && exemptBudget.over;
     let loopShape = stepSignature(reply?.toolCalls, reply?.text);
     if (stagedPromptContext && reply?.toolCalls?.length === 1) {
       const onlyCall = reply.toolCalls[0];
@@ -9702,8 +9712,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ? `${lastToolFailure.name}|${stderrTailOf(lastToolFailure.result || '', { lines: 3 })}`
       : null;
     const loopStep = agent.qualityGates ? loopBreaker.note({
-      fingerprint: loopExemptOnly ? null : (sig || stepSignature(reply?.toolCalls, reply?.text)),
-      shape: loopShape,
+      fingerprint: exemptOverBudget
+        ? `exempt-poll:${loopFirstCall?.name || 'poll'}`
+        : loopExemptOnly ? null : (sig || stepSignature(reply?.toolCalls, reply?.text)),
+      shape: exemptOverBudget ? `exempt-poll:${loopFirstCall?.name || 'poll'}` : loopShape,
       stateKey: loopStateKey,
       errorKey: loopErrorKey,
       editKey: loopEditKey,
@@ -9806,6 +9818,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       anchor,
       changedFiles: [...changed],
       researchSteps: progress.researchTurns ?? 0,
+      root,
     });
     const todoOnly = reply.toolCalls.length > 0 &&
       reply.toolCalls.every((c) => c.name === 'todo_write' || c.name === 'todo');

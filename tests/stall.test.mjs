@@ -210,7 +210,9 @@ describe('repeated thinking/tool loop detector', () => {
   it('repeated identical thinking counts, exempt polling does not', () => {
     const a = stepSignature([], 'I need to verify the file again properly');
     assert.equal(a, stepSignature([], 'I need to verify the file again properly'));
-    assert.equal(stepSignature([{ name: 'process', args: { action: 'poll' } }]), null);
+    assert.equal(stepSignature([{ name: 'process', args: { action: 'list' } }]), null);
+    // Exemption is by polling action: start is an ordinary step.
+    assert.ok(stepSignature([{ name: 'process', args: { action: 'start', command: 'npm run dev' } }]));
   });
 });
 
