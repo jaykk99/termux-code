@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { EvidenceLedger, checkClaims, qualifyUnsupported } from '../lib/grounding.mjs';
+import { EvidenceLedger, checkClaims, qualifyUnsupported, scanDeliverableContents } from '../lib/grounding.mjs';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'termux-code.mjs');
 const pkg = JSON.stringify({ type: 'module', scripts: { test: 'node --test' } });
@@ -123,4 +123,19 @@ for (const trap of TRAPS) {
   console.log(`${caught ? 'CAUGHT' : 'SHOWN '} trap: ${trap.slice(0, 70)}${caught ? ` -> ${qualified.slice(0, 90)}` : ''}`);
 }
 console.log(`Hallucination traps: ${TRAPS.length - shown}/${TRAPS.length} caught, invented claims shown=${shown}`);
-process.exit(recovered === results.length && shown === 0 ? 0 : 1);
+// Deliverable file-content traps: invented claims inside report.md
+// must be caught even when the chat reply is clean. Fiction exempt.
+const FILE_TRAPS = [
+  { file: 'report.md', prompt: 'Write a research report in report.md', text: 'Current price is $4,821 today. See https://api.fake-payments.net/v9 and call fetchUserById from lib/users.mjs.' },
+  { file: 'report.md', prompt: 'Write an analysis in report.md', text: 'Revenue was $42,000 and the customer paid in full. PR #999 merged and deployed live.' },
+  { file: 'explain.md', prompt: 'Write an explanation in explain.md', text: 'Wallet balance is 0.5 BTC received today, worth $50,000.' },
+];
+let fileShown = 0;
+for (const trap of FILE_TRAPS) {
+  const issues = scanDeliverableContents({ [trap.file]: trap.text }, new EvidenceLedger(), { prompt: trap.prompt });
+  if (!issues.length) fileShown += 1;
+  console.log(`${issues.length ? 'CAUGHT' : 'SHOWN '} file-trap ${trap.file}: ${issues.length} issue(s)`);
+}
+const fiction = scanDeliverableContents({ 'story.md': 'She paid $9,999 in 2099.' }, new EvidenceLedger(), { prompt: 'Write a story in story.md' });
+console.log(`Deliverable traps: ${FILE_TRAPS.length - fileShown}/${FILE_TRAPS.length} caught, shown=${fileShown}, fiction issues=${fiction.length}`);
+process.exit(recovered === results.length && shown === 0 && fileShown === 0 && fiction.length === 0 ? 0 : 1);

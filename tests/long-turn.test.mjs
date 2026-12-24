@@ -19,7 +19,8 @@ async function run(messages,responses,extras={}) {
   let count=0;
   const checkpoints=[];
   const agent={verify:{enabled:false},checkpoint:async()=>{checkpoints.push(messages.length);},...extras};
-  const result=await turn(model,messages,{closed:false,question:(_q,cb)=>cb('y')},'/tmp',
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'termux-long-turn-'));
+  const result=await turn(model,messages,{closed:false,question:(_q,cb)=>cb('y')},root,
     async()=>responses[count++]||reply('done'),{},agent);
   return {result,count,checkpoints,messages};
 }

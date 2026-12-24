@@ -22,6 +22,8 @@ BIN_DIR="${PREFIX:-/usr/local}/bin"
 STAGE="$BASE/.app-staging.$$"
 OLD="$BASE/.app-old.$$"
 SWAPPED=0
+LOCK="$BASE/.update-lock"
+LOCK_HELD=0
 
 say()  { printf '\033[38;5;179m ›\033[0m %s\n' "$1"; }
 warn() { printf '\033[38;5;174m›\033[0m %s\n' "$1" >&2; }
@@ -30,6 +32,7 @@ cleanup() {
   # Never leave staging behind; if the swap died halfway and the old
   # install is parked with nothing in its place, put it back.
   rm -rf "$STAGE"
+  if [ "$LOCK_HELD" = "1" ]; then rm -rf "$LOCK"; fi
   if [ "$SWAPPED" != "1" ] && [ -d "$OLD" ] && [ ! -d "$DEST" ]; then
     mv "$OLD" "$DEST" 2>/dev/null || true
   fi
@@ -70,6 +73,20 @@ fi
 # behind (missing lib files, raw ERR_MODULE_NOT_FOUND on launch).
 
 mkdir -p "$BASE"
+# One update at a time: two /update sessions used to delete each
+# other's staging (glob rm) and race the swap. mkdir is atomic;
+# a lock older than 10 minutes is stale (killed phone) and broken.
+if ! mkdir "$LOCK" 2>/dev/null; then
+  lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || echo 0) ))
+  if [ "$lock_age" -gt 600 ]; then
+    rm -rf "$LOCK"
+    mkdir "$LOCK" 2>/dev/null || fail_keep_old "Another update is already running. Wait for it, then try /update again."
+  else
+    fail_keep_old "Another update is already running. Wait for it, then try /update again."
+  fi
+fi
+LOCK_HELD=1
+printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null || true
 # Recover from a previous run killed mid-swap (phone died, process
 # killed): if the live app is gone but a parked old copy remains, put
 # it back before doing anything else. Stale staging dirs are junk.
@@ -89,8 +106,19 @@ else
   say "Downloading termux-code."
 fi
 
-if ! git clone --depth 1 --quiet "$REPO" "$STAGE"; then
-  fail_keep_old "Download failed or was interrupted."
+clone_once() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 180 git clone --depth 1 --quiet "$REPO" "$STAGE"
+  else
+    git clone --depth 1 --quiet "$REPO" "$STAGE"
+  fi
+}
+if ! clone_once; then
+  rm -rf "$STAGE"
+  say "Download stalled or failed; retrying once."
+  if ! clone_once; then
+    fail_keep_old "Download failed or was interrupted."
+  fi
 fi
 
 # --- verify staging ----------------------------------------------------------
