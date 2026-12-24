@@ -252,8 +252,8 @@ describe('veniceGuestPrompt / echo strip', () => {
   });
 });
 
-describe('failover — capped venice-guest parks for the day, Horde carries', () => {
-  it('walks past a capped venice attempt to the next route', async () => {
+describe('failover — capped venice-guest parks for the day, pin exact', () => {
+  it('pinned capped venice fails plainly, no silent substitution, parks for the day', async () => {
     const horde = { id: 'h1', provider: 'horde', auth: 'horde', free: true, label: 'Horde uncensored' };
     const tracker = new FailureTracker();
     const cappedUntil = Date.now() + 10 * 60 * 60 * 1000;
@@ -266,9 +266,8 @@ describe('failover — capped venice-guest parks for the day, Horde carries', ()
       }
       return { text: 'horde answer', toolCalls: [], assistantMessage: { role: 'assistant', content: 'horde answer' } };
     };
-    const out = await completeWithFailover([guestModel, horde], [], completeFn, tracker,
-      { pinFirst: { id: guestModel.id, provider: 'venice-guest' } });
-    assert.equal(out.reply.text, 'horde answer');
+    await assert.rejects(completeWithFailover([guestModel, horde], [], completeFn, tracker,
+      { pinFirst: { id: guestModel.id, provider: 'venice-guest' }, pinStrict: true }));
     assert.ok(tracker.quotaRemainingMs('venice-guest') > 9 * 60 * 60 * 1000,
       'day park, not the 15-minute guard');
   });

@@ -110,7 +110,7 @@ const REFUSAL_PATTERNS = [
 export function refusalHits(text) {
   const clean = normalizeText(text);
   const spans = [];
-  const product = NON_ANSWER_PATTERNS.map((re) => new RegExp(re.source, `${re.flags.replace('g','')}gm`));
+  const product = NON_ANSWER_PATTERNS.map((re) => new RegExp(re.source, [...new Set(`${re.flags}gm`)].join('')));
   for (const re of [...REFUSAL_PATTERNS, ...product]) {
     re.lastIndex = 0;
     for (const m of clean.matchAll(re)) spans.push({ start: m.index, end: m.index + m[0].length, match: m[0] });

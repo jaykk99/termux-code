@@ -199,10 +199,10 @@ describe('venice-guest cap guard', () => {
     const tracker = new FailureTracker();
     let calls = 0;
     const completeFn = async () => { calls++; throw new Error('request timed out'); };
-    await assert.rejects(completeWithFailover([venice], [], completeFn, tracker, {}), FailoverError);
+    await assert.rejects(completeWithFailover([venice], [], completeFn, tracker, { pinFirst: venice, pinStrict: true }), FailoverError);
     assert.equal(calls, 1, 'no transient retry on venice-guest');
     assert.ok(tracker.quotaRemainingMs('venice-guest') > VENICE_GUEST_PARK_MS - 5_000);
-    await assert.rejects(completeWithFailover([venice], [], completeFn, tracker, {}), FailoverError);
+    await assert.rejects(completeWithFailover([venice], [], completeFn, tracker, { pinFirst: venice, pinStrict: true }), FailoverError);
     assert.equal(calls, 1, 'parked route is not re-asked during outage cycles');
   });
 });

@@ -53,6 +53,7 @@ describe('Venice guest browser rate limit waits and retries', () => {
       }
       return { text: 'answer after wait', toolCalls: [], assistantMessage: { role: 'assistant', content: 'answer after wait' } };
     }, tracker, {
+      pinFirst: guest, pinStrict: true,
       veniceRateLimitWaitMs: 10,
       veniceRateLimitRetries: 2,
       onEvent: (event) => events.push(event),

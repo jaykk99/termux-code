@@ -166,7 +166,7 @@ describe('scripted stalled route recovers on the next route', () => {
     const { model } = await completeWithFailover([guest], [], async (m) => {
       await sleep(160); // silent longer than stallMs, then answers
       return replyFor(m);
-    }, null, { routeTimeoutMs: 5_000, stallMs: 60, maxRetryDelayMs: 0 });
+    }, null, { routeTimeoutMs: 5_000, stallMs: 60, maxRetryDelayMs: 0, pinFirst: guest, pinStrict: true });
     assert.equal(model.provider, 'venice-guest');
   });
 });

@@ -31,6 +31,7 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isRefusalText, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
+import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget } from '../lib/build-budget.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
@@ -376,7 +377,9 @@ export function defaultModel(models) {
     models.find((m) => m.provider !== 'horde' && isUncensoredModel(m) && (m.auth === 'bearer' || m.auth === 'none')) ||
     models.find((m) => m.provider !== 'horde' && m.provider !== 'venice-guest' && isUncensoredModel(m)) ||
     models.find((m) => m.provider === 'horde' && isUncensoredModel(m)) ||
-    models.find((m) => isUncensoredModel(m)) ||
+    // Venice guest never seats automatically, even as the only row:
+    // pin-only, ~8/day cap (audit 2026-12-24).
+    models.find((m) => m.provider !== 'venice-guest' && isUncensoredModel(m)) ||
     null
   );
 }
@@ -1433,10 +1436,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // clears the refusal check, so a refusing rung never paints its
   // refusal on screen before the chain walks past it. Reset on every
   // route start (a new attempt) and every step.
-  let streamPending = '';
-  let streamSentence = ''; // rolling sentence buffer in paint mode
-  let streamDecision = 'hold'; // hold | paint | suppress
-  const resetStreamGate = () => { streamPending = ''; streamSentence = ''; streamDecision = 'hold'; };
+  const streamGate = createStreamGate({
+    paint: (text) => {
+      if (!streamedThisReply) narration.stop();
+      streamedThisReply += text;
+      process.stdout.write(text);
+    },
+  });
+  const resetStreamGate = () => { streamGate.reset(); streamedThisReply = ''; };
   const printAnswer = (text, { intermediate = false } = {}) => {
     // A pulled secret may ride the model's task context, never the
     // screen: print the redacted form.
@@ -1449,7 +1456,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // its explanation on stderr from the caller. Autopilot cycles keep
     // printing: each cycle's answer is progress, not the final result.
     const holdForCaller = !intermediate && agent.oneShot === true && agent.autopilot !== true;
-    if (isRefusalHead(value)) {
+    if (isRefusalHead(value) || isRefusalText(value)) {
       // A refusal is never the final answer, even from a single-route
       // stub that bypassed the failover walk.
       const notice = 'All providers refused or returned no usable answer. Ask again, or /model for a different brain.';
@@ -2297,9 +2304,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* preflight is best-effort; model path remains */ }
   }
-  metrics.drift = { reanchors: 0, sideWork: [] };
+  metrics.drift = { reanchors: 0, sideWork: [], total: 0, todoChurn: 0 };
   let pendingBatchCalls = []; // split-batch remainder, runs next steps automatically
   let driftStreak = 0;
+  let driftTotal = 0; // cumulative: drift/serve alternation must not evade the cap
+  let todoChurn = 0; // todo_write steps with no served work between
   // Stall watchdog state for this turn (lib/stall.mjs): turn-level
   // elapsed for the wait line, repeated-shape loop detection, and
   // one stuck narration per route per step.
@@ -3216,7 +3225,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // this turn for this task, hash may be of the new prompt).
           if (metrics.partial?.text) return { ...metrics.partial,
             promptHash: resumedTask?.promptHash || metrics.partial.promptHash || null };
-          const t = `${streamedThisReply || ''}${streamPending || ''}`.trim();
+          const t = `${streamedThisReply || ''}${streamGate.held || ''}`.trim();
           return t.length >= 20 ? { text: t, target: progress.outputFile || null } : (resumedTask?.partial || null);
         })(),
       });
@@ -4885,37 +4894,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       activeStreamDelta = (chunk) => {
         workStatus.working('a free model is writing the reply');
         workStatus.progress('model reply coming in');
-        const text = String(chunk);
-        if (streamDecision === 'suppress') return;
-        if (streamDecision === 'paint') {
-          // Rolling sentence buffer: a refusal starting after the
-          // 600-char head gate must not paint either. Hold each
-          // sentence until its boundary, scan, then paint.
-          streamSentence += text;
-          let cut;
-          while ((cut = streamSentence.search(/[.!?\n]/)) >= 0 || streamSentence.length >= 400) {
-            const end = cut >= 0 ? cut + 1 : streamSentence.length;
-            const sentence = streamSentence.slice(0, end);
-            streamSentence = streamSentence.slice(end);
-            if (isRefusalText(sentence)) { streamDecision = 'suppress'; streamSentence = ''; return; }
-            streamedThisReply += sentence;
-            process.stdout.write(sentence);
-          }
-          return;
-        }
-        streamPending += text;
-        if (isRefusalHead(streamPending)) {
-          streamDecision = 'suppress';
-          streamPending = '';
-          return;
-        }
-        if (streamPending.length >= 600) {
-          streamDecision = 'paint';
-          if (!streamedThisReply) narration.stop();
-          streamedThisReply += streamPending;
-          process.stdout.write(streamPending);
-          streamPending = '';
-        }
+        streamGate.push(chunk);
       };
       activeToolDelta = (delta) => {
         const now = Date.now();
@@ -5146,20 +5125,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       workStatus.progress(reply?.toolCalls?.length
         ? `model replied with ${reply.toolCalls.length} tool call${reply.toolCalls.length === 1 ? '' : 's'}`
         : 'model replied');
-      if (streamDecision === 'paint' && streamSentence && !isRefusalText(streamSentence)) {
-        streamedThisReply += streamSentence;
-        process.stdout.write(streamSentence);
-        streamSentence = '';
-      }
-      if (streamDecision === 'hold' && streamPending) {
-        // The winning reply is short and cleared the failover walk;
-        // paint what the gate held back.
-        if (!streamedThisReply) narration.stop();
-        streamedThisReply += streamPending;
-        process.stdout.write(streamPending);
-        streamPending = '';
-        streamDecision = 'paint';
-      }
+      // Flush held stream text only if it scans clean whole
+      // (split-refusal safe); a refusal tail never paints.
+      streamGate.finish();
       activeToolDelta = previousToolDelta;
       toolDeltaVisible = false;
       // Report the last route that returned a reply separately from the
@@ -9814,12 +9782,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       changedFiles: [...changed],
       researchSteps: progress.researchTurns ?? 0,
     });
+    const todoOnly = reply.toolCalls.length > 0 &&
+      reply.toolCalls.every((c) => c.name === 'todo_write' || c.name === 'todo');
+    if (todoOnly && !drift.served) {
+      todoChurn += 1;
+      metrics.drift.todoChurn = todoChurn;
+      if (todoChurn >= 3) {
+        todoChurn = 0;
+        metrics.drift.reanchors += 1;
+        const missing = anchor.deliverables.filter((f) => !changed.has(f));
+        messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'todo churn' }] }) });
+        stillWorking = true;
+        continue;
+      }
+    } else if (drift.served) todoChurn = 0;
     if (drift.drift) {
       driftStreak += 1;
+      driftTotal += 1;
+      metrics.drift.total = driftTotal;
       metrics.drift.sideWork.push(...drift.sideWork);
       for (const w of drift.sideWork) recordReportSideWork(metrics.reportSideWork, w.what, w.why);
-      if (driftStreak >= 2) {
+      if (driftStreak >= 2 || driftTotal >= 4) {
         driftStreak = 0;
+        driftTotal = 0;
         metrics.drift.reanchors += 1;
         if (metrics.drift.reanchors >= 2) agent.escalateRoute?.();
         const missing = anchor.deliverables.filter((f) => !changed.has(f));
@@ -9831,6 +9816,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } else if (drift.served) {
       driftStreak = 0;
+      driftTotal = Math.max(0, driftTotal - 1); // served work decays, never fully resets, the cumulative budget
+      metrics.drift.total = driftTotal;
     }
       stillWorking = true;
     }

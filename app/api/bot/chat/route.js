@@ -157,7 +157,8 @@ export async function POST(req) {
     throw res;
   }
 
-  const candidates = directModels();
+  // Venice guest is pin-only (~8/day cap): hosted bot turns never burn it.
+  const candidates = directModels().filter((m) => m.provider !== 'venice-guest');
   if (candidates.length === 0) {
     logRequest(req, 503, Date.now() - started);
     return bad('NO_MODELS', 'No models are available on this deployment.', 503);
