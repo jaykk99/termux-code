@@ -8,7 +8,7 @@
  */
 
 import readline from 'node:readline';
-import { constants as fsConstants, promises as fs, existsSync, readFileSync, statSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { constants as fsConstants, promises as fs, existsSync, readFileSync, statSync, realpathSync, renameSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
@@ -1284,6 +1284,9 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     routeTimeoutMs: opts.routeTimeoutMs,
     timeouts: opts.timeouts,
     onRetry: opts.onRetry,
+    seedHordeJobs: opts.seedHordeJobs,
+    promptHash: opts.promptHash,
+    onHordeJob: opts.onHordeJob,
     onEvent: opts.onEvent,
     onStallCheckpoint: opts.onStallCheckpoint,
     stopOnFailure: opts.stopOnFailure,
@@ -1528,6 +1531,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
   }
   delete metrics.hordePause;
+  delete metrics.localLane;
+  delete metrics.finishCheck;
+  delete metrics.deliverables;
+  delete metrics.moneyLane;
+  delete metrics.lastCheckFailure;
+  delete metrics.groundingIssues;
   delete metrics.verifyBlocker;
   delete metrics.remainingDeliverables;
   delete metrics.reportPath;
@@ -1890,10 +1899,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             await fs.writeFile(dest, `${answer}\n`);
           } catch { /* plan still printed */ }
         }
-        metrics.stopReason = 'verified_answer';
+        metrics.stopReason = out.ok ? 'verified_answer' : 'partial_answer';
         metrics.verification = out.ok ? 'passed' : 'failed';
         metrics.localLane = true;
-        if (ccFile) { metrics.summaryFiles = [{ path: ccFile }]; metrics.deliverables = [ccFile]; metrics.remainingDeliverables = []; }
+        if (ccFile) { metrics.summaryFiles = [{ path: ccFile }]; metrics.deliverables = [ccFile]; metrics.remainingDeliverables = out.ok ? [] : ['live CC quote with exact received amount (deterministic retry, no guessed numbers)']; }
+        else if (!out.ok) metrics.remainingDeliverables = ['live CC quote with exact received amount (deterministic retry, no guessed numbers)'];
         messages.push({ role: 'assistant', content: answer });
         printAnswer(answer);
         return answer;
@@ -2066,7 +2076,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           routes,
           complete: (route, msgs, opts) => agent.swarmModuleWrite(route, msgs, opts),
           signal: agent.abortSignal,
+          onHordeJob: (job) => { if (job?.jobId) (metrics.hordeJobs ||= []).push({ jobId: job.jobId, provider: job.provider || null, model: job.modelId || null, status: job.status || 'submitted' }); },
         }) : null;
+        if (out?.hordeJobs?.length) metrics.hordeJobs = [...(metrics.hordeJobs || []), ...out.hordeJobs];
         if (out) {
           const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
           metrics.stopReason = out.complete ? 'verified_answer' : 'partial_answer';
@@ -2117,7 +2129,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
         const notDoneM = /Not done yet:\s*([^\n]+)/i.exec(out.answer || '');
         const lanePartial = notDoneM && !/^nothing\.?$/i.test(notDoneM[1].trim());
-        metrics.stopReason = lanePartial ? 'partial_answer' : 'verified_answer';
+        metrics.stopReason = out.blocked || (lanePartial ? 'partial_answer' : 'verified_answer');
+        if (out.blocked) metrics.blockedReason = out.blockedReason || 'waiting on an answer only you have';
         metrics.verification = lanePartial ? 'failed' : 'passed';
         metrics.localLane = true;
         metrics.summaryFiles = out.files.map((path) => ({ path }));
@@ -3147,6 +3160,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         externalEffects,
         buildState: activeBuildState,
         hordeJobs: [...(metrics.hordeJobs || []), ...(resumedTask?.hordeJobs || [])],
+        failurePacket: metrics.failurePacket || resumedTask?.failurePacket || null,
         partial: (() => { const t = `${streamedThisReply || ''}${streamPending || ''}`.trim();
           return t.length >= 20 ? { text: t, target: progress.outputFile || null } : (resumedTask?.partial || null); })(),
       });
@@ -4467,6 +4481,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       observedCheck = 'failed';
       metrics.observedCheck = 'failed';
       metrics.verification = 'failed';
+      metrics.lastCheckFailure = { command: run.command, exit: exitCodeOf(run.output), outputTail: String(run.output || '').slice(-2000) };
       noteUnverified(run.command, 'the check ran against the final state and failed',
         `fix the failure, then rerun ${run.command}`);
       return 'failed';
@@ -4476,6 +4491,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (syntax.failures.length) {
         recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'failed');
         metrics.verification = 'failed';
+        metrics.lastCheckFailure = { command: syntax.failures[0].command, exit: 1, outputTail: String(syntax.failures[0].error || '').slice(-2000) };
         noteUnverified(syntax.failures[0].command,
           `syntax check failed on ${syntax.failures[0].file}: ${syntax.failures[0].error}`,
           `fix ${syntax.failures[0].file}, then rerun the check`);
@@ -4901,6 +4917,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             reply = await completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
+              seedHordeJobs: resumedTask?.hordeJobs || [],
+              promptHash: resumedTask?.promptHash || null,
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
               // here and a killed process still resumes with continue.
@@ -9891,8 +9909,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     // even after escalating. Sub-agents/autopilot keep their own
     // bounds (autoContinue: false); scripted runs (no quality gates)
     // keep their pinned single-turn contract.
-    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat &&
-        agent.metrics?.localLane !== true) {
+    // No local-lane bypass: a partial/failed lane (long-form partial,
+    // CC quote failure, red local tests) auto-continues like any
+    // slice; a verified lane stops in the decision (nothing not-done).
+    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
       const originalPrompt = agent.metrics?.reportPrompt ||
         [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
       const limits = autoContinueLimits({
@@ -9927,6 +9947,49 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let continuations = 0;
       let lastSignature = null;
       let escalated = false;
+      let escalationLevel = 0;
+      let lastFingerprint = null;
+      let failurePackets = [];
+      // Last-green snapshot: files at a slice end with a passed real
+      // check. A later slice that turns that check red rolls back to
+      // these bytes once, reruns the check, then changes strategy.
+      let greenSnapshot = null;
+      const snapshotGreen = () => {
+        const m = agent.metrics || {};
+        const passed = (m.summaryChecks || []).filter((c) => c?.status === 'passed' && c.command);
+        if (!passed.length || m.finishCheck?.ok === false) return;
+        const files = new Map();
+        for (const f of (m.summaryFiles || []).slice(0, 24)) {
+          if (!f?.path || f.path.startsWith('(') || f.path.includes('..')) continue;
+          try {
+            const full = path.join(root, f.path);
+            const st = statSync(full);
+            if (st.isFile() && st.size <= 262144) files.set(f.path, readFileSync(full, 'utf8'));
+          } catch { files.set(f.path, null); }
+        }
+        greenSnapshot = { id: `green-slice-${continuations}`, checks: passed.map((c) => c.command), files, rolledBack: false };
+      };
+      const rollbackIfRegressed = () => {
+        const m = agent.metrics || {};
+        if (!greenSnapshot || greenSnapshot.rolledBack) return false;
+        const regressed = (m.summaryChecks || []).some((c) =>
+          greenSnapshot.checks.includes(c?.command) && ['failed', 'timed_out', 'runner_error'].includes(c?.status));
+        if (!regressed) return false;
+        for (const f of (m.summaryFiles || [])) {
+          if (!f?.path || f.path.includes('..')) continue;
+          const full = path.join(root, f.path);
+          try {
+            if (greenSnapshot.files.has(f.path)) {
+              const content = greenSnapshot.files.get(f.path);
+              if (content === null) rmSync(full, { force: true });
+              else { mkdirSync(path.dirname(full), { recursive: true }); writeFileSync(full, content); }
+            } else rmSync(full, { force: true });
+          } catch { /* rollback best effort, packet notes it */ }
+        }
+        greenSnapshot.rolledBack = true;
+        m.rolledBackToGreen = greenSnapshot.id;
+        return true;
+      };
       const writeRunLimits = (extra = {}) => {
         if (!agent.metrics) return;
         agent.metrics.runLimits = {
@@ -9954,9 +10017,18 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (!cleanScreenEnabled(agent)) console.log(C.dim(review.line));
         if (agent.metrics) agent.metrics.selfReview = review.line;
         const budgetBoundary = agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent === true;
+        rollbackIfRegressed();
+        snapshotGreen();
         const decision = autoContinueDecision(agent.metrics || {}, {
-          continuations, cap, hardCap, lastSignature, escalated, originalPrompt, finalReply: currentReply,
+          continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint,
+          greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
         });
+        if (decision.packet) {
+          failurePackets = [...failurePackets.filter((pk) => pk.fingerprint !== decision.packet.fingerprint), decision.packet].slice(-3);
+          if (agent.metrics) { agent.metrics.failurePacket = decision.packet; agent.metrics.failurePackets = failurePackets; }
+        }
+        if (Number.isInteger(decision.escalationLevel)) escalationLevel = decision.escalationLevel;
+        if (decision.fingerprint) lastFingerprint = decision.fingerprint;
         if (decision.action !== 'continue') {
           const hardStop = /hard cap reached|hard ceiling/i.test(decision.reason) || decision.reason.includes('auto-continue cap reached');
           if (hardStop) {
@@ -10074,6 +10146,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           checks: prior.summaryChecks,
           ...(prior.planTruncated ? { planTruncated: prior.planTruncated } : {}),
           ...(prior.realTx ? { realTx: prior.realTx } : {}),
+          failurePacket: decision.packet || null,
+          failurePackets,
+          escalationLevel,
         };
         messages.push({ role: 'user', content: autoContinueMessage(decision, originalPrompt) });
         answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
@@ -12038,7 +12113,7 @@ async function main(workspaceOverride = null) {
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: timeouts.firstTokenMs, timeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint,
+      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: timeouts.firstTokenMs, timeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
       onSwarmAttempt: (a) => sessionSwarmTiming.noteRouteCall({
         ok: a.ok,
         cancelled: /^cancelled|sibling won|aborted/i.test(String(a.error ?? '')),
@@ -12665,7 +12740,7 @@ async function main(workspaceOverride = null) {
                 (m.provider === 'freeai' || m.provider === 'horde')),
               { taskKind: 'general' }),
             swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
-              baseTools: false, signal: opts.signal, timeouts, verbose: false,
+              baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId,
             }),
           };
           const ctl = new AbortController();
@@ -13107,7 +13182,7 @@ async function main(workspaceOverride = null) {
               (m.provider === 'freeai' || m.provider === 'horde')),
             { taskKind: 'general' }),
           swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
-            baseTools: false, signal: opts.signal, timeouts, verbose: false,
+            baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId,
           }) });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
@@ -15598,6 +15673,8 @@ async function main(workspaceOverride = null) {
         signal: opts.signal,
         timeouts,
         verbose: false,
+        onHordeJob: opts.onHordeJob,
+        onJobId: opts.onJobId,
       }),
       sessionId: session.meta.id ?? null,
       runId: activeRunId || null,
