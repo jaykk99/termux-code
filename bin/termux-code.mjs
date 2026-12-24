@@ -8874,10 +8874,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const bashWriteTargets = (() => {
           if (!ok || call.name !== 'bash') return null;
           const cmd = String(call.args?.command ?? '');
-          if (!/(^|[\s;&|])(?:touch|mkdir|mv|rm|cp|tee|sed\s+-i|chmod|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?\s*[^\s&|]/.test(cmd)) return null;
+          if (!/(^|[\s;&|])(?:mv|rm|tee|sed\s+-i|npm\s+(?:install|i)(?:\s|$)|git\s+(?:commit|add|mv|rm)\b)|>>?\s*[^\s&|]/.test(cmd)) return null;
           const targets = [];
-          for (const m of cmd.matchAll(/(?:touch|mkdir(?:\s+-p)?|tee(?:\s+-a)?|rm(?:\s+-\w+)?|chmod\s+\S+)\s+([^\s;&|]+)/g)) targets.push(m[1]);
-          for (const m of cmd.matchAll(/(?:mv|cp)(?:\s+-\w+)*\s+(\S+)\s+(\S+)/g)) targets.push(m[1], m[2]);
+          for (const m of cmd.matchAll(/(?:tee(?:\s+-a)?|rm(?:\s+-\w+)?)\s+([^\s;&|]+)/g)) targets.push(m[1]);
+          for (const m of cmd.matchAll(/(?:mv)(?:\s+-\w+)*\s+(\S+)\s+(\S+)/g)) targets.push(m[1], m[2]);
           for (const m of cmd.matchAll(/>>?\s*([^\s;&|]+)/g)) if (!/^\/dev\//.test(m[1])) targets.push(m[1]);
           return targets;
         })();
@@ -9649,7 +9649,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // A landed write is progress for the call/error breaker; repeated-edit
     // thrash is owned by RepeatedEditGuard (re-plan/hold), so rewriting a
     // file is not misreported as a no-progress loop here.
-    const loopProgressed = stepRelevantWrite
+    const loopStateChanged = loopPrevStateKey !== null && loopPrevStateKey !== loopStateKey;
+    const loopProgressed = (stepRelevantWrite && (loopPrevStateKey === null || loopStateChanged))
       || (checkNowPassed && !checkPassedBeforeStep);
     loopPrevStateKey = loopStateKey;
     const loopFirstCall = reply?.toolCalls?.[0];
@@ -9657,7 +9658,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ? `${loopFirstCall.name}${loopFirstCall.args?.path ? ` ${loopFirstCall.args.path}` : ''}`
       : 'the same reply';
     const loopExemptOnly = reply?.toolCalls?.length > 0
-      && reply.toolCalls.every((c) => ['process', 'recon_anything', 'todo_write', 'checkpoint'].includes(c.name));
+      && reply.toolCalls.every((c) => ['process', 'recon_anything', 'checkpoint'].includes(c.name));
     let loopShape = stepSignature(reply?.toolCalls, reply?.text);
     if (stagedPromptContext && reply?.toolCalls?.length === 1) {
       const onlyCall = reply.toolCalls[0];
