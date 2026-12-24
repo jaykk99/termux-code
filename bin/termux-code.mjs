@@ -4813,7 +4813,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages[0] = { ...messages[0], content: withTaskAnchor(
         withRuntimePlanning(messages[0].content, localPlan),
         { ...anchor, checkCommand: agent.verify?.command ?? anchor.checkCommand },
-        { doneFiles: [...changed], openPlan: openStep, verified: metrics.verification === 'passed' || observedCheck === 'passed' },
+        { doneFiles: [...changed].filter((f) => root && existsSync(path.join(root, f))), openPlan: openStep, verified: metrics.verification === 'passed' || observedCheck === 'passed' },
       ) };
     }
     if (localPlan && metrics.runtimePlanning !== localPlan.phase) {
@@ -6473,6 +6473,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           for (const [f, text] of Object.entries({ ...files })) {
             for (const m of String(text).matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
               const target = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1]));
+              if (target.startsWith('../') || target === '..') continue; // outside workspace: never scan/qualify-rewrite it
               for (const cand of [target, `${target}.mjs`, `${target}.js`]) {
                 if (!(cand in files) && existsSync(path.join(root, cand))) {
                   try { files[cand] = await fs.readFile(path.join(root, cand), 'utf8'); } catch { /* ignore */ }

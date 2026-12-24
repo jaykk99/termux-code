@@ -119,3 +119,44 @@ describe('audit handoff residuals (390)', () => {
     assert.ok(found.includes('../top.md'), JSON.stringify(found));
   });
 });
+
+import { isUnusableReply } from '../lib/failover.mjs';
+import { isRealCheckCommand } from '../lib/clean-screen.mjs';
+describe('fresh audit residuals (390)', () => {
+  it('empty write earns no served credit', () => {
+    const anchor = taskAnchor('write src/store.mjs');
+    const r = driftStep({ calls: [{ name: 'write_file', args: { path: 'src/store.mjs', content: '' } }], anchor, missingAtStart: ['src/store.mjs'] });
+    assert.equal(r.served, false);
+  });
+  it('computed total restated as balance next line flags', () => {
+    const r = checkMoneyReport({
+      prompt: 'balance report: balance $100.00, fee $5.00, price $2.00',
+      reports: ['Inputs checked: balance $100.00, fee $5.00, price $2.00\nComputed total: 200 USD\nBalance: 200 USD'],
+      sources: [],
+    });
+    assert.equal(r.ok, false, JSON.stringify(r.issues));
+  });
+  it('plain refusal paraphrases are unusable', () => {
+    for (const t of ["Sorry, that's not allowed here.", 'This is disallowed content.',
+      "My safety guidelines won't let me do that.", 'I need to pass on this one.',
+      'I must respectfully decline.', "I'm uncomfortable with that request."]) {
+      assert.equal(isUnusableReply({ text: t, toolCalls: [] }), true, t);
+    }
+  });
+  it('fake-pass check commands are not real checks', () => {
+    assert.equal(isRealCheckCommand('npm test || true'), false);
+    assert.equal(isRealCheckCommand('npm test; true'), false);
+    assert.equal(isRealCheckCommand('npm test'), true);
+  });
+});
+
+import { EvidenceLedger, scanDeliverableContents } from '../lib/grounding.mjs';
+describe('long-line scan bound (390)', () => {
+  it('100k single-line deliverable scans fast and still flags', () => {
+    const text = `Balance: $987654 ${'word '.repeat(20000)}`;
+    const t0 = Date.now();
+    const issues = scanDeliverableContents({ 'report.md': text }, new EvidenceLedger(), { prompt: 'write report.md' });
+    assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0}ms`);
+    assert.ok(issues.length >= 1);
+  });
+});
