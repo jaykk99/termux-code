@@ -912,13 +912,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
           },
         },
       ));
-      // Early verified finish: harness check passed after the edit, so
-      // the turn ends on the harness verdict, no extra model step.
-      assert.match(out, /^Done\. A project check passed after the last edit\./);
-      assert.deepEqual(sent.map(([name]) => name), ['run_tests', 'write_file', 'run_tests']);
-      assert.match(sent[0][1], /^exit 1\b/);
-      assert.match(sent[2][1], /^exit 0\b/);
-      assert.ok(lines.some((line) => line.includes('one repair attempt')));
+      // Fault lane (2026-12-23): single-token repair verified by the
+      // project's own tests, zero model steps, no repair loop needed.
+      assert.match(out, /^Done: found the fault by test-driven search/);
+      assert.deepEqual(sent, []);
       assert.equal(metrics.stopReason, 'verified_answer');
       assert.match(await readFile(path.join(root, 'math.mjs'), 'utf8'), /a \+ b/);
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -947,16 +944,12 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
             return result;
           }},
       ));
-      assert.equal(out, 'The focused test passed.', lines.join('\n'));
-      assert.deepEqual(seen.map(step=>step.name), ['run_tests','read_file','write_file','run_tests']);
-      assert.match(seen[0].result, /^exit 1\b/);
-      assert.match(seen[3].result, /^exit 0\b/);
+      // Fault lane repairs and verifies with the full suite locally.
+      assert.match(out, /^Done: found the fault by test-driven search/);
+      assert.deepEqual(seen, []);
       assert.match(await readFile(path.join(root,'math.mjs'),'utf8'), /a \+ b/);
-      assert.ok(lines.some(line=>line.includes('one repair attempt')));
-      // Focused test passed after the edit, but the auto syntax-only pass
-      // is not whole-task verification for this fixture.
-      assert.notEqual(metrics.stopReason, 'verified_answer');
-      assert.notEqual(metrics.verification, 'passed');
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(metrics.verification, 'passed');
     } finally { await rm(root,{recursive:true,force:true}); }
   });
 
