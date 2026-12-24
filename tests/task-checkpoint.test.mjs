@@ -612,3 +612,27 @@ test('exact resume state round-trips: files, checks, parked routes, unverified',
   assert.match(note, /Exact unverified state: check npm test/);
   assert.match(note, /Routes parked when it stopped.*horde, venice-guest/);
 });
+
+test('checkpoint carries partial output tail and queued Horde job ids', async () => {
+  const root = await workspace();
+  const snap = checkpointSnapshot({}, {
+    prompt: 'write the story', stopReason: 'queue_timeout',
+    hordeJobs: [
+      { jobId: 'job-123', provider: 'horde', modelId: 'heretic-31B', status: 'queued' },
+      { jobId: 'job-123', provider: 'horde', modelId: 'dupe' },
+      { jobId: '', provider: 'horde' },
+    ],
+    partial: { text: 'Chapter one. ' + 'word '.repeat(1200), target: 'story.md' },
+  });
+  await writeTaskCheckpoint(root, snap);
+  const record = await readTaskCheckpoint(root);
+  assert.equal(record.hordeJobs.length, 1);
+  assert.equal(record.hordeJobs[0].jobId, 'job-123');
+  assert.ok(record.partial.text.length <= 4000);
+  assert.equal(record.partial.truncated, true);
+  const note = recoveryInstruction(record);
+  assert.match(note, /job-123/);
+  assert.match(note, /Partial output saved/);
+  // Partial tool-call JSON is never checkpointed as prose.
+  assert.equal(checkpointSnapshot({}, { partial: '{"tool":"write_file","arguments":{}} padding padding' }).partial, null);
+});

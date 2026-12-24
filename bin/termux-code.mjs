@@ -3143,6 +3143,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         completionState: completionState(metrics).state,
         externalEffects,
         buildState: activeBuildState,
+        hordeJobs: [...(metrics.hordeJobs || []), ...(resumedTask?.hordeJobs || [])],
+        partial: (() => { const t = `${streamedThisReply || ''}${streamPending || ''}`.trim();
+          return t.length >= 20 ? { text: t, target: progress.outputFile || null } : (resumedTask?.partial || null); })(),
       });
       const result = await writeTaskCheckpointDetailed(root, checkpoint);
       if (!result.ok) lastCheckpointFailure = result;
@@ -5574,7 +5577,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             metrics.finishCheck = { ok: researchFinish.ok, deliverables: researchFinish.deliverables, checkedFiles: researchFinish.checkedFiles, issueCount: researchFinish.issues.length };
             if (!researchFinish.ok) {
               metrics.verification = 'failed';
-              metrics.stopReason = 'finish_check_failed';
+              metrics.stopReason = 'finish_check_failed'; metrics.verification = 'failed';
               metrics.remainingDeliverables = researchFinish.issues.slice(0, 8).map((i) => i.message);
               const first = researchFinish.issues[0]?.message || 'named deliverables are missing';
               if (!cleanScreen) console.log(C.amber(`  [finish-check] Research verified, but deliverables are still missing (${first}); not concluding verified.`));
@@ -6225,7 +6228,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const note = `Turn incomplete: ${sc.unmet.length} request line(s) remain unmet or unproven.\n${sc.unmetText}`;
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.red('  [self-check] ' + note));
-          metrics.stopReason = 'request_lines_unmet';
+          metrics.stopReason = 'request_lines_unmet'; metrics.verification = 'failed';
           metrics.remainingDeliverables = sc.unmet.map((u) => `line ${u.line}: ${String(u.text).replace(/\s+/g, ' ').slice(0, 180)}`);
           metrics.requestSelfCheck = { ...(metrics.requestSelfCheck || {}), ok: false, unmet: sc.unmet.map((u) => ({ line: u.line, text: u.text, reason: u.reason })), tested: sc.tested, assumed: sc.assumed };
           noteUnverified(observedCheckCommand || agent.verify?.command || 'request self-check',
@@ -6469,7 +6472,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const note = `Turn incomplete: deterministic finish check failed: ${gate.issues[0].message}`;
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.red(`  [finish-check] ${note}`));
-          metrics.stopReason = 'finish_check_failed';
+          metrics.stopReason = 'finish_check_failed'; metrics.verification = 'failed';
           metrics.verification = 'failed';
           noteUnverified('deterministic finish check', gate.issues.map((i) => i.message).join('; ').slice(0, 600),
             'fix the exact issue(s) in the finish-check repair message');
@@ -13449,7 +13452,7 @@ async function main(workspaceOverride = null) {
       }
     }
     if (!input) continue;
-    if (input === '/exit' || input === '/quit') {
+    if (/^\/?(?:exit|quit|q|bye)$/i.test(input.trim())) {
       if (messageQueue.size) {
         persistQueue(); console.log(C.amber(`  [queue] ${messageQueue.size} queued message(s) kept for next launch.`));
       }

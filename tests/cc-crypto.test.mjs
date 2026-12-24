@@ -84,3 +84,11 @@ test('100B+ flagship: workhorse drives heavy, flagship escalation behind, busy s
 test('cc-to-crypto routes heavy', () => {
   assert.equal(classifyTaskRoute('cheapest way to buy bitcoin with my card in Canada').routeClass, 'heavy');
 });
+
+test('BTC checksum: bech32 and base58check reject one-char typos', async () => {
+  const { validateCoinAddress } = await import('../lib/cc-crypto.mjs');
+  assert.equal(validateCoinAddress('BTC', 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq').ok, true);
+  assert.equal(validateCoinAddress('BTC', 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdr').ok, false);
+  assert.equal(validateCoinAddress('BTC', '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa').ok, true);
+  assert.equal(validateCoinAddress('BTC', '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb').ok, false);
+});

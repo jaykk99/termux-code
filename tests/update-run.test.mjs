@@ -15,7 +15,7 @@ describe('/update seam', () => {
       /^Update failed, kept the current build\./);
     assert.equal(updateResultLine({ status: 0, before: 'aaaaaaa1', after: 'aaaaaaa1' }),
       'Already on the latest build (aaaaaaa).');
-    assert.equal(updateResultLine({ status: 0, before: 'aaaaaaa1', after: 'bbbbbbb2', switchWillHappen: true }), null);
+    assert.match(updateResultLine({ status: 0, before: 'aaaaaaa1', after: 'bbbbbbb2', switchWillHappen: true }), /Updated to bbbbbbb, switching/);
     assert.equal(updateResultLine({ status: 0, before: 'aaaaaaa1', after: 'bbbbbbb2', switchWillHappen: false }),
       'Updated to bbbbbbb. Restart termux-code to use it.');
     assert.match(updateResultLine({ status: 0, before: null, after: null }), /could not be confirmed/);

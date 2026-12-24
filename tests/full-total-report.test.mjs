@@ -105,14 +105,17 @@ test('error turn prints and saves full total report', async () => {
       [{ role: 'system', content: 'sys' }, { role: 'user', content: 'build the whole tracker' }],
       null, root,
       async () => { const e = new Error('aborted'); e.aborted = true; throw e; },
-      {}, { metrics: {}, maxSteps: 4, autoContinue: false },
+      {}, { metrics: {}, maxSteps: 4, autoContinue: false, compactProgress: true },
     );
   } finally {
     console.log = realLog;
   }
   const text = lines.join('\n');
-  for (const section of SECTIONS) assert.ok(text.includes(section), `abort turn ${section}`);
+  // Clean screen (2026-12-23): screen stays plain Done/Not done/Next,
+  // full total report is saved and shown via /details, not dumped.
+  assert.match(text, /Not done yet|Done:/);
+  assert.ok(!text.includes('## Every step the AI took'), 'screen does not dump full report');
   const saved = await readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');
-  assert.ok(saved.includes('## Total'));
+  for (const section of SECTIONS) assert.ok(saved.includes(section), `saved report ${section}`);
   await rm(root, { recursive: true, force: true });
 });

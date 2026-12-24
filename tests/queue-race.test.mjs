@@ -159,7 +159,7 @@ describe('bounded speculative race', () => {
     assert.ok(reports >= 3, 'provider kept reporting processing across extensions');
   });
 
-  it('processing extensions stay bounded, then the racer times out and cancels', async () => {
+  it('processing extensions stay bounded, then timeout preserves the job for resume', async () => {
     const cancels = [];
     const started = Date.now();
     await assert.rejects(
@@ -175,13 +175,13 @@ describe('bounded speculative race', () => {
           return new Promise(() => {});
         },
       }),
-      /no route returned a valid reply/,
+      (err) => { assert.deepEqual(err.preservedJobs.map((j) => j.jobId), ['job-busy-hung']); return true; },
     );
-    assert.deepEqual(cancels, ['job-busy-hung']);
+    assert.deepEqual(cancels, [], 'no winner: job preserved, not deleted');
     assert.ok(Date.now() - started >= 55, 'got one bounded extension before timing out');
   });
 
-  it('per-racer timeout settles a hung submit and cancels its job', async () => {
+  it('per-racer timeout settles a hung submit and preserves its job', async () => {
     const cancels = [];
     await assert.rejects(
       raceRoutes({
@@ -190,9 +190,9 @@ describe('bounded speculative race', () => {
         cancel: async (model, jobId) => { cancels.push(jobId); },
         submit: (model, { onJobId }) => { onJobId('job-hung'); return new Promise(() => {}); },
       }),
-      /no route returned a valid reply/,
+      (err) => { assert.deepEqual(err.preservedJobs.map((j) => j.jobId), ['job-hung']); return true; },
     );
-    assert.deepEqual(cancels, ['job-hung']);
+    assert.deepEqual(cancels, []);
   });
 
   it('one race at a time: busy budget degrades to a single submit', async () => {
