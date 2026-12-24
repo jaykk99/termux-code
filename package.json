@@ -333,6 +333,7 @@
     "tests/audit-389.test.mjs",
     "tests/audit-390.test.mjs",
     "tests/audit-391.test.mjs",
-    "tests/audit-392.test.mjs"
+    "tests/audit-392.test.mjs",
+    "tests/audit-393.test.mjs"
   ]
 }
