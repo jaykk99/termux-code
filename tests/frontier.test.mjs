@@ -69,7 +69,7 @@ before(async () => {
   await fs.writeFile(path.join(root, 'lines.txt'), Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join('\n'));
   await fs.writeFile(
     path.join(root, 'package.json'),
-    JSON.stringify({ name: 'demo', version: '1.0.0', main: 'src/app.js', bin: { demo: './bin/demo.mjs' }, scripts: { test: 'node -e 0', build: 'node -e 0' } }, null, 2)
+    JSON.stringify({ name: 'demo', version: '1.0.0', main: 'src/app.js', bin: { demo: './bin/demo.mjs' }, scripts: { test: 'node --test', build: 'node --check src/app.js' } }, null, 2)
   );
   await fs.writeFile(path.join(root, 'package-lock.json'), '{}');
 });

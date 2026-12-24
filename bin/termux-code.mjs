@@ -1508,6 +1508,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       process.stdout.write('\n');
       return;
     }
+    if (streamedThisReply && value.startsWith(streamedThisReply)) {
+      // Stream gate held a risky claim sentence for the grounding/
+      // money gates; print only the qualified remainder.
+      const rest = value.slice(streamedThisReply.length);
+      if (rest.trim()) process.stdout.write(rest.endsWith('\n') ? rest : rest + '\n');
+      return;
+    }
     if (liveStreaming) {
       process.stdout.write('\n');
       streamRendered(shown, { cols: width() - 2 });
@@ -9879,12 +9886,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // and repeated drift escalates the route like thrash does.
     // Side work is recorded in metrics for the full report either way.
     const existsNow = anchor.deliverables.filter((f) => root && existsSync(path.join(root, f)));
-    for (const c of reply.toolCalls || []) {
-      if (['read_file', 'read_range', 'read_files', 'outline', 'file_info'].includes(c.name)) {
-        for (const k of ['path', 'file', 'file_path', 'filepath']) if (c.args?.[k]) driftKnownFiles.add(String(c.args[k]).replace(/^\.\//, ''));
-        for (const f of c.args?.files ?? c.args?.paths ?? []) driftKnownFiles.add(String(f?.path ?? f).replace(/^\.\//, ''));
-      }
-    }
     const drift = driftStep({
       calls: reply.toolCalls,
       anchor,
@@ -9898,6 +9899,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       heldCalls: new Set(heldResults.keys()),
       knownFiles: [...driftKnownFiles],
     });
+    // Read-laundering closed: a read earns known-file credit only
+    // for LATER steps, only if it succeeded, and only for files
+    // not created/changed this turn. Same-batch read+write of a
+    // side file no longer serves.
+    for (const c of reply.toolCalls || []) {
+      if (stepIneffectiveCalls.has(c) || heldResults.has(c)) continue;
+      if (['read_file', 'read_range', 'read_files', 'outline', 'file_info'].includes(c.name)) {
+        const readPaths = [];
+        for (const k of ['path', 'file', 'file_path', 'filepath']) if (c.args?.[k]) readPaths.push(String(c.args[k]));
+        for (const f of c.args?.files ?? c.args?.paths ?? []) readPaths.push(String(f?.path ?? f));
+        for (const rp of readPaths) {
+          const clean = rp.replace(/^\.\//, '');
+          if (!changed.has(clean)) driftKnownFiles.add(clean);
+        }
+      }
+    }
     prevMissing = drift.missingNow ?? anchor.deliverables.filter((f) => !(existsNow.includes(f) && (changed.has(f) || (baselineExists.has(f) && !(anchor.updateDeliverables ?? []).includes(f)))));
     const todoOnly = reply.toolCalls.length > 0 &&
       reply.toolCalls.every((c) => c.name === 'todo_write' || c.name === 'todo');
@@ -9918,6 +9935,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       served: drift.served && !drift.drift,
       hasOpenDeliverable: prevMissing.length > 0,
       hasGoal: Boolean(anchor.goal),
+      count: drift.drift ? Math.max(1, drift.sideWork.length) : Math.max(1, drift.neutralCount || 1),
     });
     metrics.drift.total = driftBudget.total;
     metrics.drift.neutralStreak = driftBudget.neutralStreak;

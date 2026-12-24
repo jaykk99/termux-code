@@ -53,7 +53,7 @@ describe('run_tests and sub-agents', () => {
 
   it('run_tests runs the declared script after approval', async () => {
     const pkgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-pkg-'));
-    await fs.writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({ scripts: { test: 'echo project-check-ran' } }));
+    await fs.writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({ scripts: { test: 'node -e "require(\'assert\'); console.log(\'project-check-ran\')"' } }));
     const seen = [];
     try {
       const out = await runTool('run_tests', {}, { root: pkgDir, approve: async (d, c) => (seen.push(c), true) });
