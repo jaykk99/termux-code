@@ -10,6 +10,11 @@
 # launcher self-heals: if a required file is missing or truncated it
 # says so plainly and reinstalls instead of dying with a raw Node stack.
 # No npm install: the CLI has no dependencies.
+#
+# Truncation guard: everything lives in main() and main is called
+# on the last line, so a curl download cut off mid-script runs
+# nothing at all instead of executing a partial installer.
+main() {
 
 set -uo pipefail
 
@@ -157,12 +162,33 @@ for required in bin/termux-code.mjs lib/tools.mjs package.json; do
   fi
 done
 
-# Manifest of every runtime file with its size. The launcher checks it
-# before each start, so a missing or truncated module is caught and
-# repaired instead of surfacing as a Node stack trace.
-if ! (cd "$STAGE" && find bin lib -type f -name '*.mjs' -print | sort | while IFS= read -r rel; do
-        printf '%s %s\n' "$(wc -c < "$rel" | tr -d '[:space:]')" "$rel"
-      done > .install-manifest); then
+# Manifest of every runtime file with size + sha256. Size alone
+# passed same-size corruption (bit flip, wrong file swapped in);
+# the launcher hashes before each start, so a missing, truncated
+# or altered module is caught and repaired instead of surfacing
+# as a Node stack trace or silently running wrong code.
+if ! STAGE_DIR="$STAGE" node -e '
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const crypto = require("node:crypto");
+  const root = process.env.STAGE_DIR;
+  const files = [];
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const child = rel + "/" + e.name;
+      if (e.isDirectory()) walk(child);
+      else if (e.isFile() && child.endsWith(".mjs")) files.push(child);
+    }
+  };
+  walk("bin"); walk("lib");
+  files.sort();
+  const lines = files.map((rel) => {
+    const body = fs.readFileSync(path.join(root, rel));
+    const hash = crypto.createHash("sha256").update(body).digest("hex");
+    return body.length + " " + hash + " " + rel;
+  });
+  fs.writeFileSync(path.join(root, ".install-manifest"), lines.join("\n") + "\n");
+'; then
   fail_keep_old "Could not verify the downloaded copy."
 fi
 if [ ! -s "$STAGE/.install-manifest" ]; then
@@ -245,16 +271,23 @@ else
     const cp = require("node:child_process");
     const app = process.env.APP;
     const manifestPath = path.join(app, ".install-manifest");
+    const crypto = require("node:crypto");
     const sizeBroken = () => {
       let lines = [];
       try { lines = fs.readFileSync(manifestPath, "utf8").split("\n"); }
       catch { return ".install-manifest"; }
       for (const line of lines) {
-        const m = line.match(/^(\d+) (.+)$/);
+        // New format: "<size> <sha256> <rel>". Old size-only
+        // manifests from earlier installs still verify by size.
+        const hashed = line.match(/^(\d+) ([0-9a-f]{64}) (.+)$/);
+        const m = hashed || line.match(/^(\d+) (.+)$/);
         if (!m) continue;
+        const rel = hashed ? m[3] : m[2];
         try {
-          if (fs.statSync(path.join(app, m[2])).size !== Number(m[1])) return m[2];
-        } catch { return m[2]; }
+          const body = fs.readFileSync(path.join(app, rel));
+          if (body.length !== Number(m[1])) return rel;
+          if (hashed && crypto.createHash("sha256").update(body).digest("hex") !== m[2]) return rel;
+        } catch { return rel; }
       }
       return "";
     };
@@ -281,7 +314,10 @@ else
         };
         walk("bin"); walk("lib");
         files.sort();
-        const lines = files.map((rel) => String(fs.statSync(path.join(app, rel)).size) + " " + rel);
+        const lines = files.map((rel) => {
+          const body = fs.readFileSync(path.join(app, rel));
+          return body.length + " " + crypto.createHash("sha256").update(body).digest("hex") + " " + rel;
+        });
         if (lines.length) {
           try { fs.writeFileSync(manifestPath, lines.join("\n") + "\n"); broken = ""; } catch {}
         }
@@ -300,7 +336,7 @@ if [ -n "\$broken" ]; then
   fi
   echo "termux-code install is damaged (missing or incomplete: \$broken). Repairing..." >&2
   REPAIR_TMP="\$(mktemp 2>/dev/null || echo /tmp/tc-repair-\$\$.sh)"
-  if curl -fsSL "\$INSTALL_URL" -o "\$REPAIR_TMP" && [ -s "\$REPAIR_TMP" ] && head -1 "\$REPAIR_TMP" | grep -q bash && TERMUX_CODE_REPAIR_TRIED=1 bash "\$REPAIR_TMP" && [ -f "\$APP/bin/termux-code.mjs" ] && [ -f "\$APP/lib/tools.mjs" ]; then
+  if curl -fsSL "\$INSTALL_URL" -o "\$REPAIR_TMP" && [ -s "\$REPAIR_TMP" ] && head -1 "\$REPAIR_TMP" | grep -q bash && tail -2 "\$REPAIR_TMP" | grep -q '^main ' && TERMUX_CODE_REPAIR_TRIED=1 bash "\$REPAIR_TMP" && [ -f "\$APP/bin/termux-code.mjs" ] && [ -f "\$APP/lib/tools.mjs" ]; then
     rm -f "\$REPAIR_TMP"
     exec node "\$APP/bin/termux-code.mjs" "\$@"
   fi
@@ -427,3 +463,5 @@ command -v chromium >/dev/null 2>&1 || say "Chromium setup runs automatically wh
 
 say "Installed. cd into a project and run: termux-code"
 say "Run /doctor inside it to check phone setup with exact fix lines."
+}
+main "$@"

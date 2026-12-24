@@ -163,7 +163,7 @@ test('launcher refreshes a stale manifest after git pull and starts normally', a
   // The refreshed manifest now matches the pulled file size.
   const manifest = await readFile(path.join(app, '.install-manifest'), 'utf8');
   const size = (await stat(path.join(app, 'lib', 'tools.mjs'))).size;
-  assert.ok(manifest.includes(`${size} lib/tools.mjs`));
+  assert.match(manifest, new RegExp(`${size} [0-9a-f]{64} lib/tools\\.mjs`));
 });
 
 test('launcher self-heals a missing lib file instead of a raw stack', async (t) => {
@@ -191,6 +191,23 @@ test('launcher self-heals a truncated lib file', async (t) => {
   assert.equal(out.code, 0, out.stderr);
   assert.match(out.stderr, /Repairing/);
   assert.match(out.stdout, /termux-code 9\.9\.9/);
+});
+
+test('launcher self-heals same-size corruption via sha256 manifest', async (t) => {
+  const repo = await makeRepo(t);
+  const home = await makeHome(t);
+  assert.equal((await install(home, repo)).code, 0);
+  const manifest = await readFile(path.join(appDir(home), '.install-manifest'), 'utf8');
+  assert.match(manifest, /^\d+ [0-9a-f]{64} bin\/termux-code\.mjs$/m);
+  // Same size, wrong bytes: size-only manifest passed this silently.
+  const tools = path.join(appDir(home), 'lib', 'tools.mjs');
+  const body = await readFile(tools, 'utf8');
+  await writeFile(tools, body.replace('TOOL_SCHEMA', 'TOOL_SCHEMX'));
+  const out = await sh(launcher(home), ['--version'], { env: installEnv(home, repo) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stderr, /damaged \(missing or incomplete: lib\/tools\.mjs\)\. Repairing/);
+  assert.match(out.stdout, /termux-code 9\.9\.9/);
+  assert.match(await readFile(tools, 'utf8'), /TOOL_SCHEMA/);
 });
 
 test('repair failure is a plain message with the manual command, no stack', async (t) => {

@@ -54,6 +54,7 @@
     "tests/gateway-chat.test.mjs",
     "tests/patch-next-node-crypto.test.mjs",
     "tests/rewrite-worker-requires.test.mjs",
+    "tests/rollback-installer-grounding.test.mjs",
     "tests/horde.test.mjs",
     "tests/composio-phone.test.mjs",
     "tests/uncensored.test.mjs",
