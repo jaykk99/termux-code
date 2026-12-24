@@ -114,7 +114,7 @@ import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.m
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
-import { checkpointRelates, clearTaskCheckpoint, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
+import { checkpointRelates, clearTaskCheckpoint, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, mergeHordeJobEvent, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
 import { parseAgentHooks } from '../lib/subagent-config.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
@@ -2089,21 +2089,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           complete: (route, msgs, opts) => agent.swarmModuleWrite(route, msgs, opts),
           signal: agent.abortSignal,
           resumeBinding: resumedTask?.partial?.target ? resumedTask.partial : null,
+          seedJobs: resumedTask?.hordeJobs || [],
           onPartial: (partial) => { metrics.partial = partial; },
-          onHordeJob: (job) => {
-            if (!job?.jobId) return;
-            const jobs = (metrics.hordeJobs ||= []);
-            const prev = jobs.find((j) => j.jobId === job.jobId);
-            if (prev) { if (job.status) prev.status = job.status; }
-            else jobs.push({ jobId: job.jobId, provider: job.provider || null, model: job.modelId || null, status: job.status || 'submitted' });
-          },
+          onHordeJob: (job) => { mergeHordeJobEvent((metrics.hordeJobs ||= []), job); },
         }) : null;
         if (out?.hordeJobs?.length) {
-          const jobs = (metrics.hordeJobs ||= []);
-          for (const j of out.hordeJobs) {
-            const prev = jobs.find((x) => x.jobId === j.jobId);
-            if (prev) { if (j.status) prev.status = j.status; } else jobs.push(j);
-          }
+          for (const j of out.hordeJobs) mergeHordeJobEvent((metrics.hordeJobs ||= []), j);
         }
         if (out) {
           const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
@@ -2400,16 +2391,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // so a benchmark timeout can still record the exact Horde job id.
   const onHordeJob = (job) => {
     if (!job || typeof job !== 'object' || !job.jobId) return;
-    const jobs = (metrics.hordeJobs ||= []);
-    let entry = jobs.find((j) => j && j.jobId === job.jobId);
-    if (!entry) {
-      entry = { jobId: job.jobId, provider: job.provider || null, model: job.modelId || null };
-      jobs.push(entry);
-      if (jobs.length > 20) jobs.splice(0, jobs.length - 20);
-    }
-    entry.status = job.status || entry.status || 'submitted';
-    if (Number.isFinite(Number(job.budgetMs))) entry.budgetMs = Number(job.budgetMs);
-    entry.updatedAt = new Date().toISOString();
+    // Terminal-sticky merge + submittedAt stamped once: a stale
+    // submitted/preserved event never resurrects a consumed job,
+    // and TTL runs from submission, not last status refresh.
+    const jobs = mergeHordeJobEvent((metrics.hordeJobs ||= []), job);
+    const entry = jobs.find((j) => j.jobId === job.jobId);
     if (agent.verbose) {
       if (!cleanScreen) console.log(C.dim(`  [horde] job_id=${entry.jobId} ${entry.status} on ${entry.provider || 'horde'}/${entry.model || 'model'}`));
     }
@@ -3167,6 +3153,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } : progress;
       const checkpoint = checkpointSnapshot(state, {
         prompt: redactSecrets(resumedTask?.prompt || originalRequest),
+        // Carry original hash: rehashing truncated resumed prompt
+        // orphaned jobs/partial/packet after one resume.
+        promptHash: resumedTask?.promptHash || null,
         promptPath: activeBigPrompt?.path ?? resumedTask?.promptPath ?? null,
         stopReason,
         sessionId: agent.sessionId ?? null,
@@ -3188,8 +3177,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         buildState: activeBuildState,
         hordeJobs: [...(resumedTask?.hordeJobs || []), ...(metrics.hordeJobs || [])], // fresh terminal status last
         failurePacket: metrics.failurePacket || resumedTask?.failurePacket || null,
-        partial: (() => { const t = `${streamedThisReply || ''}${streamPending || ''}`.trim();
-          return t.length >= 20 ? { text: t, target: progress.outputFile || null } : (resumedTask?.partial || null); })(),
+        partial: (() => {
+          // Long-form partial (target/minWords/provenance) wins over
+          // streamed tail; rebind to checkpoint identity (produced
+          // this turn for this task, hash may be of the new prompt).
+          if (metrics.partial?.text) return { ...metrics.partial,
+            promptHash: resumedTask?.promptHash || metrics.partial.promptHash || null };
+          const t = `${streamedThisReply || ''}${streamPending || ''}`.trim();
+          return t.length >= 20 ? { text: t, target: progress.outputFile || null } : (resumedTask?.partial || null);
+        })(),
       });
       const result = await writeTaskCheckpointDetailed(root, checkpoint);
       if (!result.ok) lastCheckpointFailure = result;
@@ -9831,7 +9827,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText0 = messages[i].content; break; }
       }
-      recovered = open.find((r) => checkpointRelates(r, lastUserText0)) || null;
+      recovered = open.find((r) => checkpointRelates(r, lastUserText0, { strict: r.sessionId !== sessionId })) || null;
     }
     if (recovered) {
       // Only resume when this turn is about the checkpoint's task: a fresh
@@ -9840,7 +9836,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText = messages[i].content; break; }
       }
-      if (checkpointRelates(recovered, lastUserText)) {
+      if (checkpointRelates(recovered, lastUserText, { strict: Boolean(recovered.sessionId && recovered.sessionId !== sessionId) })) {
         resumedCheckpoint = recovered;
         if (recovered.sessionId && recovered.sessionId !== sessionId) adoptedFromSessionId = recovered.sessionId;
         if (isSameTaskPrompt(recovered.prompt, lastUserText)) {
@@ -10315,6 +10311,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           failurePacket: decision.packet || null,
           failurePackets,
           escalationLevel,
+          // Preserved jobs/partial survive auto-continue slices:
+          // slice 2 checkpoint must not overwrite slice 1 queue
+          // position or long-form partial with nothing.
+          hordeJobs: [...(agent.metrics?.hordeJobs || [])],
+          partial: agent.metrics?.partial || null,
+          promptHash: decision.packet?.promptHash || resumedCheckpoint?.promptHash || null,
         };
         messages.push({ role: 'user', content: autoContinueMessage(decision, originalPrompt) });
         answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
@@ -10406,6 +10408,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           if (progress.coding || progress.outputFile || outageEligibleTask({ request: lastUser })) {
             await writeTaskCheckpoint(root, checkpointSnapshot(progress, {
               prompt: resumedCheckpoint?.prompt || lastUser,
+              promptHash: resumedCheckpoint?.promptHash || null,
+              hordeJobs: [...(resumedCheckpoint?.hordeJobs || []), ...(agent.metrics?.hordeJobs || [])],
+              partial: agent.metrics?.partial || resumedCheckpoint?.partial || null,
+              failurePacket: agent.metrics?.failurePacket || resumedCheckpoint?.failurePacket || null,
               promptPath: activeBigPrompt?.path ?? resumedCheckpoint?.promptPath ?? null,
               stopReason: 'internal_error',
               sessionId,
@@ -12426,7 +12432,7 @@ async function main(workspaceOverride = null) {
     };
     const gatewayTurn = () => runFailoverTurn(
       primary, chain, msgs, tracker, (candidate, context) => gatewayCompletion(candidate, context), sessionBadModels,
-      { ...chainOpts, viaGateway: true, stopOnFailure: err => err?.gatewayTransport === true },
+      { ...chainOpts, viaGateway: true, seedHordeJobs: undefined, stopOnFailure: err => err?.gatewayTransport === true },
     );
     // Direct calls get MCP schemas in the provider's wire format.
     const directTurn = () => {
@@ -12521,12 +12527,20 @@ async function main(workspaceOverride = null) {
       await refreshCatalogueIfStale();
     }
     sessionSwarmTiming.beginProviderWait();
+    // Seed once per step: chain re-walks must not re-poll a seed
+    // job the first walk already consumed/faulted/preserved.
+    let seedSpent = false;
     try {
       return await withProviderWaitLimit(
         (signal, outputStarted) => retryChainWalk(
-          () => completeForUnderLimit(
-            msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure), effectiveToolScope, narrationOpts,
-          ),
+          () => {
+            const optsForWalk = seedSpent && narrationOpts
+              ? { ...narrationOpts, seedHordeJobs: [] } : narrationOpts;
+            seedSpent = true;
+            return completeForUnderLimit(
+              msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure), effectiveToolScope, optsForWalk,
+            );
+          },
           {
             signal,
             ...localReviewRetryOptions({
@@ -12948,7 +12962,7 @@ async function main(workspaceOverride = null) {
                 (m.provider === 'freeai' || m.provider === 'horde')),
               { taskKind: 'general' }),
             swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
-              baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId,
+              baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
             }),
           };
           const ctl = new AbortController();
@@ -13390,7 +13404,7 @@ async function main(workspaceOverride = null) {
               (m.provider === 'freeai' || m.provider === 'horde')),
             { taskKind: 'general' }),
           swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
-            baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId,
+            baseTools: false, signal: opts.signal, timeouts, verbose: false, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
           }) });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
@@ -15898,6 +15912,7 @@ async function main(workspaceOverride = null) {
         verbose: false,
         onHordeJob: opts.onHordeJob,
         onJobId: opts.onJobId,
+        resumeHordeJobId: opts.resumeHordeJobId,
       }),
       sessionId: session.meta.id ?? null,
       runId: activeRunId || null,
