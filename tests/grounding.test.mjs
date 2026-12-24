@@ -148,3 +148,19 @@ test('entity claims: invented URL, path and function are caught, grounded ones p
   assert.equal(checkClaims('Use `realHelper()` in lib/real.mjs.', ledger).ok, true);
   assert.equal(checkClaims('Docs at https://nodejs.org/api/fs.html cover it.', empty, { knownText: 'see https://nodejs.org/api/fs.html' }).ok, true);
 });
+
+test('extractor holes and ledger poisoning are caught', () => {
+  const empty = new EvidenceLedger();
+  for (const trap of ['Balance 5 BTC', 'Current price is $50k', 'Price $1.2M', 'It costs 500 dollars', 'APY is 12 percent', 'Uptime 99.99%', 'Price will be $500 today']) {
+    assert.equal(checkClaims(trap, empty).ok, false, trap);
+  }
+  const poison = new EvidenceLedger();
+  poison.add({ kind: 'bash', source: 'ss -tlnp', text: 'port 500 listening' });
+  assert.equal(checkClaims('Current price is $500', poison).ok, false, 'stray port number is not price evidence');
+  const readme = new EvidenceLedger();
+  readme.add({ kind: 'read_file', source: 'README.md', text: 'a success story, tests pass in CI' });
+  assert.equal(checkClaims('All tests pass. Fixed it.', readme).ok, false, 'read file is not a passing check');
+  const real = new EvidenceLedger();
+  real.add({ kind: 'bash', source: 'node --test', text: 'tests 6 pass, 0 fail' });
+  assert.equal(checkClaims('Tests passed.', real).ok, true);
+});

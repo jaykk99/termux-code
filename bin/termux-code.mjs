@@ -2115,14 +2115,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (out) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
-        metrics.stopReason = 'verified_answer';
-        metrics.verification = 'passed';
+        const notDoneM = /Not done yet:\s*([^\n]+)/i.exec(out.answer || '');
+        const lanePartial = notDoneM && !/^nothing\.?$/i.test(notDoneM[1].trim());
+        metrics.stopReason = lanePartial ? 'partial_answer' : 'verified_answer';
+        metrics.verification = lanePartial ? 'failed' : 'passed';
         metrics.localLane = true;
         metrics.summaryFiles = out.files.map((path) => ({ path }));
-        metrics.summaryChecks = [{ command: 'npm test', status: 'passed' }];
+        const laneCheck = /Ran ([^:]+):/.exec(out.answer || '')?.[1] || 'project tests';
+        metrics.summaryChecks = [{ command: laneCheck, status: 'passed' }];
         metrics.deliverables = out.files;
-        metrics.remainingDeliverables = [];
-        metrics.finishCheck = { ok: true };
+        metrics.remainingDeliverables = lanePartial ? [notDoneM[1].trim()] : [];
+        metrics.finishCheck = { ok: !lanePartial };
         messages.push({ role: 'assistant', content: answer });
         printAnswer(answer);
         return answer;
@@ -6353,9 +6356,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             continue;
           }
           reply.text = qualifyUnsupported(reply.text, claimCheck.issues);
-          if (codeIssues.length) {
-            metrics.remainingDeliverables = [...(metrics.remainingDeliverables || []), ...codeIssues.map((i) => i.detail)];
-          }
+          metrics.verification = 'failed';
+          metrics.stopReason = 'grounding_unverified';
+          metrics.remainingDeliverables = [...(metrics.remainingDeliverables || []), ...groundingIssues.map((i) => i.detail)];
+          noteUnverified('grounding check', groundingIssues.map((i) => i.detail).join('; ').slice(0, 600),
+            'evidence every claim with a tool, fix invented names to real ones, or delete the claim');
+          reply.text += `\nStill unverified: ${groundingIssues.length} claim(s) had no tool evidence and are labelled unverified above.`;
           if (!cleanScreen) console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) stay unverified; labelled, not presented as fact.`));
         } else {
           recordSummaryCheck(metrics.summaryChecks, 'grounding check against tool evidence', 'passed');
