@@ -27,14 +27,14 @@ test('non-numeric completion claims need a passing check in this run', () => {
   fetchOnly.add({ kind: 'fetch', source: 'https://example.com/news', text: 'release notes say tests passed for version 2' });
   assert.equal(checkClaims('Tests passed.', fetchOnly).ok, false, 'a fetched page is not a local passing check');
   const passing = new EvidenceLedger();
-  passing.add({ kind: 'bash', source: 'node --test', text: 'tests 12 pass, 0 fail, exit code 0' });
+  passing.add({ kind: 'bash', source: 'node --test', text: 'exit 0\nℹ tests 12\nℹ pass 12\nℹ fail 0' });
   assert.equal(checkClaims('Tests passed. I fixed it.', passing).ok, true);
   assert.equal(checkClaims('Tests passed (unverified).', empty).ok, true, 'an explicit unverified label stays honest');
 });
 
 test('risky money claim needs tool or two domains', () => {
   const ledger = new EvidenceLedger();
-  ledger.add({ kind: 'fetch', source: 'https://example.com/pricing', text: 'fee 3.99 percent' });
+  ledger.add({ kind: 'fetch', source: 'https://fees-a.com/pricing', text: 'fee 3.99 percent' });
   const one = checkClaims('Current fee rate is 3.99 today.', ledger);
   assert.ok(one.issues.some((i) => i.kind === 'single-source-claim'));
   ledger.add({ kind: 'fetch', source: 'https://other.org/fees', text: 'rate 3.99' });
@@ -161,7 +161,7 @@ test('extractor holes and ledger poisoning are caught', () => {
   readme.add({ kind: 'read_file', source: 'README.md', text: 'a success story, tests pass in CI' });
   assert.equal(checkClaims('All tests pass. Fixed it.', readme).ok, false, 'read file is not a passing check');
   const real = new EvidenceLedger();
-  real.add({ kind: 'bash', source: 'node --test', text: 'tests 6 pass, 0 fail' });
+  real.add({ kind: 'bash', source: 'node --test', text: 'exit 0\nℹ tests 6\nℹ pass 6\nℹ fail 0' });
   assert.equal(checkClaims('Tests passed.', real).ok, true);
 });
 

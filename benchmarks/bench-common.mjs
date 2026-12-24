@@ -247,7 +247,7 @@ export function scanRun({ prompt, stdout = '', stderr = '', before, after, chang
   const seedText = [...before.entries()].map(([rel, v]) => `${rel}\n${v.content ?? ''}`).join('\n');
   ledger.add({ kind: 'check', source: 'bench seed files', text: seedText });
   ledger.add({ kind: 'check', source: 'bench disk listing', text: [...after.keys()].join('\n') });
-  if (testsPassed === true) ledger.add({ kind: 'check', source: 'npm test', text: 'npm test passed' });
+  if (testsPassed === true) ledger.add({ kind: 'check', source: 'npm test', text: 'npm test passed', structured: true });
   // Disk-verified changed code grounds narration about it (401/429,
   // env names the lane actually wrote); prose deliverables do not
   // ground themselves.

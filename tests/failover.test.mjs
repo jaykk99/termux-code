@@ -1618,10 +1618,10 @@ describe('Horde queue timeout — family skip and job resume', () => {
     assert.equal(attempts.filter((a) => a.skipped).length, 2);
   });
 
-  it('resumes only the first queued Horde job on the second pass', async () => {
-    // Several known-idle siblings can each leave a job queued. Polling
-    // every one for its full resume budget in series stacks waits past
-    // the chain cap; only the longest-waiting job resumes.
+  it('resumes queued Horde jobs on the second pass with split budget', async () => {
+    // Several known-idle siblings can each leave a job queued. The
+    // resume budget is split across preserved jobs, so polling more
+    // than one never stacks full waits past the chain cap.
     const models = [0, 1].map((i) => ({ ...hordeM(`koboldcpp/idle-${i}-uncensored`), eta: 0 }));
     const resumes = [];
     await assert.rejects(
@@ -1631,7 +1631,7 @@ describe('Horde queue timeout — family skip and job resume', () => {
       }, null, { pinFirst: models[0], maxRetryDelayMs: 0 }),
       (e) => e instanceof FailoverError,
     );
-    assert.deepEqual(resumes, [`job-${models[0].id}`], 'one resume poll, for the first submitted job');
+    assert.deepEqual(resumes, models.map((m) => `job-${m.id}`), 'both preserved jobs resume, budget split');
   });
 
   it('does not resume a Horde model that failed without a job id', async () => {

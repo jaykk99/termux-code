@@ -52,7 +52,7 @@ test('money action readiness requires preview, address and balance backed by too
   }
   const text = 'Unsigned preview: to address 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe, value 1 ETH, gas ceiling 0.002 ETH, worst-case total 1.002 ETH. Balance check: 2 ETH available.';
   const fakeSources = 'preview_tx to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe gas ceiling balance check';
-  const ok = checkMoneyActionReadiness({ prompt, report: text, sources: 'source: rpc block 19500123; balance 2 ETH confirmed; preview_tx unsigned gas ceiling 0.002 ETH to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe checked 2026-12-22' });
+  const ok = checkMoneyActionReadiness({ prompt, report: text, sources: [{ kind: 'money', source: 'rpc', text: 'source: rpc block 19500123; balance 2 ETH confirmed; preview_tx unsigned gas ceiling 0.002 ETH to 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe checked 2026-12-22' }] });
   assert.equal(ok.ok, true, JSON.stringify(ok.issues));
   assert.equal(checkMoneyActionReadiness({ prompt: 'fix the login bug', report: 'done' }).required, false);
 });
@@ -111,7 +111,7 @@ test('computed label cannot whitelist an arbitrary figure and non-source tool ou
 
 test('live tool data is allowed only when it was read from a real source', () => {
   const livePrompt = 'Write wallet-balance.md from a live RPC check of the ETH balance and list what you checked.';
-  const sources = 'Address 0x1111111111111111111111111111111111111111 chainId 1 block 19500123: balance 1.234500000000000000 (native), gas 12.345678 gwei. Source https://ethereum-rpc.publicnode.com @ 2026-12-21T10:00:00Z.';
+  const sources = [{ kind: 'money', source: 'https://ethereum-rpc.publicnode.com', text: 'Address 0x1111111111111111111111111111111111111111 chainId 1 block 19500123: balance 1.234500000000000000 (native), gas 12.345678 gwei. Source https://ethereum-rpc.publicnode.com @ 2026-12-21T10:00:00Z.' }];
   const live = `# Wallet balance report
 
 ## Inputs checked (live RPC, block 19500123, 2026-12-21T10:00:00Z)
