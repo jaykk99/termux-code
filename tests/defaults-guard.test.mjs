@@ -51,15 +51,16 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
     assert.deepEqual(
       directModels({}, {}).map((m) => `${m.provider}/${m.id}`),
       [
+        'inferway/qwen/qwen4-35b-a3b-uncensored',
         'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
         'venice-guest/venice-uncensored-1-2',
       ],
     );
-    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['horde', 'venice-guest']);
+    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['inferway', 'horde', 'venice-guest']);
     assert.deepEqual(Object.keys(PROVIDERS), [
-      'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'horde',
+      'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'inferway', 'horde',
       'openrouter', 'deepinfra', 'venice', 'naga', 'venice-guest', 'cohere', 'anthropic', 'hf', 'gratisfy',
     ]);
   } finally {
