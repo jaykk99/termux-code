@@ -67,3 +67,12 @@ test('money tool real prompt and brief', async () => {
   assert.ok(!/DRY RUN/.test(text));
   assert.match(moneyBrief('real CC to crypto run'), /Never answer with simulation/);
 });
+
+import { simulationRequested } from '../lib/no-simulation.mjs';
+import { moneyNote } from '../lib/money.mjs';
+test('simulation negation and real money note', () => {
+  assert.equal(simulationRequested('never do simulation, do a real CC run'), false);
+  assert.equal(simulationRequested('simulation is not acceptable, do real'), false);
+  assert.equal(simulationRequested('build a simulation'), true);
+  assert.match(moneyNote('real CC to crypto buy 200 CAD BTC card'), /REAL CC RUN/);
+});
