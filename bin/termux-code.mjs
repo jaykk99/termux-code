@@ -6312,7 +6312,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (reply.text?.trim()) reportTexts.push(reply.text);
         if (root) {
           for (const file of changed) {
-            if (!/\.(?:md|txt|json)$/i.test(file)) continue;
+            if (!/\.(?:md|txt|json|csv|html|xlsx)$/i.test(file)) continue;
             try { reportTexts.push({ path: file, text: await fs.readFile(path.join(root, file), 'utf8') }); } catch { /* deleted or unreadable */ }
           }
         }
