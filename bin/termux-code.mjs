@@ -1858,7 +1858,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // parked other task could be overwritten with nothing saved for
   // either. Write the substantive task first; a verified lane
   // conclusion clears it in turn(), a partial keeps it resumable.
-  if (root && !agent.isSubagent && !chatIntent.chat
+  if (root && !agent.isSubagent && !agent.statelessOneShot && !chatIntent.chat
       && (progress.coding || progress.outputFile || progress.urls?.length
         || isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest)
         || outageEligibleTask({ request: originalRequest, resumed: Boolean(resumedTask) }))) {
@@ -10498,7 +10498,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (!existing || !(resumedCheckpoint || checkpointRelates(existing, lastUser0))) {
           const lastUser = lastUser0;
           const progress = createTaskProgress(resumedCheckpoint?.prompt || lastUser);
-          if (progress.coding || progress.outputFile || outageEligibleTask({ request: lastUser })) {
+          if ((progress.coding || progress.outputFile || outageEligibleTask({ request: lastUser }))
+              && !(agent.statelessOneShot && !resumedCheckpoint && isContinuationRequest(lastUser))) {
             await writeTaskCheckpoint(root, checkpointSnapshot(progress, {
               prompt: resumedCheckpoint?.prompt || lastUser,
               promptHash: resumedCheckpoint?.promptHash || null,
