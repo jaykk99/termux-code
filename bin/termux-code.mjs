@@ -8250,7 +8250,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         call.args?.content, call.args?.new_text, call.args?.newText, call.args?.new_string, call.args?.patch,
         ...(Array.isArray(call.args?.edits) ? call.args.edits.map((e) => e?.new_text || e?.newText || e?.new_string || '') : []),
         call.name === 'bash' || call.name === 'run_tests' ? call.args?.command : '',
-        ['todo_write','task','web_search','search','fetch_url','remember','json_query','http_request'].includes(call.name) ? JSON.stringify(call.args ?? {}) : '',
+        ['todo_write','task','web_search','search','fetch_url','remember','json_query','http_request','money','cc_crypto','wallet'].includes(call.name) ? JSON.stringify(call.args ?? {}) : '',
       ].filter((x) => typeof x === 'string' && x).join('\n');
       if (ok && !isToolErrorResult(result) && !((call.name === 'bash' || call.name === 'run_tests') && exitCodeOf(result) !== 0)) evidenceLedger.add({
         kind: authoredPath || bashWrites ? 'write' : call.name === 'fetch_url' ? 'fetch' : call.name,
