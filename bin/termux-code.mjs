@@ -7766,13 +7766,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
     }
-    // Extra-tool discipline (audit 451): a read-only ask or an
+    // Extra-tool discipline (audit 451/452): a read-only ask or an
     // exactly-one-tool ask must not silently execute an unrequested
-    // write/edit/mutating-shell call riding along in the batch. Read
+    // write/edit/mutating-shell call, riding along or lone. Read
     // calls still run; dropped calls are held with a named nudge.
     // Unknown/invalid calls are already held above and keep their
     // repair/reject reason. Edit tasks are untouched.
-    const disciplineDropped = applyToolDiscipline(reply.toolCalls, heldResults, { prompt: originalRequest });
+    // Checkpoint resume / recovered coding objective is explicit
+    // caller context: its lone write is the job, not an extra. A
+    // fresh read-only ask gets no such bypass (audit 452).
+    const disciplineDropped = applyToolDiscipline(reply.toolCalls, heldResults, {
+      prompt: originalRequest,
+      allowMutating: Boolean(resumedContinuation || resumedResearch || recoveredCoding),
+    });
     if (disciplineDropped.length && !cleanScreen) {
       console.log(C.amber(`  [tools] Dropped extra ${disciplineDropped.map((d) => d.call.name).join(', ')}: not what was asked. Nothing was written.`));
     }

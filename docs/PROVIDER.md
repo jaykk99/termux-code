@@ -11,10 +11,16 @@ while a route might recover.
    (never rotate). Other Inferway uncensored listings are 401 key-gated.
 2. AI Horde (main leg): anonymous, uncensored allowlist only (`lib/uncensored.mjs`).
    Live catalogue from `https://aihorde.net/api/v2/status/models?type=text`,
-   refreshed with TTL; a flaky fetch never shrinks the chain. Queue-aware:
-   workers whose live queue is too long (`queued` > 100 or `eta` > 60s) are
-   skipped before submit with a plain work-status line, never sent a job to
-   sit in a long queue; zero/short-queue rungs stay first. If every Horde
+   refreshed with TTL; a flaky fetch never shrinks the chain. Queue-aware
+   (one ETA table, `lib/eta-policy.mjs`): the sequential walk skips only
+   an extreme/stalled queue before submit (`queued` > 25,000 or
+   `eta` > 1,800s), with a plain work-status line; the race preflight is
+   stricter (`eta` > 120s is too long for a racer, same queued cap) and
+   idle is `eta` <= 30s. Cold race ordering seeds the proven direct/no-eta
+   front route (Inferway only) at ~3s and cold Horde generation at ~15s on top of
+   queue eta, so the cold pair is Inferway lead + Horde hedge instead of
+   Horde+Horde; a warm latency EMA replaces both seeds. The 429 race-park
+   check covers only the chosen racers, not every candidate. If every Horde
    route is parked or too long, the walk goes straight to direct/browser
    routes. Idle rungs first, early-abandon queues nobody picks up, resume
    polling a submitted job instead of resubmitting. A generating job gets its
@@ -93,6 +99,6 @@ tests), `AIHORDE_API_KEY` (optional, raises Horde priority),
 `TERMUX_CODE_OUTAGE_WAIT_MS` (0 disables outage waiting),
 `TERMUX_CODE_STALL_MS` (no token/tool/queue progress before a route is
 cancelled as stuck and the same step resumes on the next route; default
-105s, venice-guest exempt), `TERMUX_CODE_STEP_CEILING_MS` (hard cap for
-one model step even while output trickles; default 600s),
+90s, venice-guest exempt), `TERMUX_CODE_STEP_CEILING_MS` (hard cap for
+one model step even while output trickles; default 360s),
 `TERMUX_MAX_TOKENS` (reply ceiling).

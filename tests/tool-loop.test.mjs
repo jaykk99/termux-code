@@ -78,8 +78,12 @@ describe('tool calling — the loop does real multi-step work', () => {
   it('explains a failed shell command instead of printing a bare exit code', async () => {
     let calls = 0;
     await withRoot(async (root) => {
+      // Audit 452: a lone cp on the read-only default prompt is
+      // held; this test is about shell-failure narration, so ask
+      // for the run explicitly.
+      const runMessages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Run cp a b' }];
       const { lines } = await captureLog(() => turn(
-        model, messages(), null, root,
+        model, runMessages, null, root,
         async () => (++calls === 1
           ? proposed([call('bash', { command: 'cp a b' })])
           : answer('done')),
