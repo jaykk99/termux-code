@@ -91,3 +91,20 @@ claim check runs for autopilot cycles even when quality gates are off
 cycle labelled completed-grounding-unverified (partial, never
 verified) instead of looping to the cap. Invented claims still block
 whenever the check runs. Tests: tests/audit-449.test.mjs registered.
+
+## Audit 454 — anchor farming ceiling, big-task coverage/spec, candidate handle (2026-12-25) tc10c
+
+Controlled only, not a live pass. Answer-only autopilot: anchor-only
+novelty (coined entity + new number in a repeated frame) progresses
+only on a grounding pass; ungrounded/grounding-off distinct cycles
+stop partial labelled grounding-unverified at ceiling 4, while
+grounded distinct research gets ceiling 16 (budget-scaled to 20/24
+on multi-hour budgets) so 12 grounded cycles complete. Big-task
+lane: 100% named-file coverage before Done (missing named = partial
+listing the exact files, nothing written) and Python/sqlite/GUI or
+other non-JS spec keywords are a partial exact blocker, never the
+JS template as Done; callers fall through to the model path. CC
+candidate handles carry milliseconds plus a content hash so
+same-second identical saves are distinct and owner-selectable; the
+old handle format still resolves when unique. Tests:
+tests/audit-454.test.mjs registered.

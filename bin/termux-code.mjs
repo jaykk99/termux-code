@@ -2251,7 +2251,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const { runBigTaskLane } = await import('../lib/big-task-lane.mjs');
       const started = Date.now();
       const out = await runBigTaskLane(root, originalRequest);
-      if (out) {
+      // Partial (missing named files / spec mismatch) is not Done:
+      // fall through to the model path, never verify the template.
+      if (out && !out.partial) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
         // Record the real evidence, or completion/auto-continue
         // re-litigates a verified build and re-runs the lane in a
@@ -11783,7 +11785,8 @@ async function main(workspaceOverride = null) {
         }
         if (!earlyOut) {
           const { runBigTaskLane } = await import('../lib/big-task-lane.mjs');
-          earlyOut = await runBigTaskLane(root, prompt);
+          const bigOut = await runBigTaskLane(root, prompt);
+          earlyOut = bigOut && !bigOut.partial ? bigOut : null;
         }
         if (!earlyOut) {
           const { runSwarmLane } = await import('../lib/swarm-lane.mjs');
@@ -13566,6 +13569,8 @@ async function main(workspaceOverride = null) {
           return {
             answer: typeof cycleAnswer === 'string' ? cycleAnswer : null,
             progressed: evidence.progressed,
+            deterministicProgressed: evidence.deterministicProgressed,
+            answerProgressed: evidence.answerProgressed,
             verified: evidence.verified,
             answerOnly: evidence.answerOnly,
             groundingOk: evidence.groundingOk,
@@ -13583,7 +13588,9 @@ async function main(workspaceOverride = null) {
         budget: 'time budget reached — work is left undone',
         blocked: `blocked: ${result.blocked}`,
         stalled: 'stopped: the last cycle made no progress',
-        'answer-progress-ceiling': `stopped partial: answer-only progressed-cycle ceiling (${result.answerProgressCeiling}) reached without a verified completion`,
+        'answer-progress-ceiling': result.groundingUnverified
+          ? `stopped partial, grounding unverified: ungrounded answer-progress ceiling (${result.answerProgressCeiling}) reached without a grounding pass or verified completion`
+          : `stopped partial: answer-only progressed-cycle ceiling (${result.answerProgressCeiling}) reached without a verified completion`,
         'completed-grounding-unverified': 'completed, grounding unverified (grounding gate did not run; not verified)',
         cancelled: 'cancelled',
         provider_wait_limit: 'provider wait limit reached',
