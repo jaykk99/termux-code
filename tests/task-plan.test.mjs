@@ -47,7 +47,7 @@ test('parses the todo tool output and marks the current step', () => {
   const lines = planLines(steps).join('\n');
   assert.match(lines, /✓ read/);
   assert.match(lines, /▸ 2\. write tests/);
-  assert.match(lines, /1\/3 steps done/);
+  assert.match(lines, /1\/3 steps marked done/);
   assert.equal(pendingPlanText(steps), 'write tests; run them');
   assert.equal(planKey(steps), planKey(parseTodoBoard(todoText(steps))));
   assert.deepEqual(planRecord(steps), steps);
