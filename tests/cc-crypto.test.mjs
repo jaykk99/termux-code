@@ -70,7 +70,7 @@ import { stallMsForRoute } from '../lib/failover.mjs';
 test('100B+ flagship: workhorse drives heavy, flagship escalation behind, busy stays depth, Hermes cap wins', () => {
   const glm = { id: 'GLM-Steam-320B-A18B', provider: 'horde', auth: 'horde', params: 320, eta: 10, workers: 1 };
   const busy = { ...glm, eta: 225 };
-  const qwen = { id: 'Qwen/Qwen4-35B-A3B', provider: 'horde', auth: 'horde', params: 35, eta: 0, workers: 5 };
+  const qwen = { id: 'koboldcpp/Qwen4-35B-A3B-Uncensored', provider: 'horde', auth: 'horde', params: 35, eta: 0, workers: 5 }; // non-demoted sibling drives (444)
   assert.equal(isBigFlagship(glm), true);
   assert.equal(isBigFlagship(busy), false);
   assert.equal(isBigFlagship({ id: 'hermes-4-405b', provider: 'openrouter', params: 405 }), false);

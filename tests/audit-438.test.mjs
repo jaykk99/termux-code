@@ -160,12 +160,13 @@ describe('audit-438 Horde idle-bucket ordering', () => {
   ];
 
   it('eta0 pins seat ahead of eta24 inside the idle bucket (guest pick)', () => {
+    // Audit 444: Qwen/Qwen4-35B-A3B demoted (padlock partial FAIL)
+    // seats below both, eta 0 notwithstanding.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
-      'Qwen/Qwen4-35B-A3B',
       'koboldcpp/gemma-4-31B-it-heretic',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'Qwen/Qwen4-35B-A3B',
     ]);
-    assert.ok(hordeIdleScore('Qwen/Qwen4-35B-A3B', 0, 2) < hordeIdleScore('aphrodite/TheDrummer/Skyfall-31B-v4.2', 24, 6));
     assert.ok(hordeIdleScore('koboldcpp/gemma-4-31B-it-heretic', 0, 12) < hordeIdleScore('aphrodite/TheDrummer/Skyfall-31B-v4.2', 24, 6));
   });
 
@@ -174,9 +175,9 @@ describe('audit-438 Horde idle-bucket ordering', () => {
     responder = () => jsonRes(rows);
     const models = await fetchHordeLiveModels({});
     assert.deepEqual(models.map((m) => m.id), [
-      'Qwen/Qwen4-35B-A3B',
       'koboldcpp/gemma-4-31B-it-heretic',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'Qwen/Qwen4-35B-A3B',
     ]);
   });
 
