@@ -56,3 +56,16 @@ describe('clean screen default', () => {
     assert.deepEqual(out, ['  Did: edited slug.mjs\n', '  Continuing on the tests...\n']);
   });
 });
+
+it('held checks never claim success when a transport returned ok', () => {
+  for (const result of ['TESTS_PROTECTED: cannot run this check', 'INVALID_ARGS: missing command', 'NODE_TEST: skipped by policy']) {
+    const line = didLine({ name: 'run_tests', args: {} }, { ok: true, result });
+    assert.match(line, /not verified/i);
+    assert.doesNotMatch(line, /passed|continuing|trying/i);
+  }
+});
+it('held output never repeats commands or result payloads in compact display', () => {
+  const line = didLine({ name: 'bash', args: { command: 'echo harmless-fixture' } }, { ok: false, result: 'TESTS_PROTECTED: dummy-private-fixture' });
+  assert.match(line, /not verified/i);
+  assert.doesNotMatch(line, /harmless-fixture|dummy-private-fixture|continuing|trying/i);
+});
