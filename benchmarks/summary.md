@@ -71,3 +71,23 @@ blocker lists savedAt/provider/quoted/remainder per candidate, and a
 unique tx-amount-vs-quote/remainder match within tolerance resolves
 before blocking; ambiguous stays an exact blocker. Tests:
 tests/audit-448.test.mjs registered.
+
+## PR #449 — autopilot answer loop: synonym folding, anchor novelty, progressed ceiling, grounding state (2026-12-25)
+
+Controlled only, not a live pass. Answer novelty now folds a bounded
+synonym dictionary (common research verbs/nouns/adjectives) to
+canonical stems before overlap, so a synonym paraphrase no longer
+reads distinct; distinct also requires a new claim anchor vs priors
+(capitalized entity, number, quoted term, URL/domain) or a cluster of
+four novel content nouns, while distinct substantive research answers
+still progress and complete grounded. Answer-only progressed cycles
+have an absolute ceiling of 8, stopping partial with reason
+answer-progress-ceiling instead of rotating synonyms toward 40.
+Grounding state is explicit: a clean pass deletes stale
+metrics.groundingIssues (new issues replace old), a recorded pass
+supersedes leftover issues in autopilot evidence, the cheap local
+claim check runs for autopilot cycles even when quality gates are off
+(scripted), and grounding:'off' answer-only TASK COMPLETE ends in one
+cycle labelled completed-grounding-unverified (partial, never
+verified) instead of looping to the cap. Invented claims still block
+whenever the check runs. Tests: tests/audit-449.test.mjs registered.
