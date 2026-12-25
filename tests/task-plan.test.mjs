@@ -278,7 +278,7 @@ test('a killed run leaves its plan on disk, and the next run shows the open step
     const logs = [];
     const realLog = console.log;
     console.log = (...a) => logs.push(a.join(' '));
-    const messages = [];
+    const messages = [{ role: 'user', content: 'continue' }]; // explicit continuation resumes (audit #437: empty prompt relates to nothing)
     try {
       await turn(
         model, messages,
