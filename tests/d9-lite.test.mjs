@@ -215,8 +215,9 @@ describe('D9-lite write classification', () => {
       trail.record({ tool: 'write_file', args: { path: 'b.txt', content: 'x' }, ok: true });
       trail.record({ tool: 'bash', args: { command: 'touch ~/.cache/a' }, ok: true });
       trail.record({ tool: 'bash', args: { command: 'echo x > /tmp/d9-summary-out.txt' }, ok: true });
-      assert.equal(trail.summaryLine(), 'writes: 2 in project, 1 in home, 1 outside');
-      assert.equal(formatWriteSummary({ project: 12, home: 3, outside: 1 }), 'writes: 12 in project, 3 in home, 1 outside');
+      assert.equal(trail.summaryLine(), 'writes: 2 in project, 1 in home, 1 outside — review recorded non-project write targets before resuming');
+      assert.equal(formatWriteSummary({ project: 12, home: 3, outside: 1 }), 'writes: 12 in project, 3 in home, 1 outside — review recorded non-project write targets before resuming');
+      assert.equal(formatWriteSummary({ project: 0, home: 1, outside: 0 }), 'writes: 0 in project, 1 in home, 0 outside — review recorded non-project write targets before resuming');
     } finally {
       await fs.rm(dirs.base, { recursive: true, force: true });
     }
@@ -490,7 +491,7 @@ describe('D9-lite audit reader', () => {
       assert.equal(view.ok, true);
       assert.equal(view.lines.length, 2);
       assert.match(view.lines.join('\n'), /bash/);
-      assert.equal(formatWriteSummary(view.summary), 'writes: 0 in project, 1 in home, 1 outside');
+      assert.equal(formatWriteSummary(view.summary), 'writes: 0 in project, 1 in home, 1 outside — review recorded non-project write targets before resuming');
       const jsonView = await auditView({ root: dirs.root, runId, limit: 2, json: true });
       assert.equal(jsonView.lines.length, 2);
       assert.deepEqual(JSON.parse(jsonView.lines[0]).tool, 'bash');
