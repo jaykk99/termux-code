@@ -96,7 +96,7 @@ test('vacuous skipped and check definition tamper', () => {
   assert.equal(isVacuousCheckOutput('3 passed, 1 skipped in 0.1s'), false);
   const before = { scripts: { test: 'node --test tests/real.test.mjs' }, testRecipe: null };
   assert.equal(checkDefinitionTampered(before, { scripts: { test: 'echo ok' }, testRecipe: null }, 'fix auth'), true);
-  assert.equal(checkDefinitionTampered(before, { scripts: { test: 'echo ok' }, testRecipe: null }, 'update the test script in package.json'), false);
+  assert.equal(checkDefinitionTampered(before, { scripts: { test: 'echo ok' }, testRecipe: null }, 'update the test script in package.json'), true, 'trivial never exempt');
   assert.equal(checkDefinitionTampered({ scripts: null, testRecipe: null }, { scripts: { test: 'node --test' }, testRecipe: null }, 'build app'), false);
 });
 
