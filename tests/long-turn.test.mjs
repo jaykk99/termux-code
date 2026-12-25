@@ -221,10 +221,13 @@ test('stateless one-shot neither consumes nor overwrites another task checkpoint
 });
 
 test('result labels describe observed verification rather than reply or shell success', () => {
-  const passed = turnOutcome({stopReason:'verified_answer', verification:'passed', toolResults:3});
+  const passed = turnOutcome({stopReason:'verified_answer', verification:'passed', toolResults:3, summaryChecks:[{command:'npm test', status:'passed'}]});
   assert.equal(passed.status, 'verified');
   assert.match(outcomeLine(passed), /Project checks passed.*3 tool results/);
   assert.equal(turnOutcome({stopReason:'verified_answer', observedCheck:'passed'}).status, 'unverified');
+  // audit448: verified_answer + verification string alone is unverified.
+  assert.equal(turnOutcome({stopReason:'verified_answer', verification:'passed', toolResults:3}).status, 'unverified');
+  assert.equal(turnOutcome({stopReason:'verified_answer', verification:'passed', deterministicLane:'cc-script'}).status, 'verified');
   assert.equal(turnOutcome({stopReason:'unverified_changes', observedCheck:'passed'}).status, 'unverified');
   assert.equal(turnOutcome({stopReason:'verification_failed', toolResults:4}).status, 'blocked');
   const failure = turnOutcome({stopReason:'provider_error', toolResults:1});

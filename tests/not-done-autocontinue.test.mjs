@@ -66,8 +66,14 @@ describe('done / not done yet / next', () => {
     assert.match(text, /## Done\n\n- created a\.txt/);
     assert.match(text, /## Not done yet\n\n- Create c\.txt — /);
     assert.match(text, /## Next\n\ncontinue with: Create c\.txt/);
-    assert.ok(doneNotDoneLines({ stopReason: 'verified_answer', verification: 'passed' })
+    // audit448: verified_answer alone is partial; paired with a
+    // recorded passed check it concludes verified.
+    assert.ok(!doneNotDoneLines({ stopReason: 'verified_answer', verification: 'passed' })
       .some((l) => l.includes('None. Everything asked for is done and verified.')));
+    assert.ok(doneNotDoneLines({
+      stopReason: 'verified_answer', verification: 'passed',
+      summaryChecks: [{ command: 'node --test', status: 'passed' }],
+    }).some((l) => l.includes('None. Everything asked for is done and verified.')));
   });
 
   it('provider failure is recoverable: switch route and continue in the same run', () => {

@@ -100,7 +100,7 @@ test('436 punctuation/backtick/quoted objective filenames verify; ../ and outsid
   assert.equal(evidence(root, objective, baseline, new Map()).verified, true);
 });
 
-test('436 failed check vetoes verified; passed check and verified_answer legs kept', () => {
+test('436 failed check vetoes verified; passed check leg kept, verified_answer alone partial (448)', () => {
   const root = workspace();
   const objective = 'create report.md';
   const baseline = snapshotObjectiveFiles(objective, root);
@@ -111,8 +111,16 @@ test('436 failed check vetoes verified; passed check and verified_answer legs ke
   assert.equal(evidence(root, 'do the thing', new Map(), new Map(), {
     verification: 'passed',
   }).verified, true);
+  // audit448: verified_answer alone is partial, never verified; paired
+  // with a recorded passed check it verifies.
+  const alone = evidence(root, 'do the thing', new Map(), new Map(), {
+    stopReason: 'verified_answer',
+  });
+  assert.equal(alone.verified, false);
+  assert.equal(alone.partial, true);
   assert.equal(evidence(root, 'do the thing', new Map(), new Map(), {
     stopReason: 'verified_answer',
+    summaryChecks: [{ command: 'npm test', status: 'passed' }],
   }).verified, true);
   const passed = evidence(root, 'do the thing', new Map(), new Map(), {
     summaryChecks: [{ command: 'npm test', status: 'passed' }],
