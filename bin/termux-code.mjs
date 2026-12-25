@@ -8036,6 +8036,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
             userPrompt: originalRequest,
+            isSubagent: agent.isSubagent === true,
             promptContext: stagedPromptContext || null,
             chunkChars: adaptiveState.chunk,
             onSectionRead: (id) => { promptPathGuard.readSections.add(id); void queuePhaseFlush(); },
@@ -8048,7 +8049,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // never ranks as verified.
             fetchedEvidence: evidenceLedger.entries
               .filter((e) => e.kind === 'fetch' && /^https:\/\//i.test(String(e.source || '')))
-              .map((e) => ({ url: e.source, text: e.evidenceText || '' })),
+              .map((e) => ({ url: e.source, text: e.evidenceText || '', at: e.at ? new Date(e.at).toISOString() : null })),
             // The read_resource and search_tools tools resolve against the same live
             // list the namespaced MCP tools use; search_tools also marks schemas loaded.
             mcpServers: agent.mcpServers || [],
@@ -8391,9 +8392,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       });
       if (ok && call.name === 'money' && call.args?.action === 'check_address') {
         const m = /^(0x[0-9a-fA-F]{40}) \([^)]*\) chainId (\d+) block (\d+): balance ([0-9.]+).*?Source (\S+) @ (\S+?)(?:\. Explorer: (\S+))? /.exec(String(result ?? ''));
-        if (m && [1, 137, 56, 42161, 8453, 10].includes(Number(m[2]))) {
+        // Ownership binding: a rich whale/exchange address the model
+        // picked is a real balance but invented attribution. Real
+        // wealth only when the owner named that address in the ask
+        // (never a subagent prompt) and asset is chain-specific.
+        const chainAsset = { 1: 'ETH', 137: 'POL', 56: 'BNB', 42161: 'ETH', 8453: 'ETH', 10: 'ETH' }[Number(m?.[2])];
+        if (m && chainAsset && !agent.isSubagent
+          && String(originalRequest || '').toLowerCase().includes(m[1].toLowerCase())) {
           metrics.wealthEvidence = [...(metrics.wealthEvidence || []), {
-            kind: 'wallet-balance', address: m[1], amount: m[4], asset: 'native',
+            kind: 'wallet-balance', address: m[1], amount: m[4], asset: chainAsset,
             block: Number(m[3]), checkedAt: m[6], evidenceUrl: m[7] || m[5], source: m[5], harnessVerified: true,
           }];
         }
@@ -13368,14 +13375,17 @@ async function main(workspaceOverride = null) {
           await persist();
           return {
             answer: typeof cycleAnswer === 'string' ? cycleAnswer : null,
-            // Progress is work evidence, not a reply: files changed,
-            // a check ran, or tools returned. An answer alone resets
-            // nothing cross-cycle (autopilot stall budget).
+            // Progress is a verified milestone, not any tool result:
+            // one read/failing check/search reset no-progress and
+            // paraphrase rotation burned all 40 cycles. Files landed
+            // or a passing check only.
             progressed: Boolean(
               (cycleAgent.metrics?.summaryFiles?.length || 0) > 0 ||
-              (cycleAgent.metrics?.summaryChecks?.length || 0) > 0 ||
-              (cycleAgent.metrics?.toolResults || 0) > 0
+              (cycleAgent.metrics?.summaryChecks || []).some((c) => c?.status === 'passed') ||
+              cycleAgent.metrics?.verification === 'passed'
             ),
+            verified: cycleAgent.metrics?.verification === 'passed'
+              || ['verified_answer', 'model_answer'].includes(cycleAgent.metrics?.stopReason),
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
               ? cycleAgent.metrics.stopReason : null,
