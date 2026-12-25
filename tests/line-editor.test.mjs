@@ -214,3 +214,28 @@ test('UTF-8 from a phone keyboard is preserved across byte chunks', async () => 
     editor.close();
   }
 });
+
+for (const mode of ['question', 'queue']) {
+  test('a fragmented terminal paste waits for Enter in ' + mode + ' mode', () => {
+    const { input, output } = harness();
+    const editor = new LineEditor({ input, output });
+    const submissions = [];
+    const collect = value => submissions.push(value);
+    try {
+      if (mode === 'question') editor.question('> ', collect);
+      else editor.startQueueCapture({ onSubmit: collect });
+      assert.ok(output.chunks.includes('\x1b[?2004h'));
+      const body = 'first\r\n' + 'long line 😀 '.repeat(9000) + '\r\nlast\r\n';
+      for (const byte of Buffer.from('\x1b[200~')) input.emit('data', Buffer.from([byte]));
+      const bytes = Buffer.from(body);
+      for (let i = 0; i < bytes.length; i += 997) input.emit('data', bytes.subarray(i, i + 997));
+      for (const byte of Buffer.from('\x1b[201~')) input.emit('data', Buffer.from([byte]));
+      assert.deepEqual(submissions, []);
+      type(input, '\r');
+      assert.deepEqual(submissions, [body.replaceAll('\r\n', '\n')]);
+    } finally {
+      editor.close();
+    }
+    assert.ok(output.chunks.includes('\x1b[?2004l'));
+  });
+}
