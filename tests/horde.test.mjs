@@ -135,13 +135,13 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 10 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
-    // Slice E flagship-first: idle bucket by preferred order (Qwen4,
-    // Cydonia), weak E4B/E2B unpinned behind them biggest-first, busy
-    // Qwen3.5 last despite its size.
+    // Slice E flagship-first, audit 444 demote: Qwen/Qwen4-35B-A3B
+    // (padlock partial FAIL) seats below Cydonia and the E4B depth
+    // in the idle bucket; busy Qwen3.5 still last despite its size.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
-      'Qwen/Qwen4-35B-A3B',
       'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      'Qwen/Qwen4-35B-A3B',
       'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
     ]);
   });
