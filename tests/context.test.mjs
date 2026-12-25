@@ -288,11 +288,11 @@ describe('compactInPlace', () => {
       keepChars: 60,
       summarize: async (prompt) => {
         assert.match(prompt, /Transcript to compress/);
-        return 'MODEL SUMMARY: widget built, settings added.';
+        return '## What was asked\nModel summary: widget built, settings added.\n## Decisions\nSettings page added.\n## Files touched\nwidget.js and settings.js\n## What is left\nRefresh the widget every minute.';
       },
     });
     assert.equal(res.usedModel, true);
-    assert.match(msgs.map((m) => String(m.content)).join('\n'), /MODEL SUMMARY/);
+    assert.match(msgs.map((m) => String(m.content)).join('\n'), /Model summary: widget built/);
   });
 
   it('falls back to the digest when the summarizer times out', async () => {
@@ -325,7 +325,7 @@ describe('compactInPlace', () => {
     await compactInPlace(msgs, { force: true, keepChars: 75 });
     msgs.push(u('write a README for the widget'), a('I will explain setup.'));
     await compactInPlace(msgs, {
-      force: true, keepChars: 70, summarize: async () => 'The README is the next step.',
+      force: true, keepChars: 70, summarize: async () => '## What was asked\nBuild the widget.\n## Decisions\nWidget work continued.\n## Files touched\nwidget.js\n## What is left\nWrite the README next.',
     });
     const summary = msgs.find(m => m.role === 'user').content;
     assert.match(summary, /and make the widget refresh every minute/);
@@ -336,7 +336,7 @@ describe('compactInPlace', () => {
     const moduleUrl = new URL('../lib/context.mjs', import.meta.url).href;
     const script = `import { compactInPlace } from ${JSON.stringify(moduleUrl)};
       const messages = [{role:'user',content:'start'},{role:'assistant',content:'work'},{role:'user',content:'finish'}];
-      const result = await compactInPlace(messages, {force:true,keepChars:10,timeoutMs:8000,summarize:async()=>'brief'});
+      const result = await compactInPlace(messages, {force:true,keepChars:10,timeoutMs:8000,summarize:async()=>'## What was asked\\nStart.\\n## Decisions\\nWork.\\n## Files touched\\nNo files named.\\n## What is left\\nFinish.'});
       if (!result?.usedModel) process.exitCode = 1;`;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 1500, encoding: 'utf8' });
     assert.ifError(child.error);
@@ -345,13 +345,13 @@ describe('compactInPlace', () => {
 
   it('folds a previous summary in instead of stacking summaries', async () => {
     const msgs = bigHistory();
-    await compactInPlace(msgs, { force: true, keepChars: 60, summarize: async () => 'FIRST SUMMARY' });
+    await compactInPlace(msgs, { force: true, keepChars: 60, summarize: async () => '## What was asked\nFirst summary marker.\n## Decisions\nWidget work continued.\n## Files touched\nwidget.js\n## What is left\nRefresh the widget.' });
     // Grow it again and compact a second time.
     msgs.push(u('one more change please'), a('done that too'));
-    await compactInPlace(msgs, { force: true, keepChars: 60, summarize: async () => 'SECOND SUMMARY' });
+    await compactInPlace(msgs, { force: true, keepChars: 60, summarize: async () => '## What was asked\nSecond summary marker.\n## Decisions\nWidget work continued.\n## Files touched\nNo files named.\n## What is left\nRefresh the widget.' });
     const joined = msgs.map((m) => String(m.content)).join('\n');
     assert.equal(joined.split(SUMMARY_MARK).length - 1, 1, 'exactly one summary marker');
-    assert.match(joined, /SECOND SUMMARY/);
+    assert.match(joined, /Second summary marker/);
   });
 
   it('returns null when no clean cut exists', async () => {

@@ -43,7 +43,7 @@ describe('compaction keeps task state', () => {
     const res = await compactInPlace(messages, {
       force: true,
       keepChars: 2_000,
-      summarize: async () => 'The parser work is half done; tests are the open item.',
+      summarize: async () => '## What was asked\nBuild the parser.\n## Decisions\nThe parser work is half done.\n## Files touched\nNo files named.\n## What is left\nTests are the open item.',
     });
     assert.ok(res, 'compaction ran');
     const joined = messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
@@ -55,7 +55,7 @@ describe('compaction keeps task state', () => {
 
   it('does not lose the model summary when the todo lived in the dropped part', async () => {
     const messages = planMessages();
-    await compactInPlace(messages, { force: true, keepChars: 1_500, summarize: async () => 'summary from the model' });
+    await compactInPlace(messages, { force: true, keepChars: 1_500, summarize: async () => '## What was asked\nBuild the parser.\n## Decisions\nThe summary from the model.\n## Files touched\nNo files named.\n## What is left\nFinish the tests.' });
     const joined = messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
     assert.match(joined, /summary from the model/);
     assert.match(joined, /Task plan/);
