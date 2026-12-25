@@ -117,7 +117,7 @@ test('model cc_run args bound to ask; paper action refused on real ask', async (
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cc-bind-'));
   const bad = await runMoneyTool(
     { action: 'cc_run', coin: 'BTC', payCad: 2000, address: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', network: 'bitcoin' },
-    { fetchImpl, stateDir: dir, userPrompt: 'real buy 200 CAD BTC card to my own wallet' });
+    { fetchImpl, stateDir: dir, userPrompt: 'real buy 200 CAD BTC card to bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq bitcoin network' });
   assert.match(bad, /do not match the owner's ask/);
   const paper = await runMoneyTool({ action: 'exchange_demo', payCad: 200 },
     { fetchImpl, stateDir: dir, userPrompt: 'real buy 200 CAD BTC card' });
