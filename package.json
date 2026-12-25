@@ -339,6 +339,7 @@
     "tests/snag-pair-394.test.mjs",
     "tests/audit-396.test.mjs",
     "tests/audit-397.test.mjs",
-    "tests/audit-398.test.mjs"
+    "tests/audit-398.test.mjs",
+    "tests/audit-399.test.mjs"
   ]
 }
