@@ -181,3 +181,5 @@ real keyless task on the phone with the updated `main`.
 Command: `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`
 
 Result: exit 0 — 4286 tests, 4286 pass, 0 fail. (The suite regenerated `benchmarks/pentest-report.md`; that test artifact was reverted and is not part of this change.)
+
+`origin/main` advanced while this was being pushed (audit442/443 commits, up to 1ca20a1), so that tip was merged cleanly into `main`. After the merge the focused affected set (endless-guest, venice-guest, venice-guest-worker, all-routes-consistency, failover, agent, models, cli-once, clean-screen, narration, audit-442, audit-443) ran 418 tests, 418 pass, 0 fail, and the local proof script was rerun with the same PROOF OK result.
