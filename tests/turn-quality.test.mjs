@@ -98,7 +98,8 @@ test('a final claim after a failed tool gets the real error back and a different
 test('feeds the model a specific recovery step after a rejected shell flag', async () => {
   const root = await tmp();
   try {
-    const { messages } = await drive(root, 'Inspect the command output', [
+    // Audit 452: lone unknown shell on a read ask is held; ask to run it.
+    const { messages } = await drive(root, 'Run the command and inspect the output', [
       call('b1', 'bash', {command: `node -e "console.error('unknown flag: --asset');process.exit(2)"`}),
       done('Everything works now.'),
       done('The command did not accept the flag.'),

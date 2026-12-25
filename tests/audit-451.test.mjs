@@ -158,11 +158,14 @@ test('451 mutating shell/delete dropped on read intent; unknown keeps its reason
   assert.equal(dropped.length, 1);
   assert.equal(dropped[0].call.name, 'bash');
   assert.equal(held.get(unknown), 'UNKNOWN_TOOL: no such tool', 'existing reject untouched');
-  // A lone mutating call is not an extra: it executes as before
-  // (resume/fix flows), and finish/continue asks are not read-only.
-  assert.deepEqual(applyToolDiscipline(
-    [{ name: 'write_file', args: { path: 'c.mjs', content: 'x' } }], new Map(),
-    { prompt: 'List the files here' }), []);
+  // Audit 452 superseded the lone-call exemption: a lone mutating
+  // call on a read ask is held too (resume/fix flows pass
+  // allowMutating). Finish/continue asks are not read-only.
+  const loneHeld = new Map();
+  const lone = { name: 'write_file', args: { path: 'c.mjs', content: 'x' } };
+  assert.equal(applyToolDiscipline([lone], loneHeld,
+    { prompt: 'List the files here' }).length, 1);
+  assert.match(loneHeld.get(lone), /EXTRA_TOOL_DROPPED: write_file/);
   assert.equal(promptToolIntent('Finish the project: src/a.mjs, src/b.mjs with a real check').readOnly, false);
 });
 
