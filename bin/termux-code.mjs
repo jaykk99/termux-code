@@ -1949,12 +1949,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         printAnswer(answer);
         return answer;
       }
-      const { parseCcIntent, runCcScript } = await import('../lib/cc-script.mjs');
+      const { parseCcIntent, runCcScript, ownerTxFromPrompt } = await import('../lib/cc-script.mjs');
       const ccIntent = parseCcIntent(String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
       if (ccIntent) {
         const out = ccIntent.ambiguous || ccIntent.needsAmount
           ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
-          : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: currentRequest });
+          : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: currentRequest, verifyTx: ownerTxFromPrompt(currentRequest) });
         const answer = out.ok
           ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? 'DRY RUN — say real run for live checkout prep' : 'LIVE'}`
           : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
@@ -11609,12 +11609,12 @@ async function main(workspaceOverride = null) {
         const { runBusinessMoneyLane } = await import('../lib/business-money-lane.mjs');
         earlyOut = runBusinessMoneyLane(root, prompt);
         if (!earlyOut) {
-          const { parseCcIntent, runCcScript } = await import('../lib/cc-script.mjs');
+          const { parseCcIntent, runCcScript, ownerTxFromPrompt } = await import('../lib/cc-script.mjs');
           const ccIntent = parseCcIntent(String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
           if (ccIntent) {
             const out = ccIntent.ambiguous || ccIntent.needsAmount
               ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
-              : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: prompt });
+              : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: prompt, verifyTx: ownerTxFromPrompt(prompt) });
             const answer = out.ok
               ? `${out.text}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : 'DRY RUN, say real run for live checkout prep'}`
               : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
