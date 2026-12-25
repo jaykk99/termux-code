@@ -22,7 +22,7 @@ import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
@@ -172,6 +172,7 @@ import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeate
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
+import { applyToolDiscipline } from '../lib/tool-discipline.mjs';
 import { createPlanStepCap, planStepCapMsFromEnv } from '../lib/plan-step-cap.mjs';
 import { isSearchSuccess, isSearchUnavailable, searchStatus, webBudgetForRoute } from '../lib/web.mjs';
 import { recordWebSearchEvidence, recordWebFetchEvidence, recordWebAnswerEvidence } from '../lib/web-evidence.mjs';
@@ -1386,6 +1387,7 @@ export function isNoWorkToolResult(result) {
     text.startsWith('Unknown tool:') ||
     text.startsWith('INVALID_ARGS:') ||
     text.startsWith('UNKNOWN_TOOL:') ||
+    text.startsWith('EXTRA_TOOL_DROPPED:') ||
     text.startsWith('Unknown todo action') ||
     text.startsWith('Sub-agents are not available') ||
     text.startsWith('task needs a ') ||
@@ -7764,6 +7766,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
     }
+    // Extra-tool discipline (audit 451): a read-only ask or an
+    // exactly-one-tool ask must not silently execute an unrequested
+    // write/edit/mutating-shell call riding along in the batch. Read
+    // calls still run; dropped calls are held with a named nudge.
+    // Unknown/invalid calls are already held above and keep their
+    // repair/reject reason. Edit tasks are untouched.
+    const disciplineDropped = applyToolDiscipline(reply.toolCalls, heldResults, { prompt: originalRequest });
+    if (disciplineDropped.length && !cleanScreen) {
+      console.log(C.amber(`  [tools] Dropped extra ${disciplineDropped.map((d) => d.call.name).join(', ')}: not what was asked. Nothing was written.`));
+    }
     // Batch limits: one file or script at a time. Excess mutating or
     // shell calls are held with a plain explanation instead of running as
     // a 55-script batch that produces stubs.
@@ -7997,6 +8009,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         artifactChanged: false,
         checkScript: callScriptName ? agent.verify?.definition?.scripts?.[callScriptName] : undefined,
       };
+      // Silent assert script (audit 451): a plain `node x.test.js`
+      // full of bare asserts prints nothing on success. Read the test
+      // file (bounded) BEFORE it runs so exit 0 + assertion count can
+      // count as passed evidence; zero assertions stays unverified.
+      if (root && permission.decision !== 'deny' && (call.name === 'bash' || call.name === 'run_tests') && callCommand) {
+        const body = await readPlainTestFileBody(root, callCommand).catch(() => null);
+        if (body != null) checkEvidenceOpts.testFileBody = body;
+      }
       const artifactsBeforeCall = root && permission.decision !== 'deny'
         && (call.name === 'bash' || call.name === 'run_tests')
         && /^(?:npm run build|make build)$/.test(callCommand)
@@ -8287,6 +8307,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       } catch { /* audit must never stop the run */ }
       narration.stop();
+      if (root && checkEvidenceOpts.testFileBody === undefined && (call.name === 'bash' || call.name === 'run_tests') && defaultTestCommand) {
+        const body = await readPlainTestFileBody(root, defaultTestCommand).catch(() => null);
+        if (body != null) checkEvidenceOpts.testFileBody = body;
+      }
       if (artifactsBeforeCall) {
         checkEvidenceOpts.artifactChanged = artifactsChanged(
           artifactsBeforeCall,
@@ -8380,6 +8404,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           sideVerifyNote = `\n[Research gate] Running ${sideScript} does not verify the research: a side script asserting hardcoded data proves nothing about accuracy. The research gate judges ${progress.outputFile} against the fetched sources at finish; cite fetched URLs verbatim and make every date/codename match a fetched source.`;
         }
         const full = sideScript ? null : observedCheckStatus(command, result, checkEvidenceOpts);
+        if (full === 'passed' && checkEvidenceOpts.testFileBody !== undefined) {
+          const ev = plainNodeTestEvidence(command, result, checkEvidenceOpts);
+          if (ev.status === 'passed' && ev.assertCount >= 1 && !cleanScreen) {
+            console.log(C.dim(`  [check] ${command} passed: ${ev.evidence}.`));
+          }
+        }
         const focused = !sideScript && !full && (call.name === 'run_tests' || call.name === 'bash') && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
           ? focusedNodeCheckStatus(command, result)
@@ -9059,7 +9089,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // are model-facing detail: the gate already narrated the fix in
       // plain words, so the raw block never paints on the default
       // screen. Verbose/debug shows it in full.
-      const heldRaw = heldResults.has(call) && /^(?:INVALID_ARGS|REPEAT_ERROR|UNKNOWN_TOOL|RESEARCH_REPEAT|INVENTED_PROMPT_PATH):/.test(String(result ?? ''));
+      const heldRaw = heldResults.has(call) && /^(?:INVALID_ARGS|REPEAT_ERROR|UNKNOWN_TOOL|RESEARCH_REPEAT|INVENTED_PROMPT_PATH|EXTRA_TOOL_DROPPED):/.test(String(result ?? ''));
       if (cleanScreen) {
         let line = didLine(call, { ok, result: shownResult });
         if (line && line.startsWith('Snag:')) {
