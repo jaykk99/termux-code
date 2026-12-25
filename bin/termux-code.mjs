@@ -13385,6 +13385,7 @@ async function main(workspaceOverride = null) {
               cycleAgent.metrics?.verification === 'passed'
             ),
             verified: cycleAgent.metrics?.verification === 'passed'
+              || (cycleAgent.metrics?.summaryFiles?.length || 0) > 0
               || ['verified_answer', 'model_answer'].includes(cycleAgent.metrics?.stopReason),
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
