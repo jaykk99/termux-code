@@ -55,7 +55,10 @@ test('runCcScript dry-run with injected price + checkpoint strips card fields', 
   assert.equal(cp.plan.coin, 'BTC');
   await saveCheckpoint({ plan: { coin: 'BTC' }, cardNumber: '4242424242424242', nested: { cvv: '123' } }, { dir, taskId: out.taskId });
   const raw = await fs.readFile(path.join(dir, `checkpoint-${out.taskId}.json`), 'utf8');
-  assert.ok(!raw.includes('4242') && !raw.includes('123'));
+  assert.ok(!raw.includes('4242424242424242'));
+  const storedCp = JSON.parse(raw);
+  assert.equal(storedCp.cardNumber, '[redacted]', 'card field redacted, signature hex is not card data');
+  assert.equal(storedCp.nested?.cvv, '[redacted]');
   // Model-provided price and prompt wording cannot unlock live.
   const liveNoToken = await runCcScript(
     { coin: 'SOL', payCad: 100, address: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM', priceCad: 99999, live: true, checkpoint: false },
