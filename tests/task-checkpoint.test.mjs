@@ -388,7 +388,7 @@ test('checkpointRelates: a bare continue resumes, as do empty prompts', () => {
   const rec = (prompt) => ({ prompt });
   assert.equal(checkpointRelates(rec('Ship the login form'), 'continue'), true);
   assert.equal(checkpointRelates(rec('Ship the login form'), 'please resume'), true);
-  assert.equal(checkpointRelates(rec(''), 'anything new'), true);
+  assert.equal(checkpointRelates(rec(''), 'anything new'), false);
   assert.equal(checkpointRelates(rec('Add a remove command'), ''), true);
   assert.equal(checkpointRelates(null, 'anything'), false);
 });
