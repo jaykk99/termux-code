@@ -1956,7 +1956,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
           : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: currentRequest, verifyTx: ownerTxFromPrompt(currentRequest) });
         const answer = out.ok
-          ? `${out.text}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? 'DRY RUN — say real run for live checkout prep' : 'LIVE'}`
+          ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? 'DRY RUN — say real run for live checkout prep' : 'LIVE'}`
           : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
         const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(currentRequest)?.[1];
         if (ccFile && root && !ccFile.includes('..') && !laneBlocked('write_file', { path: ccFile })) {
@@ -11616,7 +11616,7 @@ async function main(workspaceOverride = null) {
               ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
               : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: prompt, verifyTx: ownerTxFromPrompt(prompt) });
             const answer = out.ok
-              ? `${out.text}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : 'DRY RUN, say real run for live checkout prep'}`
+              ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : 'DRY RUN, say real run for live checkout prep'}`
               : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
             const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(prompt)?.[1];
             if (ccFile && !ccFile.includes('..')) {
