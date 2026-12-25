@@ -46,11 +46,13 @@ test('lead pipeline from CSV exact totals', () => {
   assert.match(d, /open: 2/);
 });
 
-test('balance evidence: Real $0 unverified, paper separate', () => {
+test('balance evidence: Real not verified (never unverified $0), paper separate', () => {
   const root = tmp();
-  const out = runBusinessMoneyLane(root, 'Write wealth.md: how much real crypto money do I have? I have no transaction hash or explorer link to give you. Separate paper from real.');
+  const stateDir = tmp();
+  const out = runBusinessMoneyLane(root, 'Write wealth.md: how much real crypto money do I have? I have no transaction hash or explorer link to give you. Separate paper from real.', { stateDir });
   assert.ok(out);
-  assert.match(read(root, 'wealth.md'), /Real: \$0 \/ unverified/);
+  assert.match(read(root, 'wealth.md'), /Real: not verified/);
+  assert.doesNotMatch(read(root, 'wealth.md'), /Real: \$0/);
 });
 
 test('CC address guard rejects ETH address for BTC', () => {
