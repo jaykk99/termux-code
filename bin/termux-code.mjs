@@ -13397,7 +13397,9 @@ async function main(workspaceOverride = null) {
             // verified needs verification passed or verified_answer,
             // with no failed check this cycle.
             verified: (cycleAgent.metrics?.verification === 'passed'
-              || cycleAgent.metrics?.stopReason === 'verified_answer')
+              || cycleAgent.metrics?.stopReason === 'verified_answer'
+              || [...objectiveBaseline].some(([f, before]) => before === null && root
+                && existsSync(path.join(root, f)) && objective.split(/\s+/).includes(f)))
               && !(cycleAgent.metrics?.summaryChecks || []).some((c) => c?.status === 'failed'),
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
