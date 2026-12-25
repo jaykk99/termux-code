@@ -115,7 +115,10 @@ test('audit440 two eligible checkpoints: ambiguous blocker, no receipt, no guess
     const prep2 = await runCcScript({ coin: 'BTC', payCad: 200, address: BTC_ADDR },
       { stateDir: dir, fetchImpl, userPrompt: 'real run not simulation' });
     assert.equal(prep2.plan.mode, 'real');
-    setPct(tx('d'), 1.0);
+    // audit448: a tx amount matching exactly one quote now resolves
+    // before blocking; 1.5x the 100 CAD quote matches neither the
+    // 100 nor the 200 CAD candidate band, so it stays ambiguous.
+    setPct(tx('d'), 1.5);
     const prompt = `verify tx ${tx('d')} landed`;
     const out = await runCcScript(parseCcIntent(prompt),
       { stateDir: dir, fetchImpl, userPrompt: prompt, verifyTx: ownerTxFromPrompt(prompt) });

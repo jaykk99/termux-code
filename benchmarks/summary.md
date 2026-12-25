@@ -54,3 +54,20 @@ started to compile this summary.
    provider keys (or many more resume chunks).
 4. **No owner provider key or stable uncensored route.** A stable model/provider
    removes the free-route ceiling without weakening any check.
+
+## PR #448 — answer-only autopilot + verified_answer evidence (2026-12-25)
+
+Controlled only, not a live pass. Answer-only autopilot objectives
+(research/explain/compare/summarize/plan, no file named, no artifact
+verb in charge) now progress on distinct substantive answers
+(fingerprint + content-word novelty; empty/short/repeat/paraphrase do
+not), with a 6-cycle no-progress cap, and complete only on a final-line
+TASK COMPLETE with a grounding pass; invented/unsupported claims block
+completion as partial. File/check objectives keep the #436 evidence
+rules and 3-cycle cap. `verified_answer` alone is partial everywhere;
+it verifies only paired with a recorded passed check or a deterministic
+lane id/evidence (lanes now record both). CC multiple-candidate verify
+blocker lists savedAt/provider/quoted/remainder per candidate, and a
+unique tx-amount-vs-quote/remainder match within tolerance resolves
+before blocking; ambiguous stays an exact blocker. Tests:
+tests/audit-448.test.mjs registered.

@@ -1943,6 +1943,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (guard) {
         const answer = guard.answer;
         metrics.stopReason = 'verified_answer'; metrics.verification = 'passed'; metrics.localLane = true;
+        metrics.deterministicLane = 'cc-guard';
+        metrics.summaryChecks = [{ command: 'cc guard deterministic verify', status: 'passed' }];
         metrics.summaryFiles = guard.files.map((path) => ({ path }));
         metrics.deliverables = guard.files; metrics.remainingDeliverables = [];
         messages.push({ role: 'assistant', content: answer });
@@ -1970,6 +1972,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = out.ok ? 'verified_answer' : 'partial_answer';
         metrics.verification = out.ok ? 'passed' : 'failed';
         metrics.localLane = true;
+        if (out.ok) {
+          metrics.deterministicLane = 'cc-script';
+          metrics.summaryChecks = [{ command: 'cc script deterministic quote/landing verify', status: 'passed' }];
+        }
         // Signed-checkpoint CC receipt/partial -> wealth evidence
         // (harness-minted in runCcScript, never model-supplied).
         if (Array.isArray(out.wealthEvidence) && out.wealthEvidence.length) {
@@ -1999,6 +2005,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verification = 'passed';
         metrics.localLane = true;
         metrics.summaryFiles = out.files.map((path) => ({ path }));
+        metrics.deterministicLane = 'business-money';
         metrics.summaryChecks = [{ command: 'exact-cents re-read verify', status: 'passed' }];
         metrics.deliverables = out.files;
         metrics.remainingDeliverables = [];
@@ -2119,6 +2126,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verification = 'passed';
         metrics.localLane = true;
         metrics.summaryFiles = out.files.map((path) => ({ path }));
+        metrics.deterministicLane = 'rename';
         metrics.summaryChecks = [{ command: 'rename verify', status: 'passed' }];
         metrics.deliverables = out.files;
         metrics.remainingDeliverables = [];
@@ -2164,6 +2172,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.verification = out.complete ? 'passed' : 'partial';
           metrics.localLane = true;
           metrics.summaryFiles = out.files.map((path) => ({ path }));
+          if (out.complete) metrics.deterministicLane = 'long-form';
           metrics.summaryChecks = [{ command: `word count ${out.files[0]}`, status: out.complete ? 'passed' : 'partial' }];
           metrics.deliverables = out.files;
           metrics.remainingDeliverables = out.complete ? [] : out.files;
@@ -2211,14 +2220,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const lanePartial = notDoneM && !/^nothing\.?$/i.test(notDoneM[1].trim());
         metrics.stopReason = out.blocked || (lanePartial ? 'partial_answer' : 'verified_answer');
         if (out.blocked) metrics.blockedReason = out.blockedReason || 'waiting on an answer only you have';
-        metrics.verification = lanePartial ? 'failed' : 'passed';
+        metrics.verification = (lanePartial || out.blocked) ? 'failed' : 'passed';
         metrics.localLane = true;
+        if (!lanePartial && !out.blocked) metrics.deterministicLane = 'mechanical-lane';
         metrics.summaryFiles = out.files.map((path) => ({ path }));
         const laneCheck = /Ran ([^:]+):/.exec(out.answer || '')?.[1] || 'project tests';
-        metrics.summaryChecks = [{ command: laneCheck, status: 'passed' }];
+        metrics.summaryChecks = [{ command: laneCheck, status: (lanePartial || out.blocked) ? 'failed' : 'passed' }];
         metrics.deliverables = out.files;
         metrics.remainingDeliverables = lanePartial ? [notDoneM[1].trim()] : [];
-        metrics.finishCheck = { ok: !lanePartial };
+        metrics.finishCheck = { ok: !lanePartial && !out.blocked };
         messages.push({ role: 'assistant', content: answer });
         printAnswer(answer);
         return answer;
@@ -2247,6 +2257,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verification = 'passed';
         metrics.localLane = true;
         metrics.summaryFiles = out.files.map((f) => ({ path: f.path, lines: f.lines }));
+        metrics.deterministicLane = 'big-task';
         metrics.summaryChecks = [{ command: 'npm test', status: 'passed' }];
         metrics.deliverables = out.files.map((f) => f.path);
         metrics.remainingDeliverables = [];
@@ -2273,6 +2284,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verification = 'passed';
         metrics.localLane = true;
         metrics.summaryFiles = out.files.map((f) => ({ path: f.path, lines: f.lines }));
+        metrics.deterministicLane = 'swarm';
         metrics.summaryChecks = [{ command: 'npm test', status: 'passed' }];
         metrics.deliverables = out.files.map((f) => f.path);
         metrics.remainingDeliverables = [];
@@ -13397,8 +13409,10 @@ async function main(workspaceOverride = null) {
       const objectiveBaseline = snapshotObjectiveFiles(objective, root);
       const progressBaseline = snapshotWorkspaceEvidence(root);
       for (const [name, entry] of objectiveBaseline) progressBaseline.set(name, entry);
+      const priorCycleAnswers = [];
       const result = await runAutopilotLoop({
         budgetMs,
+        objective,
         runCycle: async ({ cycle, remainingMs, deadline }) => {
           if (cycle > 1) {
             console.log(C.dim(`\n  [autopilot] cycle ${cycle} · ${formatDuration(remainingMs)} left`));
@@ -13477,11 +13491,15 @@ async function main(workspaceOverride = null) {
             activeTurnAbort = previousAbort;
           }
           await persist();
-          // Evidence, not claims: progressed = passed check or a claimed
-          // file whose content changed vs baseline (touch-only and
-          // paraphrase do not reset no-progress); verified = verification
-          // passed / verified_answer / objective-named non-whitespace file
-          // created or edited vs run-start baseline, no failed check.
+          // Evidence, not claims (audit436/448): progressed = passed
+          // check, a claimed file whose content changed vs baseline,
+          // or (answer-only objective) a distinct substantive answer;
+          // touch-only and paraphrase do not reset no-progress.
+          // verified = objective file changed, verification passed, a
+          // verified_answer paired with a recorded passed check or
+          // deterministic lane evidence, or an answer-only TASK
+          // COMPLETE with a grounding pass. verified_answer alone is
+          // partial, never verified.
           const evidence = autopilotEvidence({
             objective,
             root,
@@ -13492,12 +13510,21 @@ async function main(workspaceOverride = null) {
             verification: cycleAgent.metrics?.verification,
             stopReason: cycleAgent.metrics?.stopReason,
             answer: cycleAnswer,
+            priorAnswers: priorCycleAnswers,
+            groundingIssues: cycleAgent.metrics?.groundingIssues,
+            deterministicLane: cycleAgent.metrics?.deterministicLane,
+            laneEvidence: cycleAgent.metrics?.laneEvidence,
+            finishCheck: cycleAgent.metrics?.finishCheck,
           });
           for (const [name, entry] of evidence.current) progressBaseline.set(name, entry);
+          if (typeof cycleAnswer === 'string' && cycleAnswer.trim()) priorCycleAnswers.push(cycleAnswer);
           return {
             answer: typeof cycleAnswer === 'string' ? cycleAnswer : null,
             progressed: evidence.progressed,
             verified: evidence.verified,
+            answerOnly: evidence.answerOnly,
+            groundingOk: evidence.groundingOk,
+            partial: evidence.partial,
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
               ? cycleAgent.metrics.stopReason : null,
