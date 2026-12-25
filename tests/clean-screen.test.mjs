@@ -31,7 +31,7 @@ describe('clean screen default', () => {
     assert.equal(didLine({ name: 'write_file', args: { path: 'store.mjs' } }), 'Did: wrote store.mjs');
     assert.equal(didLine({ name: 'run_tests', args: {} }, { ok: true, result: 'exit 0\nok' }), 'Did: ran the tests, they passed');
     assert.equal(didLine({ name: 'run_tests', args: {} }, { ok: false, result: 'exit 1\nAssertionError stack...' }),
-      'Snag: the check failed: AssertionError stack.... Trying a different fix.');
+      'Snag: the check failed: AssertionError stack.... Result not verified. See /details.');
     assert.equal(didLine({ name: 'todo_write', args: {} }), null);
     assert.match(snagLine({ name: 'edit_file' }), /^Snag:/);
   });
@@ -55,4 +55,16 @@ describe('clean screen default', () => {
     n.note('Continuing on the tests...');
     assert.deepEqual(out, ['  Did: edited slug.mjs\n', '  Continuing on the tests...\n']);
   });
+});
+
+it('failure display reports held error classes without leaking details or promising retries', () => {
+  const held = snagLine({ name: 'run_tests' }, { result: 'INVALID_ARGS: dummy-sensitive-value' });
+  assert.match(held, /INVALID_ARGS/);
+  assert.match(held, /Result not verified/);
+  assert.doesNotMatch(held, /dummy-sensitive-value|Continuing|Trying a different fix/);
+  const generic = snagLine({ name: 'run_tests' }, {result: 'exit 1'});
+  assert.match(generic, /no error detail/);
+  assert.match(generic, /Result not verified/);
+  assert.doesNotMatch(generic, /Continuing/);
+  assert.match(snagLine({ name: 'edit_file' }), /no successful write confirmed/);
 });
