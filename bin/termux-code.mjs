@@ -126,7 +126,7 @@ import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { selectIdleFlagship, selectWorkhorseReviewer, shouldPlanWithFlagship, parseReview, reviewNote, REVIEW_SCHEMA_HINT, FLAGSHIP_PLAN_BUDGET_MS, FLAGSHIP_REVIEW_BUDGET_MS, WORKHORSE_REVIEW_BUDGET_MS } from '../lib/flagship-role.mjs';
 import { PLAN_SCHEMA_HINT, parseStructuredPlan } from '../lib/efficiency.mjs';
 import { classifyChatIntent, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION } from '../lib/chat-intent.mjs';
-import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
+import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, autopilotEvidence, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, snapshotObjectiveFiles, snapshotWorkspaceEvidence, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
@@ -13299,9 +13299,13 @@ async function main(workspaceOverride = null) {
       console.log(C.dim(`  [autopilot] goal: ${oneLine(objective, 160)}`));
       console.log(C.dim(`  [autopilot] budget ${formatDuration(budgetMs)} · TASK COMPLETE or BLOCKED ends it early`));
       const sharedBudget = createSharedAutopilotBudget();
-      const objectiveBaseline = new Map([...objective.matchAll(/[\w./-]+\.[a-z0-9]{1,8}\b/gi)]
-        .map((m) => [m[0], root && existsSync(path.join(root, m[0]))
-          ? statSync(path.join(root, m[0])).mtimeMs : null]));
+      // Content-hash baselines (audit436): verified/progressed mean the
+      // file content actually changed, not merely exists / was touched.
+      // Objective baseline stays at run start; progress baseline advances
+      // each cycle so the same change counts once.
+      const objectiveBaseline = snapshotObjectiveFiles(objective, root);
+      const progressBaseline = snapshotWorkspaceEvidence(root);
+      for (const [name, entry] of objectiveBaseline) progressBaseline.set(name, entry);
       const result = await runAutopilotLoop({
         budgetMs,
         runCycle: async ({ cycle, remainingMs, deadline }) => {
@@ -13382,25 +13386,27 @@ async function main(workspaceOverride = null) {
             activeTurnAbort = previousAbort;
           }
           await persist();
+          // Evidence, not claims: progressed = passed check or a claimed
+          // file whose content changed vs baseline (touch-only and
+          // paraphrase do not reset no-progress); verified = verification
+          // passed / verified_answer / objective-named non-whitespace file
+          // created or edited vs run-start baseline, no failed check.
+          const evidence = autopilotEvidence({
+            objective,
+            root,
+            objectiveBaseline,
+            progressBaseline,
+            summaryFiles: cycleAgent.metrics?.summaryFiles,
+            summaryChecks: cycleAgent.metrics?.summaryChecks,
+            verification: cycleAgent.metrics?.verification,
+            stopReason: cycleAgent.metrics?.stopReason,
+            answer: cycleAnswer,
+          });
+          for (const [name, entry] of evidence.current) progressBaseline.set(name, entry);
           return {
             answer: typeof cycleAnswer === 'string' ? cycleAnswer : null,
-            // Progress is a verified milestone, not any tool result:
-            // one read/failing check/search reset no-progress and
-            // paraphrase rotation burned all 40 cycles. Files landed
-            // or a passing check only.
-            progressed: Boolean(
-              (cycleAgent.metrics?.summaryFiles?.length || 0) > 0 ||
-              (cycleAgent.metrics?.summaryChecks || []).some((c) => c?.status === 'passed') ||
-              cycleAgent.metrics?.verification === 'passed'
-            ),
-            // Touched/named file is progressed only, never verified:
-            // verified needs verification passed or verified_answer,
-            // with no failed check this cycle.
-            verified: (cycleAgent.metrics?.verification === 'passed'
-              || cycleAgent.metrics?.stopReason === 'verified_answer'
-              || [...objectiveBaseline].some(([f, before]) => before === null && root
-                && existsSync(path.join(root, f)) && statSync(path.join(root, f)).isFile() && statSync(path.join(root, f)).size > 0 && objective.split(/\s+/).includes(f)))
-              && !(cycleAgent.metrics?.summaryChecks || []).some((c) => c?.status === 'failed'),
+            progressed: evidence.progressed,
+            verified: evidence.verified,
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
               ? cycleAgent.metrics.stopReason : null,
