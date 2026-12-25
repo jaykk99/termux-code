@@ -384,12 +384,12 @@ test('checkpointRelates: one shared word is not enough', () => {
   assert.equal(checkpointRelates(rec('Add a remove command to the todo CLI'), 'Check the todo list'), false);
 });
 
-test('checkpointRelates: a bare continue resumes, as do empty prompts', () => {
+test('checkpointRelates: a bare continue resumes; empty prompts do not', () => {
   const rec = (prompt) => ({ prompt });
   assert.equal(checkpointRelates(rec('Ship the login form'), 'continue'), true);
   assert.equal(checkpointRelates(rec('Ship the login form'), 'please resume'), true);
   assert.equal(checkpointRelates(rec(''), 'anything new'), false);
-  assert.equal(checkpointRelates(rec('Add a remove command'), ''), true);
+  assert.equal(checkpointRelates(rec('Add a remove command'), ''), false, 'empty user prompt relates to nothing (audit #437)');
   assert.equal(checkpointRelates(null, 'anything'), false);
 });
 
@@ -597,7 +597,7 @@ test('exact resume state round-trips: files, checks, parked routes, unverified',
   const record = await readTaskCheckpoint(root);
   assert.deepEqual(record.changedFiles, ['st.py', 'config.py']);
   assert.deepEqual(record.checks, [
-    { command: 'python3 st.py', status: 'passed' },
+    { command: 'python3 st.py', status: 'stale' }, // passed downgrades on load (audit #437)
     { command: 'npm test', status: 'stale' },
     { command: 'x', status: 'not_run' },
   ]);
