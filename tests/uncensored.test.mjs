@@ -14,7 +14,7 @@ describe('isUncensoredModel()', () => {
     assert.equal(isUncensoredModel({ id: 'someone/Swapped-Model-GGUF', provider: 'hf' }), true);
   });
 
-  it('accepts marker-carrying ids and labels from any provider', () => {
+  it('accepts marker-carrying ids and labels on STATIC curated rows (live rows: audit-434)', () => {
     assert.equal(isUncensoredModel({ id: 'lab/dolphin-3:free', provider: 'kilo' }), true);
     assert.equal(isUncensoredModel({ id: 'venice/venice-uncensored', provider: 'venice' }), true);
     assert.equal(isUncensoredModel({ id: 'koboldcpp/L3-8B-Stheno-v3.2', provider: 'horde' }), true);
