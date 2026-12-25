@@ -64,7 +64,7 @@ at `d11fcc2` (or earlier) and were left untouched.
 - `tests/horde.test.mjs` → 54 pass, 0 fail.
 - Related audit run (`horde`, `web-search-quality`, `efficiency`, `parallel-tools`, `error-handling-replies`, `clean-screen`, `work-status`) → exit 0.
 - Manual stub-gateway one-shot CLI run: stderr showed `Working on it... (0s)` before the stub received `/api/chat`.
-- Full suite (`VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`): 4306 tests, 4306 pass, 0 fail, exit 0 (337.6s).
+- Full suite on the merged tree (`VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`): 4312 tests, 4312 pass, 0 fail, exit 0 (314.4s). An earlier pre-merge run on `ba36fa4` was 4306 tests, 4306 pass, 0 fail.
 
 ## Stayed open
 
