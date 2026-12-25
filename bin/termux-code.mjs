@@ -13393,13 +13393,14 @@ async function main(workspaceOverride = null) {
               (cycleAgent.metrics?.summaryChecks || []).some((c) => c?.status === 'passed') ||
               cycleAgent.metrics?.verification === 'passed'
             ),
-            verified: cycleAgent.metrics?.verification === 'passed'
-              || (cycleAgent.metrics?.summaryFiles || []).some((f) =>
-                objective.includes(String(f?.path || f).split('/').pop()))
-              || [...objectiveBaseline].some(([f, before]) => root
-                && existsSync(path.join(root, f))
-                && (before === null || statSync(path.join(root, f)).mtimeMs > before))
-              || cycleAgent.metrics?.stopReason === 'verified_answer',
+            // Touched/named file is progressed only, never verified:
+            // verified needs verification passed or verified_answer,
+            // with no failed check this cycle.
+            verified: (cycleAgent.metrics?.verification === 'passed'
+              || cycleAgent.metrics?.stopReason === 'verified_answer'
+              || [...objectiveBaseline].some(([f, before]) => before === null && root
+                && existsSync(path.join(root, f)) && objective.split(/\s+/).includes(f)))
+              && !(cycleAgent.metrics?.summaryChecks || []).some((c) => c?.status === 'failed'),
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
               ? cycleAgent.metrics.stopReason : null,
