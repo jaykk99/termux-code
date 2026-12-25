@@ -67,7 +67,10 @@ describe('long-run auto-continue', () => {
     const complete = async () => {
       calls += 1;
       if (!planned) { planned = true; stepDone = 0; return call('todo_write', { items: todoItems(46, 0) }); }
-      if (stepDone < 46) { stepDone += 1; return call('todo_write', { items: todoItems(46, stepDone) }); }
+      if (stepDone < 46) { stepDone += 1; return { text: '', toolCalls: [
+        { name: 'write_file', args: { path: `step-${stepDone}.txt`, content: `step ${stepDone} done\n` } },
+        { name: 'todo_write', args: { items: todoItems(46, stepDone) } },
+      ], assistantMessage: { role: 'assistant', content: '' } }; }
       if (!wroteSummary) {
         wroteSummary = true;
         return call('write_file', { path: 'summary.txt', content: '46 steps done\n' });
