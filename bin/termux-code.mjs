@@ -13399,7 +13399,7 @@ async function main(workspaceOverride = null) {
             verified: (cycleAgent.metrics?.verification === 'passed'
               || cycleAgent.metrics?.stopReason === 'verified_answer'
               || [...objectiveBaseline].some(([f, before]) => before === null && root
-                && existsSync(path.join(root, f)) && objective.split(/\s+/).includes(f)))
+                && existsSync(path.join(root, f)) && statSync(path.join(root, f)).isFile() && statSync(path.join(root, f)).size > 0 && objective.split(/\s+/).includes(f)))
               && !(cycleAgent.metrics?.summaryChecks || []).some((c) => c?.status === 'failed'),
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
