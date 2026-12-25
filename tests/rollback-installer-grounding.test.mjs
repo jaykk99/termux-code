@@ -130,6 +130,7 @@ test('pipeline CSV quoted commas, dollar amounts, status synonyms', (t) => {
   const res = runPipelineLane(root, 'Summarize the lead pipeline from leads.csv in pipeline.md');
   assert.ok(res);
   const body = fs.readFileSync(path.join(root, 'pipeline.md'), 'utf8');
-  assert.match(body, /won: 1 lead\(s\), total \$1000\.00/);
+  assert.match(body, /paid: 1 lead\(s\), total \$1000\.00/);
+  assert.match(body, /Paid rows missing explicit receipt amount: 1/);
   assert.match(body, /open: 2 lead\(s\), total \$750\.50/);
 });
