@@ -15,10 +15,19 @@ test('forget alternation cannot farm snag prints past 2 per key', () => {
   assert.equal(prints, 2);
 });
 
-test('operand and pattern rotation collapse to one snag key', () => {
+test('operand and pattern are snag identity, prints still capped (audit 443)', () => {
+  // Was: rotation collapsed to one key. That silenced genuinely
+  // distinct pattern/operand failures; distinct cap + overflow
+  // bounds the prints instead (audit-380 operand loop <= 9).
   const a = checkFailureKey('node --test --test-name-pattern=foo', 'AssertionError: expected 1 got 2');
   const b = checkFailureKey('node --test --test-name-pattern=bar', 'AssertionError: expected 9 got 7');
-  assert.equal(a, b);
+  assert.notEqual(a, b);
+  assert.notEqual(
+    checkFailureKey('node --test --test-name-pattern=foo', 'AssertionError: expected 1 got 2'),
+    checkFailureKey('node --test --test-name-pattern=bar', 'AssertionError: expected 1 got 2'));
+  assert.notEqual(
+    checkFailureKey('node --test', 'AssertionError: expected 1 got 2'),
+    checkFailureKey('node --test', 'AssertionError: expected 9 got 7'));
   const auth = checkFailureKey('node --test', "Error: Cannot find module './auth.js'");
   const billing = checkFailureKey('node --test', "Error: Cannot find module './billing.js'");
   assert.notEqual(auth, billing);
