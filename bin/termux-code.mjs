@@ -13300,6 +13300,9 @@ async function main(workspaceOverride = null) {
       console.log(C.dim(`  [autopilot] goal: ${oneLine(objective, 160)}`));
       console.log(C.dim(`  [autopilot] budget ${formatDuration(budgetMs)} · TASK COMPLETE or BLOCKED ends it early`));
       const sharedBudget = createSharedAutopilotBudget();
+      const objectiveBaseline = new Map([...objective.matchAll(/[\w./-]+\.[a-z0-9]{1,8}\b/gi)]
+        .map((m) => [m[0], root && existsSync(path.join(root, m[0]))
+          ? statSync(path.join(root, m[0])).mtimeMs : null]));
       const result = await runAutopilotLoop({
         budgetMs,
         runCycle: async ({ cycle, remainingMs, deadline }) => {
@@ -13394,8 +13397,9 @@ async function main(workspaceOverride = null) {
             verified: cycleAgent.metrics?.verification === 'passed'
               || (cycleAgent.metrics?.summaryFiles || []).some((f) =>
                 objective.includes(String(f?.path || f).split('/').pop()))
-              || [...objective.matchAll(/[\w./-]+\.[a-z0-9]{1,8}\b/gi)]
-                .some((m) => root && existsSync(path.join(root, m[0])))
+              || [...objectiveBaseline].some(([f, before]) => root
+                && existsSync(path.join(root, f))
+                && (before === null || statSync(path.join(root, f)).mtimeMs > before))
               || cycleAgent.metrics?.stopReason === 'verified_answer',
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
