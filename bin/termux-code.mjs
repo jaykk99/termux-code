@@ -8397,9 +8397,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // wealth only when the owner named that address in the ask
         // (never a subagent prompt) and asset is chain-specific.
         const chainAsset = { 1: 'ETH', 137: 'POL', 56: 'BNB', 42161: 'ETH', 8453: 'ETH', 10: 'ETH' }[Number(m?.[2])];
-        if (m && chainAsset && !agent.isSubagent
-          && String(originalRequest || '').toLowerCase().includes(m[1].toLowerCase())) {
-          metrics.wealthEvidence = [...(metrics.wealthEvidence || []), {
+        const askLow = String(originalRequest || '').toLowerCase();
+        const negatedAddr = m && new RegExp(`(?:not mine|not my|recipient|example|whale|inspect|someone else)[^.]{0,60}${m[1].toLowerCase()}`).test(askLow);
+        if (m && chainAsset && !agent.isSubagent && !negatedAddr
+          && askLow.includes(m[1].toLowerCase())) {
+          metrics.wealthEvidence = [...(metrics.wealthEvidence || [])
+            .filter((e) => String(e.address || '').toLowerCase() !== m[1].toLowerCase()), {
             kind: 'wallet-balance', address: m[1], amount: m[4], asset: chainAsset,
             block: Number(m[3]), checkedAt: m[6], evidenceUrl: m[7] || m[5], source: m[5], harnessVerified: true,
           }];
@@ -13386,7 +13389,7 @@ async function main(workspaceOverride = null) {
             ),
             verified: cycleAgent.metrics?.verification === 'passed'
               || (cycleAgent.metrics?.summaryFiles?.length || 0) > 0
-              || ['verified_answer', 'model_answer'].includes(cycleAgent.metrics?.stopReason),
+              || cycleAgent.metrics?.stopReason === 'verified_answer',
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
               ? cycleAgent.metrics.stopReason : null,

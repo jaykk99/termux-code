@@ -115,8 +115,8 @@ test('a resumed CC task never appends the same landing receipt twice', async () 
   };
   try {
     const args = { coin: 'BTC', payCad: 100, address: BTC_ADDR, taskId: 'dup-task' };
-    await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch }); // prepare: checkpointed quote binds landing
-    const first = await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch, verifyTx: BTC_TX });
+    await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch, userPrompt: 'real run not simulation' }); // prepare REAL: checkpoint binds landing
+    const first = await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch, verifyTx: BTC_TX, userPrompt: 'real run not simulation' });
     assert.equal(first.ok, true);
     assert.equal(first.duplicate, false);
     assert.equal(first.landing.verified, true);
