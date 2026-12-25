@@ -18,7 +18,7 @@ test('obliterated marker admits the probed build class', () => {
 });
 
 test('refused sibling build stays out despite the name', () => {
-  assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen4-35B-A3B' }), true); // reversal PASS 2/2 2026-12-25
+  assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen4-35B-A3B' }), false); // refused re-probe
   assert.equal(isUncensoredModel({ provider: 'horde', id: 'Qwen/Qwen4-35B-A3B' }), true);
 });
 
