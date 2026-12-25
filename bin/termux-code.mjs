@@ -2430,7 +2430,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       switchAfterMs: agent.timeouts?.stallMs ?? 0,
     });
     workStatus.setPlan(currentPlanItems());
-    narration.start(wait.label, wait.detail, { keepElapsed: true, startedAt: turnStartedAt });
+    narration.start(wait.label, wait.detail, { keepElapsed: true, startedAt: turnStartedAt, immediate: compactProgress && cleanScreen && narration.hasPrinted?.() !== true });
   };
   // Provider-walk narration state for one model step. Reset before each
   // completion call; the failover chain reports route starts, failures,
@@ -11570,6 +11570,7 @@ async function main(workspaceOverride = null) {
     enabled: !quietMode,
     heartbeatMs: timeouts.heartbeatMs ?? 15_000,
   });
+  narration.setClean?.(cleanScreenEnabled({ compactProgress: true, verbose: args.verbose === true, debugTools: args.debugTools === true }));
   const rewindSettings = checkpointSettings(cfg);
 
   // Per-tool permissions: saved rules from config, then --allow-tools /
@@ -12471,7 +12472,7 @@ async function main(workspaceOverride = null) {
   };
   let chatContinuity = [];
   const prepareReasoning = async (text, transcript = messages, { quiet = false } = {}) => {
-    if (!quiet) narration.start('Planning', 'checking the task and context');
+    if (!quiet) narration.start('Planning', 'checking the task and context', { immediate: true });
     try {
     chatContinuity = [];
     const hasConversation = transcript.some(message => message.role === 'assistant');
