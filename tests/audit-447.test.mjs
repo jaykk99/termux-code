@@ -11,7 +11,7 @@ import { saveCheckpoint, appendReceipt, signedCcWealthEvidenceSync } from '../li
 
 // audit447 (audit-444 rank3+4): money honesty. (1) Compare header/verdict
 // claimed "best" over flagged/assumed rows: all-unverified quotes still
-// headed "best effective price first", and Coinbase beat Banxa by 0.40%
+// headed "best effective price first", and Coinbase beat Banxa by 0.88% (Banxa spread centred at declared midpoint 3.5%, audit450)
 // inside assumed-spread/unknown-withdraw uncertainty yet read "best".
 // Now best requires verified evidence + margin over declared
 // uncertainty; otherwise tie/estimate-only with margin + reason +
@@ -53,14 +53,14 @@ test('audit447 some-flagged quotes: best among verified only', () => {
   assert.match(text, /Verdict: best among verified quotes is Newton/);
 });
 
-test('audit447 margin 0.4% inside assumed uncertainty: estimate-only tie, no best', () => {
+test('audit447 margin 0.88% inside assumed uncertainty: estimate-only tie, no best', () => {
   const rows = rankProviders({ coin: 'BTC', payCad: 200, priceCad: 100000, now: () => new Date('2026-12-25T00:00:00Z') });
   const priced = rows.filter((r) => r.ok);
   assert.equal(priced[0].provider, 'Coinbase');
   assert.equal(priced[1].provider, 'Banxa');
   const line = comparisonLine(formatProviderRanking(rows, { coin: 'BTC', payCad: 200, priceCad: 100000, source: 'test', fetchedAt: '2026-12-25T00:00:00Z' }));
   assert.match(line, /estimate-only tie within uncertainty — no best can be claimed/);
-  assert.match(line, /margin 0\.40% is inside the ±2\.00% uncertainty/);
+  assert.match(line, /margin 0\.88% is inside the ±2\.00% uncertainty/);
   assert.match(line, /assumed spread/);
   assert.match(line, /network\/withdraw fee unknown/);
   assert.match(line, new RegExp(`estimate only; provider fees researched ${PROVIDERS_RESEARCHED_AT}`));

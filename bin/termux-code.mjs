@@ -1952,12 +1952,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         printAnswer(answer);
         return answer;
       }
-      const { parseCcIntent, runCcScript, ownerTxFromPrompt } = await import('../lib/cc-script.mjs');
+      const { parseCcIntent, runCcScript, ownerTxFromPrompt, ownerCandidateHandleFromPrompt } = await import('../lib/cc-script.mjs');
       const ccIntent = parseCcIntent(String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
       if (ccIntent) {
         const out = ccIntent.ambiguous || ccIntent.needsAmount
           ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
-          : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: currentRequest, verifyTx: ownerTxFromPrompt(currentRequest) });
+          : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: currentRequest, verifyTx: ownerTxFromPrompt(currentRequest), candidateHandle: ownerCandidateHandleFromPrompt(currentRequest) });
         const answer = out.ok
           ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? 'DRY RUN — say real run for live checkout prep' : 'LIVE'}`
           : out.text && out.landing ? out.text
@@ -11724,12 +11724,12 @@ async function main(workspaceOverride = null) {
         const { runBusinessMoneyLane } = await import('../lib/business-money-lane.mjs');
         earlyOut = runBusinessMoneyLane(root, prompt);
         if (!earlyOut) {
-          const { parseCcIntent, runCcScript, ownerTxFromPrompt } = await import('../lib/cc-script.mjs');
+          const { parseCcIntent, runCcScript, ownerTxFromPrompt, ownerCandidateHandleFromPrompt } = await import('../lib/cc-script.mjs');
           const ccIntent = parseCcIntent(String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
           if (ccIntent) {
             const out = ccIntent.ambiguous || ccIntent.needsAmount
               ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
-              : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: prompt, verifyTx: ownerTxFromPrompt(prompt) });
+              : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: prompt, verifyTx: ownerTxFromPrompt(prompt), candidateHandle: ownerCandidateHandleFromPrompt(prompt) });
             const answer = out.ok
               ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : 'DRY RUN, say real run for live checkout prep'}`
               : out.text && out.landing ? out.text
