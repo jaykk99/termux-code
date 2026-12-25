@@ -14,7 +14,7 @@ test('autopilot identical no-progress answers stop <=3 cycles, not 40', async ()
 
 test('autopilot progressed cycles keep going to complete', async () => {
   let n = 0;
-  const r = await runAutopilotLoop({ budgetMs: 600000, runCycle: async () => { n += 1; return { answer: n >= 5 ? 'done\nTASK COMPLETE' : `step ${'x'.repeat(n)} landed`, progressed: true }; } });
+  const r = await runAutopilotLoop({ budgetMs: 600000, runCycle: async () => { n += 1; return { answer: n >= 5 ? 'done\nTASK COMPLETE' : `step ${'x'.repeat(n)} landed`, progressed: true, verified: n >= 5 }; } });
   assert.equal(r.reason, 'complete');
   assert.equal(n, 5);
 });

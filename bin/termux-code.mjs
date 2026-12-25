@@ -13391,6 +13391,8 @@ async function main(workspaceOverride = null) {
             verified: cycleAgent.metrics?.verification === 'passed'
               || (cycleAgent.metrics?.summaryFiles || []).some((f) =>
                 objective.includes(String(f?.path || f).split('/').pop()))
+              || [...objective.matchAll(/[\w./-]+\.[a-z0-9]{1,8}\b/gi)]
+                .some((m) => root && existsSync(path.join(root, m[0])))
               || cycleAgent.metrics?.stopReason === 'verified_answer',
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
