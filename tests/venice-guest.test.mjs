@@ -57,12 +57,12 @@ describe('venice-guest state', () => {
     assert.equal(veniceGuestCapUntil(late), late + 60 * 60 * 1000);
   });
 
-  it('status line names ready / capped until / broken without a probe', () => {
+  it('status line names ready / capped switching / broken without a probe', () => {
     const now = Date.UTC(2026, 11, 17, 12, 0, 0);
     assert.match(veniceGuestStatusLine({ state: 'ready', updatedAt: now }, now), /venice-guest ready/);
     assert.match(
       veniceGuestStatusLine({ state: 'capped', cappedUntil: now + 3600_000, updatedAt: now }, now),
-      /venice-guest capped until .*credits spent; parked, Horde carries; not probed/);
+      /venice-guest capped; next request switches to a fresh browser session and next model/);
     assert.match(
       veniceGuestStatusLine({ state: 'broken', reason: 'HTTP 403', updatedAt: now }, now),
       /venice-guest broken: HTTP 403/);
@@ -135,25 +135,27 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.equal(reply.toolCalls[0].name, 'list_dir');
   });
 
-  it('capped shape parks for the day and persists across restarts', async (t) => {
+  it('capped shape does not park until midnight; the next call asks for a fresh session', async (t) => {
     const { env } = await stateEnv(t);
     calls = [];
     responder = () => jsonRes({ ok: false, capped: true, error: 'Daily limit reached: budget spent.' });
     const err = await complete(guestModel, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
     assert.equal(err.capped, true);
-    assert.ok(err.cappedUntil > Date.now() + 30 * 60 * 1000, 'day park, not minutes');
+    assert.ok(!(err.cappedUntil > Date.now() + 60 * 60 * 1000), 'no day-long park');
     assert.equal(isQuotaError(err), true);
     assert.equal(isTransientError(err), false);
     const saved = JSON.parse(await readFile(env.VENICE_GUEST_STATE_FILE, 'utf8'));
     assert.equal(saved.state, 'capped');
+    assert.ok(saved.cappedUntil <= Date.now(), 'cap state expired at once');
     assert.deepEqual(Object.keys(saved).sort(), ['cappedUntil', 'reason', 'state', 'updatedAt']);
-    // Next session: no request is sent at all while parked.
+    // Next request is sent at once, with fresh:true, and is not blocked.
     calls = [];
-    responder = () => { throw new Error('must not be called while capped'); };
-    const err2 = await complete(guestModel, [{ role: 'user', content: 'hi again' }], env).catch((e) => e);
-    assert.equal(err2.capped, true);
-    assert.match(err2.message, /no request sent/);
-    assert.equal(calls.length, 0);
+    responder = () => jsonRes({ ok: true, text: 'fresh session answer', model: guestModel.id });
+    const reply = await complete(guestModel, [{ role: 'user', content: 'hi again' }], env);
+    assert.equal(reply.text, 'fresh session answer');
+    assert.equal(calls.length, 1);
+    const body = JSON.parse(calls[0].options.body);
+    assert.equal(body.fresh, true);
   });
 
   it('credits wording without the capped flag still parks', async (t) => {
@@ -252,24 +254,26 @@ describe('veniceGuestPrompt / echo strip', () => {
   });
 });
 
-describe('failover — capped venice-guest parks for the day, pin exact', () => {
-  it('pinned capped venice fails plainly, no silent substitution, parks for the day', async () => {
+describe('failover — capped venice-guest switches model/session, never parks the day', () => {
+  it('pinned capped venice tries a fresh session round, does not substitute Horde, and does not park the day', async () => {
     const horde = { id: 'h1', provider: 'horde', auth: 'horde', free: true, label: 'Horde uncensored' };
     const tracker = new FailureTracker();
-    const cappedUntil = Date.now() + 10 * 60 * 60 * 1000;
+    const tried = [];
     const completeFn = async (model) => {
+      tried.push(model.id);
       if (model.provider === 'venice-guest') {
-        const err = new Error('Venice guest: daily limit reached');
+        const err = new Error('Venice guest: daily cap reached');
         err.capped = true;
-        err.cappedUntil = cappedUntil;
         throw err;
       }
       return { text: 'horde answer', toolCalls: [], assistantMessage: { role: 'assistant', content: 'horde answer' } };
     };
     await assert.rejects(completeWithFailover([guestModel, horde], [], completeFn, tracker,
       { pinFirst: { id: guestModel.id, provider: 'venice-guest' }, pinStrict: true }));
-    assert.ok(tracker.quotaRemainingMs('venice-guest') > 9 * 60 * 60 * 1000,
-      'day park, not the 15-minute guard');
+    assert.ok(tried.length >= 2, 'capped guest got at least one fresh-session retry');
+    assert.ok(tried.every((id) => id === guestModel.id), 'strict pin never substituted Horde or another provider');
+    assert.ok(tracker.quotaRemainingMs('venice-guest') < 15 * 60 * 1000,
+      'no day park; the next request can try a fresh session');
   });
 
   it('route deadline clears the Worker browser-session duration', () => {
@@ -290,7 +294,7 @@ describe('doctor — venice-guest state without a probe', () => {
     };
     recordVeniceGuestState({ state: 'capped', cappedUntil: Date.now() + 3600_000 }, { env });
     let report = await doctorChecks({ ...base, veniceGuestState: readVeniceGuestState({ env }) });
-    assert.ok(report.rows.some((r) => /venice-guest capped until/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
+    assert.ok(report.rows.some((r) => /venice-guest capped; next request switches/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
     report = await doctorChecks({
       ...base,
       veniceGuestState: { state: 'broken', reason: 'Venice guest: HTTP 403', updatedAt: Date.now() },

@@ -136,10 +136,14 @@ API keys, full stop — no VENICE_API_KEY will ever be provided. The
 but stays off, and it must never be presented as something to turn on
 later. Do not offer it, do not ask about it again.
 
-Hard boundary: never automate Venice's free guest chat (10 texts/day, no
-account) and never build browser-session rotation, fresh profiles, or any
-other trick to reset or dodge that cap or the API's 402 payment demand.
-That is evading a stated limit.
+Hard boundary for the public `/api/guest/chat` chain: never automate
+Venice's free guest chat (10 texts/day, no account) and never build
+browser-session rotation, fresh profiles, or any other trick to reset or
+dodge that cap or the API's 402 payment demand. The owner's separate
+`venice-guest` Worker has an explicit owner order (2026-12-25): on a guest
+cap it drops that browser session, rotates to the next listed guest model,
+and keeps serving. No API keys, no paid fallback, and the refusal and
+censorship logic stays untouched.
 
 ## Abuse caps
 

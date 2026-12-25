@@ -22,9 +22,11 @@ while a route might recover.
 3. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
 4. venice-guest (last resort only): Cloudflare Worker, three guest-usable
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
-   Heretic, Venice Uncensored 1.2), one shared ~8 requests/day cap, ~1 min per
-   reply. Never first, never burned by tests or doctor probes; a spent budget
-   returns capped and the walk fails over.
+   Heretic, Venice Uncensored 1.2), ~8-15 prompts per browser session, ~1 min
+   per reply. Never first, never burned by tests or doctor probes. On a cap
+   the Worker drops the capped browser session, rotates to the next listed
+   model, and keeps serving; termux-code walks the guest models and never
+   parks the route until midnight. A short plain switch line is shown.
 
 Task routing (`lib/task-routing.mjs`) orders within the pool: heavy tasks
 strongest first, fast tasks smallest first, manual `--model` pin wins.

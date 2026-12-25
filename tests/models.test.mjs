@@ -88,7 +88,7 @@ describe('directModels()', () => {
       assert.equal(m.free, true);
       assert.equal(m.tools, true);
       assert.equal(m.url, 'https://venice-guest.jayomer1234.workers.dev');
-      assert.match(m.quota, /~8 prompts\/day shared/);
+      assert.match(m.quota, /~8-15 prompts per browser session, switches browser\/model on cap/);
     }
   });
 

@@ -308,6 +308,7 @@
     "tests/tor-readiness.test.mjs",
     "tests/venice-guest-worker.test.mjs",
     "tests/venice-guest.test.mjs",
+    "tests/endless-guest.test.mjs",
     "tests/write-gate.test.mjs",
     "tests/failed-hallucination-364.test.mjs",
     "tests/failure-packet.test.mjs",

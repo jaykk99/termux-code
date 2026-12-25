@@ -52,7 +52,7 @@ import { docTaskRequested, writeRepoDocumentation } from '../lib/doc-from-source
 import { runModuleSwarm, moduleSwarmApplies } from '../lib/module-swarm.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { autoSetupPhone } from '../lib/phone-auto-setup.mjs';
-import { readVeniceGuestState, veniceGuestStatusLine, veniceGuestParkRemainingMs } from '../lib/venice-guest.mjs';
+import { readVeniceGuestState, veniceGuestStatusLine, guestSwitchLine } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
 import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
@@ -2570,7 +2570,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       workStatus.failed(`that attempt ${sanitizeNarrationText(event.reason || 'failed', { max: 60 })}`,
         { attempt: event.attempt || 1 });
     } else if (event.type === 'provider-status') {
-      if (event.status === 'rate-limit-wait') {
+      if (event.status === 'guest-switch') {
+        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null });
+        workStatus.waiting(cleanScreen ? 'working on this step' : line);
+        if (cleanScreen || compactProgress) console.log(C.dim('  ' + line));
+        else narration.note(line);
+      } else if (event.status === 'rate-limit-wait') {
         const waitSec = Math.max(1, Math.round(Number(event.waitMs || 0) / 1000));
         noteProviderBusy(event.provider || routeLabel(event), Number(event.waitMs || 0));
         workStatus.waiting(cleanScreen ? 'working on this step' : `provider busy, waiting on ${routeLabel(event)}; ${waitSec}s before retrying`);
@@ -2745,6 +2750,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return;
     }
     if (event.type === 'provider-status') {
+      if (event.status === 'guest-switch') {
+        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null });
+        narration.note(line);
+        if (cleanScreen) console.log(C.dim('  ' + line));
+        return;
+      }
       if (event.status === 'checking-workers') {
         narration.setDetail('checking Horde workers');
         return;
@@ -11975,13 +11986,8 @@ async function main(workspaceOverride = null) {
     }
   };
   const tracker = new FailureTracker();
-  // A spent Venice guest budget parks across restarts (state file holds
-  // only the recheck timestamp): seed the session tracker so the plan
-  // walks past venice-guest to Horde without sending anything.
-  {
-    const veniceParkMs = veniceGuestParkRemainingMs(readVeniceGuestState());
-    if (veniceParkMs > 0) tracker.parkProvider('venice-guest', veniceParkMs);
-  }
+  // No daily venice-guest park is seeded: a cap switches guest model/browser
+  // session and the task continues; the next request starts fresh.
   // Models a provider rejected as unknown (BAD_MODEL) this session,
   // keyed "provider/id" -> blacklist expiry. completeWithFailover adds
   // to this map on each rejection and skips unexpired entries without

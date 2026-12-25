@@ -1218,7 +1218,7 @@ describe('quiet failure reporting', async () => {
     ] });
     assert.match(lines[0], /Every backend is at its limit right now \(2 attempts\)/);
     assert.match(lines.join('\n'), /venice-guest: quota\/rate limit/);
-    assert.match(lines.join('\n'), /capped at about 8 replies a day/);
+    assert.match(lines.join('\n'), /capped for this browser session/);
     assert.match(lines.join('\n'), /Wait and retry later/);
     assert.doesNotMatch(lines.join('\n'), /unlabelled route/);
   });

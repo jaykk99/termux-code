@@ -82,14 +82,15 @@ describe('venice-guest per-model failover', () => {
     assert.equal(tracker.isQuotaBlocked?.('venice-guest'), true, 'failed pinned guest parks the shared route');
   });
 
-  it('a capped guest model parks the whole shared route immediately', async () => {
+  it('a capped guest model tries the next guest model and a fresh session, never a day park', async () => {
     const tracker = new FailureTracker();
-    let calls = 0;
+    const tried = [];
     const err = new Error('venice-guest daily cap reached');
     err.capped = true;
-    await assert.rejects(completeWithFailover(guestModels, [], async () => { calls += 1; throw err; }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
-    assert.equal(calls, 1, 'no other guest model burns the shared cap');
-    assert.ok(tracker.quotaRemainingMs('venice-guest') > 60_000);
+    await assert.rejects(completeWithFailover(guestModels, [], async (m) => { tried.push(m.id); throw err; }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
+    assert.ok(tried.length >= 2, `capped guest should switch and retry fresh, got ${JSON.stringify(tried)}`);
+    assert.ok(tried.includes('olafangensan-glm-4.7-flash-heretic'), 'next listed guest model was tried');
+    assert.equal(tracker.isQuotaBlocked('venice-guest'), false, 'no day/provider park on a cap');
   });
 
   it('when a pinned guest model fails, the whole guest route is parked so outage walks skip it', async () => {

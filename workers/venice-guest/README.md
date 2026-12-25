@@ -53,13 +53,16 @@ caller must send `Authorization: Bearer <code>`. The CLI sends
 
 ## Limits (verified live 2026-12-09)
 
-- About **8 text prompts/day** on the Worker's egress IP, shared by all
-  models. When spent the endpoint answers `{ ok: false, capped: true }` so
-  the caller fails over. No identity rotation: one egress IP, one budget, a
-  cap is a cap. The CLI parks the route until the next UTC day on a cap
-  (state in `~/.termux-code/venice-guest.json`, timestamps only) and other
-  routes carry on; `/doctor` and `/failover` show ready/capped/broken
-  without probing.
+- About **8-15 text prompts per browser session** (observed live 2026-12-25).
+  When a session caps, the Worker closes that browser/page (fresh session),
+  rotates to the next listed model, and serves the same prompt without a
+  capped stop or a wait until UTC midnight. After `capSwitches` (2) switches
+  in one request it returns `{ ok: false, capped: true }` with the switch list
+  and leaves no warm browser; the next request starts fresh. `POST { fresh:
+  true }` forces a new browser. The CLI never parks the route for the day: it
+  shows one short fresh-session switch line and walks the guest models. The
+  warm browser is still reused for the fast path while a session works.
+  `/doctor` and `/failover` show ready/capped/broken without probing.
 - Browser launches are rate-limited (429 if too frequent); space calls at
   least a minute apart.
 - One call takes roughly a minute (page boot + reply). Last-resort route,
