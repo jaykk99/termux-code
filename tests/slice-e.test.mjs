@@ -32,11 +32,11 @@ describe('slice E uncensored flagships', () => {
   it('pins flagships first and weak 2-4B rungs not at all', () => {
     assert.deepEqual(HORDE_PREFERRED_ORDER.slice(0, 6), [
       'koboldcpp/Qwen3-Coder-Next',
+      'koboldcpp/Qwen4-35B-A3B',
       'Qwen/Qwen4-35B-A3B',
       'koboldcpp/Qwen4-35B-A3B-OBLITERATED',
       'koboldcpp/Qwen4-35B-A3B-Uncensored',
       'Qwen/Qwen3.8-Flash-Next',
-      'aphrodite/TheDrummer/Skyfall-31B-v4.2',
     ]);
     assert.equal(hordeParams('koboldcpp/Qwen3-Coder-Next'), 80);
     assert.equal(modelTier({ id: 'koboldcpp/Qwen3-Coder-Next', provider: 'horde' }), 3);

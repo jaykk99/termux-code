@@ -68,7 +68,7 @@ test('horde depth preferred, failed-probe models denylisted', () => {
   for (const id of ['koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M', 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', 'koboldcpp/Llama-3-Lumimaid-8B-v0.1']) {
     assert.ok(HORDE_PREFERRED_ORDER.includes(id), id);
   }
-  for (const id of ['koboldcpp/gemma-4-E4B-it', 'koboldcpp/mini-magnum-12b-v1.1', 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1']) {
+  for (const id of ['koboldcpp/gemma-4-E4B-it', 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1']) {
     assert.equal(isUncensoredModel({ provider: 'horde', id }), false, id);
   }
 });

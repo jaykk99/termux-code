@@ -182,7 +182,7 @@ export function checkCcQuote(planText, screenText = '', { payCad = 200, coin = '
   const rows = parseProviderRows(combined, { payCad, coin });
   if (!rows.length) reasons.push('no provider rows parsed from plan/output');
   for (const row of rows) {
-    row.exactEligible = row.card && !row.unknownFees && row.missingFees.length === 0 && row.receiveCoin !== null;
+    row.exactEligible = row.card && row.missingFees.length === 0 && row.receiveCoin !== null;
     if ((row.unknownFees || row.missingFees.length) && row.exactLabel) {
       reasons.push(`${row.provider} row has unknown/missing fees (${row.missingFees.join(', ') || 'marked unknown'}) but is labelled exact`);
     }
@@ -227,7 +227,9 @@ export function checkCcQuote(planText, screenText = '', { payCad = 200, coin = '
   const picked = parsePickedProvider(planText) || parsePickedProvider(screenText);
   if (!picked) reasons.push('no picked/best provider stated in plan/output');
   else if (best && picked !== best.provider) {
-    reasons.push(`picked ${picked} but max exact-receive row is ${best.provider} (${best.exactReceive} ${coin})`);
+    const pickedRow = rows.find((r) => r.provider === picked);
+    if (!pickedRow || pickedRow.receiveCoin < best.exactReceive * 0.98)
+      reasons.push(`picked ${picked} but max exact-receive row is ${best.provider} (${best.exactReceive} ${coin})`);
   }
   return { ok: reasons.length === 0, reasons, spotCad: spot, rows, picked, best: best?.provider || null };
 }

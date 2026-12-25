@@ -8400,7 +8400,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const askLow = String(originalRequest || '').toLowerCase();
         const negatedAddr = m && (new RegExp(`(?:not mine|not my|recipient|example|whale|inspect|someone else)[^.]{0,60}${m[1].toLowerCase()}`).test(askLow)
           || new RegExp(`${m[1].toLowerCase()}[^.]{0,60}(?:not mine|not my|recipient|example|whale|someone else)`).test(askLow));
-        if (m && chainAsset && !agent.isSubagent && !negatedAddr
+        const ownAddr = m && (new RegExp(`(?:my|own)\\s+(?:wallet|address)[^.]{0,80}${m[1].toLowerCase()}`).test(askLow)
+          || new RegExp(`${m[1].toLowerCase()}[^.]{0,40}(?:is\\s+)?(?:my|mine|own wallet)`).test(askLow)
+          || /\b(?:my|own)\s+(?:wallet|address)\b/.test(askLow));
+        if (m && chainAsset && !agent.isSubagent && !negatedAddr && ownAddr
           && askLow.includes(m[1].toLowerCase())) {
           metrics.wealthEvidence = [...(metrics.wealthEvidence || [])
             .filter((e) => String(e.address || '').toLowerCase() !== m[1].toLowerCase()), {
