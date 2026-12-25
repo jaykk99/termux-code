@@ -347,6 +347,21 @@
     "tests/audit-403.test.mjs",
     "tests/audit-404.test.mjs",
     "tests/audit-405.test.mjs",
-    "tests/audit-406.test.mjs"
+    "tests/audit-406.test.mjs",
+    "tests/audit-407.test.mjs",
+    "tests/audit-408.test.mjs",
+    "tests/audit-409.test.mjs",
+    "tests/audit-410.test.mjs",
+    "tests/audit-411.test.mjs",
+    "tests/audit-412.test.mjs",
+    "tests/audit-413.test.mjs",
+    "tests/audit-414.test.mjs",
+    "tests/audit-415.test.mjs",
+    "tests/audit-416.test.mjs",
+    "tests/audit-417.test.mjs",
+    "tests/audit-418.test.mjs",
+    "tests/audit-419.test.mjs",
+    "tests/audit-421.test.mjs",
+    "tests/audit-422.test.mjs"
   ]
 }
