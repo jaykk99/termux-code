@@ -5365,7 +5365,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (verified) return verified;
         if (!cleanScreen) console.log(C.red('  [tools] Stopped: every model tried returned invalid tool requests, even after correction retries. No tool ran for that reply.'));
         if (metrics.toolResults > 0) {
-          if (!cleanScreen) console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Checkpoint saved; the task continues automatically or /resume picks it up.`));
+          if (!cleanScreen) console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Checkpoint status follows. Review saved progress before resuming.`));
         }
         metrics.stopReason = 'tool_protocol_error';
         noteUnverified(observedCheckCommand || agent.verify?.command || 'tool calls',
@@ -10024,7 +10024,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const noWorkNote = progress.coding && !changed.size && metrics.toolResults === 0
     ? ' The model made no changes and ran no tools.'
     : '';
-  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. Checkpoint saved; the task continues automatically or /resume picks it up.${noWorkNote}`));
+  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. Checkpoint status follows. Review saved progress before resuming.${noWorkNote}`));
   await reportTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
