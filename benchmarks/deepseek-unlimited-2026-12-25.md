@@ -206,7 +206,7 @@ Focused runs:
 
 Command: `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`
 
-Result: exit 0 — 4317 tests, 4317 pass, 0 fail (331.0s).
+Result on the merged tree: exit 0 — 4326 tests, 4326 pass, 0 fail (308.8s). An earlier pre-merge run on `93f8368` was 4317 tests, 4317 pass, 0 fail. `origin/main` advanced to `7a84d52` (audit446 cc claim fix) while this was being pushed, so that tip was merged cleanly into `main` and the suite above is the post-merge run.
 
 The suite regenerated `benchmarks/pentest-report.md` (run metadata only); that
 artifact was reverted and is not part of this change.
