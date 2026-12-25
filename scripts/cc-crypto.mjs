@@ -24,9 +24,8 @@ if (cmd === 'run') {
     coin: flag('coin'), payCad: Number(flag('pay')),
     address: flag('address'), network: flag('network'),
     swapTo: flag('swap-to'),
-    verifyTx: flag('verify-tx'), verifyAddress: has('verify'),
     mode: has('live') || has('real') ? 'real' : has('dry-run') ? 'dry' : undefined,
-  }, { ownerTypedLive: has('live') || has('real') });
+  }, { ownerTypedLive: has('live') || has('real'), verifyTx: flag('verify-tx'), verifyAddress: has('verify') ? flag('address') : null });
   if (!out.ok) { console.error(out.error); process.exit(1); }
   console.log(out.text);
   if (out.landing) console.log('Landing:', JSON.stringify(out.landing, null, 2));
