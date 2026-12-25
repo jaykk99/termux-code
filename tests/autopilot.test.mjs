@@ -98,7 +98,7 @@ test('runAutopilotLoop stops as soon as the goal reports complete', async () => 
     runCycle: async ({ cycle }) => {
       seen.push(cycle);
       clock += 5_000;
-      return { answer: cycle === 3 ? 'shipped\nTASK COMPLETE' : 'still working', progressed: true };
+      return { answer: cycle === 3 ? 'shipped\nTASK COMPLETE' : 'still working', progressed: true, verified: cycle === 3 };
     },
   });
   assert.equal(result.complete, true);
