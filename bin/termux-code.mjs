@@ -4483,13 +4483,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return { command, output: 'exit 1\ncheck definition was rewritten during this turn; its pass does not verify', passed: false };
     }
     const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-    if (exitCodeOf(output) === 0 && observedCheckStatus(command, output) !== 'failed' && !isVacuousCheckOutput(output)) {
+    // Exit 0 alone is not a pass (audit 443): build/make with no
+    // summary/artifact evidence and skip-majority summaries read
+    // null/vacuous here and must not verify. Syntax/existence
+    // evidence still counts for the projects that only have it.
+    const evidenceStatus = observedCheckStatus(command, output);
+    // Strict-evidence shapes (build/make/pytest/node --test/plain
+    // script) must produce summary/artifact/count evidence; an
+    // arbitrary owner-configured check (e.g. `ls a.txt b.txt`)
+    // keeps exit-0 evidence, it is not a detected fake-pass shape.
+    const strictEvidence = /^(?:npm run build|make (?:test|build)|node --test\b.*|.*\bpytest\b.*|python3? \S+\.py\b.*)$/.test(command);
+    if (exitCodeOf(output) === 0 && !isVacuousCheckOutput(output)
+      && (['passed', 'syntax_only', 'existence_only'].includes(evidenceStatus)
+        || (evidenceStatus === null && !strictEvidence))) {
       return { command, output, passed: true };
     }
     for (const fallback of verifyFallbackCommands(command, output, [...changed])) {
       if (agent.verbose) console.log(C.dim(`  [verify] \`${command}\` could not run here; trying fallback \`${fallback}\`.`));
       const fb = await (agent.verifyRunner ?? runCommand)(fallback, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-      if (exitCodeOf(fb) === 0 && !isVacuousCheckOutput(fb)) {
+      if (exitCodeOf(fb) === 0 && ['passed', 'syntax_only'].includes(observedCheckStatus(fallback, fb)) && !isVacuousCheckOutput(fb)) {
         recordSummaryCheck(metrics.summaryChecks, fallback, isSyntaxOnlyCommand(fallback) ? 'syntax_only' : 'passed');
         return { command: fallback, output: fb, passed: true };
       }
@@ -9985,11 +9997,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.drift.todoChurn = todoChurn;
       if (todoChurn >= 3) {
         todoChurn = 0;
-        metrics.drift.reanchors += 1;
-        const missing = anchor.deliverables.filter((f) => !changed.has(f));
-        messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'todo churn' }] }) });
+        // Todo-churn re-anchors share the DriftBudget per-task cap;
+        // past it drift stays flagged/escalated, no note loop.
+        if (driftBudget.tryReanchor()) {
+          metrics.drift.reanchors += 1;
+          const missing = anchor.deliverables.filter((f) => !changed.has(f));
+          messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'todo churn' }] }) });
+        } else {
+          metrics.drift.escalated = true;
+        }
         // No continue: module-ceiling / loop guards below still own
-        // this step; churn note rides along. 
+        // this step; churn note rides along.
       }
     } else if (drift.served) todoChurn = 0;
     const budgetHit = driftBudget.note({
@@ -10001,6 +10019,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     });
     metrics.drift.total = driftBudget.total;
     metrics.drift.neutralStreak = driftBudget.neutralStreak;
+    if (driftBudget.escalated) metrics.drift.escalated = true;
     if (drift.drift) {
       metrics.drift.sideWork.push(...drift.sideWork);
       for (const w of drift.sideWork) recordReportSideWork(metrics.reportSideWork, w.what, w.why);

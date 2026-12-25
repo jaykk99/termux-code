@@ -283,7 +283,9 @@ describe('turn() — research-first finish gate', () => {
             { content: 'Create check.test.js', status: 'pending' },
             { content: 'Document check.test.js', status: 'pending' },
           ] }),
-          toolReply('write_file', { path: 'check.test.js', content: "console.log('PASS ok');\n" }),
+          // Bare PASS is no longer verification evidence (audit
+          // 443); the script prints a count summary too.
+          toolReply('write_file', { path: 'check.test.js', content: "console.log('PASS ok');\nconsole.log('1 passed');\n" }),
           toolReply('bash', { command: 'node check.test.js' }),
           plainAnswer('Done.'),
           toolReply('todo_write', { items: [
