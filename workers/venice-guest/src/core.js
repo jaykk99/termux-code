@@ -78,6 +78,7 @@ const RATE_LIMIT_COOLDOWN_MS = timing.rateLimitCooldownMs;
 const REPLY_RETRIES = timing.replyRetries;
 const RETRY_DELAY_MS = timing.retryDelayMs;
 const CAP_SWITCHES = Math.max(0, Number(timing.capSwitches ?? 2));
+const PINNED_CAP_RETRIES = Math.max(0, Number(timing.pinnedCapRetries ?? 2));
 
 const sleep = (ms) => sleepImpl(ms);
 
@@ -255,19 +256,25 @@ async function runAgentAttempt(prompt, env) {
 
 // One serialized guest turn: reuse the warm page while it works, but on a
 // cap drop that browser (fresh guest session) and try the next listed model.
-// Slow/empty replies still get one retry on the same warm page. A final
-// capped result never sets a midnight park; the next request starts fresh.
-async function chatWithSwitch(prompt, model, env, { fresh = false } = {}) {
+// In pinned mode the requested model stays fixed: a cap drops the browser and
+// retries that same model on a fresh session up to PINNED_CAP_RETRIES, then
+// reports capped. Slow/empty replies still get one retry on the same warm
+// page. A final capped result never sets a midnight park; the next request
+// starts fresh.
+async function chatWithSwitch(prompt, model, env, { fresh = false, pinned = false } = {}) {
   return withWarmLock(async () => {
     if (fresh) await disposeWarm();
     if (rateLimitedUntil > now()) return knownRateLimited();
     // After a capped session rotates to the next listed model, keep serving
     // from that model so load spreads across the whole list instead of
     // snapping back to the default on every request. An explicit non-default
-    // model request is still honored.
-    let current = (preferredModelId && model.id === DEFAULT_MODEL_ID)
-      ? modelMeta(preferredModelId)
-      : model;
+    // model request is still honored; pinned mode never uses this preference.
+    let current = pinned
+      ? model
+      : ((preferredModelId && model.id === DEFAULT_MODEL_ID)
+        ? modelMeta(preferredModelId)
+        : model);
+    const maxSwitches = pinned ? PINNED_CAP_RETRIES : CAP_SWITCHES;
     const switches = [];
     let last = null;
     let normalRetries = 0;
@@ -283,11 +290,12 @@ async function chatWithSwitch(prompt, model, env, { fresh = false } = {}) {
         result = await catchWorkerError(e);
       }
       if (result.ok) {
-        preferredModelId = current.id;
+        if (!pinned) preferredModelId = current.id;
         return {
           ...result,
           model: current.id,
           ...(switches.length ? { switches, switched: true } : {}),
+          ...(pinned ? { pinned: true } : {}),
           sessionResets: capSwitches,
         };
       }
@@ -299,19 +307,33 @@ async function chatWithSwitch(prompt, model, env, { fresh = false } = {}) {
         await disposeWarm();
         sessionResets += 1;
         lastCapAt = now();
-        if (capSwitches >= CAP_SWITCHES) {
+        if (capSwitches >= maxSwitches) {
           return {
             ...cappedResult(),
-            error: `Cap reached on this browser session; tried ${capSwitches + 1} sessions across the listed models and all were capped.`,
+            error: pinned
+              ? `Cap reached on this browser session; pinned to ${current.label}: tried ${capSwitches + 1} fresh browser sessions and all were capped.`
+              : `Cap reached on this browser session; tried ${capSwitches + 1} sessions across the listed models and all were capped.`,
             ...(switches.length ? { switches, switched: true } : {}),
+            ...(pinned ? { pinned: true } : {}),
             sessionResets: capSwitches,
           };
         }
         capSwitches += 1;
-        const nextId = nextModelId(current.id);
-        const nextModel = modelMeta(nextId);
-        switches.push({ from: current.id, to: nextModel.id, reason: "capped" });
-        current = nextModel;
+        if (pinned) {
+          switches.push({
+            from: current.id,
+            to: current.id,
+            reason: "capped",
+            retry: capSwitches,
+            total: PINNED_CAP_RETRIES,
+            pinned: true,
+          });
+        } else {
+          const nextId = nextModelId(current.id);
+          const nextModel = modelMeta(nextId);
+          switches.push({ from: current.id, to: nextModel.id, reason: "capped" });
+          current = nextModel;
+        }
         normalRetries = 0;
         continue;
       }
@@ -324,6 +346,7 @@ async function chatWithSwitch(prompt, model, env, { fresh = false } = {}) {
       ok: false,
       error: workerFailureText(last, current.label, normalRetries + 1),
       ...(switches.length ? { switches, switched: true } : {}),
+      ...(pinned ? { pinned: true } : {}),
       sessionResets: capSwitches,
     };
   });
@@ -480,6 +503,7 @@ async function handleFetch(request, env) {
         capped: false,
         cappedUntil: null,
         capStrategy: "fresh-browser-session",
+        pinnedCapRetries: PINNED_CAP_RETRIES,
         sessionResets,
         lastCapAt: lastCapAt || null,
         warm: Boolean(warm && pageAlive(warm.page) && browserAlive(warm.browser)),
@@ -501,7 +525,7 @@ async function handleFetch(request, env) {
     try {
       body = await request.json();
     } catch {
-      return json({ ok: false, error: "body must be JSON { prompt, model?, fresh? }" }, 400);
+      return json({ ok: false, error: "body must be JSON { prompt, model?, fresh?, pinned? }" }, 400);
     }
     const prompt = String(body?.prompt ?? "").trim();
     if (!prompt) return json({ ok: false, error: "prompt is required" }, 400);
@@ -516,7 +540,8 @@ async function handleFetch(request, env) {
       }, 400);
     }
     const model = modelMeta(modelId);
-    return json(await chatWithSwitch(prompt, model, env, { fresh: body?.fresh === true }));
+    const pinned = body?.pinned === true || body?.pin === true || body?.pinModel === true;
+    return json(await chatWithSwitch(prompt, model, env, { fresh: body?.fresh === true, pinned }));
   }
 
   return {
@@ -525,6 +550,7 @@ async function handleFetch(request, env) {
       capped: false,
       cappedUntil: null,
       capStrategy: "fresh-browser-session",
+      pinnedCapRetries: PINNED_CAP_RETRIES,
       sessionResets,
       warm: Boolean(warm && pageAlive(warm.page) && browserAlive(warm.browser)),
     }),

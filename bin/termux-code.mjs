@@ -2576,7 +2576,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         { attempt: event.attempt || 1 });
     } else if (event.type === 'provider-status') {
       if (event.status === 'guest-switch') {
-        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null });
+        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null, retry: event.retry ?? null, total: event.total ?? null, pinned: event.pinned === true });
         workStatus.waiting(cleanScreen ? 'working on this step' : line);
         if (cleanScreen || compactProgress) console.log(C.dim('  ' + line));
         else narration.note(line);
@@ -2756,7 +2756,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (event.type === 'provider-status') {
       if (event.status === 'guest-switch') {
-        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null });
+        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null, retry: event.retry ?? null, total: event.total ?? null, pinned: event.pinned === true });
         narration.note(line);
         if (cleanScreen) console.log(C.dim('  ' + line));
         return;
@@ -12937,7 +12937,7 @@ async function main(workspaceOverride = null) {
           const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
-          },         onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
+          }, pinned: chainOpts.manualModel === true && m.provider === 'venice-guest', onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
           if (bigForCall) bigForCall.ingested = true;
           return pending;
         },

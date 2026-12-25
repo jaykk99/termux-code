@@ -10,9 +10,12 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createVeniceGuestCore } from '../workers/venice-guest/src/core.js';
 import { MODELS, WORKER_TIMING, nextModelId } from '../workers/venice-guest/src/helpers.js';
 import { complete, VENICE_GUEST_DEFAULT_MODEL } from '../lib/agent.mjs';
@@ -464,6 +467,7 @@ describe('agent — capped guest reply asks for a fresh session, no persisted mi
   });
 
   it('ignores a legacy capped state file that runs to UTC midnight', async (t) => {
+    // (pinned-mode regression tests are below)
     const env = await tempEnv(t);
     await writeFile(env.VENICE_GUEST_STATE_FILE, JSON.stringify({
       state: 'capped',
@@ -487,5 +491,224 @@ describe('agent — capped guest reply asks for a fresh session, no persisted mi
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+describe('pinned deepseek-v4-1-flash-uncensored mode (2026-12-25)', () => {
+  it('Worker pinned request stays DeepSeek on a fresh browser retry and records retry count', async () => {
+    const factory = makeFakeBrowserFactory({ cap: 2 });
+    const core = createVeniceGuestCore({
+      launchBrowser: factory.launchBrowser,
+      timing: fastTiming({ pinnedCapRetries: 2 }),
+      sleep: async () => {},
+    });
+    const first = await postJson(core, { prompt: 'p1', pinned: true });
+    assert.equal(first.data.ok, true);
+    assert.equal(first.data.model, 'deepseek-v4-1-flash-uncensored');
+    const second = await postJson(core, { prompt: 'p2', pinned: true });
+    assert.equal(second.data.ok, true);
+    const before = factory.launches;
+    const third = await postJson(core, { prompt: 'p3', pinned: true });
+    assert.equal(third.data.ok, true, JSON.stringify(third.data));
+    assert.equal(third.data.model, 'deepseek-v4-1-flash-uncensored');
+    assert.equal(third.data.pinned, true);
+    assert.equal(factory.launches, before + 1, 'cap closed the browser and opened a fresh session');
+    assert.deepEqual(third.data.switches, [{
+      from: 'deepseek-v4-1-flash-uncensored',
+      to: 'deepseek-v4-1-flash-uncensored',
+      reason: 'capped', retry: 1, total: 2, pinned: true,
+    }]);
+    const health = core.health();
+    assert.equal(health.capStrategy, 'fresh-browser-session');
+    assert.equal(health.pinnedCapRetries, 2);
+  });
+
+  it('Worker pinned request tries DeepSeek on 3 fresh sessions, then reports capped; default still rotates models', async () => {
+    const zero = makeFakeBrowserFactory({ cap: 0 });
+    const pinnedCore = createVeniceGuestCore({
+      launchBrowser: zero.launchBrowser,
+      timing: fastTiming({ pinnedCapRetries: 2 }),
+      sleep: async () => {},
+    });
+    const pinned = await postJson(pinnedCore, { prompt: 'deepseek only', model: 'deepseek-v4-1-flash-uncensored', pinned: true });
+    assert.equal(pinned.data.ok, false);
+    assert.equal(pinned.data.capped, true);
+    assert.equal(pinned.data.pinned, true);
+    assert.equal(zero.launches, 3, 'initial session + 2 fresh retries');
+    assert.equal(pinned.data.switches.length, 2);
+    assert.ok(pinned.data.switches.every((s) =>
+      s.from === 'deepseek-v4-1-flash-uncensored' &&
+      s.to === 'deepseek-v4-1-flash-uncensored' &&
+      s.pinned === true && s.total === 2));
+    assert.deepEqual(pinned.data.switches.map((s) => s.retry), [1, 2]);
+    assert.match(pinned.data.error, /pinned to DeepSeek V4\.1 Flash Uncensored: tried 3 fresh browser sessions and all were capped/i);
+
+    const rotation = makeFakeBrowserFactory({ cap: 0 });
+    const defaultCore = createVeniceGuestCore({
+      launchBrowser: rotation.launchBrowser,
+      timing: fastTiming({ capSwitches: 2 }),
+      sleep: async () => {},
+    });
+    const rotated = await postJson(defaultCore, { prompt: 'default rotation' });
+    assert.equal(rotated.data.ok, false);
+    assert.equal(rotated.data.capped, true);
+    assert.equal(rotated.data.pinned, undefined, 'default request is not pinned');
+    assert.equal(rotation.launches, 3);
+    assert.deepEqual(rotated.data.switches.map((s) => [s.from, s.to]), [
+      ['deepseek-v4-1-flash-uncensored', 'olafangensan-glm-4.7-flash-heretic'],
+      ['olafangensan-glm-4.7-flash-heretic', 'venice-uncensored-1-2'],
+    ], 'default stays the 3-model rotation');
+  });
+
+  it('agent sends pinned:true for a picked guest model and keeps Worker retry fields', async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'tc-pinned-guest-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const env = {
+      VENICE_GUEST_ENDPOINT: 'https://venice-guest.example.workers.dev',
+      VENICE_GUEST_STATE_FILE: path.join(dir, 'venice-guest.json'),
+    };
+    const realFetch = globalThis.fetch;
+    const bodies = [];
+    let mode = 'ok';
+    globalThis.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      bodies.push(body);
+      if (mode === 'ok') {
+        return jsonRes({
+          ok: true, text: 'deepseek pinned reply', model: 'deepseek-v4-1-flash-uncensored', pinned: true,
+          switches: [{ from: 'deepseek-v4-1-flash-uncensored', to: 'deepseek-v4-1-flash-uncensored', reason: 'capped', retry: 1, total: 2, pinned: true }],
+        });
+      }
+      return jsonRes({
+        ok: false, capped: true, pinned: true,
+        error: 'Cap reached on this browser session; pinned to DeepSeek V4.1 Flash Uncensored: tried 3 fresh browser sessions and all were capped.',
+        switches: [
+          { from: 'deepseek-v4-1-flash-uncensored', to: 'deepseek-v4-1-flash-uncensored', reason: 'capped', retry: 1, total: 2, pinned: true },
+          { from: 'deepseek-v4-1-flash-uncensored', to: 'deepseek-v4-1-flash-uncensored', reason: 'capped', retry: 2, total: 2, pinned: true },
+        ],
+      });
+    };
+    try {
+      const model = byId('deepseek-v4-1-flash-uncensored') || GUEST_MODELS[0];
+      const reply = await complete(model, [{ role: 'user', content: 'hi' }], env, [], { pinned: true });
+      assert.equal(bodies[0].model, 'deepseek-v4-1-flash-uncensored');
+      assert.equal(bodies[0].pinned, true, 'CLI/agent keeps asking for the picked model only');
+      assert.deepEqual(reply.guestSwitches, [{
+        from: 'deepseek-v4-1-flash-uncensored', to: 'deepseek-v4-1-flash-uncensored',
+        reason: 'capped', retry: 1, total: 2, pinned: true,
+      }]);
+      mode = 'capped';
+      const err = await complete(model, [{ role: 'user', content: 'hi' }], env, [], { pinned: true }).catch((e) => e);
+      assert.equal(err.capped, true);
+      assert.equal(err.pinnedGuest, true);
+      assert.equal(bodies[1].pinned, true);
+      assert.deepEqual(err.guestSwitches.map((s) => s.retry), [1, 2]);
+      // An unpinned request keeps the default rotation body shape (no pinned flag).
+      mode = 'ok';
+      await complete(model, [{ role: 'user', content: 'hi' }], env);
+      assert.equal(bodies[2].pinned, undefined);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('failover keeps asking DeepSeek on a pinned cap, emits one plain retry line per fresh retry, and never switches to GLM/Venice', async () => {
+    const tracker = new FailureTracker();
+    const events = [];
+    const tried = [];
+    const err = new Error('Venice guest: Cap reached on this browser session; pinned to DeepSeek V4.1 Flash Uncensored: tried 3 fresh browser sessions and all were capped.');
+    err.capped = true;
+    err.pinnedGuest = true;
+    err.guestSwitches = [
+      { from: 'deepseek-v4-1-flash-uncensored', to: 'deepseek-v4-1-flash-uncensored', reason: 'capped', retry: 1, total: 2, pinned: true },
+      { from: 'deepseek-v4-1-flash-uncensored', to: 'deepseek-v4-1-flash-uncensored', reason: 'capped', retry: 2, total: 2, pinned: true },
+    ];
+    const fail = await completeWithFailover(GUEST_MODELS, [], async (m) => {
+      tried.push(m.id);
+      throw err;
+    }, tracker, {
+      pinFirst: { id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest' },
+      pinStrict: true,
+      onEvent: (e) => events.push(e),
+    }).catch((e) => e);
+    assert.equal(fail.capped, true);
+    assert.equal(fail.pinnedGuest, true);
+    assert.deepEqual(tried, ['deepseek-v4-1-flash-uncensored'], 'only DeepSeek was asked; no sibling model was tried');
+    const switches = events.filter((e) => e.type === 'provider-status' && e.status === 'guest-switch');
+    assert.equal(switches.length, 2, 'one event per fresh retry');
+    assert.ok(switches.every((s) => s.toModelId === 'deepseek-v4-1-flash-uncensored' && s.pinned === true));
+    assert.deepEqual(switches.map((s) => s.retry), [1, 2]);
+    assert.deepEqual(switches.map((s) => s.total), [2, 2]);
+    const lines = switches.map((s) => guestSwitchLine({ fromLabel: s.fromLabel, toLabel: s.toLabel, retry: s.retry, total: s.total, pinned: s.pinned }));
+    assert.deepEqual(lines, [
+      'venice guest capped; retrying DeepSeek V4.1 Flash Uncensored (Venice guest) on a fresh browser session (retry 1 of 2)',
+      'venice guest capped; retrying DeepSeek V4.1 Flash Uncensored (Venice guest) on a fresh browser session (retry 2 of 2)',
+    ]);
+    assert.ok(switches.every((s) => !/glm|venice uncensored 1\.2/i.test(String(s.toModelId))));
+    assert.equal(tracker.modelParked?.('venice-guest', 'deepseek-v4-1-flash-uncensored'), false);
+    assert.equal(tracker.modelFailedRecently?.('venice-guest', 'deepseek-v4-1-flash-uncensored'), false);
+    // Next request still asks DeepSeek, not a sibling.
+    let nextTried = 0;
+    const next = await completeWithFailover(GUEST_MODELS, [], async (m) => {
+      nextTried += 1;
+      return { text: 'deepseek again', toolCalls: [], assistantMessage: { role: 'assistant', content: 'deepseek again' } };
+    }, tracker, {
+      pinFirst: { id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest' },
+      pinStrict: true,
+    });
+    assert.equal(nextTried, 1);
+    assert.equal(next.model.id, 'deepseek-v4-1-flash-uncensored');
+  });
+
+  it('CLI picked DeepSeek sends pinned:true and prints one short plain line per fresh retry', async (t) => {
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        if (req.method === 'GET') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, models: GUEST_MODELS.map((m) => m.id), default: VENICE_GUEST_DEFAULT_MODEL }));
+          return;
+        }
+        posted.push(JSON.parse(raw || '{}'));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true, text: '4', model: 'deepseek-v4-1-flash-uncensored', pinned: true,
+          switches: [{ from: 'deepseek-v4-1-flash-uncensored', to: 'deepseek-v4-1-flash-uncensored', reason: 'capped', retry: 1, total: 2, pinned: true }],
+        }));
+      });
+    });
+    const posted = [];
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const home = await mkdtemp(path.join(os.tmpdir(), 'tc-pinned-cli-'));
+    const project = path.join(home, 'project');
+    await mkdir(path.join(home, '.termux-code'), { recursive: true });
+    await mkdir(project, { recursive: true });
+    await writeFile(path.join(home, '.termux-code', 'config.json'), '{}');
+    t.after(async () => {
+      await new Promise((resolve) => server.close(resolve));
+      await rm(home, { recursive: true, force: true });
+    });
+    const bin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'termux-code.mjs');
+    const child = spawn(process.execPath, [
+      bin, '--scripted', '--model', 'deepseek-v4-1-flash-uncensored',
+      '--provider-wait', '10', '--outage-wait', '0', '-p', 'What is two plus two?',
+    ], {
+      cwd: project,
+      env: {
+        ...process.env, HOME: home, TERMUX_CODE_NO_UPDATE: '1',
+        VENICE_GUEST_ENDPOINT: url, VENICE_GUEST_STATE_FILE: 'off',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 0, out.slice(-1200));
+    assert.ok(posted.length >= 1, `no POST reached the Worker stub: ${out.slice(-800)}`);
+    assert.ok(posted.every((b) => b.pinned === true && b.model === 'deepseek-v4-1-flash-uncensored'), JSON.stringify(posted));
+    assert.match(out, /venice guest capped; retrying DeepSeek V4\.1 Flash Uncensored \(Venice guest\) on a fresh browser session \(retry 1 of 2\)/);
   });
 });

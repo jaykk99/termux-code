@@ -142,8 +142,11 @@ browser-session rotation, fresh profiles, or any other trick to reset or
 dodge that cap or the API's 402 payment demand. The owner's separate
 `venice-guest` Worker has an explicit owner order (2026-12-25): on a guest
 cap it drops that browser session, rotates to the next listed guest model,
-and keeps serving. No API keys, no paid fallback, and the refusal and
-censorship logic stays untouched.
+and keeps serving. A pinned request (`pinned: true`) keeps one model only:
+on a cap it drops the browser and retries that same model on fresh sessions
+up to `pinnedCapRetries` (2), then reports capped. No proxies, IP rotation,
+VPN or egress identity change is used. No API keys, no paid fallback, and the
+refusal and censorship logic stays untouched.
 
 ## Abuse caps
 

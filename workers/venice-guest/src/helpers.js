@@ -45,6 +45,10 @@ export const WORKER_TIMING = Object.freeze({
   // next model. Two switches try all three listed models in one request;
   // the next request starts fresh again, with no UTC-midnight park.
   capSwitches: 2,
+  // Pinned mode: keep the requested model only. On a cap drop the browser
+  // and retry the same model on a fresh session up to this many retries
+  // (initial session + 2 retries = 3 fresh sessions), then report capped.
+  pinnedCapRetries: 2,
 });
 
 /** True when a failed Worker result is worth one retry on the warm page. */

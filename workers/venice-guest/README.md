@@ -25,14 +25,20 @@ the Worker egress IP.
 ## Use
 
 ```
-GET  /   -> { ok, service: "venice-guest", model, default, models: [{ id, label, default? }] }
-POST /   { "prompt": "...", "model": "optional id/label/alias" }
-         -> { ok, text, model } or { ok: false, error, capped }
+GET  /   -> { ok, service: "venice-guest", model, default, models: [{ id, label, default? }],
+             capStrategy: "fresh-browser-session", pinnedCapRetries }
+POST /   { "prompt": "...", "model": "optional id/label/alias", "fresh"?: true, "pinned"?: true }
+         -> { ok, text, model, switches? } or { ok: false, error, capped, switches? }
 ```
 
 Omitting `model` (or sending an empty value) uses
 `deepseek-v4-1-flash-uncensored`, so existing callers keep working. An
 unsupported model returns 400 with the supported ids.
+
+`pinned: true` asks for that one model only. On a cap notice the Worker closes
+the browser, opens a fresh session, and retries the same model up to
+`pinnedCapRetries` times (default 2 retries = 3 fresh sessions), then reports
+`capped`. The default (no `pinned`) still rotates through the three models.
 
 ## Deploy
 
@@ -59,10 +65,14 @@ caller must send `Authorization: Bearer <code>`. The CLI sends
   capped stop or a wait until UTC midnight. After `capSwitches` (2) switches
   in one request it returns `{ ok: false, capped: true }` with the switch list
   and leaves no warm browser; the next request starts fresh. `POST { fresh:
-  true }` forces a new browser. The CLI never parks the route for the day: it
-  shows one short fresh-session switch line and walks the guest models. The
-  warm browser is still reused for the fast path while a session works.
-  `/doctor` and `/failover` show ready/capped/broken without probing.
+  true }` forces a new browser. With `pinned: true` a cap closes the browser
+  and retries the same model on a fresh session up to `pinnedCapRetries` (2)
+  times, then reports capped; it never switches to another model. The CLI
+  sends `pinned: true` when the user picked a guest model, keeps asking for
+  that model, shows one short retry line per fresh retry, and never rotates a
+  pinned pick to GLM/Venice Uncensored. The warm browser is still reused for
+  the fast path while a session works. `/doctor` and `/failover` show
+  ready/capped/broken without probing.
 - Browser launches are rate-limited (429 if too frequent); space calls at
   least a minute apart.
 - One call takes roughly a minute (page boot + reply). Last-resort route,

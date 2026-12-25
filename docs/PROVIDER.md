@@ -26,7 +26,11 @@ while a route might recover.
    per reply. Never first, never burned by tests or doctor probes. On a cap
    the Worker drops the capped browser session, rotates to the next listed
    model, and keeps serving; termux-code walks the guest models and never
-   parks the route until midnight. A short plain switch line is shown.
+   parks the route until midnight. A short plain switch line is shown. When
+   the user picked a guest model, termux-code sends `pinned: true`; the Worker
+   retries that same model on fresh sessions up to 2 times, then reports
+   capped, and never rotates a pinned pick to another model. No proxies or
+   visitor-identity changes are used.
 
 Task routing (`lib/task-routing.mjs`) orders within the pool: heavy tasks
 strongest first, fast tasks smallest first, manual `--model` pin wins.
