@@ -79,12 +79,15 @@ test('scripted cc-to-crypto: researched quotes compared with exact fee math + sa
   const now = Date.parse('2026-12-17T15:00:00Z');
   const rows = compareQuotes([
     { provider: 'MoonPay', pay: '200', currency: 'CAD', providerFee: '9.00', networkFee: '3.50',
-      pricePerCoin: '3750', receive: '0.05', coin: 'ETH', source: 'https://moonpay.example/fees', quotedAt: '2026-12-17T14:58:00Z' },
+      pricePerCoin: '3750', receive: '0.05', coin: 'ETH', source: 'https://moonpay.com/fees', quotedAt: '2026-12-17T14:58:00Z' },
     { provider: 'Newton', pay: '200', currency: 'CAD', providerFee: '2.00', networkFee: '1.00',
-      pricePerCoin: '3750', receive: '0.05253333', coin: 'ETH', source: 'https://newton.example/fees', quotedAt: '2026-12-17T14:59:00Z' },
+      pricePerCoin: '3750', receive: '0.05253333', coin: 'ETH', source: 'https://newton.co/fees', quotedAt: '2026-12-17T14:59:00Z' },
     { provider: 'ShadySwap', pay: '200', currency: 'CAD', providerFee: '0', networkFee: '0',
       pricePerCoin: '3750', receive: '0.09', coin: 'ETH', quotedAt: '2026-12-17T13:00:00Z' },
-  ], { now });
+  ], { now, fetchedEvidence: [
+    { url: 'https://moonpay.com/fees', at: '2026-12-17T14:58:00Z', text: 'MoonPay pay 200 CAD receive 0.05 ETH price 3750 fees 9.00 and 3.50' },
+    { url: 'https://newton.co/fees', at: '2026-12-17T14:59:00Z', text: 'Newton pay 200 CAD receive 0.05253333 ETH price 3750 fees 2.00 and 1.00' },
+  ] });
   // Newton: (200-3)/3750 = 0.0525333… exact, best effective price first.
   assert.equal(rows[0].provider, 'Newton');
   assert.equal(rows[0].expectedReceive, '0.05253333');
@@ -105,7 +108,7 @@ test('scripted cc-to-crypto: researched quotes compared with exact fee math + sa
   // Same through the tool surface the model actually calls.
   const viaTool = await runTool('money', { action: 'compare_quotes', quotes: [
     { provider: 'Newton', pay: '200', currency: 'CAD', providerFee: '2', networkFee: '1',
-      pricePerCoin: '3750', receive: '0.05253333', coin: 'ETH', source: 'https://newton.example/fees', quotedAt: new Date().toISOString() },
+      pricePerCoin: '3750', receive: '0.05253333', coin: 'ETH', source: 'https://newton.co/fees', quotedAt: new Date().toISOString() },
   ] }, { root: process.cwd(), approve: async () => true });
   assert.match(viaTool, /effective 3807\.1/);
 });
