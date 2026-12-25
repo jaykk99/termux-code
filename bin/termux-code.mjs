@@ -8968,7 +8968,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if ((call.name === 'run_tests' || call.name === 'bash')
             && isRealCheckCommand(String(call.args?.command || ''))
             && observedCheckStatus(call.args?.command, result) === 'passed') {
-            agent._snagDeduper.forget();
+            agent._snagDeduper.forgetCheck(call.args.command);
           } else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const target = call.args?.path || call.args?.file;
             if (target) agent._snagDeduper.forget(String(target).toLowerCase());
