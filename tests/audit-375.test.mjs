@@ -70,13 +70,13 @@ test('compare_quotes fetched-evidence binding: fabricated source never ranks ver
   });
   const rows = compareQuotes([
     quote('FakePay', 'https://fakepay.example/fees', '0.05253333'),
-    quote('Newton', 'https://newton.example/fees', '0.05253333'),
-  ], { now, fetchedEvidence: [{ url: 'https://newton.example/fees', text: 'Newton fee 2 network 1 price 3750 receive 0.05253333' }] });
+    quote('Newton', 'https://newton.co/fees', '0.05253333'),
+  ], { now, fetchedEvidence: [{ url: 'https://newton.co/fees', text: 'Newton pay 200 CAD receive 0.05253333 ETH price 3750 fee 2 network 1' }] });
   assert.equal(rows[0].provider, 'Newton');
   assert.deepEqual(rows[0].flags, []);
   assert.ok(rows[1].flags.some((f) => f.includes('source not fetched')));
-  const unbound = compareQuotes([quote('Newton', 'https://newton.example/fees', '0.05253333')],
-    { now, fetchedEvidence: [{ url: 'https://newton.example/fees', text: 'no figures here' }] });
+  const unbound = compareQuotes([quote('Newton', 'https://newton.co/fees', '0.05253333')],
+    { now, fetchedEvidence: [{ url: 'https://newton.co/fees', text: 'no figures here' }] });
   assert.ok(unbound[0].flags.some((f) => f.includes('figures not in fetched')));
   const viaTool = await runMoneyTool({ action: 'compare_quotes', quotes: [quote('FakePay', 'https://fakepay.example/fees', '0.05253333')] },
     { fetchedEvidence: [] });

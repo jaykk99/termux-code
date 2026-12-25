@@ -114,7 +114,7 @@ test('runAutopilotLoop stops when the wall-clock budget is spent', async () => {
     now: () => clock,
     runCycle: async () => {
       clock += 25_000;
-      return { answer: 'more work done', progressed: true };
+      return { answer: `more work done ${'x'.repeat(clock/25000)}`, progressed: true };
     },
   });
   assert.equal(result.reason, 'budget');
@@ -183,7 +183,7 @@ test('runAutopilotLoop has a hard cycle ceiling even with a huge budget', async 
     now: () => clock,
     runCycle: async () => {
       clock += 1;
-      return { answer: 'still going', progressed: true };
+      return { answer: `still going ${'x'.repeat(clock)}`, progressed: true };
     },
   });
   assert.equal(result.reason, 'cycle-limit');

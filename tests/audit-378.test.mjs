@@ -17,7 +17,7 @@ test('compare_quotes fetched binding: every material figure bounded, trivial fee
   assert.ok(fake[0].flags.some((f) => /not in fetched/.test(f)), JSON.stringify(fake[0].flags));
   const substring = compareQuotes([q], { now, fetchedEvidence: [{ url: q.source, text: 'price 137500 receive 10.05253333' }] });
   assert.ok(substring[0].flags.some((f) => /not in fetched/.test(f)));
-  const real = compareQuotes([q], { now, fetchedEvidence: [{ url: q.source, text: 'Price $3,750 receive 0.05253333 fee 2 network 1' }] });
+  const real = compareQuotes([q], { now, fetchedEvidence: [{ url: q.source, text: 'pay 200 CAD receive 0.05253333 BTC price $3,750 fee 2 network 1' }] });
   assert.ok(!real[0].flags.some((f) => /not in fetched/.test(f)), JSON.stringify(real[0].flags));
 });
 

@@ -13350,9 +13350,14 @@ async function main(workspaceOverride = null) {
           await persist();
           return {
             answer: typeof cycleAnswer === 'string' ? cycleAnswer : null,
-            progressed: cycleAgent.metrics?.stopReason === 'provider_error'
-              ? cycleAgent.metrics.toolResults > 0
-              : messages.length > before,
+            // Progress is work evidence, not a reply: files changed,
+            // a check ran, or tools returned. An answer alone resets
+            // nothing cross-cycle (autopilot stall budget).
+            progressed: Boolean(
+              (cycleAgent.metrics?.summaryFiles?.length || 0) > 0 ||
+              (cycleAgent.metrics?.summaryChecks?.length || 0) > 0 ||
+              (cycleAgent.metrics?.toolResults || 0) > 0
+            ),
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
               ? cycleAgent.metrics.stopReason : null,

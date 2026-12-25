@@ -107,22 +107,23 @@ test('a resumed CC task never appends the same landing receipt twice', async () 
   const combinedFetch = async (url) => {
     if (String(url).includes('mempool.space')) {
       if (String(url).includes('/tx/')) {
-        return { ok: true, json: async () => ({ status: { confirmed: true, block_height: 900000, block_time: Math.floor(Date.now()/1000) }, vout: [{ scriptpubkey_address: BTC_ADDR, value: 200000 }] }) };
+        return { ok: true, json: async () => ({ status: { confirmed: true, block_height: 900000, block_time: Math.floor(Date.now()/1000) }, vout: [{ scriptpubkey_address: BTC_ADDR, value: 145000 }] }) };
       }
-      return { ok: true, json: async () => ({ chain_stats: { funded_txo_sum: 250000, spent_txo_sum: 50000 } }) };
+      return { ok: true, json: async () => ({ chain_stats: { funded_txo_sum: 195000, spent_txo_sum: 50000 } }) };
     }
     return priceFetch(url);
   };
   try {
-    const args = { coin: 'BTC', payCad: 100, address: BTC_ADDR, taskId: 'dup-task', verifyTx: BTC_TX };
-    const first = await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch });
+    const args = { coin: 'BTC', payCad: 100, address: BTC_ADDR, taskId: 'dup-task' };
+    await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch }); // prepare: checkpointed quote binds landing
+    const first = await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch, verifyTx: BTC_TX });
     assert.equal(first.ok, true);
     assert.equal(first.duplicate, false);
     assert.equal(first.landing.verified, true);
     assert.ok(first.receipt);
     const receiptLines = async () => (await fs.readFile(path.join(dir, 'receipts.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).length;
     assert.equal(await receiptLines(), 1);
-    const second = await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch });
+    const second = await runCcScript(args, { stateDir: dir, fetchImpl: combinedFetch, verifyTx: BTC_TX });
     assert.equal(second.ok, true);
     assert.equal(second.duplicate, true, 'the tx receipt is not submitted twice');
     assert.equal(second.receipt, null);

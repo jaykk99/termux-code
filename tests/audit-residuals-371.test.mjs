@@ -53,7 +53,7 @@ test('371: fake quote never ranks first, mixed coins flagged', () => {
   const rows = compareQuotes([
     { provider: 'FakePay', pay: '100', pricePerCoin: '100', receive: '1', coin: 'BTC', currency: 'CAD', source: 'trust me', quotedAt: new Date(now).toISOString() },
     { provider: 'Kraken', pay: '100', providerFee: '1', networkFee: '0', pricePerCoin: '100000', receive: '0.00099', coin: 'BTC', currency: 'CAD', source: 'https://kraken.com/prices', quotedAt: new Date(now).toISOString() },
-  ], { now });
+  ], { now, fetchedEvidence: [{ url: 'https://kraken.com/prices', text: 'Kraken pay 100 CAD receive 0.00099 BTC price 100000 fee 1' }] });
   assert.equal(rows[0].provider, 'Kraken');
   assert.ok(rows[1].flags.some((f) => /unverified/.test(f)));
 });
