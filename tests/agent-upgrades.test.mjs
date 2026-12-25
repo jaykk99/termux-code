@@ -463,12 +463,12 @@ describe('compactInPlace', () => {
   it('uses the model summary when the summarizer answers, and folds earlier summaries', async () => {
     const msgs = longSession(40);
     let seenPrompt = '';
-    await compactInPlace(msgs, { summarize: async (p) => ((seenPrompt = p), 'MODEL SUMMARY') });
+    await compactInPlace(msgs, { summarize: async (p) => ((seenPrompt = p), '## What was asked\nRequest summary one.\n## Decisions\nRequest work continued.\n## Files touched\nNo files named.\n## What is left\nContinue the request work.') });
     assert.match(seenPrompt, /Transcript to compress/);
-    assert.match(msgs[1].content, /MODEL SUMMARY/);
+    assert.match(msgs[1].content, /Request summary one/);
     msgs.push(...longSession(40).slice(1));
-    await compactInPlace(msgs, { summarize: async (p) => ((seenPrompt = p), 'SECOND') });
-    assert.match(seenPrompt, /Earlier summary:\nMODEL SUMMARY/);
+    await compactInPlace(msgs, { summarize: async (p) => ((seenPrompt = p), '## What was asked\nRequest summary two.\n## Decisions\nRequest work continued.\n## Files touched\nNo files named.\n## What is left\nContinue the request work.') });
+    assert.match(seenPrompt, /Earlier summary:\n## What was asked\nRequest summary one/);
     assert.equal(msgs.filter((m) => typeof m.content === 'string' && m.content.startsWith(SUMMARY_MARK)).length, 1);
   });
 
