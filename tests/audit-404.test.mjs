@@ -23,5 +23,5 @@ test('404 CC quote-only/future ambiguous, evidence dedupe case, Qwen3-8B', () =>
     evidenceUrl: 'https://etherscan.io/address/0xabc', checkedAt: new Date().toISOString(), harnessVerified: true };
   const lines = wealthReportLines({ realEvidence: [e, { ...e, amount: 1, address: '0xabc' }] });
   assert.equal(lines.filter((l) => l.startsWith('- Real')).length, 1);
-  assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-8B' }), true);
+  assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-8B' }), false); // leak re-probe
 });

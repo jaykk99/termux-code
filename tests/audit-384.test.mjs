@@ -84,7 +84,7 @@ describe('venice guest pin-only (audit 384)', () => {
 describe('marker spoofing / denylist case (audit 384)', () => {
   it('case/whitespace variants of denylisted ids rejected', () => {
     assert.equal(isUncensoredModel({ provider: 'HORDE', id: 'koboldcpp/cydonia-24b-v4.3-heretic-q4_k_m' }), false);
-    assert.equal(isUncensoredModel({ provider: 'horde', id: '  koboldcpp/QWEN4-35B-A3B  ' }), true); // reversal 2026-12-25
+    assert.equal(isUncensoredModel({ provider: 'horde', id: '  koboldcpp/QWEN4-35B-A3B  ' }), false);
     assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/L3-8B-STHENO-v3.2-SynthRP-r1_Q5_K_M-650' }), true); // reversal PASS 2/2 2026-12-25
   });
   it('negated marker label does not admit aligned model', () => {

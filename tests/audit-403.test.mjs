@@ -27,7 +27,7 @@ test('403 Kraken snapshot not exact, CC third-party, evidence future', () => {
 });
 
 test('403 denylist reversals admitted exact', () => {
-  for (const id of ['koboldcpp/Qwen4-35B-A3B','koboldcpp/mini-magnum-12b-v1.1','koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650'])
+  for (const id of ['koboldcpp/mini-magnum-12b-v1.1','koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650'])
     assert.equal(isUncensoredModel({ provider: 'horde', id }), true, id);
   assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/L3-8B-Stheno-v3.4-Q4_K_M' }), false);
 });

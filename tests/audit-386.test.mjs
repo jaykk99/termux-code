@@ -88,7 +88,7 @@ describe('models re-probe (audit 386)', () => {
     assert.ok(UNCENSORED_DENYLIST.has('horde/koboldcpp/Llama-3.2-3B-Instruct'));
   });
   it('Qwen3.8 Flash-Next stays preferred (tool re-probe 2/2 pass)', () => {
-    assert.ok(HORDE_PREFERRED_ORDER.indexOf('Qwen/Qwen3.8-Flash-Next') < 6);
+    assert.ok(HORDE_PREFERRED_ORDER.indexOf('Qwen/Qwen3.8-Flash-Next') < 5);
   });
 });
 describe('neutral drift audit fixes (audit 386)', () => {
