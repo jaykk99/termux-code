@@ -53,9 +53,12 @@ plus `cc_compare`/`cc_plan` from the fast path.
 
 ## Automated vs J's tap
 
-Automated: live quotes, exact math, route pick, order preparation,
-official-domain check, field prefill list, quote read-back tolerance,
-landing verification, receipts, paper/testnet exchange trading.
-J's tap: 3DS/bank approval, KYC identity steps, final checkout
-confirm, wallet signing. No CAPTCHA or bank-security bypass, no
+Prepared for J's tap: live quotes, exact math, route pick, order
+preparation, official-domain check, field checklist, quote read-back
+tolerance, landing verification, receipts, paper/testnet exchange
+trading. No browser driver opens, drives or fills checkout (not
+live-proven, never claimed).
+J's tap: open the official domain and fill coin/amount/address/card,
+3DS/bank approval, KYC identity steps, final checkout confirm,
+wallet signing. No CAPTCHA or bank-security bypass, no
 provider-limit bypass, no stolen cards, no mixers.
