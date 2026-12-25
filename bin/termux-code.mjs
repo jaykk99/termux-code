@@ -126,7 +126,7 @@ import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { selectIdleFlagship, selectWorkhorseReviewer, shouldPlanWithFlagship, parseReview, reviewNote, REVIEW_SCHEMA_HINT, FLAGSHIP_PLAN_BUDGET_MS, FLAGSHIP_REVIEW_BUDGET_MS, WORKHORSE_REVIEW_BUDGET_MS } from '../lib/flagship-role.mjs';
 import { PLAN_SCHEMA_HINT, parseStructuredPlan } from '../lib/efficiency.mjs';
 import { classifyChatIntent, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION } from '../lib/chat-intent.mjs';
-import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
+import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
@@ -2322,7 +2322,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   }
   metrics.drift = { reanchors: 0, sideWork: [], total: 0, todoChurn: 0, neutralStreak: 0 };
   let pendingBatchCalls = []; // split-batch remainder, runs next steps automatically
-  const driftBudget = new DriftBudget(); // capped decay: alternation cannot evade
+  const driftBudget = agent.sharedBudget
+    ? (agent.sharedBudget.driftBudget ||= new DriftBudget())
+    : new DriftBudget(); // capped decay: alternation cannot evade
   const baselineExists = new Set(anchor.deliverables.filter((f) => root && existsSync(path.join(root, f))));
   let prevMissing = anchor.deliverables.filter((f) => !baselineExists.has(f) || (anchor.updateDeliverables ?? []).includes(f));
   const driftKnownFiles = new Set(); // files read this turn: writes to them serve a no-deliverable task
@@ -2345,12 +2347,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const compactProgress = agent.compactProgress === true && !agent.verbose;
   narration.setClean?.(cleanScreen);
   narration.setStatusProvider?.(() => compactProgress ? compactWorkStatusLines(workStatus.snapshot()) : workStatus.lines());
-  const loopBreaker = new LoopBreaker({
-    loopBudgetMs: Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) > 0
-      ? Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) : undefined,
-  });
+  const loopBreaker = agent.sharedBudget
+    ? (agent.sharedBudget.loopBreaker ||= new LoopBreaker({
+      loopBudgetMs: Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) > 0
+        ? Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) : undefined,
+    }))
+    : new LoopBreaker({
+      loopBudgetMs: Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) > 0
+        ? Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) : undefined,
+    });
   const repeatedEditGuard = new RepeatedEditGuard();
-  const exemptStepBudget = new ExemptStepBudget();
+  const exemptStepBudget = agent.sharedBudget
+    ? (agent.sharedBudget.exemptStepBudget ||= new ExemptStepBudget())
+    : new ExemptStepBudget();
   let loopPrevStateKey = null;
   let stallNotedRoutes = new Set();
   if (progress.coding && !chatIntent.chat && (cleanScreen || originalRequest.length > 200 || (originalRequest.match(/[\w.-]+\/[\w.-]+\.(?:mjs|js|json)/g) || []).length >= 3)) {
@@ -10032,7 +10041,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // agent forever silenced the same failure in every later turn and,
   // after 8 distinct snags in a session, silenced snags entirely.
   // Fresh here; auto-continue slices of this task share it via agent.
-  agent._snagDeduper = createNarrationDeduper();
+  // Autopilot cycles share one budget object: snag/drift/loop
+  // counters must not reset per cycle (cap farming across cycles).
+  if (agent.sharedBudget) {
+    agent._snagDeduper = agent.sharedBudget.snagDeduper ||= createNarrationDeduper();
+  } else {
+    agent._snagDeduper = createNarrationDeduper();
+    agent.narrationController?.resetNoteBudget?.();
+  }
   const sessionId = agent.sessionId ?? null;
   // Deferred MCP tool loading: inject the short per-server index (no full
   // schemas) into the system prompt; search_tools loads chosen schemas.
@@ -13269,6 +13285,7 @@ async function main(workspaceOverride = null) {
       const reasoning = await prepareReasoning(objective, messages, { quiet: true });
       console.log(C.dim(`  [autopilot] goal: ${oneLine(objective, 160)}`));
       console.log(C.dim(`  [autopilot] budget ${formatDuration(budgetMs)} · TASK COMPLETE or BLOCKED ends it early`));
+      const sharedBudget = createSharedAutopilotBudget();
       const result = await runAutopilotLoop({
         budgetMs,
         runCycle: async ({ cycle, remainingMs, deadline }) => {
@@ -13311,6 +13328,7 @@ async function main(workspaceOverride = null) {
             autoContinue: false,
             suppressSummary: true,
             autopilot: true,
+            sharedBudget,
             narration: false,
             sessionId: session.meta.id ?? null,
             statelessOneShot: oneShot && !session.meta.id,
