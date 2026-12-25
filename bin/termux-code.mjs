@@ -1970,6 +1970,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = out.ok ? 'verified_answer' : 'partial_answer';
         metrics.verification = out.ok ? 'passed' : 'failed';
         metrics.localLane = true;
+        // Signed-checkpoint CC receipt/partial -> wealth evidence
+        // (harness-minted in runCcScript, never model-supplied).
+        if (Array.isArray(out.wealthEvidence) && out.wealthEvidence.length) {
+          metrics.wealthEvidence = [...(metrics.wealthEvidence || []), ...out.wealthEvidence];
+        }
         if (ccFile) { metrics.summaryFiles = [{ path: ccFile }]; metrics.deliverables = [ccFile]; metrics.remainingDeliverables = out.ok ? [] : ['live CC quote with exact received amount (deterministic retry, no guessed numbers)']; }
         else if (!out.ok) metrics.remainingDeliverables = ['live CC quote with exact received amount (deterministic retry, no guessed numbers)'];
         messages.push({ role: 'assistant', content: answer });
@@ -4489,13 +4494,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       return { command, output: 'exit 1\ncheck definition was rewritten during this turn; its pass does not verify', passed: false };
     }
     const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-    if (exitCodeOf(output) === 0 && observedCheckStatus(command, output) !== 'failed' && !isVacuousCheckOutput(output)) {
+    // Exit 0 alone is not a pass (audit 443): build/make with no
+    // summary/artifact evidence and skip-majority summaries read
+    // null/vacuous here and must not verify. Syntax/existence
+    // evidence still counts for the projects that only have it.
+    const evidenceStatus = observedCheckStatus(command, output);
+    // Strict-evidence shapes (build/make/pytest/node --test/plain
+    // script) must produce summary/artifact/count evidence; an
+    // arbitrary owner-configured check (e.g. `ls a.txt b.txt`)
+    // keeps exit-0 evidence, it is not a detected fake-pass shape.
+    const strictEvidence = /^(?:npm run build|make (?:test|build)|node --test\b.*|.*\bpytest\b.*|python3? \S+\.py\b.*)$/.test(command);
+    if (exitCodeOf(output) === 0 && !isVacuousCheckOutput(output)
+      && (['passed', 'syntax_only', 'existence_only'].includes(evidenceStatus)
+        || (evidenceStatus === null && !strictEvidence))) {
       return { command, output, passed: true };
     }
     for (const fallback of verifyFallbackCommands(command, output, [...changed])) {
       if (agent.verbose) console.log(C.dim(`  [verify] \`${command}\` could not run here; trying fallback \`${fallback}\`.`));
       const fb = await (agent.verifyRunner ?? runCommand)(fallback, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-      if (exitCodeOf(fb) === 0 && !isVacuousCheckOutput(fb)) {
+      if (exitCodeOf(fb) === 0 && ['passed', 'syntax_only'].includes(observedCheckStatus(fallback, fb)) && !isVacuousCheckOutput(fb)) {
         recordSummaryCheck(metrics.summaryChecks, fallback, isSyntaxOnlyCommand(fallback) ? 'syntax_only' : 'passed');
         return { command: fallback, output: fb, passed: true };
       }
@@ -8423,6 +8440,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }];
         }
       }
+      if (ok && call.name === 'money' && call.args?.action === 'cc_run' && !agent.isSubagent) {
+        // Harness tool result only: wealthEvidence minted by
+        // runCcScript from a signed checkpoint (verified receipt or
+        // labelled partial). Re-validate chain binding before it
+        // counts as Real; model text can never inject this line
+        // because it is parsed from the tool result, not the reply.
+        const wm = /^wealthEvidence: (\[.*\])$/m.exec(String(result ?? ''));
+        if (wm) {
+          try {
+            const { validateRealEvidence } = await import('../lib/evidence.mjs');
+            const entries = JSON.parse(wm[1]).filter((e) => e?.harnessVerified === true && validateRealEvidence(e).ok);
+            if (entries.length) {
+              const seen = new Set((metrics.wealthEvidence || []).map((e) => String(e.txHash || '').toLowerCase()));
+              metrics.wealthEvidence = [...(metrics.wealthEvidence || []),
+                ...entries.filter((e) => !seen.has(String(e.txHash || '').toLowerCase()))];
+            }
+          } catch { /* malformed harness line counts as no evidence */ }
+        }
+      }
       if (ok && call.name === 'money' && call.args?.action === 'wealth_report') {
         // model realEvidence args never become wealth evidence
         if (Array.isArray(call.args.paperEvidence)) metrics.paperEvidence = [...(metrics.paperEvidence || []), ...call.args.paperEvidence];
@@ -8979,7 +9015,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if ((call.name === 'run_tests' || call.name === 'bash')
             && isRealCheckCommand(String(call.args?.command || ''))
             && observedCheckStatus(call.args?.command, result) === 'passed') {
-            agent._snagDeduper.forget();
+            agent._snagDeduper.forgetCheck(call.args.command);
           } else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const target = call.args?.path || call.args?.file;
             if (target) agent._snagDeduper.forget(String(target).toLowerCase());
@@ -9972,11 +10008,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.drift.todoChurn = todoChurn;
       if (todoChurn >= 3) {
         todoChurn = 0;
-        metrics.drift.reanchors += 1;
-        const missing = anchor.deliverables.filter((f) => !changed.has(f));
-        messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'todo churn' }] }) });
+        // Todo-churn re-anchors share the DriftBudget per-task cap;
+        // past it drift stays flagged/escalated, no note loop.
+        if (driftBudget.tryReanchor()) {
+          metrics.drift.reanchors += 1;
+          const missing = anchor.deliverables.filter((f) => !changed.has(f));
+          messages.push({ role: 'user', content: driftNote({ anchor, missing, sideWork: [{ what: 'todo churn' }] }) });
+        } else {
+          metrics.drift.escalated = true;
+        }
         // No continue: module-ceiling / loop guards below still own
-        // this step; churn note rides along. 
+        // this step; churn note rides along.
       }
     } else if (drift.served) todoChurn = 0;
     const budgetHit = driftBudget.note({
@@ -9988,6 +10030,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     });
     metrics.drift.total = driftBudget.total;
     metrics.drift.neutralStreak = driftBudget.neutralStreak;
+    if (driftBudget.escalated) metrics.drift.escalated = true;
     if (drift.drift) {
       metrics.drift.sideWork.push(...drift.sideWork);
       for (const w of drift.sideWork) recordReportSideWork(metrics.reportSideWork, w.what, w.why);

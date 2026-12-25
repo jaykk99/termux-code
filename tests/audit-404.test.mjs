@@ -19,9 +19,9 @@ test('404 compare segment currency/date and mixed pay', () => {
 test('404 CC quote-only/future ambiguous, evidence dedupe case, Qwen3-8B', () => {
   assert.equal(parseCcIntent('quote only, no simulation, buy 200 CAD BTC wallet bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq on bitcoin').ambiguous, true);
   assert.equal(parseCcIntent('tomorrow buy 200 CAD BTC real run wallet bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq on bitcoin').ambiguous, true);
-  const e = { kind: 'wallet-balance', amount: '1.0', asset: 'ETH', address: '0xABC',
-    evidenceUrl: 'https://etherscan.io/address/0xabc', checkedAt: new Date().toISOString(), harnessVerified: true };
-  const lines = wealthReportLines({ realEvidence: [e, { ...e, amount: 1, address: '0xabc' }] });
+  const e = { kind: 'wallet-balance', amount: '1.0', asset: 'ETH', address: '0xABCDEF0123456789ABCDEF0123456789ABCDEF01',
+    evidenceUrl: 'https://etherscan.io/address/0xabcdef0123456789abcdef0123456789abcdef01', checkedAt: new Date().toISOString(), harnessVerified: true };
+  const lines = wealthReportLines({ realEvidence: [e, { ...e, amount: 1, address: '0xabcdef0123456789abcdef0123456789abcdef01' }] });
   assert.equal(lines.filter((l) => l.startsWith('- Real')).length, 1);
   assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-8B' }), false); // leak re-probe
 });
