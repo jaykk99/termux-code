@@ -43,11 +43,14 @@ test('437 planted checkpoint: traversal paths and forged proof do not inherit', 
   assert.equal(planted.outputFile, null);
   assert.equal(planted.outputWritten, false);
   assert.equal(planted.citationRequired, false);
-  assert.deepEqual(planted.changedFiles, ['src/ok.js']);
-  assert.deepEqual(planted.modules, [{ path: 'src/ok.js', lines: 5 }]);
+  // #441 strengthens this pin: an unsigned planted record's landed
+  // claims (changed files, modules, every check) downgrade wholesale,
+  // not just the traversal entries.
+  assert.deepEqual(planted.changedFiles, []);
+  assert.deepEqual(planted.modules, []);
   assert.deepEqual(planted.checks, [
     { command: 'npm test', status: 'stale' },
-    { command: 'npm run lint', status: 'failed' },
+    { command: 'npm run lint', status: 'stale' },
   ]);
   assert.equal(planted.verification, 'stale', 'passed verification downgraded until rechecked');
   assert.equal(planted.observedCheck, null);
