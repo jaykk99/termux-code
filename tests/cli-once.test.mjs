@@ -239,8 +239,11 @@ it('stops at the provider wait limit after a real edit and keeps the named check
     assert.match(report, /result\.txt/);
     assert.equal(stub.seen.length, 2);
     assert.equal(await fs.readFile(path.join(ctx.project, 'result.txt'), 'utf8'), 'partial edit\n');
-    const saved = await readTaskCheckpoint(ctx.project, 'wait-limit');
+    // Same-home reader: the CLI signed under the sandbox HOME (#441);
+    // a different home's secret downgrades landed claims by design.
+    const saved = await readTaskCheckpoint(ctx.project, 'wait-limit', { home: ctx.home });
     assert.equal(saved.stopReason, 'provider_wait_limit');
+    assert.equal(saved.signed, true);
     assert.equal(saved.changed, true);
   } finally {
     await new Promise(resolve => stub.server.close(resolve));
