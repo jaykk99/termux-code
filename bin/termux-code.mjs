@@ -1570,6 +1570,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   delete metrics.moneyLane;
   delete metrics.lastCheckFailure;
   delete metrics.groundingIssues;
+  delete metrics.grounding;
   delete metrics.verifyBlocker;
   delete metrics.remainingDeliverables;
   delete metrics.reportPath;
@@ -6484,7 +6485,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // evidence, delete the claim, or label it unverified. Past
       // the bound the answer ships qualified, never fake-verified,
       // and never as a refusal.
-      if (agent.qualityGates && !progress.blocked && reply.text?.trim() && !progress.recon) { // grounding unconditional; citation gate is additive
+      if ((agent.qualityGates || agent.autopilot) && !progress.blocked && reply.text?.trim() && !progress.recon) { // grounding unconditional; citation gate is additive. Autopilot cycles run this cheap local claim check even scripted (audit449), so grounding-off never silently verifies.
         workStatus.checkingClaims?.('checking claims against evidence');
         for (const f of flow.fetchedSources || []) {
           if (!evidenceLedger.entries.some((e) => e.source === f.url)) {
@@ -6595,7 +6596,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const groundingIssues = [...claimCheck.issues, ...codeIssues, ...deliverableIssues,
           ...unscannedDeliverables.map((u) => ({ kind: 'unscanned-deliverable', path: u.split(' ')[0], detail: `${u} could not be fully scanned for invented claims — shrink/split it or label it unverified; an unscanned deliverable is never a clean verdict` }))];
         if (groundingIssues.length) {
+          // New issues replace old ones wholesale (audit449).
           metrics.groundingIssues = groundingIssues.map((i) => i.detail);
+          metrics.grounding = 'failed';
           // Current-facts chat has its own bounded citation gate
           // below; grounding labels there instead of double-nudging.
           if (!chatCitationsRequired(flow) && groundingNudges < 2 && claimFinishNudge('grounding')) {
@@ -6622,6 +6625,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           reply.text += `\nStill unverified: ${groundingIssues.length} claim(s) had no tool evidence and are labelled unverified above.`;
           if (!cleanScreen) console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) stay unverified; labelled, not presented as fact.`));
         } else {
+          // Clean pass clears stale issues from an earlier repair
+          // round (audit449): leftover groundingIssues used to veto
+          // the repaired pass in autopilot evidence.
+          delete metrics.groundingIssues;
+          metrics.grounding = 'passed';
           recordSummaryCheck(metrics.summaryChecks, 'grounding check against tool evidence', 'passed');
         }
         metrics.evidenceSnapshot = evidenceLedger.snapshot();
@@ -13511,6 +13519,7 @@ async function main(workspaceOverride = null) {
             stopReason: cycleAgent.metrics?.stopReason,
             answer: cycleAnswer,
             priorAnswers: priorCycleAnswers,
+            grounding: cycleAgent.metrics?.grounding ?? 'off',
             groundingIssues: cycleAgent.metrics?.groundingIssues,
             deterministicLane: cycleAgent.metrics?.deterministicLane,
             laneEvidence: cycleAgent.metrics?.laneEvidence,
@@ -13524,6 +13533,8 @@ async function main(workspaceOverride = null) {
             verified: evidence.verified,
             answerOnly: evidence.answerOnly,
             groundingOk: evidence.groundingOk,
+            groundingState: evidence.groundingState,
+            verdict: evidence.verdict,
             partial: evidence.partial,
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
@@ -13536,6 +13547,8 @@ async function main(workspaceOverride = null) {
         budget: 'time budget reached — work is left undone',
         blocked: `blocked: ${result.blocked}`,
         stalled: 'stopped: the last cycle made no progress',
+        'answer-progress-ceiling': `stopped partial: answer-only progressed-cycle ceiling (${result.answerProgressCeiling}) reached without a verified completion`,
+        'completed-grounding-unverified': 'completed, grounding unverified (grounding gate did not run; not verified)',
         cancelled: 'cancelled',
         provider_wait_limit: 'provider wait limit reached',
         'cycle-limit': `stopped after ${result.cycles.length} cycles`,

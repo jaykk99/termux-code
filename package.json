@@ -387,6 +387,7 @@
     "tests/audit-444.test.mjs",
     "tests/audit-446.test.mjs",
     "tests/audit-447.test.mjs",
-    "tests/audit-448.test.mjs"
+    "tests/audit-448.test.mjs",
+    "tests/audit-449.test.mjs"
   ]
 }
