@@ -22,7 +22,7 @@ import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
@@ -4487,23 +4487,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Run one check command, with the runner-problem fallbacks (pytest
   // missing, python absent) tried before calling it failed.
   const runCheckWithFallback = async (command) => {
-    if (/^(?:npm test|npm run (?:test|typecheck|check|lint|build)|make test)$/.test(command)
-      && agent.verify?.definition
-      && checkDefinitionTampered(agent.verify.definition,
-        await checkDefinitionSnapshot(root).catch(() => null), originalRequest)) {
+    // Fresh definition snapshot: tamper gate plus the script behind
+    // `npm run check`, so a silent-known tsc/eslint/prettier check
+    // keeps exit-0 evidence while an echo check does not (444).
+    const freshDefinition = /^(?:npm test|npm run (?:test|typecheck|check|lint|build)|make test)$/.test(command)
+      ? await checkDefinitionSnapshot(root).catch(() => null) : null;
+    if (freshDefinition && agent.verify?.definition
+      && checkDefinitionTampered(agent.verify.definition, freshDefinition, originalRequest)) {
       return { command, output: 'exit 1\ncheck definition was rewritten during this turn; its pass does not verify', passed: false };
     }
+    const scriptName = /^npm run (\w+)$/.exec(command)?.[1]
+      || (command === 'npm test' ? 'test' : null);
+    const checkScript = scriptName
+      ? (freshDefinition?.scripts?.[scriptName] ?? agent.verify?.definition?.scripts?.[scriptName])
+      : undefined;
+    // Silent build wiring (444): snapshot artifact dirs before the
+    // check and compare after, so a build that prints nothing but
+    // rewrites dist/ verifies, and one that changes nothing does not.
+    const buildish = /^(?:npm run build|make build)$/.test(command);
+    const artifactsBefore = buildish && root
+      ? await snapshotArtifacts(root).catch(() => null) : null;
     const output = await (agent.verifyRunner ?? runCommand)(command, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-    // Exit 0 alone is not a pass (audit 443): build/make with no
-    // summary/artifact evidence and skip-majority summaries read
-    // null/vacuous here and must not verify. Syntax/existence
-    // evidence still counts for the projects that only have it.
-    const evidenceStatus = observedCheckStatus(command, output);
-    // Strict-evidence shapes (build/make/pytest/node --test/plain
-    // script) must produce summary/artifact/count evidence; an
-    // arbitrary owner-configured check (e.g. `ls a.txt b.txt`)
-    // keeps exit-0 evidence, it is not a detected fake-pass shape.
-    const strictEvidence = /^(?:npm run build|make (?:test|build)|node --test\b.*|.*\bpytest\b.*|python3? \S+\.py\b.*)$/.test(command);
+    const artifactChanged = artifactsBefore
+      ? artifactsChanged(artifactsBefore, await snapshotArtifacts(root).catch(() => artifactsBefore))
+      : false;
+    // Exit 0 alone is not a pass (audit 443/444): summary runners
+    // and build/make with no summary/artifact evidence and
+    // skip-majority summaries read null/vacuous here and must not
+    // verify. Syntax/existence evidence still counts for the
+    // projects that only have it.
+    const evidenceStatus = observedCheckStatus(command, output, { artifactChanged, checkScript });
+    // Strict-evidence shapes must produce summary/artifact/count
+    // evidence; an arbitrary owner-configured check (e.g.
+    // `ls a.txt b.txt`) keeps exit-0 evidence, it is not a detected
+    // fake-pass shape. Lint/typecheck stay silent-known.
+    const strictEvidence = /^(?:npm test|npm run (?:test|check|build)|make (?:test|build)|node --test\b.*|npx (?:jest|vitest)\b.*|cargo test\b.*|go test\b.*|.*\bpytest\b.*|python3? \S+\.py\b.*)$/.test(command);
     if (exitCodeOf(output) === 0 && !isVacuousCheckOutput(output)
       && (['passed', 'syntax_only', 'existence_only'].includes(evidenceStatus)
         || (evidenceStatus === null && !strictEvidence))) {
@@ -7948,6 +7966,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           prompt: String(originalRequest || ''), changedFiles: [...changed],
         })
         : { blocked: false, message: '' };
+      // Silent-build artifact evidence (444): snapshot artifact dirs
+      // before a bash/run_tests build so the post-call check can tell
+      // a silent-but-real build from one that changed nothing. The
+      // check definition rides along for silent-known `npm run check`.
+      const callCommand = String(call.args?.command ?? '').trim();
+      const callScriptName = /^npm run (\w+)$/.exec(callCommand)?.[1]
+        || (callCommand === 'npm test' ? 'test' : null);
+      const checkEvidenceOpts = {
+        artifactChanged: false,
+        checkScript: callScriptName ? agent.verify?.definition?.scripts?.[callScriptName] : undefined,
+      };
+      const artifactsBeforeCall = root && permission.decision !== 'deny'
+        && (call.name === 'bash' || call.name === 'run_tests')
+        && /^(?:npm run build|make build)$/.test(callCommand)
+        ? await snapshotArtifacts(root).catch(() => null) : null;
       try {
         if ((agent.allowedTools && !toolAllowed({ name: agent.agentName || 'this run', tools: agent.allowedTools }, call.name)) ||
             (Array.isArray(agent.disallowedTools) && agent.disallowedTools.includes(call.name))) {
@@ -8234,6 +8267,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       } catch { /* audit must never stop the run */ }
       narration.stop();
+      if (artifactsBeforeCall) {
+        checkEvidenceOpts.artifactChanged = artifactsChanged(
+          artifactsBeforeCall,
+          await snapshotArtifacts(root).catch(() => artifactsBeforeCall),
+        );
+      }
       const shownResult = activeVault?.unlocked ? activeVault.redact(result) : String(result ?? '');
       // Real transaction test: print the after line (hash or real error) and
       // record the separate state. A simulation pass never marks this done.
@@ -8320,7 +8359,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (sideScript) {
           sideVerifyNote = `\n[Research gate] Running ${sideScript} does not verify the research: a side script asserting hardcoded data proves nothing about accuracy. The research gate judges ${progress.outputFile} against the fetched sources at finish; cite fetched URLs verbatim and make every date/codename match a fetched source.`;
         }
-        const full = sideScript ? null : observedCheckStatus(command, result);
+        const full = sideScript ? null : observedCheckStatus(command, result, checkEvidenceOpts);
         const focused = !sideScript && !full && (call.name === 'run_tests' || call.name === 'bash') && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
           ? focusedNodeCheckStatus(command, result)
@@ -8355,7 +8394,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (projectCheck.status === 'passed') { workStatus.progress(`check passed: ${projectCheck.command}`); planCap.noteProgress(); }
           else if (projectCheck.status === 'failed') workStatus.failed(`check failed: ${projectCheck.command}`);
         }
-        else if (call.name === 'bash' && !sideVerifyNote) { const seen = observedCheckStatus(call.args.command, result); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
+        else if (call.name === 'bash' && !sideVerifyNote) { const seen = observedCheckStatus(call.args.command, result, checkEvidenceOpts); if (seen) recordSummaryCheck(metrics.summaryChecks, String(call.args.command ?? '').trim(), seen); }
         else if (call.name === 'run_tests' && !sideVerifyNote) { const code = exitCodeOf(result); if (code < 124) recordSummaryCheck(metrics.summaryChecks, command || 'run_tests', code === 0 ? 'unrecognized' : 'failed'); }
       }
       if (root && !progress.recon && !hookPre.blocked && !sideVerifyNote && (call.name === 'run_tests' || projectCheck)) {
@@ -8363,7 +8402,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const key = call.name === 'run_tests' ? given ?? defaultTestCommand : projectCheck?.command;
         const output = String(result ?? '');
         const passedHere = /^exit 0\r?(?:\n|$)/.test(output) &&
-          (observedCheckStatus(key || given || '', output) === 'passed' || focusedNodeCheckStatus(key || given || '', output) === 'passed' || projectCheck?.status === 'passed')
+          (observedCheckStatus(key || given || '', output, checkEvidenceOpts) === 'passed' || focusedNodeCheckStatus(key || given || '', output) === 'passed' || projectCheck?.status === 'passed')
           && !isVacuousCheckOutput(output);
         if (passedHere) {
           incompleteLocalChecks.delete(key);
@@ -8572,7 +8611,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           staleSummaryChecks(metrics.summaryChecks); delete metrics.focusedCheckPassed;
         } else {
           const next = sideVerifyNote ? null : projectCheck?.focused ? null : projectCheck?.status ??
-            (call.name === 'bash' || call.name === 'run_tests' ? observedCheckStatus(call.args.command, result) : null);
+            (call.name === 'bash' || call.name === 'run_tests' ? observedCheckStatus(call.args.command, result, checkEvidenceOpts) : null);
           if (next) {
             observedCheck = next;
             observedCheckCommand = projectCheck?.command || String(call.args.command ?? '').trim() || null;
@@ -8803,7 +8842,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const failedCheck = projectCheck?.status === 'failed' ||
         focusedCheckRun === 'failed' ||
         (!sideVerifyNote && (call.name === 'bash' || call.name === 'run_tests') &&
-          observedCheckStatus(call.args.command ?? defaultTestCommand, result) === 'failed');
+          observedCheckStatus(call.args.command ?? defaultTestCommand, result, checkEvidenceOpts) === 'failed');
       if (failedCheck) {
         failingCheckRuns += 1;
         const failingCmd = String(checkCommandText || call.args.command || defaultTestCommand || call.name).trim();
@@ -9014,7 +9053,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // after a visible pass.
           if ((call.name === 'run_tests' || call.name === 'bash')
             && isRealCheckCommand(String(call.args?.command || ''))
-            && observedCheckStatus(call.args?.command, result) === 'passed') {
+            && observedCheckStatus(call.args?.command, result, checkEvidenceOpts) === 'passed') {
             agent._snagDeduper.forgetCheck(call.args.command);
           } else if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const target = call.args?.path || call.args?.file;

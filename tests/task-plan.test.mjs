@@ -187,7 +187,7 @@ test('a completed plan step is verified immediately, with one repair retry', asy
         verify: { enabled: true, command: 'npm test', approved: true },
         verifyRunner: async () => {
           checks.push(Date.now());
-          return checks.length === 1 ? 'exit 1\nparser test failed' : 'exit 0\nok';
+          return checks.length === 1 ? 'exit 1\nparser test failed' : 'exit 0\n1 passed';
         },
         toolRunner: async (name, args) => {
           if (name === 'todo') return todoText(args.items || items(true));

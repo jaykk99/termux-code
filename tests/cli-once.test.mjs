@@ -1231,7 +1231,7 @@ it('counts an already-run approved check as verification without an automatic re
     await fs.writeFile(path.join(ctx.project, 'package.json'),
       JSON.stringify({ scripts: { test: 'node fixture.mjs' } }));
     await fs.writeFile(path.join(ctx.project, 'fixture.mjs'),
-      "import assert from 'node:assert/strict'; import {appendFileSync} from 'node:fs'; import {value} from './math.mjs'; assert.equal(value,3); appendFileSync('checked.txt','once\\n');\n");
+      "import assert from 'node:assert/strict'; import {appendFileSync} from 'node:fs'; import {value} from './math.mjs'; assert.equal(value,3); appendFileSync('checked.txt','once\\n'); console.log('1 passed');\n");
     const result = await runCli(['--ask', '--allow-tools', 'write_file,run_tests', '--json', '-p',
       'Edit math.mjs to export value 3 and run the declared local test.'], ctx);
     assert.equal(result.code, 0, result.stderr);

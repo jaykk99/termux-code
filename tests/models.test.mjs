@@ -410,22 +410,24 @@ describe('live model-list fetchers (mocked fetch)', () => {
         { name: 'google/gemma-4-35b', count: 9, eta: 0 },
       ]);
       const models = await fetchHordeLiveModels({});
+      // Audit 444: Qwen/Qwen4-35B-A3B demoted below the idle
+      // exact-pass rungs; busy rungs still by queue length.
       assert.deepEqual(models.map((m) => m.id), [
-        'Qwen/Qwen4-35B-A3B',
         'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
         'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
+        'Qwen/Qwen4-35B-A3B',
         // Busy rungs by queue length: preference does not rescue a rung
         // deep in a queue, Skyfall's pin included.
         'koboldcpp/gemma-4-31B-it-heretic',
         'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
         'aphrodite/TheDrummer/Skyfall-31B-v4.2',
       ]);
+      assert.equal(models[2].params, 35);
+      assert.equal(models[2].workers, 7);
+      assert.equal(models[2].label, 'Qwen4-35B-A3B (35B)');
+      assert.equal(models[2].eta, 0);
       assert.equal(models[0].params, 35);
-      assert.equal(models[0].workers, 7);
-      assert.equal(models[0].label, 'Qwen4-35B-A3B (35B)');
-      assert.equal(models[0].eta, 0);
-      assert.equal(models[1].params, 35);
-      assert.equal(models[2].params, 24);
+      assert.equal(models[1].params, 24);
       assert.equal(models[3].params, 31);
       assert.equal(models[4].eta, 1224, 'queue state rides on the model for the chain');
       assert.equal(models[4].queued, 752);
@@ -467,21 +469,23 @@ describe('live model-list fetchers (mocked fetch)', () => {
         { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 0 },
       ]);
       const models = await fetchHordeLiveModels({});
+      // Audit 444: demoted Qwen/Qwen4-35B-A3B seats last, below
+      // even the unpinned E4B depth; Skyfall leads the idle bucket.
       assert.deepEqual(models.map((m) => m.id), [
-        'Qwen/Qwen4-35B-A3B',
         'aphrodite/TheDrummer/Skyfall-31B-v4.2',
         'koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic',
         // Slice E: demigod-goliath-120b pinned as depth; the 2-4B
         // Gemmas are out of preferred entirely (trivial/fast only)
-        // and seat last, biggest-first among the unpinned.
+        // and seat last among the non-demoted, biggest-first.
         'koboldcpp/demigod-goliath-120b',
         'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
         'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
         'koboldcpp/L3-Super-Nova-RP-8B',
         'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+        'Qwen/Qwen4-35B-A3B',
       ]);
-      assert.equal(models[1].workers, 6);
-      assert.equal(models[1].params, 31);
+      assert.equal(models[0].workers, 6);
+      assert.equal(models[0].params, 31);
     });
 
     it('reads a parameter count out of the worker name', () => {

@@ -275,9 +275,9 @@ describe('observedCheckStatus', () => {
     assert.equal(observedCheckStatus('test -s hello.txt; rm -rf .', 'exit 0\n'), null);
   });
   it('requires a recognized standalone command and an actual exit status', () => {
-    assert.equal(observedCheckStatus('npm test','exit 0\npassed'),'passed');
+    assert.equal(observedCheckStatus('npm test','exit 0\nℹ tests 2\nℹ pass 2\nℹ fail 0\n'),'passed');
     assert.equal(observedCheckStatus('python -m pytest -q','exit 1\nfailed'),'failed');
-    assert.equal(observedCheckStatus('go test ./...','exit 0'),'passed');
+    assert.equal(observedCheckStatus('go test ./...','exit 0\nok  \tpkg\t0.1s\n'),'passed');
     for (const cmd of ['echo npm test','npm test || true','npm test; touch x','echo exit 0']) {
       assert.equal(observedCheckStatus(cmd,'exit 0'),null);
     }
@@ -287,9 +287,9 @@ describe('observedCheckStatus', () => {
   });
 
   it('recognizes npx jest and npx vitest run with a simple test path', () => {
-    assert.equal(observedCheckStatus('npx jest api.test.js', 'exit 0'), 'passed');
+    assert.equal(observedCheckStatus('npx jest api.test.js', 'exit 0\nTest Suites: 1 passed, 1 total\nTests: 4 passed, 4 total\n'), 'passed');
     assert.equal(observedCheckStatus('npx jest', 'exit 1'), 'failed');
-    assert.equal(observedCheckStatus('npx vitest run', 'exit 0'), 'passed');
+    assert.equal(observedCheckStatus('npx vitest run', 'exit 0\nTest Files  1 passed (1)\nTests  4 passed (4)\n'), 'passed');
     assert.equal(observedCheckStatus('npx jest api.test.js && true', 'exit 0'), null);
     assert.equal(observedCheckStatus('npx jest --watch', 'exit 0'), null);
   });

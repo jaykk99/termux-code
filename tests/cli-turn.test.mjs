@@ -838,7 +838,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         }, {}, {
           maxSteps: 8, autoContinue: false, sessionId: 'paused-checks', verify: { enabled: false },
           compactProgress: true, metrics,
-          toolRunner: async (_name, args) => args.command === 'npm test' ? 'exit 0' : 'exit 1',
+          toolRunner: async (_name, args) => args.command === 'npm test' ? 'exit 0\nℹ tests 1\nℹ pass 1\nℹ fail 0' : 'exit 1',
         },
       ));
       assert.equal(out, null);
@@ -964,7 +964,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         }));
         await writeFile(path.join(root, 'math.mjs'), 'export const add = (a,b) => a - b;');
         await writeFile(path.join(root, 'unit.mjs'),
-          "import assert from 'node:assert/strict'; import { add } from './math.mjs'; assert.equal(add(5, 2), 7);");
+          "import assert from 'node:assert/strict'; import { add } from './math.mjs'; assert.equal(add(5, 2), 7); console.log('1 passed');");
         await writeFile(path.join(root, 'lint.mjs'),
           "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; assert.match(readFileSync('math.mjs', 'utf8'), /^\\/\\/ Arithmetic/);");
         const tool = (name, args = {}) => ({
