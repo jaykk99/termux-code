@@ -13307,7 +13307,7 @@ async function main(workspaceOverride = null) {
         runCycle: async ({ cycle, remainingMs, deadline }) => {
           if (cycle > 1) {
             console.log(C.dim(`\n  [autopilot] cycle ${cycle} · ${formatDuration(remainingMs)} left`));
-            messages.push({ role: 'user', content: autopilotContinuation({ cycle, remainingMs }) });
+            messages.push({ role: 'user', content: autopilotContinuation({ cycle, remainingMs, objective }) });
           }
           const before = messages.length;
           let cycleAnswer = null;
