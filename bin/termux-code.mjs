@@ -1970,6 +1970,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.stopReason = out.ok ? 'verified_answer' : 'partial_answer';
         metrics.verification = out.ok ? 'passed' : 'failed';
         metrics.localLane = true;
+        // Signed-checkpoint CC receipt/partial -> wealth evidence
+        // (harness-minted in runCcScript, never model-supplied).
+        if (Array.isArray(out.wealthEvidence) && out.wealthEvidence.length) {
+          metrics.wealthEvidence = [...(metrics.wealthEvidence || []), ...out.wealthEvidence];
+        }
         if (ccFile) { metrics.summaryFiles = [{ path: ccFile }]; metrics.deliverables = [ccFile]; metrics.remainingDeliverables = out.ok ? [] : ['live CC quote with exact received amount (deterministic retry, no guessed numbers)']; }
         else if (!out.ok) metrics.remainingDeliverables = ['live CC quote with exact received amount (deterministic retry, no guessed numbers)'];
         messages.push({ role: 'assistant', content: answer });
@@ -8410,6 +8415,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             kind: 'wallet-balance', address: m[1], amount: m[4], asset: chainAsset,
             block: Number(m[3]), checkedAt: m[6], evidenceUrl: m[7] || m[5], source: m[5], harnessVerified: true,
           }];
+        }
+      }
+      if (ok && call.name === 'money' && call.args?.action === 'cc_run' && !agent.isSubagent) {
+        // Harness tool result only: wealthEvidence minted by
+        // runCcScript from a signed checkpoint (verified receipt or
+        // labelled partial). Re-validate chain binding before it
+        // counts as Real; model text can never inject this line
+        // because it is parsed from the tool result, not the reply.
+        const wm = /^wealthEvidence: (\[.*\])$/m.exec(String(result ?? ''));
+        if (wm) {
+          try {
+            const { validateRealEvidence } = await import('../lib/evidence.mjs');
+            const entries = JSON.parse(wm[1]).filter((e) => e?.harnessVerified === true && validateRealEvidence(e).ok);
+            if (entries.length) {
+              const seen = new Set((metrics.wealthEvidence || []).map((e) => String(e.txHash || '').toLowerCase()));
+              metrics.wealthEvidence = [...(metrics.wealthEvidence || []),
+                ...entries.filter((e) => !seen.has(String(e.txHash || '').toLowerCase()))];
+            }
+          } catch { /* malformed harness line counts as no evidence */ }
         }
       }
       if (ok && call.name === 'money' && call.args?.action === 'wealth_report') {

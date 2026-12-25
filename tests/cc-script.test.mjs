@@ -32,7 +32,7 @@ test('buildCcPlan: checkout fields, owner taps, warnings, no card anywhere', () 
   const plan = buildCcPlan({ coin: 'ETH', payCad: 100, address: ETH_ADDR, network: 'ethereum', priceCad: 2200, priceSource: 'test', fetchedAt: new Date().toISOString(), rows, swapTo: 'SOL' });
   assert.equal(plan.checkout.domainVerified, true);
   assert.ok(plan.checkout.ownerTap.some((s) => /3DS/.test(s)));
-  assert.ok(plan.checkout.automatable.some((s) => /official domain/.test(s)));
+  assert.ok(plan.checkout.preparedForTap.some((s) => /official domain/.test(s)));
   assert.equal(plan.swapLeg.to, 'SOL');
   assert.ok(!JSON.stringify(plan).includes('4242'));
   const bad = buildCcPlan({ coin: 'BTC', payCad: 100, address: ETH_ADDR, network: 'bitcoin', priceCad: 66000, priceSource: 'test', fetchedAt: new Date().toISOString(), rows: rankProviders({ coin: 'BTC', payCad: 100, priceCad: 66000 }) });
@@ -251,9 +251,9 @@ test('checkout prep: field/tap checklist per provider, unverified label, no card
   const banxa = checkoutPrepFor('Banxa');
   assert.equal(banxa.officialDomain, 'banxa.com');
   assert.equal(banxa.directToWallet, true);
-  assert.ok(banxa.fields.some((f) => f.field === 'destinationWalletAddress' && f.automatable));
+  assert.ok(banxa.fields.some((f) => f.field === 'destinationWalletAddress' && f.preparedForTap));
   assert.ok(banxa.fields.some((f) => /cardNumber/.test(f.field) && /never logged/.test(f.source)));
-  assert.ok(banxa.fields.some((f) => /KYC/.test(f.field) && !f.automatable));
+  assert.ok(banxa.fields.some((f) => /KYC/.test(f.field) && !f.preparedForTap));
   assert.ok(banxa.ownerTaps.some((t) => /3DS/.test(t)));
   assert.ok(banxa.ownerTaps.some((t) => /final confirm/.test(t)));
   // Honest verification label: domains fetched, fields not verified live.
@@ -264,7 +264,7 @@ test('checkout prep: field/tap checklist per provider, unverified label, no card
   const coinbase = checkoutPrepFor('Coinbase');
   assert.equal(coinbase.officialDomain, 'coinbase.com');
   assert.equal(coinbase.directToWallet, false);
-  assert.ok(coinbase.fields.some((f) => /account sign-in/.test(f.field) && !f.automatable));
+  assert.ok(coinbase.fields.some((f) => /account sign-in/.test(f.field) && !f.preparedForTap));
   assert.ok(coinbase.fields.some((f) => /withdrawal destinationWalletAddress/.test(f.field)));
 
   // Every card provider has prep; no-card benchmarks do not.
