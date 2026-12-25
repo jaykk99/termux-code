@@ -8398,7 +8398,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // (never a subagent prompt) and asset is chain-specific.
         const chainAsset = { 1: 'ETH', 137: 'POL', 56: 'BNB', 42161: 'ETH', 8453: 'ETH', 10: 'ETH' }[Number(m?.[2])];
         const askLow = String(originalRequest || '').toLowerCase();
-        const negatedAddr = m && new RegExp(`(?:not mine|not my|recipient|example|whale|inspect|someone else)[^.]{0,60}${m[1].toLowerCase()}`).test(askLow);
+        const negatedAddr = m && (new RegExp(`(?:not mine|not my|recipient|example|whale|inspect|someone else)[^.]{0,60}${m[1].toLowerCase()}`).test(askLow)
+          || new RegExp(`${m[1].toLowerCase()}[^.]{0,60}(?:not mine|not my|recipient|example|whale|someone else)`).test(askLow));
         if (m && chainAsset && !agent.isSubagent && !negatedAddr
           && askLow.includes(m[1].toLowerCase())) {
           metrics.wealthEvidence = [...(metrics.wealthEvidence || [])
@@ -13388,7 +13389,10 @@ async function main(workspaceOverride = null) {
               cycleAgent.metrics?.verification === 'passed'
             ),
             verified: cycleAgent.metrics?.verification === 'passed'
-              || (cycleAgent.metrics?.summaryFiles?.length || 0) > 0
+              || (cycleAgent.metrics?.summaryFiles || []).some((f) =>
+                objective.includes(String(f?.path || f).split('/').pop()))
+              || [...objective.matchAll(/[\w./-]+\.[a-z0-9]{1,8}\b/gi)]
+                .some((m) => root && existsSync(path.join(root, m[0])))
               || cycleAgent.metrics?.stopReason === 'verified_answer',
             budgetSpent: cycleAgent.metrics?.stopReason === 'budget',
             interrupted: ['cancelled', 'provider_wait_limit'].includes(cycleAgent.metrics?.stopReason)
