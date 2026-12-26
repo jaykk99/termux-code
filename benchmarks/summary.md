@@ -900,3 +900,56 @@ money-hardening, cc-crypto); no real money moved, Real $0.
 Tests: tests/audit-485.test.mjs registered, full suite
 4559 pass / 0 fail / 1 skipped (merged tree).
 Phone unproven until /update plus a real phone task.
+
+## Audit 486 — served identifier/uuid/fingerprint/variant, CC variable/plus-fees/except-Canada, anchor only-use/ban/pick, duplicate guest-label/eol, backend null/Inferway/unknown (2026-12-26)
+
+485 top5 verified first, all five real.
+(1) Served modelIdentifier/modelUuid/modelFingerprint/
+modelVariant, workerId/deploymentName/checkpointId, unknown-map
+primary, comma flag strings ('fallback,streaming') and
+capacityFallback passed a strict pin. Identity/flag lexicons
+expand, flag strings split on comma/semicolon/pipe/space, bare
+ambiguous names count in a carrier or model-shaped at top level
+(a bare variant 'q4' stays non-identity). Live find: internal
+tool-repair metadata (repairClasses:['invalid-json'],
+textProtocolErrors:[raw]) counted as served identities and
+strict-rejected Inferway; repair metadata is not identity.
+(2) CC variable/may-change/plus-fees, US-residents/worldwide-
+except-Canada/jurisdictions/territories, guaranteed-final-false,
+dynamic/stale/example/slippage claims verified exact and won
+best, including nested and beside an exact claim. Lexicon
+recursive across ranking/pickRoute.
+(3) Anchor only-use/exclusively-use dropped the WRONG (nearest,
+Mongo) clause and use-only-nothing dropped one too;
+banish/eliminate/purge/disable/block/forbid, pick/choose,
+our-database-solely, solely/just/we-use never extracted or
+superseded. Final-use grammar targeted: one same-category/
+purpose clause (Postgres), Redis/MySQL/Mongo kept, nothing
+drops nothing.
+(4) Duplicate guest label/name/baseUrl/proxy/backend/vendor etc.
+rows and trade/micro/zwsp entity spellings (™/µ NFKC-expand to
+letters, zwsp unmapped) entered automatic plans; eol/legacy/
+unsupported/frozen status, firstByte/ttfb/service/decode/p95/avg
+latency and negative booleans won the safest merge. Guest
+fields fold entity-safest.
+(5) Backend present-null identifier/uuid/handle/upstream/route/
+gateway/endpoint/host/deployment/worker minted fallback depth;
+Inferway in url/baseUrl/host/channel/transport/vendor/proxy/
+platform counted depth 2; tbd/pending/shared/pooled/auto/
+placeholder backend words minted depth. Unknown canonical,
+present-null identity field never counts, Inferway markers
+canonicalise to the one proven backend.
+Live bounded 2026-12-26, catalogue first (20 rows, 18 Horde;
+Vesper absent from live catalogue, no call), strict served,
+TOOL_OK + CODE 42 + PADLOCK 759 prompt (6 calls, max 6):
+Inferway qwen/qwen4-35b-a3b-uncensored first reply strict-
+rejected on repair-metadata identities (fix above), second
+stalled 90s, third exact served 11.9s PASS all legs; RPBizkit
+eta9/q256 exact served toolCall TOOL_OK both tries, text legs
+missed; Stheno koboldcpp/L3-8B-Stheno-v3.2 eta45/q1668 exact
+served 9.6s PASS all legs. Refusals 0. Venice untouched
+(dead-local endpoint). Money bench 9/9, refusals 0, invented 0;
+money/CC tests 38/38; no real money moved, Real $0.
+Tests: tests/audit-486.test.mjs registered, full suite
+4564 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
