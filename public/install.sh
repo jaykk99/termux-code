@@ -3,7 +3,10 @@
 #
 #   curl -fsSL https://<your-deployment>/install.sh | bash
 #
-# Atomic install: the new copy is downloaded into a staging directory,
+# Atomic install: updates fetch only the delta into a cached bare
+# repo (~/.termux-code/.repo-cache.git, depth 1, pruned, size-capped;
+# missing/corrupt cache falls back to a fresh clone that reseeds it),
+# the new copy is checked out into a staging directory,
 # verified (required files present, --version and --help smoke-run from
 # staging), and only then swapped into ~/.termux-code/app. A failed or
 # interrupted download/update never touches the working install. The
@@ -35,6 +38,10 @@ CONFIG="$BASE/config.json"
 BIN_DIR="${PREFIX:-/usr/local}/bin"
 STAGE="$BASE/.app-staging.$$"
 OLD="$BASE/.app-old.$$"
+CACHE="$BASE/.repo-cache.git"
+CACHE_TMP="$BASE/.repo-cache.tmp.$$"
+FAILED_MARKER="$BASE/.update-failed"
+REF="${TERMUX_CODE_REF:-}"
 SWAPPED=0
 LOCK="$BASE/.update-lock"
 LOCK_HELD=0
@@ -66,13 +73,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
+mark_failed() {
+  mkdir -p "$BASE" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown-time)" "$1" > "$FAILED_MARKER.tmp.$$" 2>/dev/null \
+    && mv "$FAILED_MARKER.tmp.$$" "$FAILED_MARKER" 2>/dev/null || rm -f "$FAILED_MARKER.tmp.$$"
+}
 fail_post_swap() {
+  mark_failed "$1"
   warn "$1"
   warn "The new build is already on disk at $DEST and the previous build is at $BASE/app-prev."
   warn "Recovery: run the installer again, or move app-prev back over app."
   exit 1
 }
 fail_keep_old() {
+  mark_failed "$1"
   warn "$1"
   if [ -d "$DEST" ]; then
     warn "Your existing install was not touched and should still run: termux-code"
@@ -188,43 +202,159 @@ else
   say "Downloading termux-code."
 fi
 
-clone_once() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 120 git clone --depth 1 --quiet "$REPO" "$STAGE"
-  else
-    git clone --depth 1 --quiet "$REPO" "$STAGE"
-  fi
-}
-if ! clone_once; then
-  rm -rf "$STAGE"
-  say "Download stalled or failed; retrying once."
-  if ! clone_once; then
-    fail_keep_old "Download failed or was interrupted."
-  fi
-fi
-
 # Pinned ref (/update): script and code must be the same commit.
-# A moving main between ls-remote and clone must not swap in a
-# different build than the installer that was verified.
-REF="${TERMUX_CODE_REF:-}"
+# Validate shape before any download so a bad ref costs no data.
 if [ -n "$REF" ]; then
   case "$REF" in
     *[!a-f0-9]*|'') fail_keep_old "Pinned update ref is not a commit sha." ;;
   esac
   if [ "${#REF}" -ne 40 ]; then fail_keep_old "Pinned update ref is not a commit sha."; fi
-  pinned_fetch() {
-    if command -v timeout >/dev/null 2>&1; then
-      timeout 60 git -C "$STAGE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null
-    else
-      git -C "$STAGE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null
-    fi
-  }
-  if ! pinned_fetch && ! pinned_fetch; then
-    fail_keep_old "Could not fetch the pinned update commit."
+fi
+
+# Cached bare repo: a fresh depth-1 clone of the whole tree on every
+# update (plus a second pinned fetch, and a from-zero reclone on
+# retry) doubled phone data and stall time. Instead fetch --depth 1
+# into $CACHE: git negotiates against objects already cached, so
+# only the delta crosses the network, and a retry resumes against
+# the same cache instead of starting over. Staging is then a local
+# file:// clone of the cache (objects copied, no alternates, so the
+# swapped-in app is self-contained for offline rollback). Missing or
+# corrupt cache falls back to the old fresh clone, which reseeds
+# the cache after it verifies. Pinned mode fetches the pinned sha
+# into the cache once; there is no clone-then-fetch-again.
+NEED_SEED=0
+EXPECTED_SHA="$REF"
+cache_git() { git -c core.hooksPath=/dev/null -c protocol.file.allow=always --git-dir="$CACHE" "$@"; }
+cache_branch() { cache_git symbolic-ref --short -q HEAD 2>/dev/null || true; }
+cache_valid() {
+  [ -d "$CACHE/objects" ] && [ -f "$CACHE/HEAD" ] || return 1
+  [ "$(cache_git rev-parse --is-bare-repository 2>/dev/null || true)" = "true" ] || return 1
+  [ "$(cache_git remote get-url origin 2>/dev/null || true)" = "$REPO" ] || return 1
+  branch="$(cache_branch)"
+  [ -n "$branch" ] || return 1
+  cache_git rev-parse --verify -q "refs/heads/$branch^{commit}" >/dev/null 2>&1 || return 1
+  cache_git fsck --connectivity-only --no-progress >/dev/null 2>&1 || return 1
+  return 0
+}
+timed() {
+  secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
+}
+cache_fetch_once() {
+  if [ -n "$REF" ]; then
+    timed 120 git -c core.hooksPath=/dev/null --git-dir="$CACHE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null || return 1
+    cache_git update-ref refs/termux-code/current "$REF" 2>/dev/null || return 1
+  else
+    timed 120 git -c core.hooksPath=/dev/null --git-dir="$CACHE" fetch --depth 1 --quiet origin "+refs/heads/$CACHE_BRANCH:refs/heads/$CACHE_BRANCH" 2>/dev/null || return 1
+    EXPECTED_SHA="$(cache_git rev-parse "refs/heads/$CACHE_BRANCH" 2>/dev/null || true)"
+    [ -n "$EXPECTED_SHA" ] || return 1
+    cache_git update-ref refs/termux-code/current "$EXPECTED_SHA" 2>/dev/null || return 1
   fi
-  git -C "$STAGE" checkout --quiet --detach FETCH_HEAD 2>/dev/null || fail_keep_old "Could not check out the pinned update commit."
+  return 0
+}
+staging_from_cache() {
+  rm -rf "$STAGE"
+  timed 60 git -c core.hooksPath=/dev/null -c protocol.file.allow=always clone --depth 1 --quiet "file://$CACHE" "$STAGE" 2>/dev/null || return 1
+  git -C "$STAGE" remote set-url origin "$REPO" 2>/dev/null || return 1
+  if [ -n "$REF" ]; then
+    timed 60 git -c protocol.file.allow=always -C "$STAGE" fetch --depth 1 --quiet "file://$CACHE" "$REF" 2>/dev/null || return 1
+    git -C "$STAGE" checkout --quiet --detach FETCH_HEAD 2>/dev/null || return 1
+  fi
+  return 0
+}
+fresh_clone_staging() {
+  clone_once() { timed 120 git clone --depth 1 --quiet "$REPO" "$STAGE"; }
+  if ! clone_once; then
+    rm -rf "$STAGE"
+    say "Download stalled or failed; retrying once."
+    if ! clone_once; then
+      fail_keep_old "Download failed or was interrupted."
+    fi
+  fi
+  if [ -n "$REF" ]; then
+    pinned_fetch() { timed 60 git -C "$STAGE" fetch --depth 1 --quiet origin "$REF" 2>/dev/null; }
+    if ! pinned_fetch && ! pinned_fetch; then
+      fail_keep_old "Could not fetch the pinned update commit."
+    fi
+    git -C "$STAGE" checkout --quiet --detach FETCH_HEAD 2>/dev/null || fail_keep_old "Could not check out the pinned update commit."
+  else
+    EXPECTED_SHA="$(git -C "$STAGE" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  NEED_SEED=1
+}
+# Seed/repair the cache from a verified fresh clone. Local copy only,
+# swapped in by rename; any failure just leaves the next update to
+# fresh-clone again, it never fails this install.
+seed_cache() {
+  head_sha="$(git -C "$STAGE" rev-parse HEAD 2>/dev/null || true)"
+  [ -n "$head_sha" ] || return 1
+  git -C "$STAGE" update-ref refs/termux-code/current "$head_sha" 2>/dev/null || return 1
+  rm -rf "$CACHE_TMP"
+  timed 60 git -c core.hooksPath=/dev/null -c protocol.file.allow=always clone --bare --depth 1 --quiet "file://$STAGE" "$CACHE_TMP" 2>/dev/null || { rm -rf "$CACHE_TMP"; return 1; }
+  git --git-dir="$CACHE_TMP" remote set-url origin "$REPO" 2>/dev/null || { rm -rf "$CACHE_TMP"; return 1; }
+  branch="$(git -C "$STAGE" symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null || true)"
+  branch="${branch#origin/}"
+  if [ -z "$branch" ]; then branch="$(git -C "$STAGE" symbolic-ref --short -q HEAD 2>/dev/null || true)"; fi
+  if [ -n "$branch" ] && git --git-dir="$CACHE_TMP" rev-parse --verify -q "refs/heads/$branch^{commit}" >/dev/null 2>&1; then
+    git --git-dir="$CACHE_TMP" symbolic-ref HEAD "refs/heads/$branch" 2>/dev/null || { rm -rf "$CACHE_TMP"; return 1; }
+  fi
+  git --git-dir="$CACHE_TMP" update-ref refs/termux-code/current "$head_sha" 2>/dev/null || { rm -rf "$CACHE_TMP"; return 1; }
+  rm -rf "$BASE/.repo-cache.old.$$"
+  if [ -d "$CACHE" ]; then mv "$CACHE" "$BASE/.repo-cache.old.$$" 2>/dev/null || { rm -rf "$CACHE_TMP"; return 1; }; fi
+  if ! mv "$CACHE_TMP" "$CACHE" 2>/dev/null; then
+    if [ -d "$BASE/.repo-cache.old.$$" ]; then mv "$BASE/.repo-cache.old.$$" "$CACHE" 2>/dev/null || true; fi
+    rm -rf "$CACHE_TMP"
+    return 1
+  fi
+  rm -rf "$BASE/.repo-cache.old.$$"
+  return 0
+}
+# Bounded cache: depth-1 tips only (branch + current), reflogs
+# expired, unreachable objects pruned, stale tmp/old dirs dropped,
+# and a hard size cap past which the cache is dropped and reseeded
+# by the next update's fresh clone.
+prune_cache() {
+  rm -rf "$BASE"/.repo-cache.tmp.* "$BASE"/.repo-cache.old.* 2>/dev/null || true
+  [ -d "$CACHE" ] || return 0
+  for stale_ref in $(cache_git for-each-ref --format='%(refname)' refs/termux-code/ 2>/dev/null); do
+    if [ "$stale_ref" != "refs/termux-code/current" ]; then
+      cache_git update-ref -d "$stale_ref" 2>/dev/null || true
+    fi
+  done
+  cache_git reflog expire --expire=now --all 2>/dev/null || true
+  cache_git gc --prune=now --quiet 2>/dev/null || true
+  cache_kb="$(du -sk "$CACHE" 2>/dev/null | awk '{print $1}')"
+  case "$cache_kb" in ''|*[!0-9]*) cache_kb=0 ;; esac
+  if [ "$cache_kb" -gt 524288 ]; then
+    rm -rf "$CACHE"
+    warn "Update cache grew past its size cap and was cleared; the next update downloads fresh once."
+  fi
+  return 0
+}
+
+if cache_valid; then
+  CACHE_BRANCH="$(cache_branch)"
+  if ! cache_fetch_once; then
+    say "Download stalled or failed; retrying once (resuming from the update cache)."
+    if ! cache_fetch_once; then
+      if cache_valid; then
+        fail_keep_old "Download failed or was interrupted."
+      fi
+      say "Update cache is damaged; downloading a fresh copy."
+      fresh_clone_staging
+    fi
+  fi
+  if [ "$NEED_SEED" != "1" ] && ! staging_from_cache; then
+    say "Update cache is damaged; downloading a fresh copy."
+    rm -rf "$STAGE"
+    fresh_clone_staging
+  fi
+else
+  fresh_clone_staging
+fi
+if [ -n "$EXPECTED_SHA" ]; then
   HEAD_NOW="$(git -C "$STAGE" rev-parse HEAD 2>/dev/null || true)"
-  if [ "$HEAD_NOW" != "$REF" ]; then
+  if [ "$HEAD_NOW" != "$EXPECTED_SHA" ]; then
     fail_keep_old "Downloaded copy does not match the pinned update commit."
   fi
 fi
@@ -300,6 +430,11 @@ case "$VERSION_OUT" in
 esac
 smoke --help >/dev/null || fail_keep_old "Downloaded copy failed its startup check (--help)."
 rm -rf "$SMOKE_HOME"
+# Only a copy that passed shape, manifest sha256 and smoke seeds the
+# cache, so a bad download never poisons the delta base.
+if [ "$NEED_SEED" = "1" ]; then
+  seed_cache || warn "Could not save the update cache; the next update downloads fresh once."
+fi
 
 # --- atomic swap -------------------------------------------------------------
 # Same filesystem, so each mv is a rename. Old install is parked until
@@ -560,6 +695,8 @@ LAUNCHER
 chmod +x "$LAUNCHER_TMP" || fail_post_swap "Updated on disk, but the launcher could not be made executable."
 mv "$LAUNCHER_TMP" "$BIN_DIR/termux-code" || fail_post_swap "Updated on disk, but the launcher could not be installed."
 [ -x "$BIN_DIR/termux-code" ] || fail_post_swap "Updated on disk, but the launcher is not executable."
+rm -f "$FAILED_MARKER"
+prune_cache
 release_lock
 
 # --- gateway ----------------------------------------------------------------

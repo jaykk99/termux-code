@@ -242,3 +242,33 @@ emoji ~1 each, non-ASCII symbols ~2 chars/token, +4/message.
 Provider-reported prompt usage calibrates the estimate (bounded EMA
 factor 0.85-4, wired into the compaction decision) when returned.
 Tests: tests/audit-463.test.mjs registered.
+
+## Audit 464 — update clone cost: cached bare repo delta fetch (2026-12-25) tc10c
+
+Controlled only, not a live phone pass. public/install.sh fresh-cloned
+the whole tree depth-1 into staging on every update, fetched the
+pinned sha again after cloning, and recloned from zero on retry, so
+phone data and stall time doubled. It now fetches --depth 1 into a
+cached bare repo (~/.termux-code/.repo-cache.git): git negotiates
+against cached objects so only the delta crosses the network, retry
+resumes against the same cache, and staging is a local file:// clone
+of the cache (objects copied, no alternates, origin reset to the real
+repo, so the swapped-in app stays self-contained for offline
+rollback/pull). Pinned mode validates the sha shape before any
+download and fetches the pinned sha into the cache once, then
+verifies staging HEAD equals it; manifest sha256, smoke, atomic swap
+and app-prev rollback are unchanged, and failures now write
+~/.termux-code/.update-failed (cleared on success). Missing/corrupt/
+wrong-repo cache (bare, origin, branch and fsck connectivity checked)
+falls back to the old fresh clone, which reseeds the cache only after
+shape/manifest/smoke pass. Cache is bounded: depth-1 branch+current
+refs only, reflogs expired, gc --prune=now, stale tmp/old dirs
+dropped, 512MiB cap clears it for a one-time fresh reseed. Local
+file-remote fixture: second update delta-fetches (unchanged 2.5MB
+blob not retransferred, no remote clone), corrupt cache fresh-clones
+and reseeds, smoke-fail keeps old build + marker then a good update
+clears it, failed first fetch retries on the same cache. Pinned
+cache fetch is unproven locally (pinned mode requires the canonical
+repo); phone update remains J's /update. Tests:
+tests/audit-464.test.mjs registered; installer interrupted-download
+shim now kills any clone invocation and execs real git by path.
