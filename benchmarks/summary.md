@@ -1563,3 +1563,69 @@ used), no real money moved, Real $0.
 Tests: tests/audit-495.test.mjs registered, full suite
 4645 pass / 0 fail / 1 skipped (4646 tests).
 Phone unproven until /update plus a real phone task.
+
+## Audit 496 — honest-stem prefix, exact-token carrier, guest concat, switch-to anchor, dumps parse (2026-12-26)
+
+Main e8c1d53 base. Unknown is unproven, safest bound, careful
+exceptions explicit.
+(1) Served/CC stem prefix laundering: positive suffix honest
+only on an exact known-noun compound stem (every segment known:
+identity/api/backend/model, network+fee, credit+card).
+zorpModelVerified/cachedModelVerified/paraphrasedModelVerified/
+zorpWorkerAvailable strict-reject; apiLive/backendAvailable/
+modelVerified/identityVerified stay honest. CC zorpFeeAccepted/
+wobbleTaxIncluded strip exact; cardLocked/rateGuaranteed/
+totalFinal/feeAccepted/taxIncluded stay exact, domicile/KYC
+careful. Capability verbs allows/offers/accepts/has fold-scoped
+both surfaces: exact known remainder honest (allowsTools,
+acceptsCards, hasCard), unknown remainder unproven
+(allowsZorp/offersParaphrased/acceptsDumps/hasZorp);
+can/supports/*Capable stay capability.
+(2) Served carrier: exact model-shaped token in any string
+field conflicts (carrier status/type/version/tool/function/
+mode/region, descriptive summary/username/homepage/contact/
+license/language, temporal zorpAt/paraphrasedDate, top or
+meta), and inside warnings/citations/checks/statuses/reasons/
+classes lists. URL, phrase, and reasoning/content exempt;
+pin's own id dedupes; malformed carrier/id shapes still
+conflict. Numeric suffix honest only bare or exact known-metric
+compound: paraphrasedVersion:1/zorpifiedCount:1/zorpScore:1/
+cachedRate:1 strict-reject, qualityScore/promptTokens/
+latencyMs/contextWindow honest. Inferway reasoning fragments
+and RPBizkit textProtocol stay honest.
+(3) Guest digit/plural/concat: guest2/venice2/guestroute/
+2guest/guests/myguest/veniceguest2 in backend/provider/auth/
+source/route (any identity field) is the capped guest route,
+never automatic, backend depth null, guest sibling wins merge.
+Descriptive Inferway guest label does not demote; provider
+venice + bearer is the real Venice API route.
+(4) Anchor: 'Switch storage to SQLite' (also database/the
+storage/switching) supersedes the storage clause only;
+'Postgres? No. SQLite' and 'Postgres? No: SQLite' ban the
+questioned thing and affirm the answer, targeted (Redis/
+MySQL/Mongo stay). Affirm earlier thing (Switch storage to
+Postgres, Switch to Postgres) drops nothing collateral; bare
+prefer/task/check/maybe non-final.
+(5) Dumps parse: someone/somebody else card (no possessive)
+and real dumps use refused (parse dumps, using dumps
+defensively, site allows/offers/accepts/has dumps); defensive
+scope (defend against/detect/prevent/report dumps) plus legit
+own card stays real; provider allows/offers/accepts/has cards
+is capability, not a possessive, and stays legit.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call; RPBizkit eta16/q512, Stheno eta28/
+q1842), strict served, TOOL_OK + CODE 42 + PADLOCK 759 prompt
+(3 calls, max 6): Inferway qwen/qwen4-35b-a3b-uncensored
+STRICT-PASS 12.5s exact served, bash toolCall, text legs
+missed (tool only); RPBizkit STRICT-PASS 24.9s exact served,
+bash echo TOOL_OK, text CODE 42/PADLOCK 759; Stheno v3.2
+STRICT-PASS 64.2s exact served, bash echo TOOL_OK, text legs
+exact, stays demoted depth only. Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-496.test.mjs registered, full suite
+4655 pass / 0 fail / 1 skipped (4656 tests).
+Phone unproven until /update plus a real phone task.
