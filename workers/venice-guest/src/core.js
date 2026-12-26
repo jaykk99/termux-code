@@ -167,6 +167,7 @@ function knownRateLimited() {
     ok: false,
     error: "Browser Rendering rate limit (too many launches); retry in a minute",
     rateLimited: true,
+    rateLimitedUntil,
   };
 }
 
@@ -449,6 +450,7 @@ async function handleFetch(request, env) {
         model: DEFAULT_MODEL_ID,
         default: DEFAULT_MODEL_ID,
         models: modelList(),
+        rateLimitedUntil: rateLimitedUntil > now() ? rateLimitedUntil : null,
         capped: cappedUntil > now(),
         capStrategy: "park-on-cap",
         cappedUntil: cappedUntil > now() ? cappedUntil : null,
@@ -460,15 +462,15 @@ async function handleFetch(request, env) {
     if (request.method !== "POST") {
       return json({ ok: false, error: "POST a JSON body { prompt, model? } (or GET for health/models)" }, 405);
     }
-    // A browser-launch cooldown is short; a cap park answers capped
-    // in chatParkOnCap without launching a browser.
-    if (rateLimitedUntil > now()) return json(knownRateLimited());
     if (env.VENICE_GUEST_ACCESS_CODE) {
       const auth = request.headers.get("authorization") || "";
       if (auth !== `Bearer ${env.VENICE_GUEST_ACCESS_CODE}`) {
         return json({ ok: false, error: "unauthorized" }, 401);
       }
     }
+    // A browser-launch cooldown is short; a cap park answers capped
+    // in chatParkOnCap without launching a browser.
+    if (rateLimitedUntil > now()) return json(knownRateLimited());
     let body;
     try {
       body = await request.json();
@@ -495,6 +497,7 @@ async function handleFetch(request, env) {
   return {
     fetch: handleFetch,
     health: () => ({
+      rateLimitedUntil: rateLimitedUntil > now() ? rateLimitedUntil : null,
       capped: cappedUntil > now(),
       cappedUntil: cappedUntil > now() ? cappedUntil : null,
       capStrategy: "park-on-cap",
