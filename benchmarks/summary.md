@@ -1503,3 +1503,63 @@ used), no real money moved, Real $0.
 Tests: tests/audit-494.test.mjs registered, full suite
 4639 pass / 0 fail / 1 skipped (4640 tests).
 Phone unproven until /update plus a real phone task.
+
+## Audit 495 — STRUCTURAL merge: positive-suffix laundering, carrier, CC notes, colon anchor, guest value (2026-12-26)
+
+Main 78d54fe base. Unknown is unproven, safest bound, careful
+exceptions explicit.
+(1) Served: positive suffix honest only bare/is-was/known noun
+stem (paraphrasedVerified/cachedAvailable/zorpifiedReady/Live/
+Complete strict-reject; identityVerified/feesIncluded honest);
+*Capable and can/supports stay capability, hasBeen* is a past
+claim. Unknown flag in non-boolean dress (zorpified:'yes'/1/
+['yes']) strict-rejects; usage tokens/latency/scores honest.
+Duplicate capability/positive ANDs strict in non-boolean dress
+('yes'/1/list never corroborates), unknown negative ORs truthy.
+(2) Served carrier: exact model-shaped token in brand/company/
+product/name/title/label/description (top or carrier) is a
+served claim and conflicts; phrases ('other/model uncensored',
+'a/b testing notes'), bare brand/company, and the pinned id
+itself stay honest. Careful Inferway reasoning fragments,
+RPBizkit textProtocol, quantized/distilled stay honest.
+(3) CC: positive suffix on an unknown noun strips exact
+(zorpAccepted/Included/Deducted/Locked/Guaranteed/Final;
+feeDeducted/feesIncluded/cardAccepted honest, known honest
+compounds lockedRate/netOfFees/finalSettlement exact). Unknown
+noun zorp:1/['x'] strips; place lists with Canada honest.
+Notes: all-in except X, net after/of unknown noun, unknown
+noun included/accepted/locked/guaranteed, and US/foreign bank/
+account accepted strip exact; net after fees deducted, fees
+included, foreign cards accepted, domicile/KYC stay exact.
+(4) Anchor: colon label Change/Switch/New/Now/Zorp (and
+purpose tail 'Zorp: SQLite for storage') supersedes the
+same-purpose/class clause only; Dead to me: Postgres bans,
+'Postgres? No SQLite' bans the questioned thing and affirms
+the answer. Bare prefer/prefer:/task/example/check/descriptive
+non-final, prefer-over targeted, affirm earlier thing drops
+nothing collateral.
+(5) Duplicate/backend: guest VALUE in any identity field
+(backend/provider/auth/source/route = guest/automatic-guest/
+zorp-guest/guest-zorp/venice) is the capped guest route,
+never automatic, backend depth null, guest sibling wins the
+merge with backend null. Descriptive label text does not
+demote (Inferway guest label), provider venice + bearer is
+the real Venice API route. statusZorp:'zorp' beside null
+keeps the stated worst; healthy beside null bounds unknown.
+Live bounded 2026-12-26, catalogue first (17 Horde rows;
+Vesper absent, no call), strict served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (6 attempts, max 6): RPBizkit eta3/q120
+STRICT-PASS 23.7s exact served, bash echo TOOL_OK, text
+CODE 42/PADLOCK 759; Stheno v3.2 eta5/q164 STRICT-PASS 15.5s
+exact served, bash echo TOOL_OK, text legs exact, stays
+demoted depth only; Inferway transport fetch failed instantly
+x3 in this VM (curl via proxy 200; no served identity, no
+demote, proven rung kept). Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run (max-6 live bound
+used), no real money moved, Real $0.
+Tests: tests/audit-495.test.mjs registered, full suite
+4645 pass / 0 fail / 1 skipped (4646 tests).
+Phone unproven until /update plus a real phone task.
