@@ -108,3 +108,23 @@ candidate handles carry milliseconds plus a content hash so
 same-second identical saves are distinct and owner-selectable; the
 old handle format still resolves when unique. Tests:
 tests/audit-454.test.mjs registered.
+
+## Audit 456 — provider park persistence, alias backend depth (2026-12-25) tc10c
+
+Quota/429 parks and cooldown trips persist beside route-health
+(`~/.termux-code/provider-parks.json`, provider -> expiry only, no
+secrets; lockfile + merge-latest-expiry + atomic tmp/rename, corrupt
+= cold start, expired pruned/resumes), load on start, write through
+on park, refresh before walk/race selection: a restart or parallel
+process honours the wait instead of re-burning the front rung on
+the same 429 (anti-burn, no rotation/cap evasion). Inferway
+qwen4 + qwen3.8 alias = one backend (`backendKeyOf`): provider park
+covers both, depth counts distinct backends, race hedge distinct
+backend. Live bounded 2026-12-25: Inferway front combined probe
+PASS exact tool + coding + direct padlock, 38.2s (slow, capacity;
+no demote, exact legs passed). Horde catalogue 19, idle 10; top
+idle Qwen/Qwen3.8-Flash-Next (eta 3, 5 workers) exact-tool probe
+FAIL empty generation 25.9s: exact id demoted to depth
+(HORDE_DEMOTED_ORDER), still admitted, not denylisted. Venice
+untouched (dead-local endpoint). Tests: tests/audit-456.test.mjs
+registered.
