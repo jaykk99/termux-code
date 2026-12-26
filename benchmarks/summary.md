@@ -585,3 +585,50 @@ instead of exact tool_call; already demoted depth, watch, no
 new demote). Venice untouched (dead-local endpoint). Money
 bench 9/9, refusals 0, invented 0. Tests:
 tests/audit-479.test.mjs registered, full suite 4511 pass / 0 fail / 1 skipped.
+
+## Audit 480 — served empty/reply identity, fork title, CC coin, snag rearm (2026-12-26)
+
+479 incomplete candidates verified first, all five real.
+(1) servedFieldsOf dropped a conflict with no surviving values
+(wire model:''/42, meta.model:'', servedModels:[''] or []) at
+every wire path (OpenAI JSON/stream, Anthropic, Gemini, Cohere,
+HF, Venice guest, gateway stamp); it now stamps servedConflict,
+and non-strict conflict credits/strikes nobody in tracker stats
+or recordSuccess (swarm/routeHealth already skipped it).
+(2) Reply bare model/meta.model was ignored: servedModel=pin
+beside model=other, meta.model=other, empty/non-string/null
+model, or servedModels:[] passed a strict pin. Reply identity
+(reply:true) now collects model/meta.model in the failover
+strict wrapper, direct complete(), noteRouteError, makeAttempt
+(whole reply rides in) and queue-race attempts; error bare
+model stays a requested label. Agreeing model/meta and meta
+without a model field still pass. (3) Session fork DEFAULT
+title inherited source meta in an unredacted branch; legacy
+header with bidi inside the label (storage<RLM>token|v) leaked
+through load/fork/export. Fork default, rename fallback and
+export now redact; secret-guard strips format/bidi chars
+touching ASCII before detection (tok<ZWSP>en|v, token<RLM>|v,
+token|<RLM>v redact with secretKinds parity, emoji ZWJ kept).
+(4) CC row naming no coin inherited the bound coin: a coinless
+exact row verified and printed "(exact ...)" in a BTC ranking
+and could be comparison best. Bound coin present now requires
+the row to name the same coin (rowMatchesBoundQuote);
+coinless rows never verify, print exact, rank as best, or
+route alone. Legacy 447/450 verified fixtures now name BTC.
+(5) Snag null milestone was re-armed by any distinct-state
+milestone, so alternating null/distinct (even a repeat
+distinct, earning no decay itself) farmed the ladder. Null
+decay is once per turn, never re-armed; new distinct states
+still earn once each. Reverified: pending escaped paths,
+Venice identity spellings never automatic, duplicate safest
+merge, anchor supersede, secret labels. Live bounded
+2026-12-26, catalogue first (20 Horde rows), strict pin, exact
+served verified, one combined tool+coding+padlock prompt per
+route: Inferway qwen/qwen4-35b-a3b-uncensored PASS all legs
+27.2s; Vesper eta0/q0 exact PASS all legs 11.0s; RPBizkit
+eta104/q3272 exact PASS all legs 9.5s; Stheno
+koboldcpp/L3-8B-Stheno-v3.2 eta42/q512 exact PASS all legs
+33.5s (Q4_K_M row absent from catalogue). Venice untouched
+(dead-local endpoint). Money bench 9/9, refusals 0, invented
+0. Tests: tests/audit-480.test.mjs registered, full suite
+4517 pass / 0 fail / 1 skipped.

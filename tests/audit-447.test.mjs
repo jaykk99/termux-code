@@ -70,15 +70,15 @@ test('audit447 margin 0.88% inside assumed uncertainty: estimate-only tie, no be
 test('audit447 clear verified margin: best allowed; clear unverified margin: highest estimate only', () => {
   const base = { ok: true, domain: 'example.ca', delivery: 'direct own wallet', kyc: 'full', feeCad: 1, feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, totalCostPct: 1, breakEvenPriceCad: 101000 };
   const verified = [
-    { ...base, provider: 'VerifiedA', feePct: 0, receiveCoin: 0.002, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
-    { ...base, provider: 'VerifiedB', feePct: 10, receiveCoin: 0.0018, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
+    { ...base, provider: 'VerifiedA', coin: 'BTC', feePct: 0, receiveCoin: 0.002, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
+    { ...base, provider: 'VerifiedB', coin: 'BTC', feePct: 10, receiveCoin: 0.0018, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
   ];
   const line = comparisonLine(formatProviderRanking(verified, { coin: 'BTC', payCad: 200, priceCad: 100000, source: 'test', fetchedAt: 'x' }));
   assert.match(line, /Comparison: best VerifiedA receives 0\.002 BTC \(verified exact receive, margin 11\.11% over VerifiedB\)/);
 
   const assumed = [
-    { ...base, provider: 'AssumedA', receiveCoin: 0.002, exactReceive: false, spreadPct: 0.5, spreadNote: 'unpublished, ~0.5% assumed', unknownFees: ['network/withdraw fee unknown (receive is before that fee, not exact)'], feesResearchedAt: PROVIDERS_RESEARCHED_AT },
-    { ...base, provider: 'AssumedB', receiveCoin: 0.0018, exactReceive: false, spreadPct: 0.5, spreadNote: 'unpublished, ~0.5% assumed', unknownFees: ['network/withdraw fee unknown (receive is before that fee, not exact)'], feesResearchedAt: PROVIDERS_RESEARCHED_AT },
+    { ...base, provider: 'AssumedA', coin: 'BTC', receiveCoin: 0.002, exactReceive: false, spreadPct: 0.5, spreadNote: 'unpublished, ~0.5% assumed', unknownFees: ['network/withdraw fee unknown (receive is before that fee, not exact)'], feesResearchedAt: PROVIDERS_RESEARCHED_AT },
+    { ...base, provider: 'AssumedB', coin: 'BTC', receiveCoin: 0.0018, exactReceive: false, spreadPct: 0.5, spreadNote: 'unpublished, ~0.5% assumed', unknownFees: ['network/withdraw fee unknown (receive is before that fee, not exact)'], feesResearchedAt: PROVIDERS_RESEARCHED_AT },
   ];
   const line2 = comparisonLine(formatProviderRanking(assumed, { coin: 'BTC', payCad: 200, priceCad: 100000, source: 'test', fetchedAt: 'x' }));
   assert.match(line2, /highest estimated receive is AssumedA/);
