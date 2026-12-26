@@ -11240,6 +11240,22 @@ async function main(workspaceOverride = null) {
     }
     return;
   }
+  // Hot-update pre-switch smoke (audit460): version identity plus
+  // an offline deterministic stub-provider turn (exact tool parse
+  // + read_file dispatch in temp + local lane), bounded, no
+  // network/Venice. Internal: spawned by hotReexec before switch.
+  if (process.argv.length === 3 && process.argv[2] === '--hot-update-smoke') {
+    console.log(await versionString());
+    const { runUpdateSmoke, UPDATE_SMOKE_OK } = await import('../lib/update-smoke.mjs');
+    const smoke = await runUpdateSmoke();
+    if (!smoke.ok) {
+      console.error(`hot-update smoke failed: ${smoke.reason}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(UPDATE_SMOKE_OK);
+    return;
+  }
   const rawInvocation = process.argv.slice(2);
   const forcedRunSubcommand = rawInvocation[0] === 'run';
   const parseInput = forcedRunSubcommand ? rawInvocation.slice(1) : rawInvocation;
@@ -11426,21 +11442,21 @@ async function main(workspaceOverride = null) {
     hotReexec = (commit, { resume = false } = {}) => {
       // Smoke the new build BEFORE leaving this one: a build that
       // crashes on start used to close the whole session.
-      const smokeEnv = { TERMUX_CODE_NO_HOT_UPDATE: '1' };
+      const smokeEnv = { TERMUX_CODE_NO_HOT_UPDATE: '1', VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' };
       for (const k of ['HOME','PATH','PREFIX','TERM','LANG','TMPDIR']) if (process.env[k]) smokeEnv[k] = process.env[k];
       let smoke = spawnSync(process.execPath,
-        [path.join(appRoot, 'bin', 'termux-code.mjs'), '--version'],
+        [path.join(appRoot, 'bin', 'termux-code.mjs'), '--hot-update-smoke'],
         { encoding: 'utf8', timeout: 20_000, cwd: appRoot, env: smokeEnv });
       if (smoke.error?.code === 'ETIMEDOUT') {
         // Slow phone is not a broken build: one longer retry before
         // parking the commit.
         smoke = spawnSync(process.execPath,
-          [path.join(appRoot, 'bin', 'termux-code.mjs'), '--version'],
+          [path.join(appRoot, 'bin', 'termux-code.mjs'), '--hot-update-smoke'],
           { encoding: 'utf8', timeout: 45_000, cwd: appRoot, env: smokeEnv });
       }
       const smokeOut = String(smoke.stdout || '');
       const identityOk = !commit || commit.length < 7 || smokeOut.includes(`build ${String(commit).slice(0, 7)}`);
-      if (smoke.status !== 0 || !smokeOut.includes('termux-code') || !identityOk) {
+      if (smoke.status !== 0 || !smokeOut.includes('termux-code') || !smokeOut.includes('hot-update smoke ok') || !identityOk) {
         // Park THIS commit only: poll must not respawn smoke every
         // 3s forever, and a later different build may still switch.
         // Disk rollback too: the bad build is app/ on disk, so the
