@@ -68,7 +68,7 @@ test('audit447 margin 0.88% inside assumed uncertainty: estimate-only tie, no be
 });
 
 test('audit447 clear verified margin: best allowed; clear unverified margin: highest estimate only', () => {
-  const base = { ok: true, domain: 'example.ca', delivery: 'direct own wallet', kyc: 'full', feeCad: 1, feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, totalCostPct: 1, breakEvenPriceCad: 101000 };
+  const base = { ok: true, domain: 'example.ca', delivery: 'direct own wallet', kyc: 'full', feeCad: 1, feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, totalCostPct: 1, breakEvenPriceCad: 101000, payCad: 200, priceCad: 100000 }; // audit 481: row states own pay/price
   const verified = [
     { ...base, provider: 'VerifiedA', coin: 'BTC', feePct: 0, receiveCoin: 0.002, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
     { ...base, provider: 'VerifiedB', coin: 'BTC', feePct: 10, receiveCoin: 0.0018, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },

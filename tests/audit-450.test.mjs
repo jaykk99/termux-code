@@ -183,7 +183,7 @@ test('450 clear provider order unchanged where margin is clear', () => {
   const priced = rows.filter((r) => r.ok);
   assert.deepEqual(priced.map((r) => r.provider), ['Coinbase', 'Banxa', 'Kraken', 'Transak']);
   // Clear verified margin still earns "best" (wording path unchanged).
-  const base = { ok: true, domain: 'example.ca', delivery: 'direct own wallet', kyc: 'full', feeCad: 1, feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, totalCostPct: 1, breakEvenPriceCad: 101000 };
+  const base = { ok: true, domain: 'example.ca', delivery: 'direct own wallet', kyc: 'full', feeCad: 1, feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, totalCostPct: 1, breakEvenPriceCad: 101000, payCad: 200, priceCad: 100000 }; // audit 481: row states own pay/price
   const verified = [
     { ...base, provider: 'VerifiedA', coin: 'BTC', feePct: 0, receiveCoin: 0.002, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
     { ...base, provider: 'VerifiedB', coin: 'BTC', feePct: 10, receiveCoin: 0.0018, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
