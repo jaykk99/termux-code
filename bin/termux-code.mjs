@@ -112,7 +112,7 @@ import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGr
 import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliverable-discovery.mjs';
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
-import { loadRouteHealth, persistRouteHealth, attachProviderParks } from '../lib/route-health-store.mjs';
+import { loadRouteHealth, persistRouteHealth, attachProviderParks, attachExactToolStore } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
@@ -12825,6 +12825,10 @@ async function main(workspaceOverride = null) {
   // Persisted across launches (decays to neutral in 30 min): after
   // an Android kill the resumed task does not re-pay dead queues.
   const sessionRouteHealth = loadRouteHealth();
+  // Audit 466: exact-tool verdicts write through atomically and
+  // refresh before selection, so restart/parallel processes keep
+  // the demotion (and a later exact pass restores the rung).
+  attachExactToolStore(sessionRouteHealth);
   persistRouteHealth(sessionRouteHealth);
   // Queue race session state (2026-12-19): sticky fast routes,
   // identical-prompt cache, queue/generation timing. Session-lived
