@@ -794,3 +794,56 @@ untouched (dead-local endpoint). Money/CC tests 27/27
 Real $0. Tests: tests/audit-483.test.mjs registered, full
 suite 4532 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 484 — served encoded/unknown/synonyms, CC recursive lexicon, anchor grammar, duplicate guest-source/status, backend fallback/null (2026-12-26)
+
+483 top5 verified first, all five real.
+(1) Served encoded keys (served&#95;model, %73ervedModel,
+fullwidth), unknown carriers (envelope/details/any nested
+object), identity synonyms (engine/deployment/backendModel,
+any *model key) and flag synonyms (modelMismatch/substituted/
+rerouted) passed a strict pin. Keys normalize entity+percent+
+NFKC, unknown carriers scan within the depth/node bound
+(overflow conflicts), synonyms/flags expand; tool-call payload
+and requested-model echoes stay non-identity.
+(2) CC estimate/exclusion synonyms (approx/indicative/
+nonBinding/banned/restricted/ineligible), nested claims
+(meta.isEstimate, flags.estimate, warnings list) and non-note
+fields (label/delivery/kyc) verified exact and won best.
+ccExactBlockerReasons is a recursive bounded normalized scan
+(entity+percent+NFKC keys and values) with estimate/exclusion
+lexicons across providerRowUncertainty, pickRoute,
+sanitizeCcRows and ranking best.
+(3) Anchor avoid/no/prohibited/retired bans, slash lists
+(Never use Postgres/MySQL/Mongo), passive replaced-by,
+decision:/henceforth/going-with/settled-on and
+database-is-now-X never extracted or superseded. Grammar
+extracts and supersedes targeted only (Redis/MySQL kept).
+(4) Duplicate guest entity-case/no-semicolon spellings
+(venice&Lowbar;guest, venice&#95guest) and source-only guest
+rows entered automatic plans; negative status (not live/
+inactive/unhealthy) and negative latency won the safest
+merge. Named-entity lookup case-folds, numeric entities
+decode without semicolon, source is guest identity, status
+lexicon and worse-is-bigger latency synonyms bound safest.
+(5) Backend explicit-vs-fallback spelling split depth
+(gateway-dup-model vs gateway/dup-model); present-null
+backend minted fallback depth. Fallback folds through
+normalizeBackendKey; present null/nonstring backend is
+unknown, returns null and never counts as depth; queue-race
+hedge requires a known distinct backend.
+Live bounded 2026-12-26, catalogue first (19 Horde rows;
+Vesper absent from live catalogue, no call), strict pin,
+TOOL_OK + CODE add(19,23) + PADLOCK 759 prompt (3 calls,
+max 6): Inferway qwen/qwen4-35b-a3b-uncensored stalled 90s,
+no served proof; RPBizkit eta21/q512 substitute
+lmstudio/devstral-small-2-24b-instruct-2512 answered and was
+rejected under strict pin (no substitute accepted); Stheno
+koboldcpp/L3-8B-Stheno-v3.2 eta19/q992 exact served 47.6s,
+TOOL_OK + CODE 19+23=42 + PADLOCK 759 in text/toolCalls.
+Refusals 0. Venice untouched (dead-local endpoint).
+Money/CC tests 38/38 (money, cc-script, money-hardening,
+cc-crypto); no real money moved, Real $0. Tests:
+tests/audit-484.test.mjs registered, full suite 4537 pass /
+0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
