@@ -1,7 +1,9 @@
 # HookWatch 100k live benchmark on three real keyless models (2026-12-26)
 
 Continuing from `audit-route-wait` on main `6dfe168` (local main had no newer
-remote commit at start). No keys, no signup, no y/N gates, no proxy or IP
+remote commit at start; remote main advanced to `78d54fe` while the live runs
+were running, and that main was merged after the runs with no conflict in the
+code changes or test list). No keys, no signup, no y/N gates, no proxy or IP
 tricks, and no refusal, censorship or safety logic changed.
 
 ## Command and prompt
@@ -102,7 +104,9 @@ Focused test result: `node --test tests/audit-hookwatch-live.test.mjs` — 3 pas
 ## Full suite
 
 Full suite command: `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`.
-Result: exit 0, **4,619 tests, 4,619 pass, 0 fail, 618 suites** (439.1s).
+
+- On the changed tree before merging newer remote main: exit 0, **4,619 tests, 4,619 pass, 0 fail, 618 suites** (439.1s).
+- On the final merged tree with remote main `78d54fe`: exit 0, **4,644 tests, 4,644 pass, 0 fail, 618 suites** (485.5s).
 
 ## What still fails and why
 
