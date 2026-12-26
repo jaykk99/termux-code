@@ -173,7 +173,7 @@ test('473 generic interpreter script unknown unless content-scanned local or tes
     assert.deepEqual(genericInterpreterScripts('node app.mjs'), ['app.mjs']);
     assert.equal(hasLocalFileEffect('node app.mjs'), false);
     assert.equal(hasLocalFileEffect('node app.mjs > out.txt'), false, 'redirect does not launder generic script');
-    assert.equal(hasLocalFileEffect('node run-tests.mjs'), true, 'test/build allowlisted');
+    assert.equal(hasLocalFileEffect('node run-tests.mjs'), false, 'audit474: test/build name alone is not proof, content scan decides');
     assert.equal(scriptContentLooksLocal("import fs from 'node:fs'; fs.writeFileSync('x','y')"), true);
     assert.equal(scriptContentLooksLocal("await fetch('https://x.invalid')"), false);
 

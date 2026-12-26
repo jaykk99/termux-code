@@ -170,7 +170,10 @@ describe('audit-438 Horde idle-bucket ordering', () => {
       'koboldcpp/gemma-4-31B-it-heretic',
       'Qwen/Qwen4-35B-A3B',
     ]);
-    assert.ok(hordeIdleScore('koboldcpp/gemma-4-31B-it-heretic', 0, 12) < hordeIdleScore('aphrodite/TheDrummer/Skyfall-31B-v4.2', 24, 6));
+    // Audit 474: eta penalty capped at 8 + >=26B bonus, so eta24
+    // Skyfall no longer pays 16.8 places; demoted gemma still seats
+    // below it via the demoted bucket (order asserted above).
+    assert.ok(hordeIdleScore('aphrodite/TheDrummer/Skyfall-31B-v4.2', 24, 6) < hordeIdleScore('koboldcpp/L3-8B-Stheno-v3.2', 0, 1), 'proven big eta24 ahead of weak 8B eta0');
   });
 
   it('eta0 pins seat ahead of eta24 inside the idle bucket (live catalogue)', async () => {
