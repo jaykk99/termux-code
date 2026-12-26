@@ -1290,6 +1290,11 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     // An explicit --model / /model pin is exact, never a preference
     // the chain may silently substitute away from.
     pinStrict: Boolean(opts.manualModel),
+    // Keep the CLI's silent-pin fallback and staged big-prompt fallback
+    // flags: dropping them here made a parked/silent pin stop the whole
+    // task instead of moving on to the next working uncensored route.
+    pinSilentFallback: Boolean(opts.pinSilentFallback),
+    bigPromptFastFallback: Boolean(opts.bigPromptFastFallback),
     seatFirst: routed || opts.manualModel ? undefined : model,
     routeClass: routed ? opts.routeClass : undefined,
     // Recorded first-attempt health reorders the walk within its
@@ -3505,7 +3510,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const repeatGuard = new RepeatGuard();
   const actionFailures = new Map();
   const actionFallbackDone = new Set();
-  const promptPathGuard = new PromptPathGuard();
+  const promptPathGuard = new PromptPathGuard({ sectionReadCounts: agent._promptSectionReadCounts });
   // Research-kit just-in-time prompt reads: the detailed module specs are
   // ~19k chars, more than the keyless route keeps in context, so a model
   // that reads S02-S13 up front burns its chunk and loses the early
@@ -3957,6 +3962,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   agent.chunkChars = adaptiveState.chunk;
   let loopWarned = false;
+  let promptRedirectPending = '';
+  let promptRedirectGraceUsed = false;
   // Stop hooks may veto finishing; two vetoes is the cap so a broken hook
   // cannot keep the turn alive forever.
   let stopHookBlocks = 0;
@@ -7189,6 +7196,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // or dead-ending after one correction.
     const heldResults = new Map();
     repeatHeldThisStep = false;
+    promptRedirectPending = '';
     repeatHeldTargets = [];
     stepWrittenPaths = new Set();
     // A checked money-lane report is final: the model explains it and does
@@ -7559,12 +7567,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const exactStagedPromptRead = researchKitPrompt() && ['read_file', 'read_range'].includes(call.name) &&
             String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') === stagedPromptContext?.path;
           const promptPathHit = exactStagedPromptRead ? null : promptPathGuard.check(call, stagedPromptContext);
+          agent._promptSectionReadCounts = new Map(promptPathGuard.sectionReadCounts);
           if (promptPathHit) {
             if (promptPathHit.repairArgs) {
               call.args = { ...(call.args || {}), ...promptPathHit.repairArgs };
               if (!cleanScreen) console.log(C.amber(`  [prompt-guard] Repaired invented prompt path to ${promptPathHit.repairArgs.path}.`));
             } else {
               heldResults.set(call, promptPathHit.note);
+              if (/^SECTION_ALREADY_READ/.test(String(promptPathHit.note || ''))) {
+                promptRedirectPending = promptPathHit.note;
+              }
               if (promptPathHit.stop) {
                 repeatHeldThisStep = true;
                 metrics.promptPathGuardStopped = true;
@@ -9544,12 +9556,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       : 0;
     if (stepAllNoWork) recentCalls.push({ sig: polling ? `poll:${recentCalls.length}` : sig, changedSize: changed.size });
     if (repeatCount >= 3) {
-      const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
-      if (verified) return verified;
-      if (!cleanScreen) console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
-      metrics.stopReason = 'repeated_tool_call';
-      await reportTaskCheckpoint('repeated_tool_call');
-      return null;
+      if (promptRedirectPending && !promptRedirectGraceUsed) {
+        // The held section-read note needs one model step to land; stopping
+        // on the same repeat before the model sees it kills the redirect.
+        promptRedirectGraceUsed = true;
+        recentCalls.length = 0;
+        if (!cleanScreen) console.log(C.amber('  [prompt-guard] Giving the model one step to write the current deliverable.'));
+        messages.push({ role: 'user', content: `${promptRedirectPending}\nWrite the current deliverable now with write_file; do not call read_spec_section again.` });
+      } else {
+        const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
+        if (verified) return verified;
+        if (!cleanScreen) console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
+        metrics.stopReason = 'repeated_tool_call';
+        await reportTaskCheckpoint('repeated_tool_call');
+        return null;
+      }
     }
     if (repeatCount === 2) {
       loopWarned = true;
