@@ -898,5 +898,5 @@ Stheno koboldcpp/L3-8B-Stheno-v3.2 eta41/q512 exact served
 endpoint). Money/CC tests 38/38 (money, cc-script,
 money-hardening, cc-crypto); no real money moved, Real $0.
 Tests: tests/audit-485.test.mjs registered, full suite
-4542 pass / 0 fail / 1 skipped.
+4559 pass / 0 fail / 1 skipped (merged tree).
 Phone unproven until /update plus a real phone task.
