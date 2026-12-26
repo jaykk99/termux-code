@@ -99,13 +99,15 @@ describe('mergeCatalogueRefresh()', () => {
     assert.deepEqual(merged.models, [seat, ...fresh]);
   });
 
-  it('dedupes the fresh list by provider/id/source, first entry wins', () => {
+  it('dedupes the fresh list by provider/id/source, worst eta merges (audit 475)', () => {
     const seat = horde('a-heretic', 10);
     const freshSeat = horde('a-heretic', 0);
     const fresh = [freshSeat, horde('a-heretic', 500), other('venice'), other('venice')];
     const merged = mergeCatalogueRefresh({ current: [seat], fresh, seat, manual: false });
-    assert.deepEqual(merged.models, [freshSeat, fresh[2]]);
-    assert.equal(merged.seat, freshSeat);
+    assert.equal(merged.models.length, 2);
+    assert.equal(merged.models[0].eta, 500, 'duplicate eta0 does not launder eta500');
+    assert.equal(merged.seat.id, 'a-heretic');
+    assert.equal(merged.seat.eta, 500);
   });
 
   it('does not match a same-id model from a different provider as the seat', () => {

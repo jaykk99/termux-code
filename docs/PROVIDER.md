@@ -48,7 +48,12 @@ while a route might recover.
    on disk, a short plain park line shown. No session/model rotation, no
    fresh-session retry, pinned or not (`pinned: true` only names the model;
    a capped pinned pick parks like any other and is never substituted).
-   No proxies or visitor-identity changes are used.
+   No proxies or visitor-identity changes are used. Audit 475: guest
+   identity is provider OR auth (gateway alias rows count), one guest
+   call per turn across gateway + direct walks and re-walks (shared
+   `guestAttempted` mark), and a gateway timeout/rate-limit parks the
+   guest route too — only a failure proving Venice was never reached
+   (gateway BAD_MODEL/NO_KEY/host) leaves the direct walk its one call.
 
 Task routing (`lib/task-routing.mjs`) orders within the pool: heavy tasks
 strongest first, fast tasks smallest first, manual `--model` pin wins.
@@ -92,7 +97,14 @@ and an exact pin still wins. Idle score carries a params term
 (<12B: one pin place per B below 12) so a weak idle rung no longer
 seats ahead of idle 24-26B exact-pass depth on pin+eta alone;
 static demotions (`HORDE_DEMOTED_ORDER`) and exact-pass pins are
-unchanged.
+unchanged. Audit 475: idle score also carries queued-per-worker
+and persisted latency-p50 terms plus a hard congestion penalty
+(eta>10 and queued>100 never seats ahead of an eta0 proven 26B
+rung), and eta past the idle cap keeps worsening on a log tail
+(eta31 is not eta900). A manual pin present in the catalogue
+keeps the seat exact; an absent/returning demotion clears the
+manual flag and surfaces the swap instead of locking the
+substitute as a strict pin.
 
 ## Add a model or provider
 Model on an existing provider: one entry in the registry in

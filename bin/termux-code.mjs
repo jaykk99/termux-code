@@ -1311,6 +1311,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     onStallCheckpoint: opts.onStallCheckpoint,
     stopOnFailure: opts.stopOnFailure,
     accessBlocks: opts.accessBlocks,
+    guestAttempted: opts.guestAttempted,
     gatewayBadModels: opts.gatewayBadModels,
     viaGateway: opts.viaGateway,
     onAttempt: (a) => {
@@ -12122,6 +12123,23 @@ async function main(workspaceOverride = null) {
   // The merge never shrinks the chain on a flaky fetch and never
   // moves a manual pin; see lib/catalogue-refresh.mjs.
   let catalogueRefreshInFlight = null;
+  // Persisted route health loads later in startup; the refresh
+  // closure reads it through this ref for latency-p50 seat scoring
+  // (audit 475) without a TDZ on the const below.
+  let routeHealthForCatalogue = null;
+  const applyCatalogueMerge = (merged) => {
+    if (!merged.refreshed) return false;
+    models = merged.models;
+    model = merged.seat;
+    // Audit 475: a demotion swap clears the manual flag and says
+    // so — the substitute must not inherit strict-pin locking.
+    if (merged.manualCleared) {
+      modelManuallyChosen = false;
+      const swap = merged.seatSwap;
+      console.log(C.dim(`  [model] pinned ${swap?.from || 'model'} ${swap?.reason || 'demoted'}; seating ${swap?.to || 'the best live route'} instead. Pin cleared — /model to pick again.`));
+    }
+    return true;
+  };
   const refreshCatalogueIfStale = async () => {
     if (!isCatalogueStale(catalogueLoadedAt, Date.now(), catalogueTtlMs())) return false;
     if (catalogueRefreshInFlight) return catalogueRefreshInFlight;
@@ -12131,11 +12149,9 @@ async function main(workspaceOverride = null) {
         const merged = mergeCatalogueRefresh({
           current: models, fresh, seat: model,
           manual: modelManuallyChosen, pickDefault: defaultModel,
+          latencyP50For: (m) => routeHealthForCatalogue?.latencyP50Ms?.(`${m.provider}/${String(m.id).trim()}`),
         });
-        if (merged.refreshed) {
-          models = merged.models;
-          model = merged.seat;
-        }
+        applyCatalogueMerge(merged);
         return merged.refreshed;
       } catch {
         return false;
@@ -12863,6 +12879,7 @@ async function main(workspaceOverride = null) {
   // Persisted across launches (decays to neutral in 30 min): after
   // an Android kill the resumed task does not re-pay dead queues.
   const sessionRouteHealth = loadRouteHealth();
+  routeHealthForCatalogue = sessionRouteHealth;
   // Audit 466: exact-tool verdicts write through atomically and
   // refresh before selection, so restart/parallel processes keep
   // the demotion (and a later exact pass restores the rung).
@@ -12892,9 +12909,9 @@ async function main(workspaceOverride = null) {
     // its ~8/day cap is for the user's own turns, not bookkeeping.
     // The chain drops it and a venice seat re-seats on the next route.
     const internal = narrationOpts?.internal === true;
-    const pool = internal ? models.filter((m) => m.provider !== 'venice-guest') : models;
+    const pool = internal ? models.filter((m) => m.provider !== 'venice-guest' && m.auth !== 'venice-guest') : models;
     let primary = preferredModel || model;
-    if (internal && primary.provider === 'venice-guest') {
+    if (internal && (primary.provider === 'venice-guest' || primary.auth === 'venice-guest')) {
       if (!pool.length) throw new Error('internal call skipped: only venice-guest is available and its daily cap is not spent on bookkeeping');
       primary = pool[0];
     }
@@ -12938,6 +12955,9 @@ async function main(workspaceOverride = null) {
     // from weak Horde). Conversation turns only — an internal
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
+    // Audit 475: one guest call per turn across gateway + direct
+    // walks and re-walks (shared mark created in completeFor).
+    chainOpts.guestAttempted = narrationOpts?.guestAttempted;
     chainOpts.routeHealth = sessionRouteHealth;
     chainOpts.swarmHealth = sessionSwarmHealth;
     // Queue-aware phase routing: start on the route with the shortest
@@ -13048,7 +13068,7 @@ async function main(workspaceOverride = null) {
           const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
-          }, pinned: chainOpts.manualModel === true && m.provider === 'venice-guest', onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
+          }, pinned: chainOpts.manualModel === true && (m.provider === 'venice-guest' || m.auth === 'venice-guest'), onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
           if (bigForCall) bigForCall.ingested = true;
           return pending;
         },
@@ -13109,6 +13129,7 @@ async function main(workspaceOverride = null) {
       deadlineMs: activeBuildDeadlineMs,
     });
     const completedFailures = [];
+    const guestAttempted = { attempted: false };
     // A long turn or autopilot run outlives the startup catalogue:
     // refresh a stale snapshot before this step walks it. Fresh
     // snapshots cost one timestamp check and no fetch.
@@ -13126,8 +13147,8 @@ async function main(workspaceOverride = null) {
       return await withProviderWaitLimit(
         (signal, outputStarted) => retryChainWalk(
           () => {
-            const optsForWalk = seedSpent && narrationOpts
-              ? { ...narrationOpts, seedHordeJobs: [] } : narrationOpts;
+            const optsForWalk = { ...(narrationOpts || {}), guestAttempted,
+              ...(seedSpent && narrationOpts ? { seedHordeJobs: [] } : {}) };
             seedSpent = true;
             return completeForUnderLimit(
               msgs, preferredModel, signal, outputStarted, failure => completedFailures.push(failure), effectiveToolScope, optsForWalk,
@@ -14862,11 +14883,9 @@ async function main(workspaceOverride = null) {
         current: models,
         fresh: await loadCatalogue(cfg, freeOnly, allModels),
         seat: model, manual: modelManuallyChosen, pickDefault: defaultModel,
+        latencyP50For: (m) => routeHealthForCatalogue?.latencyP50Ms?.(`${m.provider}/${String(m.id).trim()}`),
       });
-      if (merged.refreshed) {
-        models = merged.models;
-        model = merged.seat;
-      }
+      applyCatalogueMerge(merged);
       catalogueLoadedAt = Date.now();
       console.log(
         C.dim(`  ${name} set for this session and saved. ${models.length} model(s) available now — /models, then /model.\n`)
