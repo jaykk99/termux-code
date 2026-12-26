@@ -88,7 +88,7 @@ Result: model replies are shown exactly as the model wrote them. Refusal-like te
 - Focused set (refusals, failover, guest, long-form, provider fault injection, audit 373/381/382/384/387/389/390/p0-367, audit-residuals-371, rollback-installer-grounding, failure-packet, cli-turn, audit-392/393, update-race-deliverable2, outage, agent): 534 tests, 534 pass, 0 fail.
 - `tests/audit-374.test.mjs` after the bench scorer update: 11 tests, 11 pass, 0 fail.
 - Full suite command: `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`
-- Full suite result: exit 0 — 4374 tests, 4374 pass, 0 fail (352.9s).
+- Full suite result on the merged tree: exit 0 — 4377 tests, 4377 pass, 0 fail (396.2s). An earlier pre-merge run on `1688a58` plus this change was 4374 tests, 4374 pass, 0 fail. `origin/main` advanced to `cd99383` (audit455 subagent/vault fix) during this work; that tip was merged cleanly into `main` and the suite above is the post-merge run.
 - The suite regenerated `benchmarks/pentest-report.md` (run metadata only); it was reverted and is not part of this change.
 
 ## Push
