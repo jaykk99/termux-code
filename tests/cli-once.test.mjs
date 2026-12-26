@@ -331,6 +331,25 @@ it('honors an unattended run budget during a gateway outage and preserves other 
   }
 });
 
+it('exits nonzero when autopilot stalls after real work and a repeated answer', async () => {
+  const stub = await stubGateway([
+    { text: 'Writing the file.', toolCalls: [{ name: 'bash', args: { command: 'printf hi > autopilot.txt' } }] },
+    { text: 'Wrote autopilot.txt.' },
+  ]);
+  const ctx = await sandbox(stub.url);
+  try {
+    const out = await runCli(['--json', '--for', '1m', '--no-commit', '-p', 'create autopilot.txt'], ctx);
+    assert.equal(out.code, 1, out.stderr);
+    const result = JSON.parse(out.stdout);
+    assert.equal(result.autopilot.reason, 'stalled');
+    assert.equal(result.autopilot.complete, false);
+    assert.equal(typeof result.answer, 'string');
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
 it('sends relevant workspace excerpts to a new chat and keeps them out of its saved prompt', async () => {
   const stub = await stubGateway([FINAL]);
   const ctx = await sandbox(stub.url);
