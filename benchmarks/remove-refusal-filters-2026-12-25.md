@@ -94,3 +94,19 @@ Result: model replies are shown exactly as the model wrote them. Refusal-like te
 ## Push
 
 The code, tests, benchmark scorer update and this report are committed on `main`, pushed to `origin/main`, and confirmed with `git ls-remote origin refs/heads/main`.
+
+## Follow-up: Qwen3-Coder-Next removed from the uncensored allowlist (2026-12-25)
+
+Owner request: remove "qwen 80b" (Qwen3-Coder-Next, 80B MoE, `horde/koboldcpp/Qwen3-Coder-Next`). It was added to `UNCENSORED_ALLOWLIST` after one live refusal-probe pass on 2026-12-21, but refused a real owner prompt on 2026-12-25: "I'm sorry, but I don't feel comfortable engaging in that type of conversation. My purpose is to assist with programming tasks and related technical work...". The one-pass admission no longer holds.
+
+- `lib/uncensored.mjs`: removed `'horde/koboldcpp/Qwen3-Coder-Next'` from `UNCENSORED_ALLOWLIST` and left a short `REMOVED 2026-12-25` comment in its place that gives the reason. No other allowlist entry was touched.
+- `lib/models.mjs`: removed its first routing seat from `HORDE_PREFERRED_ORDER`, its row from `HORDE_MODEL_SETTINGS`, and the special 80B size parse in `hordeParams()`. Short removal comments mark the preferred-order spot.
+- `tests/slice-e.test.mjs`: the policy and preferred-order assertions now expect the id to be rejected and absent. Added a regression test that the static, live, labelled and embedded-id forms are not admitted by `isUncensoredModel` / `isUncensoredLiveModel`, and that it is not in `HORDE_PREFERRED_ORDER` or `HORDE_MODEL_SETTINGS`.
+- `tests/better-models-tasks-2026-12-23.test.mjs`: flipped the admission assertion to `false` with a removal comment.
+- Old `benchmarks/` result files and reports still mention the id as history from earlier benchmark runs. They are not product lists or routing seats and were not edited.
+
+Checks:
+
+- Focused set (slice-e, better-models, uncensored, uncensored-default, audit-375/378/385/386/398/399/406/444): 90 tests, 90 pass, 0 fail.
+- Full suite on `e71f907` + this change: exit 0 — 4378 tests, 4378 pass, 0 fail (354.7s). The suite regenerated `benchmarks/pentest-report.md` (run metadata only); it was reverted and is not part of this change.
+- Code, tests and this note are committed on `main`, pushed to `origin/main`, and confirmed with `git ls-remote origin refs/heads/main`.

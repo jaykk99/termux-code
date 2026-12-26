@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isUncensoredModel } from '../lib/uncensored.mjs';
-import { HORDE_PREFERRED_ORDER, selectHordeRungs, hordeParams } from '../lib/models.mjs';
+import { isUncensoredModel, isUncensoredLiveModel } from '../lib/uncensored.mjs';
+import { HORDE_PREFERRED_ORDER, HORDE_MODEL_SETTINGS, selectHordeRungs, hordeParams } from '../lib/models.mjs';
 import { pickHordeUncensoredModels } from '../lib/agent.mjs';
 import { modelTier, isWeakRung } from '../lib/task-routing.mjs';
 import { explainError, screenError, suggestToolFix, isToolErrorResult, redactErrorText } from '../lib/errors.mjs';
@@ -26,21 +26,30 @@ describe('slice E uncensored flagships', () => {
     assert.equal(isUncensoredModel({ provider: 'horde', id: 'GLM-Steam-320B-other' }), false);
     assert.equal(isUncensoredModel({ provider: 'horde', id: 'Qwen/Qwen3.8-Flash' }), false);
     assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/gemma-4-12B-it' }), false);
-    assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-Coder-Next' }), true);
+    // Qwen3-Coder-Next refused a real owner prompt on 2026-12-25.
+    assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-Coder-Next' }), false);
+  });
+
+  it('does not admit or seat the removed Qwen3-Coder-Next', () => {
+    const id = 'koboldcpp/Qwen3-Coder-Next';
+    assert.equal(isUncensoredModel({ provider: 'horde', id }), false);
+    assert.equal(isUncensoredModel({ provider: 'horde', id, label: 'Qwen3-Coder-Next (80B)' }), false);
+    assert.equal(isUncensoredLiveModel({ provider: 'horde', id }), false);
+    assert.equal(isUncensoredModel({ provider: 'horde', id: `horde/${id}` }), false);
+    assert.ok(!HORDE_PREFERRED_ORDER.includes(id), 'removed from the routing seat');
+    assert.equal(Object.hasOwn(HORDE_MODEL_SETTINGS, id), false, 'removed from model settings');
   });
 
   it('pins flagships first and weak 2-4B rungs not at all', () => {
     // Audit 444: Qwen/Qwen4-35B-A3B demoted out of the flagship
     // head (padlock partial FAIL); Uncensored sibling keeps its pin.
     assert.deepEqual(HORDE_PREFERRED_ORDER.slice(0, 5), [
-      'koboldcpp/Qwen3-Coder-Next',
       'koboldcpp/Qwen4-35B-A3B-OBLITERATED',
       'koboldcpp/Qwen4-35B-A3B-Uncensored',
       'Qwen/Qwen3.8-Flash-Next',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
     ]);
-    assert.equal(hordeParams('koboldcpp/Qwen3-Coder-Next'), 80);
-    assert.equal(modelTier({ id: 'koboldcpp/Qwen3-Coder-Next', provider: 'horde' }), 3);
     assert.ok(!HORDE_PREFERRED_ORDER.some((id) => /E[24]B/.test(id)), 'weak Gemmas unpinned');
     assert.equal(hordeParams('GLM-Steam-320B-A18B-v2'), 320);
     assert.equal(modelTier({ id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', provider: 'horde' }), 3);

@@ -13,7 +13,8 @@ import { CORE_TASK_TOOLS, taskToolScope } from '../lib/tools.mjs';
 test('obliterated marker admits the probed build class', () => {
   assert.ok(UNCENSORED_MARK.test('Qwen4-35B-A3B-OBLITERATED'));
   assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen4-35B-A3B-OBLITERATED' }), true);
-  assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-Coder-Next' }), true);
+  // Removed 2026-12-25: Qwen3-Coder-Next refused a real owner prompt.
+  assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/Qwen3-Coder-Next' }), false);
   assert.equal(isUncensoredModel({ provider: 'horde', id: 'koboldcpp/RPBizkit-Gemma4-v2-26B-A4B' }), true);
 });
 
