@@ -12969,13 +12969,16 @@ async function main(workspaceOverride = null) {
         printRetry(info);
       }
     };
+    // Per-call wait budget: a slow queue rotates to another route after this
+    // window, while --timeout / --build-budget keep bounding the whole task.
+    const perCallWaitMs = Math.min(timeouts.firstTokenMs, timeouts.callWaitMs ?? timeouts.firstTokenMs);
     const chainOpts = {
       verbose: state.verbose, ...effortConfig(effort), signal,
       // Failover emits a retry event for narration; printing here too
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: timeouts.firstTokenMs, timeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
+      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: perCallWaitMs, timeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
       onSwarmAttempt: (a) => sessionSwarmTiming.noteRouteCall({
         ok: a.ok,
         cancelled: /^cancelled|sibling won|aborted/i.test(String(a.error ?? '')),
@@ -12994,28 +12997,28 @@ async function main(workspaceOverride = null) {
     // from weak Horde). Conversation turns only — an internal
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
+    // A pinned route that goes silent must fail over to the next working
+    // uncensored route by itself (never stop and ask for "continue").
+    // Venice-guest stays one exact capped call: no automatic substitute.
+    chainOpts.pinSilentFallback = Boolean(chainOpts.manualModel && !isGuestModel(primary));
     // Audit 475/476: one guest call per turn across gateway +
     // direct walks, re-walks, steps and subagents (shared
     // turn-scoped mark, reset only on a new user turn).
     chainOpts.guestAttempted = narrationOpts?.guestAttempted;
     chainOpts.routeHealth = sessionRouteHealth;
     chainOpts.swarmHealth = sessionSwarmHealth;
-    // Queue-aware phase routing: start on the route with the shortest
-    // measured wait (preflight sorts eta + latency EMA) and launch one
-    // fallback in parallel at once, with the existing concurrency cap.
-    // Never under a freeai/other exact pin or venice-guest; a pinned Horde
-    // worker may race its same-provider horde/any fallback so a slow queue
-    // cannot sit out the phase. TERMUX_CODE_QUEUE_RACE=0 turns it off.
-    const pinnedHordeMayRace = chainOpts.manualModel && (primary.provider === 'horde' || primary.auth === 'horde');
+    // Queue-aware phase routing: race the best few healthy uncensored
+    // routes (named Horde workers including GLM-Steam-320B when usable,
+    // plus the proven uncensored routes) for each model call at the same
+    // time; first usable answer wins, the rest stop. Pinned non-guest
+    // routes join the race with fallbacks (pinSilentFallback); venice-guest
+    // stays exact and picker-only. TERMUX_CODE_QUEUE_RACE=0 turns it off.
     chainOpts.bigPromptFastFallback = Boolean(activeBigPrompt?.reference);
-    const pinnedBigPromptMayRace = chainOpts.manualModel && chainOpts.bigPromptFastFallback;
-    chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0' ||
-      (chainOpts.manualModel && !pinnedHordeMayRace && !pinnedBigPromptMayRace) ? undefined : {
-      maxConcurrent: 2,
-      // Learned hedge window: if the lead has no first token/tool call in
-      // its window, start a second healthy route while the lead keeps
-      // running and reporting progress.
-      hedgeDelayFor: (m) => sessionSwarmHealth.learnedHedgeMs(m),
+    chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
+      || (chainOpts.manualModel && isGuestModel(primary)) ? undefined : {
+      maxConcurrent: 3,
+      // Start all selected routes together; no hedge wait on a slow lead.
+      hedgeDelayMs: 0,
       hedgeHealth: sessionSwarmHealth,
       swarmHealth: sessionSwarmHealth,
       sticky: sessionStickyRoutes,
@@ -13170,7 +13173,7 @@ async function main(workspaceOverride = null) {
   const completeFor = async (msgs, preferredModel = null, toolScope = mainToolScope, narrationOpts = null) => {
     const effectiveToolScope = toolScope ?? activeTaskToolScope ?? undefined;
     const waitForCall = () => waitForBuildBudget({
-      providerWaitMs: timeouts.providerWaitMs,
+      providerWaitMs: Math.min(timeouts.providerWaitMs, timeouts.callWaitMs ?? timeouts.providerWaitMs),
       stepCeilingMs: timeouts.stepCeilingMs,
       deadlineMs: activeBuildDeadlineMs,
     });
