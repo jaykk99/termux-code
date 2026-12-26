@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand, TOOL_SCHEMA, taskToolScope, bigTaskToolScope } from '../lib/tools.mjs';
-import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, microCompact, summaryFromMessages, SUMMARY_SYSTEM, hasPinnedPromptReference } from '../lib/context.mjs';
+import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, calibrateTokenFactor, microCompact, summaryFromMessages, SUMMARY_SYSTEM, hasPinnedPromptReference } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
@@ -4916,7 +4916,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.verbose) console.log(C.dim(`  [context] micro-compacted ${micro.changed} large tool result(s), ${Math.round(micro.saved / 1000)}k chars replaced with excerpts`));
     }
     const stagedFirstCallPending = Boolean(agent.promptContext?.reference) && !isBigPromptIngested(messages, agent.promptContext);
-    if (!stagedFirstCallPending && needsCompaction(messages, contextBudget)) {
+    if (!stagedFirstCallPending && needsCompaction(messages, { ...contextBudget, calibration: agent.tokenCalibration || 1 })) {
       const compactSessionId = agent.sessionId ?? null;
       const compactPayload = eventPayload({ event: 'PreCompact', sessionId: compactSessionId, cwd: root, reason: 'context_budget', extra: { message_count: messages.length, chars: contextChars(messages) } });
       const preCompact = await runEventHooks(hooks, 'PreCompact', { root, sessionId: compactSessionId, payload: compactPayload, promptRunner: hookPromptRunner, onWarning: hookWarn });
@@ -4928,6 +4928,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const res = await compactInPlace(messages, {
           summarize: agent.summarize,
           ...contextBudget,
+          calibration: agent.tokenCalibration || 1,
           keepChars: contextBudget.keepChars,
           keepTurns: contextBudget.keepTurns,
           todos: agent.todos || [],
@@ -5235,6 +5236,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // text-only route may report none, and only real answers are counted.
       if (reply?.usage) {
         const normalized = normalizeUsage(reply.usage);
+        // Provider prompt count calibrates the local token estimate so
+        // compaction/gauge track the real tokenizer (bounded in lib).
+        agent.tokenCalibration = calibrateTokenFactor(promptEstimate, normalized, agent.tokenCalibration || 1);
         const u = (metrics.usage ||= { prompt: 0, completion: 0 });
         u.prompt += normalized.prompt;
         u.completion += normalized.completion;

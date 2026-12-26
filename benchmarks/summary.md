@@ -221,3 +221,24 @@ unknownFees estimate-only; buyCalc floors a known minimum fee at
 max(pct+fixed, minFee). Normal 200 CAD ranking unchanged
 (Coinbase > Kraken > Banxa > Transak at the test price). Tests:
 tests/audit-462.test.mjs registered.
+
+## Audit 463 — secret fragments redacted, script-aware token estimate (2026-12-25) tc10c
+
+Controlled only, not a live pass. redactValues matched only the exact
+value or whitespace tokens >=12 chars, so a truncated 24-char echo, a
+line-wrapped/chunked echo, and 8-of-12 seed words all survived. It now
+also redacts any token sharing an 8+ char substring with a vault value
+(separator-normalized, so wrapped/space/hyphen-chunked echoes match),
+and runs of 3+ consecutive seed/phrase words in order. Bounded false
+positives: a single common word (password/sunshine/...), generic
+URL fragments, two seed words, and ordinary sentences sharing seed
+words plus a prefix ("legal winner thanked...") are kept; a match
+clipping a neighbouring token's edge does not swallow that word.
+Fake values only in tests, never real secrets. Token estimate was
+flat chars/4, undercounting CJK/emoji/symbol-dense text so compaction
+fired late on 4k Horde windows: ASCII prose stays ~4 chars/token,
+CJK/kana/hangul/fullwidth and other non-ASCII letters ~1 token/char,
+emoji ~1 each, non-ASCII symbols ~2 chars/token, +4/message.
+Provider-reported prompt usage calibrates the estimate (bounded EMA
+factor 0.85-4, wired into the compaction decision) when returned.
+Tests: tests/audit-463.test.mjs registered.

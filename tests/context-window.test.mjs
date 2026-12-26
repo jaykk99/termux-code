@@ -44,8 +44,8 @@ describe('token accounting', () => {
     assert.equal(estimateTokens(''), 0);
     assert.equal(estimateTokens('abcd'), 1);
     assert.equal(estimateTokens('abcde'), 2);
-    assert.equal(messageTokens(u('hello')), 2);
-    assert.equal(contextTokens([u('abcd'), u('efgh')]), 2);
+    assert.equal(messageTokens(u('hello')), 6); // 2 content + 4/message overhead
+    assert.equal(contextTokens([u('abcd'), u('efgh')]), 10);
   });
 
   it('reads a model window from every supported field and falls back', () => {
@@ -61,7 +61,7 @@ describe('token accounting', () => {
     assert.equal(budget.maxTokens, 3_800);
     assert.equal(budget.warnTokens, 3_000);
     const usage = contextUsage({ model, messages: [u('x'.repeat(32_000))] });
-    assert.equal(usage.tokens, 8_000);
+    assert.equal(usage.tokens, 8_004); // 8k content + 4 message overhead
     assert.equal(usage.percent, 80);
     assert.equal(usage.over, true);
     assert.equal(usage.warn, true);
