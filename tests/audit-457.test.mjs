@@ -44,8 +44,9 @@ test('audit457 fabricated zero row downgraded, recomputed, not best exact', () =
   assert.doesNotMatch(plan.route.pickedWhy, /best exact/);
   assert.match(plan.route.pickedWhy, /estimated/);
   assert.doesNotMatch(formatCcPlan(plan), /\(exact /);
-  // pickRoute alone also refuses caller exact without evidence.
-  const picked = pickRoute([{ ...fab }, { provider: 'Kraken', ok: true, payCad: 100, receiveCoin: 0.09, exactReceive: false, delivery: 'custodial then withdraw' }]);
+  // pickRoute alone also refuses caller exact without evidence
+  // (audit477: same-coin rows only, Kraken names ETH).
+  const picked = pickRoute([{ ...fab }, { provider: 'Kraken', ok: true, coin: 'ETH', payCad: 100, receiveCoin: 0.09, exactReceive: false, delivery: 'custodial then withdraw' }]);
   assert.equal(picked.exactReceive, false);
   assert.doesNotMatch(picked.pickedWhy, /best exact/);
   // Unpublished-spread provider fabricated exact -> internal unpriced row.

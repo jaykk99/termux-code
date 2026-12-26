@@ -90,7 +90,7 @@ describe('scripted stalled route recovers on the next route', () => {
     const order = [];
     const events = [];
     let checkpointInfo = null;
-    const models = [M('stall-route', 'horde'), M('fast', 'llm7')];
+    const models = [M('stall-route', 'kilo'), M('fast', 'llm7')]; // audit477: horde identity seats depth, direct fast would answer first
     const { model, reply, attempts } = await completeWithFailover(models, [], async (m, _msgs, extra) => {
       order.push(`start:${m.id}`);
       if (m.id === 'stall-route') {
@@ -112,7 +112,7 @@ describe('scripted stalled route recovers on the next route', () => {
     assert.equal(model.id, 'fast');
     assert.equal(reply.text, 'from fast');
     assert.ok(checkpointInfo, 'stall checkpoint was requested');
-    assert.equal(checkpointInfo.model, 'horde/stall-route');
+    assert.equal(checkpointInfo.model, 'kilo/stall-route');
     assert.equal(checkpointInfo.jobId, 'job-stall-1');
     assert.equal(checkpointInfo.stalled, true);
     assert.ok(checkpointInfo.waitMs >= 55, `waitMs ${checkpointInfo.waitMs}`);
@@ -121,7 +121,7 @@ describe('scripted stalled route recovers on the next route', () => {
     assert.ok(stalled, 'route-stalled event emitted');
     assert.equal(stalled.jobId, 'job-stall-1');
     assert.equal(stalled.modelId, 'stall-route');
-    assert.equal(stalled.provider, 'horde');
+    assert.equal(stalled.provider, 'kilo');
     assert.ok(stalled.waitMs >= 55);
     assert.equal(stalled.stalled, true);
     assert.match(attempts[0].error, /Stalled: no token or tool progress/);
