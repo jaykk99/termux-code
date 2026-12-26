@@ -1004,5 +1004,5 @@ denylisted, Q4_K_M sibling keeps its seat). Refusals 0.
 Venice untouched (dead-local endpoint). Money bench 9/9,
 refusals 0, invented 0; no real money moved, Real $0.
 Tests: tests/audit-487.test.mjs registered, full suite
-4570 pass / 0 fail / 1 skipped.
+4579 pass / 0 fail / 1 skipped (merged tree).
 Phone unproven until /update plus a real phone task.
