@@ -70,8 +70,8 @@ test('audit447 margin 0.88% inside assumed uncertainty: estimate-only tie, no be
 test('audit447 clear verified margin: best allowed; clear unverified margin: highest estimate only', () => {
   const base = { ok: true, domain: 'example.ca', delivery: 'direct own wallet', kyc: 'full', feeCad: 1, feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, totalCostPct: 1, breakEvenPriceCad: 101000 };
   const verified = [
-    { ...base, provider: 'VerifiedA', receiveCoin: 0.002, exactReceive: true, unknownFees: [], spreadNote: 'published, no spread' },
-    { ...base, provider: 'VerifiedB', receiveCoin: 0.0018, exactReceive: true, unknownFees: [], spreadNote: 'published, no spread' },
+    { ...base, provider: 'VerifiedA', receiveCoin: 0.002, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
+    { ...base, provider: 'VerifiedB', receiveCoin: 0.0018, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
   ];
   const line = comparisonLine(formatProviderRanking(verified, { coin: 'BTC', payCad: 200, priceCad: 100000, source: 'test', fetchedAt: 'x' }));
   assert.match(line, /Comparison: best VerifiedA receives 0\.002 BTC \(verified exact receive, margin 11\.11% over VerifiedB\)/);
