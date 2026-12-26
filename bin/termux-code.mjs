@@ -14624,6 +14624,7 @@ async function main(workspaceOverride = null) {
           console.log(C.dim('  Usage: /agents run <name> <prompt>\n'));
           continue;
         }
+        beginGuestTurn(); // audit 477: /agents run is a new user turn, fresh guest scope (one call inside the run)
         console.log(C.dim(`  [agent] ${name} starting in a fresh context…`));
         const report = await spawnAgent(job, '', name);
         console.log('\n' + wrap(String(report), width() - 2).join('\n') + '\n');

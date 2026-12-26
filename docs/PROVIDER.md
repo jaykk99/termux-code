@@ -121,7 +121,20 @@ health and exact-tool verdicts credit the served worker
 no served proof strikes/demotes nobody. Warm-bucket (31-300s)
 ordering scores like idle, congestion is queued-per-worker at
 any eta, and duplicate catalogue rows merge worst
-(eta/queued) in catalogue, picker and submit paths.
+(eta/queued) in catalogue, picker and submit paths. Audit 477:
+identity is normalized at catalogue, plan and dispatch entry
+(padded/cased provider/auth or a provider/auth mismatch never
+falls through to the OpenAI shape or ignores a strict pin;
+a known provider's registry auth wins, guest/horde aliases are
+preserved). Every reply shape carries `servedModel` (OpenAI
+stream chunks included, Anthropic/Gemini/Cohere/HF/Venice/Horde
+likewise); failover rejects a served mismatch only under a
+strict pin, and a non-strict alias serve credits the requested
+route, never a phantom served route. Duplicate rows merge
+safest everywhere: guest/disabled if any row says so, auth/url
+mismatch drops the route, params unknown-or-min,
+performance/workers/jobs min (never summed), eta worst,
+queued max.
 
 ## Add a model or provider
 Model on an existing provider: one entry in the registry in

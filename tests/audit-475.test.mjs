@@ -169,7 +169,7 @@ test('475 manual pin present keeps exact; absent/returning demotion clears manua
   assert.equal(absent.seat.id, VESPER);
   assert.equal(absent.manualCleared, true);
   assert.match(absent.seatSwap.reason, /absent/);
-  // Duplicate fresh rows merge worst eta / max queued / summed workers.
+  // Duplicate fresh rows merge worst eta / max queued / min workers (audit477 safest).
   const dup = mergeCatalogueRefresh({
     current: [], seat: null,
     fresh: [horde(VESPER, 0, { queued: 10 }), horde(VESPER, 900, { queued: 500 })],
@@ -177,7 +177,7 @@ test('475 manual pin present keeps exact; absent/returning demotion clears manua
   assert.equal(dup.models.length, 1);
   assert.equal(dup.models[0].eta, 900);
   assert.equal(dup.models[0].queued, 500);
-  assert.equal(dup.models[0].workers, 2);
+  assert.equal(dup.models[0].workers, 1);
   // Latency p50 callback reaches seat scoring: slow returning
   // pin yields to fast idle rung.
   const slowReturning = mergeCatalogueRefresh({

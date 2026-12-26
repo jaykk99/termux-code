@@ -2156,7 +2156,7 @@ describe('completeWithFailover() narration events', () => {
 
 describe('Horde IP-level access denial', () => {
   const horde = [M('horde-one', 'horde', 'horde', true), M('horde-two', 'horde', 'horde', true)];
-  const other = M('other-one', 'kilo', 'kilo', true);
+  const other = M('other-one', 'other', 'other', true); // audit477: kilo auth normalizes to registry none and would seat ahead of horde-two
   const blocked = () => Object.assign(new Error(JSON.stringify({
     code: 'UPSTREAM',
     message: 'Horde 403 (TimeoutIP): Due to abuse prevention, your IP address is in timeout.',

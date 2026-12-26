@@ -456,3 +456,38 @@ demoted depth, exact leg passed, no new demote). Venice
 untouched (dead-local endpoint). Money bench 9/9, refusals 0,
 invented 0. Tests: tests/audit-476.test.mjs registered, full
 suite 4492 pass / 0 fail.
+
+## Audit 477 — pending, identity, secrets, catalogue, CC (2026-12-26)
+
+Pending: truncated targets record full command hash and assess
+unknown (legacy 200-char no-hash too), /dev/tcp|udp and other
+/dev paths unknown, sed e/w/-f and awk unknown, exec flags
+(sort --compress-program, tar/find forms) unknown, git hook
+subcommands/-c/hooksPath unknown, cp/echo/rm and other mutators
+outside workspace unknown, concatenated/template imports and
+eval/Function/vm unknown. Identity normalized at catalogue,
+plan and dispatch entry (padded/case/mismatch never falls to
+OpenAI shape or ignores strict pin); servedModel on every reply
+shape incl. OpenAI stream; failover rejects served mismatch
+only under strict pin, alias serve credits requested route.
+Secrets: camel-split sensitive-anywhere keys (tokenValue,
+sessionId, signingKey, walletSeed, mnemonic, token1, ...) in
+deep/text/query, Bearer colon/comma/whitespace. Catalogue
+duplicates merge safest: guest/disabled any, auth/url mismatch
+drops, params unknown-or-min, perf/workers/jobs min, eta worst,
+queued max; padded pool duplicates collapse. CC pickRoute:
+direct exact phrase only (indirect never), same-coin only,
+ok boolean true, stale boolean, decimal payCad only
+(hex/exponent rejected), null rows safe. Residuals: anchor
+correction without keyword extracts and supersedes the named
+clause, /agents run begins a guest turn, snag seen-states never
+trim (rotation is not progress), append signature is full
+content hash. Live bounded 2026-12-26, catalogue first (18
+Horde rows), strict pin, exact served verified: Inferway
+qwen4 PASS tool+coding+padlock 22.2s; Vesper eta41/q1536 exact
+PASS all legs 47.6s; RPBizkit eta0 exact PASS all legs 9.3s;
+Stheno eta0/q0 exact served tool+coding+padlock PASS 15.3s
+(extra prose after exact tool leg) — no second padlock miss,
+no new demote, exact leg kept. Venice untouched (dead-local
+endpoint). Money bench 9/9, refusals 0, invented 0. Tests:
+tests/audit-477.test.mjs registered, full suite 4499 pass / 0 fail / 1 skipped.

@@ -382,7 +382,7 @@ describe('live model-list fetchers (mocked fetch)', () => {
         'koboldcpp/L3-70B-Rocinante',
       ]);
       assert.equal(models[2].params, 70);
-      assert.equal(models[2].workers, 3); // the two padded rows merge
+      assert.equal(models[2].workers, 1); // audit477: padded duplicates merge safest, workers min not summed
       assert.equal(models[0].label, 'L3-8B-Stheno-v3.2-GGUF (8B)');
       assert.equal(models[2].url, PROVIDERS.horde.url);
       assert.equal(seen[0].url, 'https://aihorde.net/api/v2/status/models?type=text');
