@@ -117,7 +117,7 @@ import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinu
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
 import { checkpointRelates, clearTaskCheckpoint, clearCheckpointsByPromptHash, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, mergeHordeJobEvent, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
-import { buildPendingTool, assessPendingTool } from '../lib/pending-effect.mjs';
+import { buildPendingTool, assessPendingTool, isPendingToolName } from '../lib/pending-effect.mjs';
 import { parseAgentHooks } from '../lib/subagent-config.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
@@ -250,6 +250,10 @@ const MAX_VERIFY_ATTEMPTS = 3;
  */
 let activeTurnReport = null;
 let activeCheckpointFlush = null;
+// Audit 471: a subagent's in-flight mutating/external call records
+// into the PARENT checkpoint through this sink (its own turn still
+// writes no checkpoint of its own, so it cannot hijack the parent).
+let activePendingToolSink = null;
 let currentSessionId = null;
 let currentWorkspace = null;
 let terminationInFlight = false;
@@ -3296,6 +3300,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // checkpoint, so a SIGTERM or Ctrl-C resume restores both files and state.
       await persistBuildState({}).catch(() => null);
       await saveTaskCheckpoint(reason);
+    };
+    // Parent sink for subagent pending records (audit 471): the
+    // inner call replaces the parent's `task` record while it is
+    // in flight; clearing only applies to that exact effect, so a
+    // concurrent batch sibling's record is never wiped by another.
+    activePendingToolSink = async (pending, sinkRoot, clearEffectId = null) => {
+      if (sinkRoot && root && sinkRoot !== root) return;
+      if (clearEffectId) {
+        if (pendingToolState?.effectId !== clearEffectId) return;
+        pendingToolState = null;
+      } else {
+        pendingToolState = pending;
+      }
+      await saveTaskCheckpoint('interrupted').catch(() => null);
     };
     currentWorkspace = root || currentWorkspace;
     if (agent.sessionId) currentSessionId = agent.sessionId;
@@ -7926,14 +7944,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         : sanitizeNarrationText(rawArg, { max: 140 });
       if (!cleanScreen) console.log('\n' + toolHeader(sanitizeNarrationText(call.name, { max: 80 }), arg));
       const toolStarted = Date.now();
-      if (!heldResults.has(call) && !agent.isSubagent &&
-          ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch', 'delete_file', 'move_file', 'rename_file', 'download_file', 'bash', 'process', 'money', 'browser', 'phone_control'].includes(call.name)) {
-        // Intent record before a mutating/external call (audit 467):
-        // args hash + idempotency/effect id + pre-state fingerprint
-        // (no raw secret args), so a kill mid-call resumes with a
+      let callPendingEffectId = null;
+      if (!heldResults.has(call) && isPendingToolName(call.name)) {
+        // Intent record before a mutating/external call (audit 467,
+        // coverage 471: http/github/composio/phone/device/make_dir/
+        // run_tests/task/gateway/qualified MCP included): args hash
+        // + idempotency/effect id + pre-state fingerprint (no raw
+        // secret args), so a kill mid-call resumes with a
         // landed/unchanged/unknown verdict instead of blind redo.
-        pendingToolState = await buildPendingTool(call, { root }).catch(() => null);
-        await saveTaskCheckpoint('interrupted').catch(() => null);
+        // A subagent records into the parent checkpoint via the
+        // sink; it is no longer exempt. proxyFetch enables the
+        // bounded download HEAD for expected size/hash.
+        pendingToolState = await buildPendingTool(call, { root, fetchFn: proxyFetch }).catch(() => null);
+        callPendingEffectId = pendingToolState?.effectId || null;
+        if (agent.isSubagent) {
+          await activePendingToolSink?.(pendingToolState, root).catch(() => null);
+        } else {
+          await saveTaskCheckpoint('interrupted').catch(() => null);
+        }
       }
       const researchSuffix = ['web_search', 'fetch_url'].includes(call.name)
         ? ` (research call ${(progress.researchTurns ?? 0) + 1})` : '';
@@ -9215,6 +9243,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       workStatus.setChecklist?.(liveTaskChecklistLines(currentPlanItems(), metrics.summaryChecks || []));
       appendToolResult(messages, model, call, result);
       pendingToolState = null;
+      // Subagent call finished: clear its record from the parent
+      // checkpoint (exact effect only, batch siblings keep theirs).
+      if (agent.isSubagent && callPendingEffectId) {
+        await activePendingToolSink?.(null, root, callPendingEffectId).catch(() => null);
+      }
       // The todo tool is the model's own plan. Render it every time it
       // changes, so a long job can be watched step by step instead of only
       // reading the final answer. Record it in the checkpoint immediately:
@@ -10451,7 +10484,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   hotTaskDepth += 1;
   // Stale flush from a prior turn must never resurrect its
   // concluded checkpoint during this turn's lanes or after it.
-  if (!agent.isSubagent) activeCheckpointFlush = null;
+  if (!agent.isSubagent) { activeCheckpointFlush = null; activePendingToolSink = null; }
   try {
     // Keep checkpoint storage improvements separate from recon execution.
     const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
@@ -10840,6 +10873,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
       hotTaskDepth = Math.max(0, hotTaskDepth - 1);
       activeCheckpointFlush = null;
+      if (!agent.isSubagent) activePendingToolSink = null;
       await printTaskSummary();
       throw err;
     }
@@ -10908,11 +10942,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     }
     hotTaskDepth = Math.max(0, hotTaskDepth - 1);
     activeCheckpointFlush = null;
+    if (!agent.isSubagent) activePendingToolSink = null;
     await printTaskSummary();
     return null;
   }
   hotTaskDepth = Math.max(0, hotTaskDepth - 1);
   activeCheckpointFlush = null;
+  if (!agent.isSubagent) activePendingToolSink = null;
   agent.narrationController?.stop();
   await flushRunErrors(agent.metrics);
   const reason = agent.metrics?.stopReason;
