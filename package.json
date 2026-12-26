@@ -422,10 +422,11 @@
     "tests/audit-480.test.mjs",
     "tests/audit-481.test.mjs",
     "tests/audit-482.test.mjs",
+    "tests/audit-483.test.mjs",
     "tests/audit-484.test.mjs",
     "tests/audit-484-money.test.mjs",
+    "tests/audit-484-pr.test.mjs",
     "tests/audit-484-provider.test.mjs",
-    "tests/audit-484-tools.test.mjs",
-    "tests/audit-483.test.mjs"
+    "tests/audit-484-tools.test.mjs"
   ]
 }
