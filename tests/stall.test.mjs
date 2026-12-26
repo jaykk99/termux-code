@@ -19,7 +19,7 @@ import { resolveTimeouts, withProviderWaitLimit, TIMEOUT_DEFAULTS } from '../lib
 import { workWaitText, createNarration } from '../lib/narration.mjs';
 
 const M = (id, provider = 'kilo') => ({ id, provider, auth: 'none', free: true, source: 'direct', label: `${id} uncensored` });
-const replyFor = (m) => ({ text: `from ${m.id}`, toolCalls: [], assistantMessage: { role: 'assistant', content: `from ${m.id}` } });
+const replyFor = (m) => ({ text: `from ${m.id}`, toolCalls: [], servedModel: m.id, assistantMessage: { role: 'assistant', content: `from ${m.id}` } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 describe('stall policy defaults', () => {

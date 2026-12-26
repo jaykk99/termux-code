@@ -2440,7 +2440,7 @@ describe('route health reorders the live walk', () => {
     seed(health, 'horde/beta-35b', { ok: true, n: 5 });
     const models = [horde35('alpha-35b'), horde35('beta-35b')];
     const tried = [];
-    const out = await completeWithFailover(models, [], async (m) => { tried.push(m.id); return ok; }, null,
+    const out = await completeWithFailover(models, [], async (m) => { tried.push(m.id); return { ...ok, servedModel: m.id }; }, null,
       { retryBaseMs: 0, routeHealth: health, pinFirst: models[0], pinStrict: true });
     assert.deepEqual(tried, ['alpha-35b']);
     assert.equal(out.model.id, 'alpha-35b');
@@ -2627,7 +2627,7 @@ describe('sticky scope pins, queue backoff, provider route stats (fix list 1)', 
   it('strict pin switches to the fallback ladder after model errors, never on provider errors', async () => {
     const models = [M('pinned', 'kilo', 'none', true), M('fallback', 'llm7', 'none', true)];
     const raw = '<tool_call>{oops not json}</tool_call>';
-    const bad = { text: raw, toolCalls: [], assistantMessage: { role: 'assistant', content: raw } };
+    const bad = { text: raw, toolCalls: [], servedModel: 'pinned', assistantMessage: { role: 'assistant', content: raw } };
     const seen = [];
     const { model } = await completeWithFailover(models, [{ role: 'user', content: 'go' }], async (m) => {
       seen.push(m.id);

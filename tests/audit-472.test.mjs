@@ -36,7 +36,7 @@ test('472 small buy: known-minimum-ok outranks unknown-minimum estimate, 200 unc
   assert.equal(pickRoute(rows200).provider, 'Coinbase');
   assert.doesNotMatch(pickRoute(rows200).pickedWhy, /known minimum/);
   // Exact live quote proves its own minimum: never demoted for unknown snapshot minimum.
-  const exact = { provider: 'Coinbase', ok: true, payCad: 13, minPurchaseCad: null, receiveCoin: 0.02, delivery: 'custodial then withdraw',
+  const exact = { provider: 'Coinbase', ok: true, payCad: 13, priceCad: 643.5, minPurchaseCad: null, receiveCoin: 0.02, delivery: 'custodial then withdraw',
     exactReceive: true, evidenceBound: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0 };
   const kraken = { provider: 'Kraken', ok: true, payCad: 13, minPurchaseCad: 12.5, receiveCoin: 0.019, delivery: 'custodial then withdraw' };
   assert.equal(pickRoute([kraken, exact]).provider, 'Coinbase');

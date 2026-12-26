@@ -255,7 +255,7 @@ describe('routingEnabled()', () => {
 describe('completeWithFailover() with a route class', () => {
   const smallKeyless = M('L3-8B-Stheno', 'horde', 'horde', { free: true });
   const strongKeyed = M('dealignai-deepseek-v4.1-flash-uncensored-fp8:free', 'oneai', 'bearer', { free: true, tools: true, ctx: 1_000_000 });
-  const replyFor = (model) => ({ text: `ok from ${model.provider}`, toolCalls: [], assistantMessage: { role: 'assistant', content: 'ok' } });
+  const replyFor = (model) => ({ text: `ok from ${model.provider}`, toolCalls: [], servedModel: model.id, assistantMessage: { role: 'assistant', content: 'ok' } });
 
   it('starts a heavy run on the strongest route, not the fixed-order first', async () => {
     const tried = [];
@@ -343,7 +343,7 @@ describe('completeWithFailover() with a route class', () => {
 describe('runFailoverTurn() with routing', () => {
   const smallKeyless = M('L3-8B-Stheno', 'horde', 'horde', { free: true });
   const strongKeyed = M('dealignai-deepseek-v4.1-flash-uncensored-fp8:free', 'oneai', 'bearer', { free: true, tools: true, ctx: 1_000_000 });
-  const replyFor = (model) => ({ text: 'ok', toolCalls: [], assistantMessage: { role: 'assistant', content: 'ok' } });
+  const replyFor = (model) => ({ text: 'ok', toolCalls: [], servedModel: model.id, assistantMessage: { role: 'assistant', content: 'ok' } });
 
   it('routes a heavy turn to the strongest route and logs the decision', async () => {
     const tried = [];

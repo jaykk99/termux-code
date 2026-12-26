@@ -320,8 +320,8 @@ test('malformed and empty reply guards emit exact events: retry once, then switc
   const out = await completeWithFailover([first, second], [{ role: 'user', content: 'build' }], async (model) => {
     const n = (calls.get(model.id) || 0) + 1;
     calls.set(model.id, n);
-    if (model.id === first.id) return reply('');
-    return reply('good route answered');
+    if (model.id === first.id) return { ...reply(''), servedModel: model.id };
+    return { ...reply('good route answered'), servedModel: model.id };
   }, new FailureTracker(), {
     pinFirst: { id: first.id, provider: 'horde' },
     pinStrict: true,
@@ -346,8 +346,8 @@ test('malformed and empty reply guards emit exact events: retry once, then switc
   const mout = await completeWithFailover([first, second], [{ role: 'user', content: 'build' }], async (model) => {
     const n = (malformedCalls.get(model.id) || 0) + 1;
     malformedCalls.set(model.id, n);
-    if (model.id === first.id) return reply(badText);
-    return reply('good route answered after malformed');
+    if (model.id === first.id) return { ...reply(badText), servedModel: model.id };
+    return { ...reply('good route answered after malformed'), servedModel: model.id };
   }, new FailureTracker(), {
     pinFirst: { id: first.id, provider: 'horde' },
     pinStrict: true,

@@ -185,8 +185,8 @@ test('450 clear provider order unchanged where margin is clear', () => {
   // Clear verified margin still earns "best" (wording path unchanged).
   const base = { ok: true, domain: 'example.ca', delivery: 'direct own wallet', kyc: 'full', feeCad: 1, feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, totalCostPct: 1, breakEvenPriceCad: 101000 };
   const verified = [
-    { ...base, provider: 'VerifiedA', receiveCoin: 0.002, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
-    { ...base, provider: 'VerifiedB', receiveCoin: 0.0018, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
+    { ...base, provider: 'VerifiedA', feePct: 0, receiveCoin: 0.002, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
+    { ...base, provider: 'VerifiedB', feePct: 10, receiveCoin: 0.0018, exactReceive: true, evidenceBound: true, unknownFees: [], spreadNote: 'published, no spread' },
   ];
   const line = formatProviderRanking(verified, { coin: 'BTC', payCad: 200, priceCad: 100000, source: 'test', fetchedAt: 'x' })
     .split('\n').find((l) => l.startsWith('Comparison:'));

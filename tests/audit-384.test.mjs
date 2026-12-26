@@ -74,7 +74,7 @@ describe('venice guest pin-only (audit 384)', () => {
     let veniceCalls = 0;
     const out = await completeWithFailover([guest, horde], [{ role: 'user', content: 'hi' }], async (m) => {
       if (m.provider === 'venice-guest') veniceCalls++;
-      return { text: 'direct answer', toolCalls: [] };
+      return { text: 'direct answer', toolCalls: [], servedModel: m.id };
     }, null, { pinFirst: guest, pinStrict: true });
     assert.equal(veniceCalls, 1);
     assert.equal(out.model.provider, 'venice-guest');
