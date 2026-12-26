@@ -147,7 +147,7 @@ export function clampReply(reply) {
     ok: true,
     text,
     toolCalls,
-    truncated: text !== reply.text,
+    truncated: reply.truncated === true || text !== reply.text,
     refused: reply.refused === true,
     ...(reply.textProtocol ? { textProtocol: true } : {}),
     ...(reply.textProtocolErrors ? { textProtocolErrors: reply.textProtocolErrors.slice(0, 5) } : {}),
