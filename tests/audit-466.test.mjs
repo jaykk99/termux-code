@@ -18,7 +18,7 @@ process.env.VENICE_GUEST_ENDPOINT = 'http://127.0.0.1:9';
 import { RouteHealth, EXACT_TOOL_DEMOTE_TTL_MS } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, saveRouteHealth, attachExactToolStore } from '../lib/route-health-store.mjs';
 import { completeWithFailover, reorderPlanByHealth } from '../lib/failover.mjs';
-import { hordeIdleScore, HORDE_PREFERRED_ORDER, HORDE_DEMOTED_ORDER } from '../lib/models.mjs';
+import { hordeIdleScore, HORDE_PREFERRED_ORDER, HORDE_DEMOTED_ORDER, clearHordeWorkerMemory } from '../lib/models.mjs';
 import { preflightRoutes } from '../lib/queue-race.mjs';
 
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tc-466-')), 'route-health.json');
@@ -26,11 +26,15 @@ const M = (id, extra = {}) => ({
   id, provider: 'horde', auth: 'horde', free: true, source: 'direct',
   label: `${id} uncensored`, eta: 0, queued: 0, workers: 2, ...extra,
 });
-const toolReply = () => ({
-  text: '', toolCalls: [{ name: 'read_file', args: { path: 'x' } }],
+// Audit 476: exact verdict credits the served worker; real
+// Horde replies carry hordeWorker, fixtures name it explicitly.
+const toolReply = (served = 'strong-35B-uncensored') => ({
+  text: '', hordeWorker: served,
+  toolCalls: [{ name: 'read_file', args: { path: 'x' } }],
   assistantMessage: { role: 'assistant', content: '' },
 });
-const brokenReply = () => ({
+const brokenReply = (served = 'weak-8B-uncensored') => ({
+  hordeWorker: served,
   text: '<tool_call>{"name":"read_file","args":{"path":"x"}</tool_call>',
   toolCalls: [], textProtocolErrors: ['invalid json'],
   assistantMessage: { role: 'assistant', content: 'broken' },
@@ -44,7 +48,7 @@ test('466 exact fail in production turn persists, reload demotes below exact-pas
   // Production walk: weak first, invalid tool calls (incl. the
   // correction retry), strong answers with a valid tool call.
   const out = await completeWithFailover([weak, strong], [{ role: 'user', content: 'read x' }],
-    async (m) => (m.id === weak.id ? brokenReply() : toolReply()),
+    async (m) => (m.id === weak.id ? brokenReply(m.id) : toolReply(m.id)),
     null, { routeHealth: health });
   assert.equal(out.model.id, strong.id);
   assert.equal(health.exactToolDemoted(`horde/${weak.id}`), true, 'exact fail recorded');
@@ -71,11 +75,14 @@ test('466 exact fail in production turn persists, reload demotes below exact-pas
   writer.record(`horde/${weak.id}`, { ok: false, failureKind: 'tool-format', exactTool: 'fail' });
   assert.equal(early.exactToolDemoted(`horde/${weak.id}`), false, 'not yet refreshed');
   const seen = await completeWithFailover([weak, strong], [{ role: 'user', content: 'read x' }],
-    async () => toolReply(), null, { routeHealth: early });
+    async (m) => toolReply(m.id), null, { routeHealth: early });
   assert.equal(seen.model.id, strong.id, 'refresh before selection demotes weak');
 });
 
 test('466 exact pass restores; expiry restores; corrupt store cold-starts', async () => {
+  // Audit 476: served-worker failures mark the worker bad in
+  // session memory; isolate this test from the previous one.
+  clearHordeWorkerMemory();
   const file = tmpFile();
   const weak = M('weak-8B-uncensored');
   const strong = M('strong-35B-uncensored');
@@ -85,7 +92,7 @@ test('466 exact pass restores; expiry restores; corrupt store cold-starts', asyn
   // Later production pass (valid tool call) restores at once and
   // the restore itself persists.
   const out = await completeWithFailover([weak, strong], [{ role: 'user', content: 'read x' }],
-    async () => toolReply(), null, { routeHealth: health, pinFirst: weak });
+    async (m) => toolReply(m.id), null, { routeHealth: health, pinFirst: weak, queueRace: false });
   assert.equal(out.model.id, weak.id, 'exact pin still wins while demoted');
   assert.equal(health.exactToolDemoted(`horde/${weak.id}`), false, 'pass restores');
   const reloaded = loadRouteHealth(file);

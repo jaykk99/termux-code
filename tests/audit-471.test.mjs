@@ -146,7 +146,13 @@ test('coverage: gate names, qualified MCP, classes, make_dir/run_tests/task targ
     assert.equal((await assessPendingTool(mk2, { root })).state, 'unknown');
 
     // run_tests: local project check, git fingerprint, redo kept.
+    // Audit 476: unresolved npm is unknown, so the fixture
+    // carries a resolved clean test script.
     await run('git', ['init', '-q'], { cwd: root });
+    await writeFile(path.join(root, 'check.mjs'),
+      "import { writeFileSync } from 'node:fs';\nwriteFileSync('out.txt', 'x');\n");
+    await writeFile(path.join(root, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node check.mjs' } }));
     const rt = await buildPendingTool({ name: 'run_tests', args: {} }, { root });
     assert.equal(rt.effectClass, 'bash');
     assert.equal(rt.localEffectProvable, true);
@@ -207,6 +213,12 @@ test('external scripts lexical; no-local-effect bash unknown; local file bash re
     }
 
     // Local file bash: unchanged redo kept, changed unknown.
+    // Audit 476: npm test resolves its script body (clean here);
+    // unresolved npm/make assesses unknown, never lexical-local.
+    await writeFile(path.join(root, 'check.mjs'),
+      "import { writeFileSync } from 'node:fs';\nwriteFileSync('out.txt', 'x');\n");
+    await writeFile(path.join(root, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node check.mjs' } }));
     for (const command of ['cp seed.txt copy.txt', 'echo done > out.txt', 'mkdir -p build',
       'sed -i s/x/y/ seed.txt', 'npm test']) { // audit474: test/build script name alone no longer local
       assert.equal(hasLocalFileEffect(command), true, command);

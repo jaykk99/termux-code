@@ -374,15 +374,17 @@ describe('live model-list fetchers (mocked fetch)', () => {
         { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 0, eta: 12 },
       ]);
       const models = await fetchHordeLiveModels({});
+      // Audit 476: duplicate rows merge worst eta (40, not 6),
+      // so Rocinante seats in the warm bucket behind idle rows.
       assert.deepEqual(models.map((m) => m.id), [
-        'koboldcpp/L3-70B-Rocinante',
         'koboldcpp/L3-8B-Stheno-v3.2-GGUF',
         'koboldcpp/Judas-Uncensored-3.2-1B.Q8',
+        'koboldcpp/L3-70B-Rocinante',
       ]);
-      assert.equal(models[0].params, 70);
-      assert.equal(models[0].workers, 3); // the two padded rows merge
-      assert.equal(models[1].label, 'L3-8B-Stheno-v3.2-GGUF (8B)');
-      assert.equal(models[0].url, PROVIDERS.horde.url);
+      assert.equal(models[2].params, 70);
+      assert.equal(models[2].workers, 3); // the two padded rows merge
+      assert.equal(models[0].label, 'L3-8B-Stheno-v3.2-GGUF (8B)');
+      assert.equal(models[2].url, PROVIDERS.horde.url);
       assert.equal(seen[0].url, 'https://aihorde.net/api/v2/status/models?type=text');
     });
 
