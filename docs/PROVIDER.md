@@ -22,11 +22,12 @@ while a route might recover.
    Horde+Horde; a warm latency EMA replaces both seeds. The seed is floored
    by observed p50 latency samples persisted in route health (audit 461:
    live 27.1s vs idle Horde 15.4-16.5s must not re-seed at 3s next process;
-   EMA alone flatters [3s, 27s] to ~10s). Two consecutive samples >15s
-   demote the Inferway backend (both alias ids) behind the first idle
-   Horde rung in race AND sequential order (race unavailable still pays
-   idle Horde first) until a fresh fast sample or 30-min expiry; no idle
-   Horde, warm-fast, and exact pins keep the front. When Inferway leads
+   EMA alone flatters [3s, 27s] to ~10s). One fresh sample >15s provisionally demotes the Inferway backend
+   (both alias ids) behind an eta-0 idle Horde rung only; two
+   consecutive samples >15s demote it behind the first idle Horde
+   rung (eta <=30s) in race AND sequential order (race unavailable
+   still pays idle Horde first) until a fresh fast sample or 30-min
+   expiry; no idle Horde, warm-fast, and exact pins keep the front. When Inferway leads
    an idle Horde hedge, the learned hedge window is clamped to 6-8s of
    no first token (learned windows can widen to 45s; no t0 duplicate). The 429 race-park
    check covers only the chosen racers, not every candidate. If every Horde
