@@ -1631,3 +1631,17 @@ describe('live narration in one-shot runs', () => {
     }
   });
 });
+
+it('totals a four-line invoice through the CLI without a model call', async () => {
+  const stub = await stubGateway([FINAL]);
+  const ctx = await sandbox(stub.url);
+  try {
+    const out = await runCli(['--json', '-p', 'Calculate $1,245.80 + $287.35 - $119.99 + $0.015'], ctx);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(JSON.parse(out.stdout).answer, '$1413.18');
+    assert.equal(stub.seen.length, 0);
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
