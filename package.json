@@ -439,6 +439,7 @@
     "tests/audit-491.test.mjs",
     "tests/audit-492.test.mjs",
     "tests/audit-493.test.mjs",
+    "tests/audit-494.test.mjs",
     "tests/audit-route-wait.test.mjs"
   ]
 }
