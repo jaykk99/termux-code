@@ -25,7 +25,7 @@ import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskRepor
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
-import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel } from '../lib/models.mjs';
+import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
@@ -1197,8 +1197,13 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   // Audit 478: gateway served identity is wire evidence only —
   // a model/servedModel field rides through, never fabricated
   // from the request, so strict pins fail unproven gateway serves.
-  if (!data.servedModel && typeof data.model === 'string' && data.model.trim()) {
-    data.servedModel = data.model.trim();
+  {
+    // Audit 479: servedModel vs model vs hordeWorker conflict is
+    // stamped, never first-wins, so a strict pin rejects it.
+    const ids = collectServedIdentities(data, { wire: true });
+    if (ids.values.length && !data.servedModel) data.servedModel = ids.values[0];
+    if (ids.values.length > 1) data.servedModels = ids.values;
+    if (ids.conflict) data.servedConflict = true;
   }
   // The gateway reply must match local complete()'s shape: turn() pushes
   // reply.assistantMessage into the history, so a missing field poisons
