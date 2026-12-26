@@ -361,3 +361,36 @@ their digits no longer spray numeric unsupported-claims. Venice
 never tested (dead-local endpoint). Tests: tests/audit-468.test.mjs
 registered (fake shapes redacted/kinds parity, invented entities
 fail, evidenced pass).
+
+## Audit 470 — pending patch/multi/download fingerprints (2026-12-25) tc10c
+
+Controlled only, not a live phone pass. Audit-467 rank4 residual:
+apply_patch, multi_edit and download_file recorded expectedHash
+null (apply_patch target even empty, no args.path), so a kill after
+the effect landed always assessed unknown on resume. They now
+record a bounded per-file fingerprint list (max 32 files, hashes
+only, never raw content or secrets): patch ---/+++ paths are parsed
+and hunks simulated in memory against the pre-state sequentially,
+so multi-file modify/create/delete/rename and repeat entries
+compose into per-file expected post-state hashes; multi_edit edits
+are simulated sequentially exactly as the tool applies them
+(identical no-op, CRLF spelling, replace_all, uniqueness, seam
+guard); download_file records expectedExists with the pre
+size/mtime/hash, so a newly created file or a size/mtime/hash delta
+proves it landed. Resume verdicts: every file matches expected =
+landed, skip redo and read back; every fingerprint identical to
+pre-state = unchanged, redo allowed once; partial or foreign change
+= exact WARNING unknown with per-file landed/unchanged/changed tags
+and pre/now/expected hashes, never auto-redo blind. Anything not
+derivable (unparseable or alt-format patch, hunk that does not fit,
+missing/binary/oversized pre-state, whitespace-anchor edit, file
+set past the cap, target outside the workspace, conflicting
+duplicate paths in a tampered record) degrades to
+expectedComplete/fileSetComplete false and can only assess unchanged
+or unknown, never landed. Legacy records without the file list
+assess via the old single-file path. Venice never tested
+(dead-local endpoint). Tests: tests/audit-470.test.mjs registered
+(patch multi-file landed skip + checkpoint round-trip, partial/
+foreign unknown, rename+repeat compose, multi sequential landed/
+unchanged/foreign, download create/delta landed + unchanged +
+vanished unknown, tampered records bounded).
