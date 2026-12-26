@@ -194,17 +194,17 @@ describe('audit-438 Horde idle-bucket ordering', () => {
     assert.equal(isUncensoredLiveModel({ provider: 'horde', id: 'koboldcpp/Qwen4-35B-A3B' }), false);
   });
 
-  it('proven flagship-first idle order holds: eta10/eta20 flagships ahead of eta0 gemma depth', () => {
+  it('flagship-first idle order holds; Qwen3.8 demoted audit456 seats last', () => {
     assert.deepEqual(pickHordeUncensoredModels([
       { name: ' koboldcpp/gemma-4-31B-it-heretic', count: 12, eta: 0 },
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 0 },
       { name: 'Qwen/Qwen3.8-Flash-Next', count: 4, eta: 10 },
       { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 20 },
     ]), [
-      'Qwen/Qwen3.8-Flash-Next',
       'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
       'koboldcpp/gemma-4-31B-it-heretic',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      'Qwen/Qwen3.8-Flash-Next',
     ]);
   });
 });

@@ -64,11 +64,13 @@ describe('slice E uncensored flagships', () => {
       { name: 'Qwen/Qwen3.8-Flash-Next', count: 4, eta: 10 },
       { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 20 },
     ];
+    // Qwen3.8-Flash-Next demoted to depth audit456 (empty generation
+    // exact-tool FAIL live): seats below non-demoted rungs, still in.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
-      'Qwen/Qwen3.8-Flash-Next',
       'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
       'koboldcpp/gemma-4-31B-it-heretic',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
+      'Qwen/Qwen3.8-Flash-Next',
     ]);
   });
 });

@@ -112,7 +112,7 @@ import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGr
 import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliverable-discovery.mjs';
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
-import { loadRouteHealth, persistRouteHealth } from '../lib/route-health-store.mjs';
+import { loadRouteHealth, persistRouteHealth, attachProviderParks } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
@@ -12114,6 +12114,10 @@ async function main(workspaceOverride = null) {
     }
   };
   const tracker = new FailureTracker();
+  // Provider parks persist across restarts/processes (audit 456):
+  // a 429 earned by any instance parks the provider for all of
+  // them until expiry, instead of each re-burning the front rung.
+  attachProviderParks(tracker);
   // No daily venice-guest park is seeded: a cap switches guest model/browser
   // session and the task continues; the next request starts fresh.
   // Models a provider rejected as unknown (BAD_MODEL) this session,
