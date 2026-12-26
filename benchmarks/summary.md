@@ -334,3 +334,30 @@ inside 800, full lists below the head, verbatim ask last. Venice
 never tested (dead-local endpoint). Tests: tests/audit-467.test.mjs
 registered (kill-after-effect landed skip, unchanged redo, unknown
 warn, external never-auto, git fingerprint, anchor budget).
+
+## Audit 468 — secret shapes parity, contact/code grounding (2026-12-25) tc10c
+
+Controlled only, not a live phone pass. (1) Secret guard: a
+truncated PEM (BEGIN PRIVATE KEY, no END line), example-shaped
+AKIA/ASIA and GCP AIza keys (vault placeholder filter left them),
+an aws_secret_access_key label, credential-bearing URLs
+(scheme://user:pass@host, token userinfo) and a bare unlabelled
+seed phrase (inline, comma or numbered) leaked or redacted
+kindlessly. Shared shapes now drive both redactAllSecrets and
+secretKinds (parity: redacted text reports no kinds, idempotent);
+false positives bounded (exact AWS/GCP lengths, labelled value
+>=16, URL password or >=20-char token userinfo, PEM body only
+contiguous base64/header lines, bare seed only >=12 lowercase
+3-8 letter words with no prose function words; prose, public
+cert, plain URL, short shapes, env reference, git sha and public
+EVM address kept). (2) Grounding: invented email, phone, order/
+tracking and booking/confirmation codes passed an empty ledger.
+They are entity kinds now (invented-email/phone/order/booking),
+exact-evidence only with formatting-normalised matching (phone
+separators/+1, code case/hyphens), prompt-given contacts restate
+legit, near-miss codes still fail, example/unverified line and
+clause labels exempt but never launder a real/received claim, and
+their digits no longer spray numeric unsupported-claims. Venice
+never tested (dead-local endpoint). Tests: tests/audit-468.test.mjs
+registered (fake shapes redacted/kinds parity, invented entities
+fail, evidenced pass).
