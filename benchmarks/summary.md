@@ -1168,3 +1168,75 @@ Real $0.
 Tests: tests/audit-490.test.mjs registered, full suite
 4608 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 491 — served inferred-By/Under/Via/From, CC everyCost/places/notes, anchor final-answer/bans, duplicate emissary/guestRoute/status, backend intermediary/fleet-words (2026-12-26)
+
+490 top5 verified first, all five real.
+(1) Served inferred/computed/rendered/emitted/output/responded/
+drafted/composed/synthesized/sampled/decoded/spoken/narrated/
+formulated/crafted/penned/typed/printed/echoed/transmitted/
+broadcast/published/issued/released By, served/answered/
+completed/routed Under, inferred/computed Via, answered/
+completed/generated/inferred From, ambiguous intermediary/
+middleman/goBetween/envoy/emissary/conduit/channel/gateway/relay/
+forwarder/dispatcher/scheduler/manager/controller/orchestrator/
+supervisor/coordinator/facilitator/mediator/arbiter/proxyNode/
+upstream/downstream/origin/source/host/serving/inference/node
+(+Id/Name), and canned/templated/prerecorded/fabricated/emulated/
+mocked/stubbed/placeholder/offline/batched/filtered/censored/
+redacted/sanitized/moderated flags passed a strict pin. Strong
+any value, ambiguous carrier any / top-level model-shaped only.
+Careful: quantized/distilled/truncated stay honest, never flags.
+(2) CC everyCost/grandTotal/bottomLine/netNet/takeHome/payout/
+credited/delivered/received/youReceive/youGet/fullyLoaded/true/
+real/effective/actual/confirmed/promised and payout/credit/
+delivery/settlement exact false, availability/valid/offered/
+sold/distributed places without Canada, credited-differ, network/
+conversion charges, ACH/SEPA/Interac only, rate refresh, final
+depends on chain, deduction/holdback/reserve withheld, reduced,
+partial fill, dust rounded, inventory/supplies verified exact
+and won best. Careful weaker domiciled/based/licensed/regulated/
+billing/residence/home/origin/incorporated/headquartered US and
+honest true/Canada places stay exact.
+(3) Anchor final-answer/end-of-discussion/no-debate/settles-it/
+my-pick/case-closed/done-deal/sealed/full-stop/bet-on/all-in/
+no-turning-back/henceforth and banned/forbidden/never-again/
+goodbye/kick/boot/door/history/bury/cut never extracted or
+superseded. Bare prefer is not a final word (targeted: prefer-over
+supersedes only the named thing).
+(4) Duplicate guest emissary/supervisor/coordinator/facilitator/
+mediator/arbiter/proxy/host/serving/inference/node (+names),
+By/Under/Via/From fields, automaticGuest/guestRoute/guestLane/
+guestChannel/guestPath/guestRelay/guestGateway entered automatic
+plans; waiting/stalled/hung/unresponsive/flapping status and
+timing/limit/token/admission/render/emit latency won the merge;
+throttled/saturated/queued/stalled/queueFull/unresponsive
+booleans OR-merge. Guest safest.
+(5) Backend present-null item4 fields minted depth; intermediary/
+middleman/goBetween/envoy/emissary/conduit/channel/forwarder/
+dispatcher/scheduler/manager/controller/orchestrator/supervisor/
+coordinator/facilitator/mediator/arbiter/source/hostNode/
+cooperative/alliance/coalition/guild/cartel/ring/mesh/grid/swarm/
+hive/colony/farm/clearinghouse/switchboard/bureau/agency/desk/
+board/registry/directory/catalog/index/repository/reserve/bank/
+vault/mart/bazaar compounds/pool/backend words minted depth;
+Inferway in inferredBy counted depth 1. Unknown canonical,
+custom:backend/horde-any real, gateway/emissary as a provider
+name stays a real route.
+Live bounded 2026-12-26, catalogue first (19 Horde rows both
+checks; Vesper absent, no call), strict served, TOOL_OK +
+CODE 42 + PADLOCK 759 prompt (6 attempts, max 6; last Stheno
+reprobe parked, no network call): Inferway
+qwen/qwen4-35b-a3b-uncensored exact served, toolCall echo
+TOOL_OK 3.9s then TOOL_OK/42/759 tokens 4.0s; RPBizkit eta0/q0
+exact served toolCall TOOL_OK only 10.6s/5.6s, code/padlock legs
+missing; Stheno v3.2 eta0/q0 invalid tool calls 88.6s — already
+demoted depth only (487), no new demote. Refusals 0. Venice
+untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+49/49 pass, refusals 0, invented 0 in those checks; live money
+bench not run (would exceed the max-6 live bound), no real
+money moved, Real $0.
+Tests: tests/audit-491.test.mjs registered, full suite
+4614 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
