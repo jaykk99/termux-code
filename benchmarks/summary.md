@@ -128,3 +128,20 @@ FAIL empty generation 25.9s: exact id demoted to depth
 (HORDE_DEMOTED_ORDER), still admitted, not denylisted. Venice
 untouched (dead-local endpoint). Tests: tests/audit-456.test.mjs
 registered.
+
+## Audit 457 — CC exact-row trust (2026-12-25) tc10c
+
+Controlled only, not a live pass. A known-provider caller row with
+self-consistent zero fee/spread used to become best exact on
+caller say-so. buildCcPlan now recomputes every row from
+rankProviders/provider metadata (snapshot numbers unchanged,
+estimate-only) and keeps caller numbers as exact only when
+fetched evidence binds them: fresh https page on the provider's
+official domain, one segment naming provider+coin+CAD+pay+price+
+receive+each fee component (zero components explicitly
+zero/free), arithmetic recomputing. pickRoute and the ranking
+verdict require evidenceBound for exact/best-exact.
+compareQuotes flags any individual zero provider/network fee
+unverified unless the binding fetched segment explicitly says
+that fee is zero/free. Tests: tests/audit-457.test.mjs
+registered.

@@ -519,9 +519,9 @@ describe('cc exact-receive honesty', () => {
 
   it('unsorted rows: pickRoute picks the max exact receive', () => {
     const picked = pickRoute([
-      { provider: 'A', ok: true, receiveCoin: 0.03, exactReceive: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
-      { provider: 'B', ok: true, receiveCoin: 0.05, exactReceive: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
-      { provider: 'C', ok: true, receiveCoin: 0.04, exactReceive: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
+      { provider: 'A', ok: true, receiveCoin: 0.03, exactReceive: true, evidenceBound: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
+      { provider: 'B', ok: true, receiveCoin: 0.05, exactReceive: true, evidenceBound: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
+      { provider: 'C', ok: true, receiveCoin: 0.04, exactReceive: true, evidenceBound: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
     ]);
     assert.equal(picked.provider, 'B');
     assert.match(picked.pickedWhy, /best exact/);
@@ -530,14 +530,14 @@ describe('cc exact-receive honesty', () => {
   it('unknown-fee row never beats an exact row (same delivery)', () => {
     const picked = pickRoute([
       { provider: 'Unknown', ok: true, receiveCoin: 0.09, exactReceive: false, delivery: 'custodial then withdraw' },
-      { provider: 'Exact', ok: true, receiveCoin: 0.05, exactReceive: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
+      { provider: 'Exact', ok: true, receiveCoin: 0.05, exactReceive: true, evidenceBound: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
     ]);
     assert.equal(picked.provider, 'Exact');
   });
 
   it('unknown-fee direct row never beats an exact custodial row', () => {
     const picked = pickRoute([
-      { provider: 'Coinbase', ok: true, receiveCoin: 0.04, exactReceive: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
+      { provider: 'Coinbase', ok: true, receiveCoin: 0.04, exactReceive: true, evidenceBound: true, unknownFees: [], feePct: 1, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0, delivery: 'custodial then withdraw' },
       { provider: 'Banxa', ok: true, receiveCoin: 0.05, exactReceive: false, delivery: 'direct own wallet' },
     ]);
     assert.equal(picked.provider, 'Coinbase',
@@ -556,7 +556,12 @@ describe('cc exact-receive honesty', () => {
     assert.match(krakenLine, /estimate, unknown fees, not exact/);
     assert.doesNotMatch(krakenLine, /\(exact /);
     const coinbaseLine = text.split('\n').find((l) => l.includes('Coinbase:'));
-    assert.match(coinbaseLine, /\(exact /);
+    // audit457: caller exactReceive with no fetched evidence is
+    // stripped; the row is recomputed from the provider snapshot
+    // and labelled estimate, never exact.
+    assert.match(coinbaseLine, /estimate, unknown fees, not exact/);
+    assert.doesNotMatch(coinbaseLine, /\(exact /);
+    assert.equal(plan.route.exactReceive, false);
   });
 
   it('invalid address: plan ok:false and checkout null', () => {
