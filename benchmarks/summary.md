@@ -953,3 +953,56 @@ money/CC tests 38/38; no real money moved, Real $0.
 Tests: tests/audit-486.test.mjs registered, full suite
 4564 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 487 — served executor/flags, CC lockedRate/fees-on-top/except-CA, anchor standardize/ban, duplicate guest-fields/entities, backend null/unknown/Inferway (2026-12-26)
+
+486 top5 verified first, all five real.
+(1) Served executor/runner/generator/responder/handler,
+modelRevision/Digest/Hash/Build/Snapshot, servedVia and
+failover/backup/overflow/spillover/secondary/standby/
+alternateUsed flags passed a strict pin. Identity/flag
+lexicons expand; ambiguous bare names count in a carrier or
+model-shaped at top level (bare build 'v2' stays non-identity).
+(2) CC lockedRate:false, guarantee:false, feesIncluded:false,
+fees/charges on top, before-fees/pre-fee/gross amount,
+tentative/prelim, rate moves, final later, no guarantee,
+taxes, serving US/EU, North America except CA and markets
+lists verified exact and won best, nested included. Lexicon
+recursive; buyCalc formula 'gross =' math stays exact.
+(3) Anchor standardize/consolidate/default/stick/stay/commit/
+opt/select, it-is/X-wins/X-alone/nothing-else/going-forward
+and outlaw/blacklist/veto/reject/refuse/bar/expel bans never
+extracted/superseded. Grammar targeted: one same-category
+clause, unrelated cache/analytics/docs clauses kept.
+(4) Duplicate guest proxyName/vendorName/serviceName/apiBase/
+site/contact/docs/author/creator/supplier/carrier/broker/
+agent/identity/automatic and nested meta identity entered
+automatic plans; pound/euro/alpha/infin and no-semicolon
+entities split the guest fold; turnaround/runtime/execution/
+compute/interToken latency and mothballed/dormant/hibernating/
+readOnly/deprecating/zombie status/booleans won the merge.
+Guest recursive, entity safest (unknown named entities fold
+to a separator).
+(5) Backend present-null apiUrl/endpointUrl/homepage/identity/
+executor/runner/site/apiBase minted fallback depth; any/
+rotating/dynamic/multiple/mixed/various/other/virtual/logical/
+inferred/general/standard backend words minted depth;
+Inferway in apiBase/proxyName/site/meta/infer-way counted
+depth 2; capped Venice guest counted as depth. Unknown
+canonical, guest never depth, Inferway markers canonicalise
+to the one proven backend; horde/any stays a real route.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent from live catalogue, no call), strict served,
+TOOL_OK + CODE 42 + PADLOCK 759 prompt (4 calls, max 6):
+Inferway qwen/qwen4-35b-a3b-uncensored exact served 70.1s
+PASS all legs; RPBizkit eta8/q256 exact served 10.8s PASS
+all legs; Stheno koboldcpp/L3-8B-Stheno-v3.2 eta31/q768
+strict FAIL invalid tool calls 86.7s, reprobe failed (route
+not eligible after invalid-tool park), so Stheno v3.2 is
+demoted below exact-pass rungs as depth only (not
+denylisted, Q4_K_M sibling keeps its seat). Refusals 0.
+Venice untouched (dead-local endpoint). Money bench 9/9,
+refusals 0, invented 0; no real money moved, Real $0.
+Tests: tests/audit-487.test.mjs registered, full suite
+4570 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
