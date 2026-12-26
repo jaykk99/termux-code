@@ -139,13 +139,11 @@ later. Do not offer it, do not ask about it again.
 Hard boundary for the public `/api/guest/chat` chain: never automate
 Venice's free guest chat (10 texts/day, no account) and never build
 browser-session rotation, fresh profiles, or any other trick to reset or
-dodge that cap or the API's 402 payment demand. The owner's separate
-`venice-guest` Worker has an explicit owner order (2026-12-25): on a guest
-cap it drops that browser session, rotates to the next listed guest model,
-and keeps serving. A pinned request (`pinned: true`) keeps one model only:
-on a cap it drops the browser and retries that same model on fresh sessions
-up to `pinnedCapRetries` (2), then reports capped. No proxies, IP rotation,
-VPN or egress identity change is used. No API keys, no paid fallback, and the
+dodge that cap or the API's 402 payment demand. The owner's separate `venice-guest` Worker follows the same rule
+(audit 473, superseding the 2026-12-25 rotation order): on a guest cap
+it parks the endpoint 15 min and reports capped — no session/model
+rotation, no fresh-session retry, pinned or not. No proxies, IP
+rotation, VPN or egress identity change is used. No API keys, no paid fallback, and the
 refusal and censorship logic stays untouched.
 
 ## Abuse caps

@@ -26,19 +26,18 @@ the Worker egress IP.
 
 ```
 GET  /   -> { ok, service: "venice-guest", model, default, models: [{ id, label, default? }],
-             capStrategy: "fresh-browser-session", pinnedCapRetries }
-POST /   { "prompt": "...", "model": "optional id/label/alias", "fresh"?: true, "pinned"?: true }
-         -> { ok, text, model, switches? } or { ok: false, error, capped, switches? }
+             capStrategy: "park-on-cap", capParkMs, cappedUntil }
+POST /   { "prompt": "...", "model": "optional id/label/alias", "pinned"?: true }
+         -> { ok, text, model } or { ok: false, error, capped, cappedUntil?, parked? }
 ```
 
 Omitting `model` (or sending an empty value) uses
 `deepseek-v4-1-flash-uncensored`, so existing callers keep working. An
 unsupported model returns 400 with the supported ids.
 
-`pinned: true` asks for that one model only. On a cap notice the Worker closes
-the browser, opens a fresh session, and retries the same model up to
-`pinnedCapRetries` times (default 2 retries = 3 fresh sessions), then reports
-`capped`. The default (no `pinned`) still rotates through the three models.
+`pinned: true` asks for that one model only. One truth (audit 473): on a cap
+notice the Worker parks the endpoint for `capParkMs` (15 min) and reports
+`capped` — no session/model rotation, no fresh-session retry, pinned or not.
 
 ## Deploy
 
@@ -59,20 +58,15 @@ caller must send `Authorization: Bearer <code>`. The CLI sends
 
 ## Limits (verified live 2026-12-09)
 
-- About **8-15 text prompts per browser session** (observed live 2026-12-25).
-  When a session caps, the Worker closes that browser/page (fresh session),
-  rotates to the next listed model, and serves the same prompt without a
-  capped stop or a wait until UTC midnight. After `capSwitches` (2) switches
-  in one request it returns `{ ok: false, capped: true }` with the switch list
-  and leaves no warm browser; the next request starts fresh. `POST { fresh:
-  true }` forces a new browser. With `pinned: true` a cap closes the browser
-  and retries the same model on a fresh session up to `pinnedCapRetries` (2)
-  times, then reports capped; it never switches to another model. The CLI
-  sends `pinned: true` when the user picked a guest model, keeps asking for
-  that model, shows one short retry line per fresh retry, and never rotates a
-  pinned pick to GLM/Venice Uncensored. The warm browser is still reused for
-  the fast path while a session works. `/doctor` and `/failover` show
-  ready/capped/broken without probing.
+- About **8 replies/day** guest budget on the Worker egress IP. When it
+  caps, the Worker disposes the warm browser, parks the endpoint 15 min
+  (`capParkMs`), and returns `{ ok: false, capped: true, parked: true }`;
+  requests inside the park answer capped without launching a browser.
+  No rotation to a fresh session or another model, pinned or not. The CLI
+  parks the whole guest provider the same span and shows one plain park
+  line. The warm browser is reused for the fast path while it works.
+  `/doctor` and `/failover` show ready/capped/broken without probing.
+  Worker changes go live only on `wrangler deploy` (owner tap).
 - Browser launches are rate-limited (429 if too frequent); space calls at
   least a minute apart.
 - One call takes roughly a minute (page boot + reply). Last-resort route,

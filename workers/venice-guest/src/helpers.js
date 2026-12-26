@@ -41,14 +41,10 @@ export const WORKER_TIMING = Object.freeze({
   // result is never retried: that would waste the daily guest budget.
   replyRetries: 1,
   retryDelayMs: 1200,
-  // On a cap notice, drop the warm browser (fresh guest session) and try the
-  // next model. Two switches try all three listed models in one request;
-  // the next request starts fresh again, with no UTC-midnight park.
-  capSwitches: 2,
-  // Pinned mode: keep the requested model only. On a cap drop the browser
-  // and retry the same model on a fresh session up to this many retries
-  // (initial session + 2 retries = 3 fresh sessions), then report capped.
-  pinnedCapRetries: 2,
+  // Audit 473 one truth: on a cap notice the endpoint PARKS for this
+  // span and reports capped. No session/model rotation, no fresh
+  // session retry, pinned or not.
+  capParkMs: 900000,
 });
 
 /** True when a failed Worker result is worth one retry on the warm page. */
@@ -118,13 +114,6 @@ export function cappedResult() {
     capped: true,
     error: "Daily limit reached: the Venice guest budget on this egress IP is spent. Come back tomorrow or use another backend.",
   };
-}
-
-/** Next listed model after `modelId`, wrapping around the list. */
-export function nextModelId(modelId) {
-  const index = MODELS.findIndex((model) => model.id === modelId);
-  if (index === -1) return DEFAULT_MODEL_ID;
-  return MODELS[(index + 1) % MODELS.length].id;
 }
 
 const CHROME_LINES = new Set([

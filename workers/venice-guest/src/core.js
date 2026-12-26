@@ -7,7 +7,6 @@ import {
   cleanReply,
   modelList,
   modelMeta,
-  nextModelId,
   resolveModelId,
   isRetryableWorkerResult,
   workerFailureText,
@@ -46,11 +45,10 @@ import {
 //   - No Clerk session is needed: inference runs on the attestation plus
 //     the __client cookie the page mints itself.
 //
-// Endless (2026-12-25, owner order): keep one warm browser/page per isolate
-// for the fast path, but never park the whole endpoint until UTC midnight.
-// When a page shows a cap notice, drop that browser (fresh guest session),
-// try the next listed model on the fresh browser, and keep serving. The
-// response lists every swap in `switches`.
+// Cap policy (audit 473, one truth): keep one warm browser/page per
+// isolate for the fast path; when a page shows a cap notice the
+// endpoint parks for capParkMs and reports capped. No session/model
+// rotation, no fresh-session retry, pinned or not.
 //
 // Access gate: set the VENICE_GUEST_ACCESS_CODE secret on the Worker and the
 // caller must send Authorization: Bearer <code>. With no secret set the
@@ -77,20 +75,18 @@ const SESSION_IDLE_MS = timing.sessionIdleMs;
 const RATE_LIMIT_COOLDOWN_MS = timing.rateLimitCooldownMs;
 const REPLY_RETRIES = timing.replyRetries;
 const RETRY_DELAY_MS = timing.retryDelayMs;
-const CAP_SWITCHES = Math.max(0, Number(timing.capSwitches ?? 2));
-const PINNED_CAP_RETRIES = Math.max(0, Number(timing.pinnedCapRetries ?? 2));
+const CAP_PARK_MS = Math.max(0, Number(timing.capParkMs ?? 900000));
 
 const sleep = (ms) => sleepImpl(ms);
 
-// One warm browser + page per isolate. Reused until idle/dead or a cap; on
-// a cap the browser is disposed so the next attempt gets fresh guest cookies
-// and a new chat/page. No UTC-midnight park.
+// One warm browser + page per isolate. Reused until idle/dead; on a
+// cap it is disposed and the endpoint parks (cappedUntil) instead of
+// rotating to a fresh session/model.
 let warm = null;
 let warmQueue = Promise.resolve();
 let rateLimitedUntil = 0;
-let sessionResets = 0;
+let cappedUntil = 0;
 let lastCapAt = 0;
-let preferredModelId = null;
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -129,8 +125,7 @@ async function disposeWarm() {
   } catch { /* ignore */ }
 }
 
-async function getWarmPage(env, { fresh = false } = {}) {
-  if (fresh) await disposeWarm();
+async function getWarmPage(env) {
   if (warm && (now() - warm.lastUsed > SESSION_IDLE_MS || !pageAlive(warm.page) || !browserAlive(warm.browser))) {
     await disposeWarm();
   }
@@ -254,88 +249,44 @@ async function runAgentAttempt(prompt, env) {
   return { ok: true, text: result.text, model: DEFAULT_MODEL_ID };
 }
 
-// One serialized guest turn: reuse the warm page while it works, but on a
-// cap drop that browser (fresh guest session) and try the next listed model.
-// In pinned mode the requested model stays fixed: a cap drops the browser and
-// retries that same model on a fresh session up to PINNED_CAP_RETRIES, then
-// reports capped. Slow/empty replies still get one retry on the same warm
-// page. A final capped result never sets a midnight park; the next request
-// starts fresh.
-async function chatWithSwitch(prompt, model, env, { fresh = false, pinned = false } = {}) {
+// One serialized guest turn (audit 473): reuse the warm page while it
+// works; on a cap, dispose it, park the endpoint for CAP_PARK_MS and
+// report capped. No model/session rotation, no fresh-session retry,
+// pinned or not. Slow/empty replies still get one retry on the same
+// warm page. While parked, requests answer capped without launching.
+async function chatParkOnCap(prompt, model, env, { pinned = false } = {}) {
   return withWarmLock(async () => {
-    if (fresh) await disposeWarm();
     if (rateLimitedUntil > now()) return knownRateLimited();
-    // After a capped session rotates to the next listed model, keep serving
-    // from that model so load spreads across the whole list instead of
-    // snapping back to the default on every request. An explicit non-default
-    // model request is still honored; pinned mode never uses this preference.
-    let current = pinned
-      ? model
-      : ((preferredModelId && model.id === DEFAULT_MODEL_ID)
-        ? modelMeta(preferredModelId)
-        : model);
-    const maxSwitches = pinned ? PINNED_CAP_RETRIES : CAP_SWITCHES;
-    const switches = [];
+    if (cappedUntil > now()) {
+      return { ...cappedResult(), cappedUntil, parked: true, ...(pinned ? { pinned: true } : {}) };
+    }
     let last = null;
     let normalRetries = 0;
-    let capSwitches = 0;
     for (;;) {
       if (rateLimitedUntil > now()) return knownRateLimited();
       let result;
       try {
-        result = current.flow === "classic"
-          ? await runClassicAttempt(prompt, current, env)
+        result = model.flow === "classic"
+          ? await runClassicAttempt(prompt, model, env)
           : await runAgentAttempt(prompt, env);
       } catch (e) {
         result = await catchWorkerError(e);
       }
       if (result.ok) {
-        if (!pinned) preferredModelId = current.id;
-        return {
-          ...result,
-          model: current.id,
-          ...(switches.length ? { switches, switched: true } : {}),
-          ...(pinned ? { pinned: true } : {}),
-          sessionResets: capSwitches,
-        };
+        return { ...result, model: model.id, ...(pinned ? { pinned: true } : {}) };
       }
       last = result;
       if (result.capped) {
-        // Drop the capped browser/page so a fresh browser session and new
-        // chat can serve. This is the fast-path exception only; normal calls
-        // still reuse the warm page.
         await disposeWarm();
-        sessionResets += 1;
         lastCapAt = now();
-        if (capSwitches >= maxSwitches) {
-          return {
-            ...cappedResult(),
-            error: pinned
-              ? `Cap reached on this browser session; pinned to ${current.label}: tried ${capSwitches + 1} fresh browser sessions and all were capped.`
-              : `Cap reached on this browser session; tried ${capSwitches + 1} sessions across the listed models and all were capped.`,
-            ...(switches.length ? { switches, switched: true } : {}),
-            ...(pinned ? { pinned: true } : {}),
-            sessionResets: capSwitches,
-          };
-        }
-        capSwitches += 1;
-        if (pinned) {
-          switches.push({
-            from: current.id,
-            to: current.id,
-            reason: "capped",
-            retry: capSwitches,
-            total: PINNED_CAP_RETRIES,
-            pinned: true,
-          });
-        } else {
-          const nextId = nextModelId(current.id);
-          const nextModel = modelMeta(nextId);
-          switches.push({ from: current.id, to: nextModel.id, reason: "capped" });
-          current = nextModel;
-        }
-        normalRetries = 0;
-        continue;
+        cappedUntil = lastCapAt + CAP_PARK_MS;
+        return {
+          ...cappedResult(),
+          error: `Cap reached; Venice guest route parked ${Math.round(CAP_PARK_MS / 60000)} min (no rotation).`,
+          cappedUntil,
+          parked: true,
+          ...(pinned ? { pinned: true } : {}),
+        };
       }
       if (!isRetryableWorkerResult(result) || normalRetries >= REPLY_RETRIES) break;
       normalRetries += 1;
@@ -344,10 +295,8 @@ async function chatWithSwitch(prompt, model, env, { fresh = false, pinned = fals
     if (last?.rateLimited) return last;
     return {
       ok: false,
-      error: workerFailureText(last, current.label, normalRetries + 1),
-      ...(switches.length ? { switches, switched: true } : {}),
+      error: workerFailureText(last, model.label, normalRetries + 1),
       ...(pinned ? { pinned: true } : {}),
-      sessionResets: capSwitches,
     };
   });
 }
@@ -500,11 +449,10 @@ async function handleFetch(request, env) {
         model: DEFAULT_MODEL_ID,
         default: DEFAULT_MODEL_ID,
         models: modelList(),
-        capped: false,
-        cappedUntil: null,
-        capStrategy: "fresh-browser-session",
-        pinnedCapRetries: PINNED_CAP_RETRIES,
-        sessionResets,
+        capped: cappedUntil > now(),
+        capStrategy: "park-on-cap",
+        cappedUntil: cappedUntil > now() ? cappedUntil : null,
+        capParkMs: CAP_PARK_MS,
         lastCapAt: lastCapAt || null,
         warm: Boolean(warm && pageAlive(warm.page) && browserAlive(warm.browser)),
       });
@@ -512,8 +460,8 @@ async function handleFetch(request, env) {
     if (request.method !== "POST") {
       return json({ ok: false, error: "POST a JSON body { prompt, model? } (or GET for health/models)" }, 405);
     }
-    // A browser-launch cooldown is short; everything else is parsed and
-    // served. A cap from an earlier request never parks the endpoint.
+    // A browser-launch cooldown is short; a cap park answers capped
+    // in chatParkOnCap without launching a browser.
     if (rateLimitedUntil > now()) return json(knownRateLimited());
     if (env.VENICE_GUEST_ACCESS_CODE) {
       const auth = request.headers.get("authorization") || "";
@@ -525,7 +473,7 @@ async function handleFetch(request, env) {
     try {
       body = await request.json();
     } catch {
-      return json({ ok: false, error: "body must be JSON { prompt, model?, fresh?, pinned? }" }, 400);
+      return json({ ok: false, error: "body must be JSON { prompt, model?, pinned? }" }, 400);
     }
     const prompt = String(body?.prompt ?? "").trim();
     if (!prompt) return json({ ok: false, error: "prompt is required" }, 400);
@@ -541,17 +489,16 @@ async function handleFetch(request, env) {
     }
     const model = modelMeta(modelId);
     const pinned = body?.pinned === true || body?.pin === true || body?.pinModel === true;
-    return json(await chatWithSwitch(prompt, model, env, { fresh: body?.fresh === true, pinned }));
+    return json(await chatParkOnCap(prompt, model, env, { pinned }));
   }
 
   return {
     fetch: handleFetch,
     health: () => ({
-      capped: false,
-      cappedUntil: null,
-      capStrategy: "fresh-browser-session",
-      pinnedCapRetries: PINNED_CAP_RETRIES,
-      sessionResets,
+      capped: cappedUntil > now(),
+      cappedUntil: cappedUntil > now() ? cappedUntil : null,
+      capStrategy: "park-on-cap",
+      capParkMs: CAP_PARK_MS,
       warm: Boolean(warm && pageAlive(warm.page) && browserAlive(warm.browser)),
     }),
     dispose: disposeWarm,

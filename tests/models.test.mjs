@@ -86,9 +86,9 @@ describe('directModels()', () => {
     for (const m of guest) {
       assert.equal(m.auth, 'venice-guest');
       assert.equal(m.free, true);
-      assert.equal(m.tools, true);
+      assert.equal(m.tools, false, 'audit473: text tool protocol only');
       assert.equal(m.url, 'https://venice-guest.jayomer1234.workers.dev');
-      assert.match(m.quota, /~8-15 prompts per browser session, switches browser\/model on cap/);
+      assert.match(m.quota, /~8 replies\/day guest budget; cap parks the route 15 min, no rotation/);
     }
   });
 

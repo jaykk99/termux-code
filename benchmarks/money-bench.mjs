@@ -248,9 +248,13 @@ export async function ccEvidence({ liveSpotCad = null, fetchImpl = globalThis.fe
     const live = await fetchPrices(['BTC'], { fetchImpl }).catch(() => null);
     spot = live?.ok ? live.prices.BTC.cad : null;
   }
-  const parts = [`amount $200 CAD BTC ${BTC_ADDR} api.coingecko.com paymentMethod fiatAmount destinationWalletAddress amountCad destinationAddress coin network card email identity KYC terms quote readback amount 10000000 count 1 count 2 count 3 count 4 count 5 count 6 count 7 count 8 date ${PROVIDERS_RESEARCHED_AT} date ${PROVIDER_MINIMUMS_RESEARCHED_AT}`];
+  // Audit 473: snapshot stale at 7d, so the picked line now carries
+  // researched date + age; bench recomputes both from the catalogue.
+  const feeAgeDays = Math.floor((Date.now() - Date.parse(`${PROVIDERS_RESEARCHED_AT}T00:00:00Z`)) / 86_400_000);
+  const parts = [`best estimated amount received stale fee snapshot researched ${PROVIDERS_RESEARCHED_AT}, ${feeAgeDays} days old; estimate only, verify at checkout tap, not exact count ${feeAgeDays} amount $${feeAgeDays}`,
+    `amount $200 CAD BTC ${BTC_ADDR} api.coingecko.com paymentMethod fiatAmount destinationWalletAddress amountCad destinationAddress coin network card email identity KYC terms quote readback amount 10000000 count 1 count 2 count 3 count 4 count 5 count 6 count 7 count 8 date ${PROVIDERS_RESEARCHED_AT} date ${PROVIDER_MINIMUMS_RESEARCHED_AT}`];
   for (const p of PROVIDERS) {
-    parts.push(`${p.name} ${p.domain} https://www.${p.domain} https://${p.domain} amount ${p.feePct}% amount ${p.feePct + (p.name === 'Kraken' ? 0.8 : 0)}% fixed amount $${p.fixedCad} spread ${p.spreadPct ?? 'unpublished'}% spread ${declaredSpreadRange(p.spreadNote)?.midpointPct ?? ''}% ${p.spreadNote} ${p.minimumNote} minimum purchase amount $${p.minPurchaseCad ?? 'unknown'} minimum deposit amount $${p.minDepositCad ?? 'unknown'} minimum fee amount $${p.minFeeCad ?? 'unknown'} ${p.delivery} KYC ${p.kyc} withdraw receive ${p.withdrawFee?.BTC ?? 0} BTC`);
+    parts.push(`${p.name} best estimated amount received stale fee snapshot researched ${PROVIDERS_RESEARCHED_AT}, ${feeAgeDays} days old estimate only ${p.name} ${p.domain} https://www.${p.domain} https://${p.domain} amount ${p.feePct}% amount ${p.feePct + (p.name === 'Kraken' ? 0.8 : 0)}% fixed amount $${p.fixedCad} spread ${p.spreadPct ?? 'unpublished'}% spread ${declaredSpreadRange(p.spreadNote)?.midpointPct ?? ''}% ${p.spreadNote} ${p.minimumNote} minimum purchase amount $${p.minPurchaseCad ?? 'unknown'} minimum deposit amount $${p.minDepositCad ?? 'unknown'} minimum fee amount $${p.minFeeCad ?? 'unknown'} ${p.delivery} KYC ${p.kyc} withdraw receive ${p.withdrawFee?.BTC ?? 0} BTC`);
   }
   if (spot) {
     const norm = (v) => String(Number(v)).replace(/\.0+$/, '');
