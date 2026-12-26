@@ -196,25 +196,25 @@ test('465 gemma/MiMo demoted below exact-pass depth, not denylisted; Inferway ke
   }
   const rows = [
     ...demoted.map((name) => ({ name, count: 8, eta: 0, performance: 20, jobs: 9 })),
-    { name: 'koboldcpp/L3-8B-Stheno-v3.2', count: 1, eta: 0 },
+    { name: 'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M', count: 1, eta: 0 },
     { name: 'koboldcpp/gemma-4-E4B-it-Q4_K_M', count: 1, eta: 0 },
     { name: 'koboldcpp/mini-magnum-12b-v1.1', count: 1, eta: 0 },
   ];
   const picked = pickHordeUncensoredModels(rows);
   for (const id of demoted) {
     assert.ok(picked.includes(id), `${id} still in chain`);
-    assert.ok(picked.indexOf('koboldcpp/L3-8B-Stheno-v3.2') < picked.indexOf(id), id);
+    assert.ok(picked.indexOf('koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M') < picked.indexOf(id), id);
     assert.ok(picked.indexOf('koboldcpp/gemma-4-E4B-it-Q4_K_M') < picked.indexOf(id), id);
     assert.ok(picked.indexOf('koboldcpp/mini-magnum-12b-v1.1') < picked.indexOf(id), id);
   }
   const horde = (id) => ({ id, provider: 'horde', auth: 'horde', eta: 0, workers: 1 });
   const heavy = orderRoutes([
     ...demoted.map(horde),
-    horde('koboldcpp/L3-8B-Stheno-v3.2'),
+    horde('koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M'),
     horde('koboldcpp/Qwen4-35B-A3B-Uncensored'),
   ], 'heavy').map((m) => m.id);
   for (const id of demoted) {
-    assert.ok(heavy.indexOf('koboldcpp/L3-8B-Stheno-v3.2') < heavy.indexOf(id), `heavy ${id}`);
+    assert.ok(heavy.indexOf('koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M') < heavy.indexOf(id), `heavy ${id}`);
   }
   // Inferway PASS 3.9s: front rung unchanged, not demoted.
   const front = directModels({}).find((m) => m.provider === 'inferway');

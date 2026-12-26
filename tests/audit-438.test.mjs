@@ -173,7 +173,7 @@ describe('audit-438 Horde idle-bucket ordering', () => {
     // Audit 474: eta penalty capped at 8 + >=26B bonus, so eta24
     // Skyfall no longer pays 16.8 places; demoted gemma still seats
     // below it via the demoted bucket (order asserted above).
-    assert.ok(hordeIdleScore('aphrodite/TheDrummer/Skyfall-31B-v4.2', 24, 6) < hordeIdleScore('koboldcpp/L3-8B-Stheno-v3.2', 0, 1), 'proven big eta24 ahead of weak 8B eta0');
+    assert.ok(hordeIdleScore('aphrodite/TheDrummer/Skyfall-31B-v4.2', 24, 6) < hordeIdleScore('koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M', 0, 1), 'proven big eta24 ahead of weak 8B eta0');
   });
 
   it('eta0 pins seat ahead of eta24 inside the idle bucket (live catalogue)', async () => {
@@ -191,10 +191,10 @@ describe('audit-438 Horde idle-bucket ordering', () => {
     assert.ok(HORDE_DEMOTED_ORDER.has('koboldcpp/Angelic_Eclipse_12B'));
     assert.deepEqual(pickHordeUncensoredModels([
       { name: 'koboldcpp/Angelic_Eclipse_12B', count: 1, eta: 0, performance: 20, jobs: 9 },
-      { name: 'koboldcpp/L3-8B-Stheno-v3.2', count: 1, eta: 24, performance: 0, jobs: 0 },
+      { name: 'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M', count: 1, eta: 24, performance: 0, jobs: 0 },
       { name: 'koboldcpp/Qwen4-35B-A3B', count: 4, eta: 0, performance: 20, jobs: 9 },
     ]), [
-      'koboldcpp/L3-8B-Stheno-v3.2',
+      'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M',
       'koboldcpp/Angelic_Eclipse_12B',
     ]);
     assert.equal(isUncensoredLiveModel({ provider: 'horde', id: 'koboldcpp/Qwen4-35B-A3B' }), false);

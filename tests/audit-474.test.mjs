@@ -32,7 +32,7 @@ const run = promisify(execFile);
 const horde = (id, eta = 0, extra = {}) => ({ id, provider: 'horde', source: 'direct', label: id, eta, workers: 1, ...extra });
 const VESPER = 'koboldcpp/debug-Vesper-26B-A4B-Nocturne.i1-Q4_K_M_hb16';
 const RPB = 'koboldcpp/RPBizkit-Gemma4-v2-26B-A4B';
-const STHENO = 'koboldcpp/L3-8B-Stheno-v3.2';
+const STHENO = 'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M';
 const TOP = HORDE_PREFERRED_ORDER[0];
 
 test('474 present exact-pass requires known eta<=30; absent parks after best idle only', () => {
