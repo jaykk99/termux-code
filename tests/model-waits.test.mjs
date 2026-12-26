@@ -37,30 +37,32 @@ describe('moving Horde queue keeps waiting', () => {
   });
 });
 
-describe('Venice guest browser rate limit waits and retries', () => {
-  it('waits for the rate limit and retries the same model instead of failing or parking', async () => {
+describe('Venice guest rate limit parks, never retries (audit 474)', () => {
+  it('one guest call only: rate-limit failure parks the whole provider, no same-model retry', async () => {
     const guest = M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'none');
-    let calls = 0;
+    const sibling = M('venice-sibling', 'venice-guest', 'none');
+    const horde = M('koboldcpp/RPBizkit-Gemma4-v2-26B-A4B', 'horde', 'horde');
+    let guestCalls = 0;
     const events = [];
     const tracker = new FailureTracker();
-    const out = await completeWithFailover([guest], [{ role: 'user', content: 'hi' }], async () => {
-      calls += 1;
-      if (calls === 1) {
+    const out = await completeWithFailover([guest, sibling, horde], [{ role: 'user', content: 'hi' }], async (model) => {
+      if (model.provider === 'venice-guest') {
+        guestCalls += 1;
         const err = new Error('Venice guest: Browser Rendering rate limit (too many launches); retry in a minute');
         err.rateLimited = true;
         err.status = 429;
         throw err;
       }
-      return { text: 'answer after wait', toolCalls: [], assistantMessage: { role: 'assistant', content: 'answer after wait' } };
+      return { text: 'horde answer', toolCalls: [], assistantMessage: { role: 'assistant', content: 'horde answer' } };
     }, tracker, {
-      pinFirst: guest, pinStrict: true,
+      pinFirst: guest,
       veniceRateLimitWaitMs: 10,
       veniceRateLimitRetries: 2,
       onEvent: (event) => events.push(event),
     });
-    assert.equal(out.reply.text, 'answer after wait');
-    assert.equal(calls, 2, 'same model retried after waiting');
-    assert.ok(events.some((e) => e.type === 'provider-status' && e.status === 'rate-limit-wait' && e.waitMs === 10));
-    assert.equal(tracker.quotaRemainingMs('venice-guest'), 0, 'not parked as broken or capped');
+    assert.equal(out.reply.text, 'horde answer');
+    assert.equal(guestCalls, 1, 'exactly one guest call this turn, sibling never walked');
+    assert.ok(!events.some((e) => e.status === 'rate-limit-wait'), 'no 60s wait-retry');
+    assert.ok(tracker.quotaRemainingMs('venice-guest') > 0, 'whole guest provider parked');
   });
 });

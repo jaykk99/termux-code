@@ -412,6 +412,7 @@
     "tests/audit-470.test.mjs",
     "tests/audit-471.test.mjs",
     "tests/audit-472.test.mjs",
-    "tests/audit-473.test.mjs"
+    "tests/audit-473.test.mjs",
+    "tests/audit-474.test.mjs"
   ]
 }
