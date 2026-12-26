@@ -161,10 +161,13 @@ describe('audit-438 Horde idle-bucket ordering', () => {
 
   it('eta0 pins seat ahead of eta24 inside the idle bucket (guest pick)', () => {
     // Audit 444: Qwen/Qwen4-35B-A3B demoted (padlock partial FAIL)
-    // seats below both, eta 0 notwithstanding.
+    // seats below both, eta 0 notwithstanding. Audit 465:
+    // gemma-4-31B-it-heretic demoted too (exact reply missing
+    // closing brace), so non-demoted Skyfall leads despite eta24;
+    // demoted pair keeps idle-score order behind it.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
-      'koboldcpp/gemma-4-31B-it-heretic',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'koboldcpp/gemma-4-31B-it-heretic',
       'Qwen/Qwen4-35B-A3B',
     ]);
     assert.ok(hordeIdleScore('koboldcpp/gemma-4-31B-it-heretic', 0, 12) < hordeIdleScore('aphrodite/TheDrummer/Skyfall-31B-v4.2', 24, 6));
@@ -175,8 +178,8 @@ describe('audit-438 Horde idle-bucket ordering', () => {
     responder = () => jsonRes(rows);
     const models = await fetchHordeLiveModels({});
     assert.deepEqual(models.map((m) => m.id), [
-      'koboldcpp/gemma-4-31B-it-heretic',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
+      'koboldcpp/gemma-4-31B-it-heretic',
       'Qwen/Qwen4-35B-A3B',
     ]);
   });
@@ -194,17 +197,19 @@ describe('audit-438 Horde idle-bucket ordering', () => {
     assert.equal(isUncensoredLiveModel({ provider: 'horde', id: 'koboldcpp/Qwen4-35B-A3B' }), false);
   });
 
-  it('flagship-first idle order holds; Qwen3.8 demoted audit456 seats last', () => {
+  it('flagship-first idle order holds; demoted Qwen3.8/gemma seat last', () => {
     assert.deepEqual(pickHordeUncensoredModels([
       { name: ' koboldcpp/gemma-4-31B-it-heretic', count: 12, eta: 0 },
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 0 },
       { name: 'Qwen/Qwen3.8-Flash-Next', count: 4, eta: 10 },
       { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 20 },
     ]), [
+      // Audit 465: gemma-4-31B-it-heretic demoted below exact-pass
+      // depth (missing closing brace), behind demoted Qwen3.8 too.
       'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
-      'koboldcpp/gemma-4-31B-it-heretic',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
       'Qwen/Qwen3.8-Flash-Next',
+      'koboldcpp/gemma-4-31B-it-heretic',
     ]);
   });
 });

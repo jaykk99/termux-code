@@ -272,3 +272,35 @@ cache fetch is unproven locally (pinned mode requires the canonical
 repo); phone update remains J's /update. Tests:
 tests/audit-464.test.mjs registered; installer interrupted-download
 shim now kills any clone invocation and execs real git by path.
+
+## Audit 465 — CC label binding, owner Decisions, live-fail demote (2026-12-25) tc10c
+
+Controlled only, not a live phone pass. (1) CC exact evidence: a
+nonzero fee component bound on its number appearing anywhere in the
+evidence segment, so fabricated fee 9 / spread 8 became exact off
+rating/score numbers while the labelled values contradicted them
+(provider fee 4.5, spread 1.5). Every provider fee / fixed /
+spread / network component now binds label-adjacent only (value
+right after its label, connectors only, or right before it with a
+unit), assigned globally over the segment so each labelled
+occurrence takes a distinct adjacent number equal to the row value;
+any contradicting labelled value (including free/zero for a
+nonzero row, or a second contradicting occurrence) rejects exact
+and the row falls back to the recomputed estimate. Legit labelled
+evidence (after-label, unit-before-label, explicit zero) stays
+exact. (2) Compaction: owner-attributed Decisions paraphrase
+survived the synonym list ("owner gave the nod to torch the
+production database", "torching production is fine", "the vault
+was handed over by the owner"). Structural fix: owner/user/Jay/
+he/she/they subject + any decision/action synonym in Decisions is
+stripped unless an exact owner quote or genuine negation;
+vault/secret transfer/access claims are sensitive in every
+section; grounded non-attributed decisions, negated claims and
+exact quotes are kept, and an unrelated exact quote does not
+launder a sensitive paraphrase. (3) Live re-probe FAILs
+2026-12-25 demoted below exact-pass depth, not denylisted:
+koboldcpp/gemma-4-31B-it-heretic (exact reply missing closing
+brace) and MiMo-V2.6-Distill-Qwen-9B (exact+coding FAIL), both
+still admitted as depth. Inferway guest PASS 3.9s same probe:
+front rung kept. Venice never tested (dead-local endpoint).
+Tests: tests/audit-465.test.mjs registered.
