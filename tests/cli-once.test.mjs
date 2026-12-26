@@ -96,11 +96,11 @@ async function sandbox(gatewayUrl) {
   return { home, project };
 }
 
-function runCli(args, { home, project }, extraEnv = {}) {
+function runCli(args, { home, project }, extraEnv = {}, { scripted = true } = {}) {
   return new Promise((resolve) => {
     // These transcripts are scripted and cannot answer the live-only
     // planning/verification prompts; the benchmark suites pass the same flag.
-    const child = spawn(process.execPath, [BIN, ...args, '--scripted'], {
+    const child = spawn(process.execPath, [BIN, ...args, ...(scripted ? ['--scripted'] : [])], {
       cwd: project,
       env: { ...process.env, HOME: home, TERMUX_CODE_NO_UPDATE: '1', ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1636,9 +1636,12 @@ it('totals a four-line invoice through the CLI without a model call', async () =
   const stub = await stubGateway([FINAL]);
   const ctx = await sandbox(stub.url);
   try {
-    const out = await runCli(['--json', '-p', 'Calculate $1,245.80 + $287.35 - $119.99 + $0.015'], ctx);
+    const out = await runCli(['--json', '-p', 'Calculate $1,245.80 + $287.35 - $119.99 + $0.015'], ctx, {}, { scripted: false });
     assert.equal(out.code, 0, out.stderr);
-    assert.equal(JSON.parse(out.stdout).answer, '$1413.18');
+    const result = JSON.parse(out.stdout);
+    assert.equal(result.answer, '$1413.18');
+    assert.equal(result.execution.completionCalls, 0);
+    assert.equal(result.execution.runLimits.slices, 1);
     assert.equal(stub.seen.length, 0);
   } finally {
     await new Promise(resolve => stub.server.close(resolve));
