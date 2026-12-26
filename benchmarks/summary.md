@@ -1240,3 +1240,76 @@ money moved, Real $0.
 Tests: tests/audit-491.test.mjs registered, full suite
 4614 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 492 — served operated-By/Under/Via/From, CC netAmount/places/notes, anchor end-of-story/bans, duplicate guestBroker/status, backend dealer/fleet-words (2026-12-26)
+
+491 top5 verified first, all five real.
+(1) Served operated/backed/performed/brokered/vendored/
+deployed/instantiated By, generated/inferred/produced Under,
+routed/dispatched/created/produced/supplied/delivered From,
+produced/generated/handled/processed/executed/authored Via,
+servedVia other, ambiguous dealer/vendor/supplier/operator/
+performer/distributor/reseller/platform/bridge/pipeline/
+loadBalancer (+Id/Name), and scripted/hardcoded/static/
+ruleBased/heuristic/approximated/recorded/intercepted/
+rewritten/edited/trimmed/truncatedResponse flags passed a
+strict pin. Strong any value, ambiguous carrier any /
+top-level model-shaped only. Careful: quantized/distilled/
+truncated stay honest, never flags.
+(2) CC netAmount/proceeds/remittance/disbursement/transfer/
+walletCredit/quoted/settlement/clear/spendable/usable/
+balance/account/deposit/withdrawable/redeemable/cashOut/
+exit/liquidation false, eligible/service/market/permitted/
+allowed/coverage/reach/customer/buyer/purchaser/residency/
+resident(s)/citizens/nationals places without Canada, wire/
+cash/US-citizens/miner/withdrawal fees-charges deducted/
+retain/rounded/spread/liquidity/congestion/inventory/stock/
+fill-capped notes verified exact and won best. Careful
+domicile/domiciled US and honest true/Canada stay exact.
+(3) Anchor end-of-story/period/locked/last-word/no-discussion/
+non-negotiable/take-it-or-leave-it/or-bust/just-nothing-else/
+champion/winner/always/moving-hereafter and out-with/evict/
+exile/dead/RIP/wave-goodbye/kiss-goodbye/must-go/take-out/
+never/absolutely-finished/through-with never extracted or
+superseded. Bare prefer is not a final word (targeted:
+prefer-over supersedes only the named thing).
+(4) Duplicate guest dealer/performer/engine/runtime/pipeline/
+operator/instance names, guestBroker/Vendor/Operator/
+Endpoint/Instance/Engine/Runtime/Platform/Hub/Bridge/Router/
+Via/Through/Mode/Access/Enabled, By/Under/Via/From fields,
+automaticGuestMode entered automatic plans; intermittent/
+backlogged/timedOut/cooling/starting status and handling/
+operation/delivery/vendor/engine/endpoint/instance latency
+won the merge; degraded/busy/backlogged/paused/unreachable/
+intermittent/limited/slow/failing/timedOut/erroring booleans
+OR-merge. Guest safest.
+(5) Backend present-null item4 fields minted depth; dealer/
+supplier/operator/executor/processor/handler/performer/
+runner/engine/runtime/deployment/endpoint/instance/replica/
+shard/partnership/platform/system/infrastructure/fabric/
+backbone/spoke/tunnel/pipeline/loadBalancer/distributor/
+reseller/wholesaler/retailer/merchant/storefront/outlet/
+depot/warehouse/treasury/custodian/settlement/clearing/
+ledger/exchangeHouse/tradingDesk/orderBook/liquidity/model/
+gpu/server/host compounds/pool/backend words minted depth;
+Inferway in item4 fields counted depth 1. Unknown canonical,
+custom:backend/horde-any real, aggregator/reseller/router
+as a provider name stays a real route.
+Live bounded 2026-12-26, catalogue first (19 Horde rows both
+checks; Vesper absent, no call), strict served, TOOL_OK +
+CODE 42 + PADLOCK 759 prompt (3 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored PASS 34.6s exact served,
+toolCall echo TOOL_OK, TOOL_OK/42/759; RPBizkit eta62/q2154
+PASS 7.0s exact served, toolCall + tokens; Stheno v3.2
+eta26/q350 PASS 46.8s exact served, toolCall + tokens —
+already demoted depth only (487), one pass does not undemote.
+Refusals 0. Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+38/38 pass, refusals 0, invented 0 in those checks; live money
+bench not run (would exceed the max-6 live bound), no real
+money moved, Real $0.
+Tests: tests/audit-492.test.mjs registered, full suite
+4626 pass / 1 fail / 1 skipped; the one fail is the timing
+test timeouts.test.mjs ticks under load, passing isolated
+34/34 on rerun.
+Phone unproven until /update plus a real phone task.
