@@ -538,3 +538,50 @@ depth, no invented new demote). Venice untouched (dead-local
 endpoint). Money bench 9/9, refusals 0, invented 0. Tests:
 tests/audit-478.test.mjs registered, full suite 4505 pass /
 0 fail / 1 skipped.
+
+## Audit 479 — escaped pending, identity, served conflict, CC bound, anchor (2026-12-26)
+
+Pending: backslash-escaped paths unescape shell-accurately in
+tokens, segment splitting, redirects, containment, mutators,
+flag paths, find roots/outputs and sed file args (\/tmp,
+\../out, link\/out, -t\/tmp, --output=\/tmp, find \/tmp
+-delete, sed -i ... \/tmp/f all unknown; escaped local paths
+stay provable). Identity: Venice guest separator folding now
+covers slash/backslash/plus/colon/pipe, concatenated
+veniceguest, unicode hyphens/dashes, zero-width/format chars,
+fullwidth and percent-encoded separators — never automatic in
+any spelling; duplicate id case merges as one route; safest
+merge covers context/maxTokens/score/rank/priority/health
+(worst status + most strikes)/speed/quality/capabilities
+(intersect/AND)/timeout/retries plus nested settings/stats/
+pricing and envKey conflict drop. Strict served: ALL present
+served identities must agree with the pin — servedModel=pin
+beside hordeWorker/guestModel/model/meta/model_id=other, wire
+model-vs-meta and HF model-vs-model_id conflicts, and stream
+chunk identity changes all reject; conflicts record on the
+attempt and credit/strike nobody. CC: bound-quote coin/pay/
+price agreement everywhere (SOL @3000 row inside a $30 BTC
+@1000 ranking never verified exact, never routes, never the
+comparison best), unknownFees must be an explicit string list
+(string form never verifies), strict decimal types for exact
+amounts/fees (hex/string/boolean never verify; decimal strings
+rank as estimates only). Anchor: switch/correction/actually/
+never/banned/do-not, SQLite not Postgres, Postgres -> SQLite
+arrow, scrap/new-plan/from-now shapes extract and supersede
+the earlier must-use clause; bare do-not-delete stays a ban,
+not a correction. Residuals: secret space/is labels, bracket
+labels, pipe labels and encoded equals/colon redact with
+secretKinds parity and benign prose preserved; session
+create/rename/fork return titles and related() suggestions
+redact secret-shaped titles; snag null/empty-state milestone
+decays once, not every lap. Live bounded 2026-12-26,
+catalogue first (19 Horde rows), strict pin, exact served
+verified, one combined tool+coding+padlock prompt per route:
+Inferway qwen/qwen4-35b-a3b-uncensored PASS all legs 21.6s;
+Vesper eta0/q0 exact PASS all legs 3.7s; RPBizkit eta0/q0
+exact PASS all legs 9.5s; Stheno eta70/q3452 exact served
+code+padlock PASS 5.5s, tool leg format miss (list_dir {path}
+instead of exact tool_call; already demoted depth, watch, no
+new demote). Venice untouched (dead-local endpoint). Money
+bench 9/9, refusals 0, invented 0. Tests:
+tests/audit-479.test.mjs registered, full suite 4511 pass / 0 fail / 1 skipped.
