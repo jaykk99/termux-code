@@ -350,6 +350,38 @@ it('exits nonzero when autopilot stalls after real work and a repeated answer', 
   }
 });
 
+it('exits 1 when a money task leaves a wrong payouts.json and never marks it verified', async () => {
+  const prompt = [
+    'DELIVERABLE: Write payouts.json in the workspace root.',
+    'SUCCESS CHECK: payouts.json has exact two-decimal payouts for C001 and C002 and their sum.',
+    '- basic: platform fee 290 bps of gross; holdback 500 bps',
+    '- pro: platform fee 190 bps of gross; holdback 300 bps',
+    '- US: 825 bps.',
+    '- FR: 2000 bps.',
+    'C001 | gross=100.00 | country=US | plan=basic',
+    'C002 | gross=250.05 | country=FR | plan=pro',
+  ].join('\n');
+  const wrong = JSON.stringify({ payouts: { C001: '2.29', C002: '2.29' }, total_payout: '4.58' });
+  const stub = await stubGateway([
+    { text: 'Done.' },
+    { text: 'Done.' },
+  ]);
+  const ctx = await sandbox(stub.url);
+  try {
+    await fs.writeFile(path.join(ctx.project, 'payouts.json'), wrong);
+    const out = await runCli(['--json', '--yes', '--no-commit', '-p', prompt], ctx);
+    assert.equal(out.code, 1, out.stderr);
+    const payload = JSON.parse(out.stdout);
+    assert.equal(payload.ok, false);
+    assert.ok(['finish_check_failed', 'money_report_unverified'].includes(payload.execution.stopReason), String(payload.execution.stopReason));
+    assert.ok(payload.execution.finishCheck?.ok === false || payload.execution.moneyReportCheck?.ok === false, JSON.stringify(payload.execution));
+    assert.equal(payload.completionState, 'partial', 'a wrong payouts.json is never verified');
+  } finally {
+    await new Promise(resolve => stub.server.close(resolve));
+    await fs.rm(ctx.home, { recursive: true, force: true });
+  }
+});
+
 it('sends relevant workspace excerpts to a new chat and keeps them out of its saved prompt', async () => {
   const stub = await stubGateway([FINAL]);
   const ctx = await sandbox(stub.url);

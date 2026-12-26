@@ -14165,7 +14165,7 @@ async function main(workspaceOverride = null) {
     // must still exit nonzero for scripts and unattended callers.
     const runExitCode = autopilot
       ? ((ok && autopilot.complete) ? 0 : 1)
-      : ((ok && completion.state === 'verified') ? 0 : 1);
+      : ((ok && completion.state === 'verified' && metrics.finishCheck?.ok !== false) ? 0 : 1);
     if (headlessStream) {
       headlessStream.phase('finalizing', { completion_state: completion.state });
     }
