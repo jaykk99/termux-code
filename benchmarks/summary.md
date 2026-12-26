@@ -1435,3 +1435,71 @@ Tests: tests/audit-493.test.mjs registered, full suite
 Postgres-not-allowed anchor (493 banOnly change), fixed and
 passing isolated with audit-493/task-drift 15/15.
 Phone unproven until /update plus a real phone task.
+
+## Audit 494 — STRUCTURAL generic patterns, not lexicon treadmill (2026-12-26)
+
+Unknown is unproven, safest bound, careful exceptions explicit.
+Novel-stem probes (zorp/wobble/custodian/annihilate shapes, not
+list membership): models 636/637 (bare explicit backend 'zorp'
+is a named backend like 'acme', not unknown), CC 302/302,
+anchor 370/373 (Lock/sealed/locked earlier thing affirm, probe
+expectation wrong). Audit493 listed bypasses kept as regression
+samples in tests/audit-494.test.mjs.
+(1) Served: any *By/*Under/*Via/*From/*Through/*To/*With field
+strong identity whatever its stem; guest*/automaticGuest*/*Guest
+prefix/suffix strong; any unknown key ambiguous (any string in a
+carrier, model-shaped slash at top level); any unknown true
+boolean/flag word conflict. Careful quantized/distilled/
+truncated/generated, lastModified/timestamps/validFrom, bare
+worker/pod/host, endpoint URLs, descriptive text, textMode/
+textProtocol/repaired, reasoning/thinking fragments stay honest
+(live Inferway reasoning fragments and RPBizkit textProtocol
+caught and fixed, see live below).
+(2) CC: any false noun strips exact unless negating a bad flag
+or KYC/step/only requirement (minFeeApplied:false honest); any
+unknown true flag strips unless positive/capability/amount/
+accepted/included/locked/guaranteed/final; any place-like value
+without Canada strips whatever its key; generic note grammar
+(only/declined/deducted/may-apply/plus/extra/subject-to/
+Canada-negative/foreign/US/amount-may-move). Careful domicile/
+KYC/honest Canada/CAD/credit-card/accepted/included/net-after
+stay exact.
+(3) Anchor: final/ban grammar generic by shape+class+context
+(leading/trailing/colon/is-phrase/verb+thing/thing+verb/
+phrasal incl check-off/comparison/anything-but/no-never-ever/
+sentence-final marker, framing strips Use-X-now/Only-use-X/
+Henceforth-X/Update:-use-X). Bare prefer non-final, prefer-over
+targeted, task/descriptive/maybe/example non-final, affirm
+earlier thing drops nothing collateral, ordinary prose
+(Build it before testing, Without a doubt, Update the file)
+not a correction.
+(4) Duplicate: guest*/automaticGuest*/*Guest any-field marker
+safest, unknown status/health worst, unknown bool OR-merge
+(capability/positive AND), any *Ms/*TimeMs/*LatencyMs/*Latency/
+*Time latency max, negative/missing bounds unknown.
+(5) Backend: present-null any identity-ish/unknown field never
+depth (honest-nullable catalogue fields stay depth), unknown-
+word compounds generic segment canonical unknown, Inferway any
+field one depth, custom:backend + horde/any + provider-name
+(franchise/agent/owner/center/site/gateway) real, entity colon
+named compound real.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call), strict served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (6 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored exact served toolCall echo
+TOOL_OK 19.0s, re-probe 67.5s exact served toolCall (reasoning
+fragments falsely conflicted, fixed), final re-probe PASS 5.1s
+exact served strict toolCall echo TOOL_OK, text 42/759 legs
+missed (tool only); RPBizkit eta0/q0 exact served toolCall echo
+TOOL_OK 25.0s and 35.4s (textProtocol:true falsely invalid,
+fixed), text legs missed, proven rung kept; Stheno v3.2
+eta26/q350 exact served text TOOL_OK/CODE 42/PADLOCK 759
+23.6s, no tool call, stays demoted depth only. Refusals 0.
+Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run (max-6 live bound
+used), no real money moved, Real $0.
+Tests: tests/audit-494.test.mjs registered, full suite
+4639 pass / 0 fail / 1 skipped (4640 tests).
+Phone unproven until /update plus a real phone task.
