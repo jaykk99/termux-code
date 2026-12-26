@@ -19,7 +19,16 @@ while a route might recover.
    idle is `eta` <= 30s. Cold race ordering seeds the proven direct/no-eta
    front route (Inferway only) at ~3s and cold Horde generation at ~15s on top of
    queue eta, so the cold pair is Inferway lead + Horde hedge instead of
-   Horde+Horde; a warm latency EMA replaces both seeds. The 429 race-park
+   Horde+Horde; a warm latency EMA replaces both seeds. The seed is floored
+   by observed p50 latency samples persisted in route health (audit 461:
+   live 27.1s vs idle Horde 15.4-16.5s must not re-seed at 3s next process;
+   EMA alone flatters [3s, 27s] to ~10s). Two consecutive samples >15s
+   demote the Inferway backend (both alias ids) behind the first idle
+   Horde rung in race AND sequential order (race unavailable still pays
+   idle Horde first) until a fresh fast sample or 30-min expiry; no idle
+   Horde, warm-fast, and exact pins keep the front. When Inferway leads
+   an idle Horde hedge, the learned hedge window is clamped to 6-8s of
+   no first token (learned windows can widen to 45s; no t0 duplicate). The 429 race-park
    check covers only the chosen racers, not every candidate. If every Horde
    route is parked or too long, the walk goes straight to direct/browser
    routes. Idle rungs first, early-abandon queues nobody picks up, resume
