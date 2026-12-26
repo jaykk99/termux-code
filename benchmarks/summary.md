@@ -185,3 +185,39 @@ timer. Live bounded 2026-12-25: Inferway qwen4 exact-tool PASS
 koboldcpp/Qwen4-35B-A3B-Uncensored (eta 11, 1 worker) exact-tool
 PASS 6.1s; no exact demote earned. Venice untouched (dead-local
 endpoint). Tests: tests/audit-461.test.mjs registered.
+
+## Audit 462 — CC fee minimums: known CAD floors exclude, unknown flagged (2026-12-25) tc10c
+
+Controlled only, not a live pass. rankProviders priced any pay>0
+with no minimum purchase/fee, so a small buy overstated routes
+checkout would reject. Official provider pages read 2026-12-25,
+only numbers actually read encoded, only exact CAD amounts applied
+(foreign/up-to amounts never converted or relabelled CAD): Kraken
+card minimum purchase 12.50 CAD
+(https://support.kraken.com/ch/articles/360060101312-faq-s-about-buying-instantly),
+Banxa Canada CAD Visa/Mastercard minimum 20 CAD
+(https://support.banxa.com/en/support/solutions/articles/44002625875-transaction-limits-for-individuals),
+Newton minimum deposit 10 CAD, not a trade minimum, no card
+(https://www.newton.co/coins/bitcoin). No exact CAD minimum
+purchase/fee published on the pages read for Coinbase (minimum
+varies by crypto/payment method,
+https://help.coinbase.com/coinbase/trading-and-funding/buying-selling-or-converting-crypto/how-do-i-buy-digital-currency),
+MoonPay (minimum buy $20 or equivalent, direct minimum fee up to
+$3.99 below an unstated threshold raised for non-USD,
+https://support.moonpay.com/en/articles/389117-payment-methods-settlement-times-and-limits
+and https://www.moonpay.com/legal/pricing_disclosure), Transak
+(certain methods subject to a minimum fee, amount unstated,
+https://transak.com/glossary/minimum-fee and
+https://support.transak.com/en/articles/7846060-payment-methods-fees-and-limits),
+Ramp (card minimum fee up to EUR 2.49 local equivalent,
+https://rampnetwork.com/pricing-policy), or Shakepay (no minimum
+found on official help pages searched,
+https://help.shakepay.com/en/articles/10273956-us-dollars); every
+minFeeCad stays null (unknown, not zero). Below a known CAD
+minimum the row is ok:false/belowMinimum with the exact blocker
+(amount, shortfall, increase-to) and never routes (pickRoute and
+buildCcPlan recompute enforce it); unknown minimums flag
+unknownFees estimate-only; buyCalc floors a known minimum fee at
+max(pct+fixed, minFee). Normal 200 CAD ranking unchanged
+(Coinbase > Kraken > Banxa > Transak at the test price). Tests:
+tests/audit-462.test.mjs registered.
