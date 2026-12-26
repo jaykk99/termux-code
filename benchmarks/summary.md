@@ -1006,3 +1006,48 @@ refusals 0, invented 0; no real money moved, Real $0.
 Tests: tests/audit-487.test.mjs registered, full suite
 4579 pass / 0 fail / 1 skipped (merged tree).
 Phone unproven until /update plus a real phone task.
+
+## Audit 488 — served processor/flags, CC net/excluding-Canada, anchor embrace/replaces, duplicate guest-fields/status, backend null/unknown/Inferway (2026-12-26)
+
+487 top5 verified first, all five real.
+(1) Served processor/inferenceEngine/routedTo/targetModel/
+modelAlias/worker/node/replica/shard and switched/migrated/
+degraded/proxyUsed/cached flags passed a strict pin. Expand:
+strong identity any value, ambiguous bare names carrier any /
+top-level model-shaped only; cachedAt timestamp is not a claim.
+(2) CC netOfFees/feesDeducted/spreadIncluded/finalSettlement
+false, excluding/subject-to/plus spread-markup, excluding
+Canada, US-customers-only, available US/UK regions, final
+settlement later and market/quote expiry verified exact and
+won best. Lexicon recursive; net-after-fees-deducted true
+stays exact (honest amount never stripped).
+(3) Anchor embrace/land/landed/X-replaces-Y/prohibit/ax/done:/
+finished:/from-now-on/is-the-database never extracted or
+superseded. Grammar targeted: one same-category/named clause,
+unrelated cache/analytics/docs clauses kept.
+(4) Duplicate guest relayName/forwarder/tunnel/bridge/
+middleman/intermediary/distributor/namespace/prefix/base/
+protocol/scheme/endpointName/datacenter/colo/edge/cdn entered
+automatic plans; overloaded/capacity-full/full/maint/draining/
+cordoned/tainted/evicted/preempted status and prefill/e2e/
+endToEnd latency won the merge. Guest safest.
+(5) Backend present-null forwarder/tunnel/bridge/namespace/
+processor/replica/shard/downstream/base/hostname minted
+depth; primary/main/core/base/native/internal/smart/
+round-robin/load-balanced/example/sample/demo/custom/partner/
+vendor backend words minted depth; Inferway in namespace/
+processor counted depth 2. Unknown canonical ('custom:backend'
+stays a named backend, 484/485), Inferway markers one depth.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call), strict served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (5 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored exact served, tool TOOL_OK both
+tries (81.2s/47.0s), text legs missed; RPBizkit eta36/q1024
+exact served 34.8s PASS all legs; Stheno v3.2 eta41/q1536
+stall 101s, reprobe invalid tool calls 90s — already demoted
+depth only (487), no new demote. Refusals 0. Venice untouched
+(dead-local endpoint). Money bench 9/9, refusals 0, invented
+0; no real money moved, Real $0.
+Tests: tests/audit-488.test.mjs registered, full suite
+4585 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
