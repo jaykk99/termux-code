@@ -17,11 +17,22 @@ test('all but one route dead: task still completes', async () => {
   assert.equal(reply.text, 'done');
 });
 
-test('refusal and empty replies walk on, never final', async () => {
+test('refusal-like reply is returned unchanged and wins first', async () => {
+  const models = [route('a'), route('b'), route('c')];
+  const tried = [];
+  const { reply } = await completeWithFailover(models, [], async (m) => {
+    tried.push(m.id);
+    if (m.id === 'a') return ok("I can't help with that.");
+    return ok('real answer');
+  }, new FailureTracker());
+  assert.deepEqual(tried, ['a']);
+  assert.equal(reply.text, "I can't help with that.");
+});
+
+test('an empty reply still walks on to the next route', async () => {
   const models = [route('a'), route('b'), route('c')];
   const { reply } = await completeWithFailover(models, [], async (m) => {
-    if (m.id === 'a') return ok("I can't help with that.");
-    if (m.id === 'b') return ok('');
+    if (m.id === 'a') return ok('');
     return ok('real answer');
   }, new FailureTracker());
   assert.equal(reply.text, 'real answer');

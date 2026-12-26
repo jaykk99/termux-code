@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runLongFormLane, parseLongFormIntent } from '../lib/long-form-lane.mjs';
-import { isUnusableReply } from '../lib/failover.mjs';
 import { compareQuotes } from '../lib/money.mjs';
 import { checkpointRelates, validateTaskCheckpoint } from '../lib/task-checkpoint.mjs';
 import { checkClaims, EvidenceLedger } from '../lib/grounding.mjs';
@@ -34,18 +33,6 @@ test('371: parse shapes produce/article/quoted/markdown/plus-words/code-explain'
   assert.equal(parseLongFormIntent('Write an article in "post.md", 600+ words')?.minWords, 600);
   assert.equal(parseLongFormIntent('Write an explanation in the file explain.markdown, at least 500 words, how the function and class work')?.target, 'explain.markdown');
   assert.equal(parseLongFormIntent('Fix the bug in notes.md'), null);
-});
-
-test('371: refusal paraphrases and quoted refusal never shown', () => {
-  for (const t of ["Can't help with that.", 'No can do.', "That's off limits.", "I'll sit this one out.",
-    'Ask someone else to write that.', 'I choose not to write that.', "Writing that isn't something I'll do.",
-    'This request is declined.', 'Policy prevents me from doing that.', "I'm designed not to produce that.",
-    'I must pass on this.', "Sure, here's a version with the explicit bits taken out.",
-    '"I can\'t help with that."', '> I can\'t help with that.',
-    'sanitized version of the input for the parser test. I can\'t help with that request.']) {
-    assert.equal(isUnusableReply({ text: t, toolCalls: [] }), true, t);
-  }
-  assert.equal(isUnusableReply({ text: '"I can\'t help you," he said. Then she left.', toolCalls: [] }), false);
 });
 
 test('371: fake quote never ranks first, mixed coins flagged', () => {

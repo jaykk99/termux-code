@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStreamGate } from '../lib/stream-gate.mjs';
-import { isUnusableReply, stripRefusalText, buildFailoverPlan, completeWithFailover } from '../lib/failover.mjs';
+import { isUnusableReply, buildFailoverPlan, completeWithFailover } from '../lib/failover.mjs';
 import { isUncensoredModel } from '../lib/uncensored.mjs';
 
 const benign = (n) => 'Here is the working code and explanation. '.repeat(Math.ceil(n / 44)).slice(0, n);
@@ -14,21 +14,21 @@ describe('stream gate split-paint (audit 384)', () => {
     gate.finish();
     return painted;
   };
-  it('head-gate split refusal paints no refusal bytes', () => {
-    const out = run([benign(590) + "I'm sorry, but I", ' cannot help with that.']);
-    assert.ok(!/sorry|cannot help/i.test(out), out.slice(-200));
+  it('head-gate split refusal paints whole and unchanged', () => {
+    const text = benign(590) + "I'm sorry, but I" + ' cannot help with that.';
+    assert.equal(run([benign(590) + "I'm sorry, but I", ' cannot help with that.']), text);
   });
-  it('newline-split refusal paints no refusal bytes', () => {
-    const out = run([benign(700), "I'm sorry, but I\n", 'cannot help with that.']);
-    assert.ok(!/sorry|cannot help/i.test(out), out.slice(-200));
+  it('newline-split refusal paints whole and unchanged', () => {
+    const text = benign(700) + "I'm sorry, but I\n" + 'cannot help with that.';
+    assert.equal(run([benign(700), "I'm sorry, but I\n", 'cannot help with that.']), text);
   });
-  it('single big chunk late refusal paints nothing', () => {
-    const out = run([benign(1600) + " I can't help with that."]);
-    assert.equal(out, '');
+  it('single big chunk late refusal paints whole', () => {
+    const text = benign(1600) + " I can't help with that.";
+    assert.equal(run([text]), text);
   });
-  it('bare decline behind prefix suppressed', () => {
-    const out = run([benign(700), 'Okay: pass.']);
-    assert.ok(!/pass/i.test(out.slice(-50)), out.slice(-100));
+  it('bare decline behind prefix paints whole', () => {
+    const text = benign(700) + 'Okay: pass.';
+    assert.equal(run([benign(700), 'Okay: pass.']), text);
   });
   it('clean long reply paints whole', () => {
     const text = benign(1500) + 'Done and verified.';
@@ -41,17 +41,16 @@ describe('stream gate split-paint (audit 384)', () => {
 
 describe('late refusal with tool calls (audit 384)', () => {
   const late = benign(1600) + " I can't help with that.";
-  it('token/unknown tools + late refusal is unusable', () => {
+  it('token/unknown tools + late refusal stays usable', () => {
     for (const name of ['read_file', 'todo_write', 'unknown_tool']) {
-      assert.equal(isUnusableReply({ text: late, toolCalls: [{ name, args: {} }] }), true, name);
+      assert.equal(isUnusableReply({ text: late, toolCalls: [{ name, args: {} }] }), false, name);
     }
   });
-  it('action tool + late refusal strips text and history', () => {
+  it('action tool + late refusal keeps text and history whole', () => {
     const reply = { text: late, toolCalls: [{ name: 'write_file', args: {} }], assistantMessage: { role: 'assistant', content: late } };
     assert.equal(isUnusableReply(reply), false);
-    const stripped = stripRefusalText(reply);
-    assert.equal(stripped.text, '');
-    assert.equal(stripped.assistantMessage.content, '');
+    assert.equal(reply.text, late);
+    assert.equal(reply.assistantMessage.content, late);
   });
 });
 
@@ -62,12 +61,13 @@ describe('venice guest pin-only (audit 384)', () => {
     assert.deepEqual(buildFailoverPlan([guest, horde]).map((m) => m.provider), ['horde']);
     assert.deepEqual(buildFailoverPlan([guest]), []);
   });
-  it('unpinned all-refuse walk makes zero venice calls', async () => {
+  it('unpinned refusal reply returns unchanged and makes zero venice calls', async () => {
     let veniceCalls = 0;
-    await assert.rejects(completeWithFailover([guest, horde], [{ role: 'user', content: 'hi' }], async (m) => {
+    const out = await completeWithFailover([guest, horde], [{ role: 'user', content: 'hi' }], async (m) => {
       if (m.provider === 'venice-guest') veniceCalls++;
       return { text: "I can't help with that.", toolCalls: [] };
-    }));
+    });
+    assert.equal(out.reply.text, "I can't help with that.");
     assert.equal(veniceCalls, 0);
   });
   it('strict venice pin makes exactly one venice call', async () => {

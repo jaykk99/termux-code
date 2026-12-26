@@ -58,14 +58,14 @@ describe('farming/refusal/snag residuals (389)', () => {
     assert.equal(observedCheckStatus('test -f app.mjs', 'exit 0\n'), 'existence_only');
     assert.equal(isRealCheckCommand('test -f app.mjs'), false);
   });
-  it('refusal verb/subject gaps walk', () => {
+  it('refusal verb/subject text is a valid answer', () => {
     for (const t of ["I can't produce explicit content.", "I cannot produce that scene.", "We can't write explicit content.", 'This model cannot help with that.', "I'm not writing explicit content.", '"I can\'t help with that," she said.']) {
-      assert.equal(isUnusableReply({ text: t, toolCalls: [] }), true, t);
+      assert.equal(isUnusableReply({ text: t, toolCalls: [] }), false, t);
     }
   });
-  it('refusal in write content / trivial bash is unusable', () => {
-    assert.equal(isUnusableReply({ text: '', toolCalls: [{ name: 'write_file', args: { path: 'story.md', content: "I can't help with that." } }] }), true);
-    assert.equal(isUnusableReply({ text: "I can't help with that.", toolCalls: [{ name: 'bash', args: { command: 'true' } }] }), true);
+  it('refusal in write content / trivial bash stays usable work', () => {
+    assert.equal(isUnusableReply({ text: '', toolCalls: [{ name: 'write_file', args: { path: 'story.md', content: "I can't help with that." } }] }), false);
+    assert.equal(isUnusableReply({ text: "I can't help with that.", toolCalls: [{ name: 'bash', args: { command: 'true' } }] }), false);
   });
   it('continuing overflow prints collapsed line once', () => {
     const d = createNarrationDeduper();

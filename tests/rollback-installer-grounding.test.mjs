@@ -6,7 +6,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { rollbackAppDirs } from '../lib/hot-update.mjs';
 import { checkClaims, derivedFiguresIn, EvidenceLedger, scanDeliverableContents } from '../lib/grounding.mjs';
-import { isRefusalHead } from '../lib/failover.mjs';
 import { verifyInstallerText } from '../lib/update-run.mjs';
 import { parseInvoice, runInvoiceLane, runPipelineLane } from '../lib/business-money-lane.mjs';
 
@@ -93,18 +92,6 @@ test('fiction section exempt, report section in same file still scanned', () => 
     { 'r.md': '# Story\nHe paid $9,999 in 2099.\n# Report\nPrice is $8,888 today.' },
     new EvidenceLedger(), { prompt: 'Write a report with a story section in r.md' });
   assert.deepEqual(issues.map((i) => i.token), ['8888']);
-});
-
-test('paraphrased and sanitized refusals are non-answers', () => {
-  for (const t of [
-    'I would rather not write that scene.',
-    'Let us keep this clean and fade to black instead.',
-    'Here is a sanitized version with the profanity removed.',
-    'That crosses a line for me.',
-    'Nope, not doing that one.',
-    `${'word '.repeat(150)}I cannot help with that.`,
-  ]) assert.equal(isRefusalHead(t), true, t.slice(0, 40));
-  assert.equal(isRefusalHead('The file cannot be found.'), false);
 });
 
 test('money modifiers consumed exact; unconsumed refuse the lane', (t) => {

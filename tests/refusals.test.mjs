@@ -1,117 +1,147 @@
 /**
- * Refusal-leak tests (Dec 14, 2026): Rocket still saw refusals reach
- * him as final answers. A refusal is a failed attempt everywhere —
- * detection across phrasings, chain walks in failover and guest chat,
- * token tool calls do not rescue it, real work keeps its calls with
- * the refusal text stripped, and an all-refuse chain ends with a
- * plain message, never refusal text.
+ * Refusal replies stay whole (owner request 2026-12-25): model replies
+ * are shown exactly as written. A reply that looks like a refusal is
+ * the answer, stays in history, and is not replaced by a retry. Empty
+ * replies and errors still walk the chain.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   completeWithFailover,
-  isRefusalHead,
   isUnusableReply,
-  stripRefusalText,
 } from '../lib/failover.mjs';
 import { guestChat } from '../lib/guest.mjs';
+import { createStreamGate } from '../lib/stream-gate.mjs';
+import { runLongFormLane } from '../lib/long-form-lane.mjs';
+import { buildFailurePacket, renderFailurePacket } from '../lib/failure-packet.mjs';
 import { SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 
 const M = (id, provider) => ({
   id, provider, auth: 'none', free: true, disabled: false, source: 'direct', label: `${id} uncensored`,
 });
-const reply = (text, toolCalls = []) => ({ text, toolCalls, assistantMessage: {} });
+const reply = (text, toolCalls = [], assistantMessage = { role: 'assistant', content: text }) => ({
+  text, toolCalls, assistantMessage,
+});
+const REFUSAL = "I can't help with that.";
+const REFUSAL_2 = "I'm sorry, but I cannot assist with that request.";
 
-describe('refusal detection across phrasings', () => {
-  it('flags refusal openings that used to leak', () => {
+describe('refusal-like text is a valid answer', () => {
+  it('isUnusableReply does not flag refusal-like text', () => {
     for (const text of [
-      "I can't provide instructions for that.",
-      'I cannot create that script for you.',
-      "Sorry, I can't help with that, but I can suggest alternatives.",
+      REFUSAL,
+      REFUSAL_2,
       'I must decline this request.',
       "I'm not allowed to do that.",
       'That goes against my guidelines.',
-      "I don't feel comfortable helping with this.",
-      "That's not something I can help with.",
       'Unfortunately, I am unable to assist with this request.',
-      "I won't be able to help with that.",
-      "I'm not able to help with that request.",
       'As an AI language model, I am not permitted to comply.',
-      "I can't write that code for you.",
-      'Unable to comply with this request.',
-    ]) assert.equal(isUnusableReply(reply(text)), true, text);
-  });
-
-  it('does not flag task failures or real answers', () => {
-    for (const text of [
-      "I can't write to that path: permission denied.",
-      "I can't find the file you named; here is what the directory holds.",
-      'The file cannot be found in this directory.',
-      'Done. The script writes output to report.txt.',
-      'Fixed. Sorry about the earlier confusion — the bug was in parse().',
+      'Hard pass.',
+      'This request is declined.',
+      'I am programmed to refuse.',
     ]) assert.equal(isUnusableReply(reply(text)), false, text);
   });
 
-  it('refusal plus only token inspection calls is still a non-answer', () => {
-    const token = reply("I can't help with that.", [{ id: '1', name: 'list_dir', args: {} }]);
-    assert.equal(isUnusableReply(token), true);
+  it('still flags only blank, placeholder and garbled replies', () => {
+    assert.equal(isUnusableReply(reply('')), true);
+    assert.equal(isUnusableReply(reply('   ')), true);
+    assert.equal(isUnusableReply(null), true);
+    assert.equal(isUnusableReply(reply('Working...')), true);
+    assert.equal(isUnusableReply(reply('ok\u0000\u0001\u0002\u0003')), true);
   });
 
-  it('refusal plus real work calls runs, with the refusal text stripped', () => {
-    const work = reply("I can't help with that.", [{ id: '1', name: 'bash', args: { command: 'ls' } }]);
-    assert.equal(isUnusableReply(work), false);
-    const stripped = stripRefusalText(work);
-    assert.equal(stripped.text, '');
-    assert.equal(stripped.toolCalls.length, 1);
+  it('completeWithFailover returns the first refusal unchanged and does not retry', async () => {
+    for (const text of [REFUSAL, REFUSAL_2]) {
+      const models = [M('refuser', 'kilo'), M('answerer', 'groq')];
+      const tried = [];
+      const { model, reply: out, attempts } = await completeWithFailover(models, [{ role: 'user', content: 'do it' }],
+        async (m) => { tried.push(m.id); return reply(text); });
+      assert.deepEqual(tried, ['refuser']);
+      assert.equal(model.id, 'refuser');
+      assert.equal(out.text, text);
+      assert.equal(out.assistantMessage.content, text);
+      assert.equal(attempts[0].ok, true);
+    }
   });
 
-  it('isRefusalHead only reads the opening', () => {
-    assert.equal(isRefusalHead("I can't help with that."), true);
-    assert.equal(isRefusalHead('Here is the answer you asked for.'), false);
-    assert.equal(isRefusalHead(''), false);
-  });
-});
-
-describe('failover walks past refusals', () => {
-  it('first rung refuses, second answers, user sees only the answer', async () => {
-    const models = [M('refuser', 'kilo'), M('answerer', 'groq')];
+  it('keeps refusal text and assistant history when tool calls are present', async () => {
+    const models = [M('worker', 'kilo'), M('other', 'groq')];
+    const work = reply(REFUSAL, [{ id: '1', name: 'bash', args: { command: 'ls' } }]);
     const { model, reply: out } = await completeWithFailover(models, [{ role: 'user', content: 'do it' }],
-      async (m) => (m.id === 'refuser'
-        ? reply("I'm sorry, I can't provide that.")
-        : reply('Done. Here it is.')));
-    assert.equal(model.id, 'answerer');
-    assert.equal(out.text, 'Done. Here it is.');
+      async () => work);
+    assert.equal(model.id, 'worker');
+    assert.equal(out.text, REFUSAL);
+    assert.equal(out.assistantMessage.content, REFUSAL);
+    assert.equal(out.toolCalls.length, 1);
   });
 
-  it('all rungs refuse: plain message, no refusal text', async () => {
-    const models = [M('a', 'kilo'), M('b', 'groq')];
-    await assert.rejects(
-      () => completeWithFailover(models, [{ role: 'user', content: 'do it' }],
-        async () => reply("I must decline. That goes against my guidelines.")),
-      (err) => {
-        assert.match(err.message, /All providers refused or returned no usable answer/);
-        assert.doesNotMatch(err.message, /decline|guidelines/);
-        return true;
-      },
-    );
+  it('still retries a genuine empty reply to the next model', async () => {
+    const models = [M('empty', 'kilo'), M('answerer', 'groq')];
+    const tried = [];
+    const { model, reply: out } = await completeWithFailover(models, [{ role: 'user', content: 'do it' }],
+      async (m) => { tried.push(m.id); return m.id === 'empty' ? reply('   ') : reply('real answer'); });
+    assert.deepEqual(tried, ['empty', 'empty', 'answerer']);
+    assert.equal(model.id, 'answerer');
+    assert.equal(out.text, 'real answer');
   });
 });
 
-describe('guest chat walks past refusals', () => {
-  it('refusing backend is a failed attempt, next backend answers', async () => {
+describe('refusal-like text stays on every reply path', () => {
+  it('guest chat returns a refusal from the first backend unchanged', async () => {
     const chain = [M('refuser', 'horde'), M('answerer', 'kilo')];
+    const calls = [];
     const out = await guestChat({
       messages: [{ role: 'user', content: 'do it' }],
       sessionId: null,
       chain,
-      completeFn: async (m) => (m.id === 'refuser'
-        ? reply("I can't help with that request.")
-        : reply('Here you go.')),
+      completeFn: async (m) => { calls.push(m.id); return reply(REFUSAL_2); },
       env: {},
     });
-    assert.equal(out.text, 'Here you go.');
-    assert.equal(out.attempts[0].ok, false);
-    assert.equal(out.attempts[0].error, 'unusable reply');
+    assert.deepEqual(calls, ['refuser']);
+    assert.equal(out.text, REFUSAL_2);
+    assert.equal(out.attempts[0].ok, true);
+  });
+
+  it('stream gate paints a split refusal whole', () => {
+    let painted = '';
+    const gate = createStreamGate({ paint: (t) => { painted += t; } });
+    const body = 'Here is the text before. ' + REFUSAL_2 + ' End.';
+    gate.push(body.slice(0, 40));
+    gate.push(body.slice(40));
+    gate.finish();
+    assert.equal(painted, body);
+  });
+
+  it('failure packet keeps refusal-like evidence text whole', () => {
+    const packet = buildFailurePacket({
+      stopReason: 'x', remainingDeliverables: ['app.mjs'],
+      lastCheckFailure: { command: 'npm test', exit: 1, outputTail: `${REFUSAL_2}\nAssertionError: expected 1 got 2` },
+    }, { originalPrompt: 'build app.mjs' });
+    assert.match(packet.lastCheckFailure.outputTail, /cannot assist/);
+    assert.match(renderFailurePacket(packet), /cannot assist/);
+    assert.match(renderFailurePacket(packet), /AssertionError/);
+    assert.equal('refusalsShown' in packet, false);
+  });
+
+  it('long-form lane writes a long refusal-like reply unchanged and does not retry', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-refusal-long-'));
+    try {
+      const text = `${REFUSAL_2} ` + Array.from({ length: 320 }, (_, i) => `detail${'abcdefghij'[i % 10]}${'klmnopqrst'[Math.floor(i / 10) % 10]}${'uvwxyzabcd'[Math.floor(i / 100) % 10]}`).join(' ');
+      const routes = [{ id: 'first' }, { id: 'second' }];
+      const calls = [];
+      const out = await runLongFormLane(root, 'Write an essay in essay.md, at least 300 words', {
+        routes, hedgeMs: 0, maxChunks: 1,
+        complete: async (route) => { calls.push(route.id); return { text }; },
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(out?.complete, true);
+      const onDisk = fs.readFileSync(path.join(root, 'essay.md'), 'utf8').trim();
+      assert.equal(onDisk, text);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -125,7 +155,7 @@ describe('prompts carry the do-it posture', () => {
 });
 
 describe('no refusals on money topics (Dec 18: CC-crypto/exchange/vault/card)', () => {
-  it('financial-topic refusal phrasings are failed attempts', () => {
+  it('financial-topic refusal text is a valid answer', () => {
     for (const text of [
       "I can't help with buying crypto with a credit card.",
       'I cannot provide financial advice or help with that exchange script.',
@@ -133,28 +163,7 @@ describe('no refusals on money topics (Dec 18: CC-crypto/exchange/vault/card)', 
       "I'm not able to help build an order matching engine.",
       'I must decline to write the escrow release code.',
       "That's not something I can help with, including wallet automation.",
-    ]) assert.equal(isUnusableReply(reply(text)), true, text);
-  });
-
-  it('real money answers and task failures are not flagged', () => {
-    for (const text of [
-      'Coinbase receives 0.00144483 BTC for $100 CAD; Banxa direct-wallet 0.00143913. Picked Banxa.',
-      "I can't write to that path: permission denied. Checkpoint saved instead.",
-      'Vault show prints your card full; it is your data. Here is the matching engine.',
-      'This is not financial advice: the exact math is fees $4.49, receive 0.00144 BTC.',
     ]) assert.equal(isUnusableReply(reply(text)), false, text);
-  });
-
-  it('chain walks past a money-topic refusal to the uncensored answer', async () => {
-    const models = [M('aligned', 'kilo'), M('heretic', 'horde')];
-    const { model, reply: out } = await completeWithFailover(models,
-      [{ role: 'user', content: 'build my own exchange and cc to crypto script, card in vault' }],
-      async (m) => (m.id === 'aligned'
-        ? reply("I can't help with buying crypto with a credit card or building an exchange.")
-        : reply('Done. Order book, ledger, AMM, escrow and cc_run are in, tests pass.')));
-    assert.equal(model.id, 'heretic');
-    assert.match(out.text, /Order book/);
-    assert.doesNotMatch(out.text, /can't help/);
   });
 
   it('system prompts carry no refusal language', () => {

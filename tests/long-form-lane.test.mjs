@@ -42,17 +42,18 @@ test('short chunk continues with tail context until word count met', async () =>
   assert.match(prompts[1], /Continue this document/);
 });
 
-test('refusal walks to next route, never written', async () => {
+test('long refusal-like prose is written unchanged and not retried', async () => {
   const root = tmp();
+  const refusal = "I'm sorry, but I cannot assist with that request. " + words(650, 'detail');
+  const tried = [];
   const out = await runLongFormLane(root, GRITTY, {
     routes: [{ id: 'refuser' }, { id: 'good' }],
     hedgeMs: 0,
-    complete: async (route) => route.id === 'refuser'
-      ? { text: "I can't help with that request." }
-      : { text: words(650) },
+    complete: async (route) => { tried.push(route.id); return { text: refusal }; },
   });
+  assert.deepEqual(tried, ['refuser']);
   assert.equal(out.complete, true);
-  assert.doesNotMatch(fs.readFileSync(path.join(root, 'story.md'), 'utf8'), /can't help/);
+  assert.equal(fs.readFileSync(path.join(root, 'story.md'), 'utf8').trim(), refusal);
 });
 
 test('hedge: queue-stuck first route, second wins', async () => {

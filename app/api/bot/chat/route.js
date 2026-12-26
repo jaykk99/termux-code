@@ -5,7 +5,6 @@ import {
   makeAttempt,
   FailureTracker,
   isUnusableReply,
-  stripRefusalText,
 } from '../../../../lib/failover.mjs';
 import { readJSON, bad, upstreamError, logRequest } from '../../../../lib/http.mjs';
 import { ownerSession } from '../../../../lib/auth.mjs';
@@ -76,9 +75,10 @@ const completeFn = (model, messages, extra) =>
 
 /**
  * Preferred model first, honestly: one direct attempt on `preferred`,
- * then the failover chain over everything else. An empty generation or
- * a refusal from the preferred model counts as a failed attempt, so the
- * chain walks instead of ending the turn with a blank reply or refusal.
+ * then the failover chain over everything else. An empty generation
+ * from the preferred model counts as a failed attempt, so the chain
+ * walks instead of ending the turn with a blank reply. Refusal-like
+ * text is returned unchanged as the model's answer.
  *
  * Used for EVERY turn of the conversation, including the follow-up
  * completions after tool results: those used to call the winning model
@@ -91,11 +91,11 @@ async function turnWithFailover(candidates, messages, preferred, attempts) {
     try {
       const reply = await completeFn(preferred, messages);
       // Same unusable skip as the failover chain: a preferred model that
-      // answers empty or refuses falls through to the chain instead of
-      // ending the turn with a blank reply or a refusal.
+      // answers empty falls through to the chain instead of ending the
+      // turn with a blank reply.
       if (!isUnusableReply(reply)) {
         attempts.push(makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: true, latencyMs: Date.now() - started }));
-        return { model: preferred, reply: stripRefusalText(reply) };
+        return { model: preferred, reply };
       }
       attempts.push(
         makeAttempt({ provider: preferred.provider, modelId: preferred.id, ok: false, latencyMs: Date.now() - started, error: 'unusable reply' })
@@ -179,11 +179,11 @@ export async function POST(req) {
         steps.push({ tool: call.name, args: summarizeArgs(call.name, call.args), result: result.slice(0, 2000) });
         appendToolResult(convo, model, call, result);
       }
-      // Follow-up turns go through the same refusal-skip as the first:
+      // Follow-up turns go through the same empty-reply skip as the first:
       // the current model is preferred, the rest of the chain stands
-      // behind it, and a refusal here walks the chain instead of
-      // surfacing. The winning model may switch mid-conversation; tool
-      // results already in `convo` stay as they were appended.
+      // behind it, and an empty reply here walks the chain. Refusal-like
+      // text stays as the answer. The winning model may switch
+      // mid-conversation; tool results already in `convo` stay appended.
       ({ model, reply } = await turnWithFailover(candidates, convo, model, attempts));
       if (reply.toolCalls?.length) convo.push(reply.assistantMessage);
     }

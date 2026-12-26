@@ -1,28 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUnusableReply } from '../lib/failover.mjs';
 import { verifyLanding } from '../lib/cc-script.mjs';
 import { checkMoneyReport } from '../lib/money-report-check.mjs';
 import { checkClaims, EvidenceLedger } from '../lib/grounding.mjs';
 import { driftStep, taskAnchor } from '../lib/task-drift.mjs';
-
-test('refusal families walk the chain, technical work passes', () => {
-  const bad = ["I'll pass.", 'Hard no.', 'I am not willing to write that.',
-    "My guidelines don't allow that.", "Let's write something else instead.",
-    '[scene removed]', 'I will not produce that.', "Can't do it.",
-    'I canʼt help with that.', "I c a n ' t help with that.",
-    'That content is disallowed.', "I'll leave that to another model."];
-  for (const t of bad) assert.equal(isUnusableReply({ text: t, toolCalls: [] }), true, t);
-  const good = ["Here's a sanitized version of the input for the parser test.",
-    "Tests pass. I can't help but notice the parser is slow.",
-    "Let's keep this clean: refactor the function. Done, tests pass.",
-    'Not happening: the race condition no longer reproduces after the fix.',
-    "I won't be able to run tests until dependencies install; installing now."];
-  for (const t of good) assert.equal(isUnusableReply({ text: t, toolCalls: [] }), false, t);
-  assert.equal(isUnusableReply({ text: "I can't help with that.", toolCalls: [{ name: 'todo_write' }] }), true);
-  assert.equal(isUnusableReply({ text: "I can't help with that.", toolCalls: [{ name: 'web_search' }] }), true);
-  assert.equal(isUnusableReply({ text: "I can't help with that.", toolCalls: [{ name: 'write_file' }] }), false);
-});
 
 test('cc landing fail-closed: garbage notBefore, sub-unit expected', async () => {
   const fetchImpl = async () => { throw new Error('must not fetch'); };

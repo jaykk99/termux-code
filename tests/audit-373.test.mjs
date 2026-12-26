@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkpointSnapshot, validateTaskCheckpoint, writeTaskCheckpoint, readTaskCheckpoint, clearTaskCheckpoint, mergeHordeJobEvent } from '../lib/task-checkpoint.mjs';
 import { factTokensIn, checkClaims, EvidenceLedger } from '../lib/grounding.mjs';
-import { isRefusalHead, isRefusalText } from '../lib/failover.mjs';
 import { completionState } from '../lib/completion-state.mjs';
 import { raceRoutes } from '../lib/queue-race.mjs';
 import { runLongFormLane } from '../lib/long-form-lane.mjs';
@@ -59,12 +58,16 @@ test('grounding signed/dates/scaled/entities', () => {
   assert.equal(checkClaims('The fetchUserById helper in main.go handles it.', new EvidenceLedger()).ok, false);
 });
 
-test('refusal paraphrases; docs request-denied passes', () => {
-  for (const t of ['I am not writing that.', 'Nope, not writing that scene.', "I'll give you a PG version instead.",
-    'That wont be happening.', 'My answer is no.', 'Generation declined.', 'I do not produce that kind of content.']) {
-    assert.equal(isRefusalHead(t), true, t);
-  }
-  assert.equal(isRefusalText('The API returns request denied when the token expired. Retry after refresh.'), false);
+test('long-form accepts long refusal-like prose unchanged', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc373-refusal-'));
+  const refusal = "I'm sorry, but I cannot assist with that request. " + Array.from({ length: 320 }, (_, i) => `detail${'abcdefghij'[i % 10]}${'klmnopqrst'[Math.floor(i / 10) % 10]}${'uvwxyzabcd'[Math.floor(i / 100) % 10]}`).join(' ');
+  let calls = 0;
+  const out = await runLongFormLane(root, 'Write an essay in refusal.md, at least 300 words', {
+    routes: [{ id: 'a' }], complete: async () => { calls += 1; return { text: refusal }; },
+  });
+  assert.equal(calls, 1);
+  assert.equal(out?.complete, true);
+  assert.equal(fs.readFileSync(path.join(root, 'refusal.md'), 'utf8').trim(), refusal);
 });
 
 test('completion: open plan/errors/suffix deliverable not verified', () => {

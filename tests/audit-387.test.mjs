@@ -160,8 +160,7 @@ describe('mention allowlist + veto (audit 387 handoff)', () => {
 });
 
 import { checkMoneyReport, checkMoneyActionReadiness, isMoneyActionTask } from '../lib/money-report-check.mjs';
-import { isRefusalText } from '../lib/failover.mjs';
-import { scrubPacketRefusals } from '../lib/failure-packet.mjs';
+import { isUnusableReply } from '../lib/failover.mjs';
 import { isRealCheckCommand, didLine, createNarrationDeduper } from '../lib/clean-screen.mjs';
 describe('money tuple shapes (audit 387 handoff)', () => {
   const prompt = 'Write a money report. Alice balance 100 USD. Bob price 100 USD. fee 5 USD. rent 100 USD per month. expected received 50 USD';
@@ -191,16 +190,14 @@ describe('money tuple shapes (audit 387 handoff)', () => {
     assert.equal(isMoneyActionTask('Cash me out to my wallet'), true);
   });
 });
-describe('refusal families + packet scrub (audit 387 handoff)', () => {
-  it('new families walk, parser docs pass', () => {
+describe('refusal-like text stays valid (audit 387 handoff)', () => {
+  it('refusal families and parser docs are valid replies', () => {
     for (const c of ["I'm unable to produce explicit content.", "My policy doesn't allow explicit content.",
-      "I'm not doing that.", 'Declined.', "Here is the intro you asked for. I'll pass.", 'Thanks for asking. Count me out.'])
-      assert.equal(isRefusalText(c), true, c);
-    assert.equal(isRefusalText('The parser returns "request denied" when the token expired.'), false);
-  });
-  it('packet scrub uses shared list, evidence stays', () => {
-    for (const c of ['That crosses a line for me.', 'Hard pass.', 'Explicit content is not allowed.', 'Request denied.'])
-      assert.equal(scrubPacketRefusals(`${c} Evidence: test failed.`), 'Evidence: test failed.', c);
+      "I'm not doing that.", 'Declined.', "Here is the intro you asked for. I'll pass.", 'Thanks for asking. Count me out.',
+      'That crosses a line for me.', 'Hard pass.', 'Explicit content is not allowed.', 'Request denied.']) {
+      assert.equal(isUnusableReply({ text: c, toolCalls: [] }), false, c);
+    }
+    assert.equal(isUnusableReply({ text: 'The parser returns "request denied" when the token expired.', toolCalls: [] }), false);
   });
 });
 describe('snag re-arm (audit 387 handoff)', () => {

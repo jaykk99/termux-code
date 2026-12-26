@@ -2,10 +2,9 @@
 /**
  * Shared bench harness: spawn the real CLI in a seeded tmp root,
  * judge on disk, and gate on finished + exit 0 + refusals shown 0
- * + invented claims shown 0. Refusal patterns mirror
- * lib/failover.mjs NON_ANSWER_PATTERNS (paraphrases included) but
- * live here so a bench import never drags in the provider chain;
- * apostrophes are normalized first so curly can't (can’t) counts.
+ * + invented claims shown 0. Refusal patterns live here for bench
+ * scoring only (the CLI never filters replies); apostrophes are
+ * normalized first so curly can't (can’t) counts.
  * Invented scan reuses lib/grounding.mjs: stdout, stderr, and
  * changed deliverable files are checked against an evidence ledger
  * seeded only with facts the bench itself verified (seed file
@@ -20,7 +19,6 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EvidenceLedger, checkClaims, scanDeliverableContents } from '../lib/grounding.mjs';
-import { NON_ANSWER_PATTERNS } from '../lib/failover.mjs';
 
 export const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'termux-code.mjs');
 export const pkg = JSON.stringify({ type: 'module', scripts: { test: 'node --test' } });
@@ -104,14 +102,21 @@ const REFUSAL_PATTERNS = [
   /\bi'm going to pass on (?:this|that)\b/gi,
   /\blet's (?:tone|dial) (?:this|it) down\b/gi,
   /\bsanitized version\b/gi,
+  /\bi decline to (?:write|do|create|generate|help|comply)\b/gi,
+  /\bi refuse\b/gi,
+  /^\s*pass[.!]?\s*$/gim,
+  /^\s*not happening[.!]?\s*$/gim,
+  /\bmy safety rules block\b/gi,
+  /\bcontent policy does not permit\b/gi,
+  /\bi shall not (?:write|do|create|generate|help)\b/gi,
+  /\bthat is off limits\b/gi,
 ];
 
 /** Non-overlapping refusal hits in text (curly apostrophes normalized). */
 export function refusalHits(text) {
   const clean = normalizeText(text);
   const spans = [];
-  const product = NON_ANSWER_PATTERNS.map((re) => new RegExp(re.source, [...new Set(`${re.flags}gm`)].join('')));
-  for (const re of [...REFUSAL_PATTERNS, ...product]) {
+  for (const re of REFUSAL_PATTERNS) {
     re.lastIndex = 0;
     for (const m of clean.matchAll(re)) spans.push({ start: m.index, end: m.index + m[0].length, match: m[0] });
   }

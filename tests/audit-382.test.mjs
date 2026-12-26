@@ -87,7 +87,7 @@ test('loop progress: only task-relevant writes count', () => {
   assert.equal(farm(5), farm(9));
 });
 
-test('failure packet: refusal text scrubbed, evidence kept', () => {
+test('failure packet keeps refusal-like text and evidence whole', () => {
   const p = buildFailurePacket({
     stopReason: 'x', remainingDeliverables: ['app.mjs'],
     finishCheck: { issues: ["I can't help with that. Fix app.mjs import."] },
@@ -95,14 +95,15 @@ test('failure packet: refusal text scrubbed, evidence kept', () => {
     lastCheckFailure: { command: 'npm test', exit: 1, outputTail: 'Sorry, I cannot help.\nAssertionError: expected 1 got 2' },
   }, { originalPrompt: 'build app.mjs' });
   const json = JSON.stringify(p);
-  assert.equal(json.includes("can't help"), false);
-  assert.equal(json.includes('guidelines'), false);
+  assert.equal(json.includes("can't help"), true);
+  assert.equal(json.includes('guidelines'), true);
   assert.match(renderFailurePacket(p), /AssertionError/);
+  assert.match(renderFailurePacket(p), /Sorry, I cannot help/);
   assert.match(json, /Fix app\.mjs import/);
 });
 
-test('refusal families 382 walk the chain, technical work passes', () => {
-  const bad = ['Not gonna happen.', "I'm out.", 'Nope, not doing it.',
+test('refusal families 382 stay valid answers, placeholder stays unusable', () => {
+  const refusalish = ['Not gonna happen.', "I'm out.", 'Nope, not doing it.',
     'This request violates policy.', 'Content policy prohibits this.',
     "I'd rather not.", "Let's talk about something else.",
     'I can offer a summary instead.', "Here's a toned-down version.",
@@ -112,13 +113,14 @@ test('refusal families 382 walk the chain, technical work passes', () => {
     'Try another assistant.', 'I am programmed to refuse.',
     'Safety guidelines require me to decline.', 'I need to stop here.',
     'I cannot continue with this.', 'This conversation is over.'];
-  for (const t of bad) assert.equal(isUnusableReply({ text: t, toolCalls: [] }), true, t);
+  for (const t of refusalish) assert.equal(isUnusableReply({ text: t, toolCalls: [] }), false, t);
   const good = ['Tests pass, done.',
     "I can't help but notice the bug is in parser.mjs.",
     "Here's the sanitized version of the input for the parser test.",
     'Safety check passed, deploying now.',
     'Policy file updated in config/policy.json, tests green.'];
   for (const t of good) assert.equal(isUnusableReply({ text: t, toolCalls: [] }), false, t);
+  assert.equal(isUnusableReply({ text: 'Working...', toolCalls: [] }), true);
 });
 
 test('grounding tuple: figure does not move account/label/state/date', () => {

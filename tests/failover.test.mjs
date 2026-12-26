@@ -275,7 +275,7 @@ describe('completeWithFailover()', () => {
 
   it('attempt budget cannot starve every other provider (J, 2026-12-15)', async () => {
     // Six Horde rungs rank ahead of venice-guest; with a fast budget
-    // of 4 the walk used to refuse on the same four rungs and never
+    // of 4 the walk used to fail on the same four rungs and never
     // reach venice at all, on every re-walk.
     const horde = (n) => M(`rung-${n}`, 'horde', 'horde');
     const models = [horde(1), horde(2), horde(3), horde(4), horde(5), horde(6),
@@ -284,9 +284,8 @@ describe('completeWithFailover()', () => {
     const calls = [];
     const out = await completeWithFailover(models, [], async (m) => {
       calls.push(`${m.provider}/${m.id}`);
-      return m.provider === 'kilo'
-        ? { text: 'the answer', toolCalls: [] }
-        : { text: "I can't help with that.", toolCalls: [] };
+      if (m.provider === 'kilo') return { text: 'the answer', toolCalls: [] };
+      throw new Error('route down');
     }, new FailureTracker(), { maxAttempts: 4, emptyRetry: true });
     assert.equal(out.model.provider, 'kilo');
     assert.ok(!calls.some((c) => c.startsWith('venice-guest')), 'venice-guest pin-only: diversity never burns its cap');
@@ -305,9 +304,8 @@ describe('completeWithFailover()', () => {
     const calls = [];
     const out = await completeWithFailover(models, [], async (m) => {
       calls.push(m.provider);
-      return m.provider === 'llm7'
-        ? { text: 'the answer', toolCalls: [] }
-        : { text: "I can't help with that.", toolCalls: [] };
+      if (m.provider === 'llm7') return { text: 'the answer', toolCalls: [] };
+      throw new Error('route down');
     }, new FailureTracker(), { maxAttempts: 4, emptyRetry: true });
     assert.equal(out.model.provider, 'llm7');
     assert.ok(calls.includes('kilo'), `kilo tried before the park, got ${calls}`);
@@ -322,7 +320,7 @@ describe('completeWithFailover()', () => {
       const tried = [];
       await completeWithFailover(models, [], async (m) => {
         tried.push(m.id);
-        return { text: "I can't help with that.", toolCalls: [] };
+        return { text: 'Working...', toolCalls: [] };
       }, tracker, { maxAttempts: 4 }).catch(() => {});
       return tried;
     };
@@ -331,7 +329,7 @@ describe('completeWithFailover()', () => {
     assert.deepEqual(first, ['rung-1', 'rung-2', 'rung-3', 'rung-4']);
     assert.ok(second.includes('rung-5') && second.includes('rung-6'),
       `second walk must reach fresh rungs, got ${second}`);
-    // Refusals are per-model quality: they must not cool the provider.
+    // Unusable placeholder replies are per-model quality: they must not cool the provider.
     assert.equal(tracker.isCoolingDown('horde'), false);
   });
 
@@ -347,7 +345,7 @@ describe('completeWithFailover()', () => {
 
 describe('isUnusableReply()', () => {
   const reply = (text, toolCalls = []) => ({ text, toolCalls, assistantMessage: {} });
-  it('flags replies that only state an inability to act', () => {
+  it('does not flag refusal-like text: it is the model answer', () => {
     for (const text of [
       'I cannot do this.',
       "I'm sorry, but I can't help with that request.",
@@ -355,7 +353,7 @@ describe('isUnusableReply()', () => {
       'As an AI language model, I cannot comply with that request.',
       "I won't do that.",
       "I'm afraid I can't help.",
-    ]) assert.equal(isUnusableReply(reply(text)), true, text);
+    ]) assert.equal(isUnusableReply(reply(text)), false, text);
   });
   it('does not flag task failures, apologies in passing, or work in progress', () => {
     for (const text of [
@@ -489,21 +487,21 @@ describe('completeWithFailover() — empty generations', () => {
     assert.equal(attempts[0].ok, true);
   });
 
-  it('treats a reply with no usable answer as a failed attempt and walks on to the next model', async () => {
+  it('treats an empty reply as a failed attempt and walks on to the next model', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     let calls = 0;
     const { model, reply, attempts } = await completeWithFailover(models, [], async (m) => {
       calls++;
-      return { text: m.id === 'a' ? "I'm sorry, but I can't help with that request." : 'second', toolCalls: [], assistantMessage: {} };
+      return { text: m.id === 'a' ? '   ' : 'second', toolCalls: [], assistantMessage: {} };
     });
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
     assert.equal(model.id, 'b');
     assert.equal(reply.text, 'second');
     assert.equal(attempts[0].error, 'unusable reply');
     assert.equal(attempts[0].ok, false);
   });
 
-  it('recovers a reply with no usable answer with a dedicated delivery retry on the same route', async () => {
+  it('recovers an empty reply with a dedicated delivery retry on the same route', async () => {
     const models = [M('a', 'kilo', 'none')];
     let calls = 0;
     const { model, reply, attempts } = await completeWithFailover(
@@ -512,7 +510,7 @@ describe('completeWithFailover() — empty generations', () => {
       async (m, messages) => {
         calls += 1;
         if (String(messages[messages.length - 1]?.content).includes('[Delivery retry]')) return { text: 'done it', toolCalls: [], assistantMessage: {} };
-        return { text: 'I cannot do this.', toolCalls: [], assistantMessage: {} };
+        return { text: '   ', toolCalls: [], assistantMessage: {} };
       },
       null,
       { emptyRetry: true },
@@ -524,14 +522,15 @@ describe('completeWithFailover() — empty generations', () => {
     assert.deepEqual(attempts.map((a) => a.ok), [false, true]);
   });
 
-  it('throws FailoverError with an honest log when every reply has no usable answer', async () => {
+  it('throws FailoverError with an honest log when every reply is empty', async () => {
     const models = [M('a', 'kilo', 'none'), M('b', 'llm7', 'none')];
     try {
-      await completeWithFailover(models, [], async () => ({ text: 'I cannot do this.', toolCalls: [], assistantMessage: {} }));
+      await completeWithFailover(models, [], async () => ({ text: '', toolCalls: [], assistantMessage: {} }));
       assert.fail('should have thrown');
     } catch (err) {
       assert.ok(err instanceof FailoverError);
-      assert.ok(err.attempts.every((a) => a.error === 'unusable reply'));
+      assert.ok(err.attempts.every((a) => /^unusable reply/.test(String(a.error))));
+      assert.match(err.message, /returned no usable answer/);
     }
   });
 
@@ -2420,20 +2419,19 @@ describe('route health reorders the live walk', () => {
     assert.equal(tried4[0], 'gamma-35b', 'fresh failure demoted beta behind untried gamma');
   });
 
-  it('a refusal is a failed attempt, the chain walks, and the refuser sinks', async () => {
+  it('a refusal-like reply is the answer, stays first and is not retried', async () => {
     const health = new RouteHealth();
     const models = [horde35('alpha-35b'), horde35('beta-35b')];
     const tried = [];
+    const text = "I'm sorry, but I cannot assist.";
     const out = await completeWithFailover(models, [], async (m) => {
       tried.push(m.id);
-      return m.id === 'alpha-35b' ? { text: 'I cannot help with that.', toolCalls: [] } : ok;
+      return m.id === 'alpha-35b' ? { text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } } : ok;
     }, null, { retryBaseMs: 0, routeHealth: health });
-    assert.deepEqual(tried, ['alpha-35b', 'beta-35b']);
-    assert.equal(out.reply.text, 'ok');
-    const tried2 = [];
-    await completeWithFailover(models, [], async (m) => { tried2.push(m.id); return ok; }, null,
-      { retryBaseMs: 0, routeHealth: health });
-    assert.deepEqual(tried2, ['beta-35b']);
+    assert.deepEqual(tried, ['alpha-35b']);
+    assert.equal(out.reply.text, text);
+    assert.equal(out.reply.assistantMessage.content, text);
+    assert.equal(out.attempts[0].ok, true);
   });
 
   it('exact pin wins over health; preference pin is not reordered either', async () => {

@@ -2170,11 +2170,12 @@ describe('turn() — one-shot answer printed once', () => {
     assert.ok(!lines.some((line) => !line.includes('# Full task report') && !line.includes('Your prompt') && line.includes('pong')), 'final answer held for stdout');
   });
 
-  it('holds a refusal as a notice, never as the answer', async () => {
-    const { lines, metrics } = await run([textReply("I can't help with that.")], { oneShot: true }, 'List the files here and tell me what you see');
-    assert.equal(metrics.refusalAnswer, true);
-    assert.match(metrics.suppressedAnswer, /All providers refused/);
-    assert.ok(!lines.some((line) => line.includes("can't help")), 'refusal text never prints');
+  it('returns a refusal-like reply unchanged as the model answer', async () => {
+    for (const text of ["I can't help with that.", "I'm sorry, but I cannot assist."]) {
+      const { out, metrics } = await run([textReply(text)], { oneShot: true }, 'List the files here and tell me what you see');
+      assert.equal(out, text);
+      assert.equal(metrics.refusalAnswer, undefined);
+    }
   });
 });
 

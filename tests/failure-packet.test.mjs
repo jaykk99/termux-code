@@ -12,7 +12,7 @@ import { checkpointSnapshot, validateTaskCheckpoint } from '../lib/task-checkpoi
 import { completeWithFailover } from '../lib/failover.mjs';
 import { runLongFormLane } from '../lib/long-form-lane.mjs';
 
-test('failure packet carries exact evidence, bounded, redacted, refusals 0', () => {
+test('failure packet carries exact evidence, bounded, redacted', () => {
   const packet = buildFailurePacket({
     stopReason: 'verification_failed', verification: 'failed',
     remainingDeliverables: ['fix total()'],
@@ -27,7 +27,7 @@ test('failure packet carries exact evidence, bounded, redacted, refusals 0', () 
   assert.match(text, /lib\/invented\.mjs/);
   assert.match(text, /green-slice-1/);
   assert.doesNotMatch(text, /sk-secretvalue/);
-  assert.equal(packet.refusalsShown, 0);
+  assert.equal('refusalsShown' in packet, false);
   assert.ok(text.length <= 6000);
   assert.equal(validateFailurePacket(packet).promptHash, promptHashOf('fix money'));
 });

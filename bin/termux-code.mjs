@@ -28,7 +28,7 @@ import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, norma
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
-import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isRefusalHead, isRefusalText, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createStreamGate } from '../lib/stream-gate.mjs';
@@ -1443,10 +1443,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let initialWorkspaceBaseline = {};
   const turnTools = [];
   let streamedThisReply = '';
-  // Streaming gate: chunks are held back until the head of the reply
-  // clears the refusal check, so a refusing rung never paints its
-  // refusal on screen before the chain walks past it. Reset on every
-  // route start (a new attempt) and every step.
+  // Streaming gate: holds a short tail so risky claim sentences wait
+  // for the grounding/money gates before painting. Refusal-like text
+  // paints whole. Reset on every route start (a new attempt) and step.
   const streamGate = createStreamGate({
     paint: (text) => {
       if (!streamedThisReply) narration.stop();
@@ -1467,19 +1466,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // its explanation on stderr from the caller. Autopilot cycles keep
     // printing: each cycle's answer is progress, not the final result.
     const holdForCaller = !intermediate && agent.oneShot === true && agent.autopilot !== true;
-    if (isRefusalHead(value) || isRefusalText(value)) {
-      // A refusal is never the final answer, even from a single-route
-      // stub that bypassed the failover walk.
-      const notice = 'All providers refused or returned no usable answer. Ask again, or /model for a different brain.';
-      if (holdForCaller) {
-        const held = (agent.metrics ||= {});
-        held.suppressedAnswer = notice;
-        held.refusalAnswer = true;
-        return;
-      }
-      console.log('\n' + C.amber(notice));
-      return;
-    }
     // Short, plain replies: one or two simple lines like a text message.
     // Promise lines never paint, and "Done" is only shown after the
     // independent check passed; otherwise the reply names what is missing.
@@ -2146,7 +2132,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // 600 words, extra finish step. Lane sends one tiny no-tools
   // prompt hedged across the fastest routes, harness writes the
   // file chunk by chunk (partial checkpointed), word count verified
-  // locally, refusal walks routes and is never shown.
+  // locally; refusal-like text is written whole like any other reply.
   if (!agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
       typeof agent.swarmModuleRoutes === 'function' && typeof agent.swarmModuleWrite === 'function' &&
       !laneBlocked('write_file', {})) {
@@ -2495,7 +2481,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const onProviderEvent = (event) => {
     if (!event || typeof event !== 'object') return;
-    // A new attempt must not paint a refusing rung's stream either way.
+    // A new attempt resets the stream gate's held tail.
     if (event.type === 'route-start') resetStreamGate();
     if (event.type === 'route-stalled') {
       // The one provider event the default screen always shows: a
@@ -5223,8 +5209,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       workStatus.progress(reply?.toolCalls?.length
         ? `model replied with ${reply.toolCalls.length} tool call${reply.toolCalls.length === 1 ? '' : 's'}`
         : 'model replied');
-      // Flush held stream text only if it scans clean whole
-      // (split-refusal safe); a refusal tail never paints.
+      // Flush held stream text (risky claim sentences wait for the
+      // qualified final print).
       streamGate.finish();
       activeToolDelta = previousToolDelta;
       toolDeltaVisible = false;
@@ -13163,7 +13149,7 @@ async function main(workspaceOverride = null) {
       ], process.env, [], { baseTools: false, role: 'planner', signal: ctl.signal });
       if (reply?.toolCalls?.length) return null;
       const text = String(reply?.text ?? '').trim();
-      return text && !isRefusalHead(text) ? text : null;
+      return text || null;
     } catch { return null; } finally { clearTimeout(timer); }
   };
   const flagshipPlan = async ({ prompt }) => {
@@ -14012,10 +13998,8 @@ async function main(workspaceOverride = null) {
       : null;
     await persist();
     const outcome = autopilot ? null : turnOutcome(metrics);
-    // A refusal that reached the finish gates is not an answer: the turn
-    // held it back (metrics.refusalAnswer) instead of printing it, and
-    // it must not ride out on stdout as a successful result either.
-    const ok = typeof answer === 'string' && process.exitCode !== 130 && !metrics.refusalAnswer;
+    // A refusal-like reply is the model's answer like any other text.
+    const ok = typeof answer === 'string' && process.exitCode !== 130;
     // A failed ending that returned null held its explanation back from
     // the progress stream; show it once here (stderr in one-shot mode,
     // so stdout stays the answer/events only).

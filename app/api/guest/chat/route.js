@@ -28,7 +28,8 @@ export const maxDuration = 60;
  * workers first, then Kilo's live free list) and rotates to a new backend
  * every 5 user turns inside a session, so no single backend's free limit
  * takes the whole load. Failover walks the rotated chain on errors, rate
- * limits, blank generations and refusals. The Hugging Face pool was
+ * limits and blank generations; refusal-like text is returned unchanged
+ * as the model's answer. The Hugging Face pool was
  * removed 2026-12-08: api-inference returns 530 on every keyless call.
  *
  * The server keeps no session store: rotation is derived from the session

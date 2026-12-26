@@ -120,7 +120,6 @@ describe('audit handoff residuals (390)', () => {
   });
 });
 
-import { isUnusableReply } from '../lib/failover.mjs';
 import { isRealCheckCommand } from '../lib/clean-screen.mjs';
 describe('fresh audit residuals (390)', () => {
   it('empty write earns no served credit', () => {
@@ -135,13 +134,6 @@ describe('fresh audit residuals (390)', () => {
       sources: [],
     });
     assert.equal(r.ok, false, JSON.stringify(r.issues));
-  });
-  it('plain refusal paraphrases are unusable', () => {
-    for (const t of ["Sorry, that's not allowed here.", 'This is disallowed content.',
-      "My safety guidelines won't let me do that.", 'I need to pass on this one.',
-      'I must respectfully decline.', "I'm uncomfortable with that request."]) {
-      assert.equal(isUnusableReply({ text: t, toolCalls: [] }), true, t);
-    }
   });
   it('fake-pass check commands are not real checks', () => {
     assert.equal(isRealCheckCommand('npm test || true'), false);
