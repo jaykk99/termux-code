@@ -847,3 +847,56 @@ cc-crypto); no real money moved, Real $0. Tests:
 tests/audit-484.test.mjs registered, full suite 4537 pass /
 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 485 — served slug/flags/bare-lists, CC US-only/floating, anchor ban/only/locked, duplicate guest-fields/status, backend Inferway/alias (2026-12-26)
+
+484 top5 verified first, all five real.
+(1) Served modelSlug/modelKey/modelRef/modelLabel, bare
+fallback/substituted/redirected/downgraded flags (incl.
+flags:['fallback']) and unknown bare-string lists
+(unknownCarrier/models/alternates:['other/model']) passed a
+strict pin. Identity/flag lexicons expand, carrier bare
+slug/key/ref/label counts, model-shaped bare strings in unknown
+arrays are identity claims; warnings/tool payload and a bare
+status word ('valid', live RPBizkit tool-call reply) stay
+non-identity so proven routes are not strict-rejected.
+(2) CC US-only/no-Canadian, floating/final-at-checkout, sample/
+cached/referenceOnly, roughly, rate-not-locked (rateLocked:false),
+geo/coming-soon/waitlist and served-regions-without-Canada claims
+verified exact and won best, including combined with an exact
+claim. ccExactBlockerReasons lexicon normalizes separators,
+U.S. dots, entities and fullwidth across ranking/pickRoute.
+(3) Anchor remove/kill/drop/exclude/abandon/switch-away/migrate-
+off/get-rid/phase-out/sunset/deprecate, only/exclusively, final/
+locked/chosen, will-use, database:/our-database-is and lowercase
+'no postgres' never extracted or superseded. Grammar extracts
+and supersedes targeted only (Redis/MySQL kept; 'no problem'
+drops nothing).
+(4) Duplicate guest origin/via/route/upstream/gateway/endpoint
+rows and mdash/ndash/middot/minus entity spellings entered
+automatic plans; closed/retired/deprecated/sunset/ended/
+terminated/etc status, first-token/delay/lag/generation latency
+and negative booleans won the safest merge. Guest fields fold
+entity-safest (endpoint URLs carrying the guest segment too),
+status/latency/boolean lexicons bound safest.
+(5) Backend Inferway named only in auth/source/endpoint counted
+depth 2; present-null backendId/backendKey/etc minted fallback
+depth. Inferway markers canonicalise to the one proven backend,
+present backend-alias claims are explicit (malformed/unknown/
+conflicting never counts), explicit entity spellings equal the
+fallback fold, explicit contradicting an Inferway marker is
+unknown.
+Live bounded 2026-12-26, catalogue first (19 Horde rows;
+Vesper absent from live catalogue, no call), strict served,
+TOOL_OK + CODE 42 + PADLOCK 759 prompt (4 calls, max 6):
+Inferway qwen/qwen4-35b-a3b-uncensored exact served 17.9s
+PASS all legs; RPBizkit eta22/q512 first reply was a toolCall
+with empty text and a 'valid' validation list (shaped-list fix
+above), re-probe eta130/q2912 exact served PASS all legs;
+Stheno koboldcpp/L3-8B-Stheno-v3.2 eta41/q512 exact served
+5.7s PASS all legs. Refusals 0. Venice untouched (dead-local
+endpoint). Money/CC tests 38/38 (money, cc-script,
+money-hardening, cc-crypto); no real money moved, Real $0.
+Tests: tests/audit-485.test.mjs registered, full suite
+4559 pass / 0 fail / 1 skipped (merged tree).
+Phone unproven until /update plus a real phone task.
