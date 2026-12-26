@@ -59,7 +59,17 @@ Warm-rung stickiness: the route that just answered goes first next step
 
 Health: `FailureTracker` in `lib/failover.mjs` — per-route failures,
 cooldown 10 min after 3 trips, parks with expiry, last-success memory.
-All state is in-memory per session; restarting clears parks.
+Quota/429 parks and cooldown trips persist beside route-health
+(`~/.termux-code/provider-parks.json`, provider -> expiry only, no
+secrets; atomic tmp+rename under a lockfile, latest expiry wins,
+corrupt file = cold start) and load on start plus refresh before
+race selection, so a restart or parallel process honours the wait
+instead of re-burning the front rung on the same 429. Persisting a
+park is anti-burn, never rotation/cap evasion; expired parks prune
+and the route resumes. The two Inferway ids are one backend
+(`backendKeyOf` in `lib/models.mjs`): a provider park covers both,
+depth counts distinct backends, and a race hedge is a distinct
+backend, never the alias.
 
 ## Add a model or provider
 Model on an existing provider: one entry in the registry in
