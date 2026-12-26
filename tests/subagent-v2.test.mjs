@@ -126,7 +126,16 @@ test('batch runs subagents at the same time in isolated worktrees and returns su
   const root = await makeRepo();
   try {
     const seen = [];
-    const started = Date.now();
+    // Parallelism is proven by a barrier, not a wall clock (audit-455):
+    // each job blocks until BOTH are inside runOne, so peak >= 2 can only
+    // happen if they truly overlap, however slow git subprocesses are.
+    // The old elapsed<480ms assert assumed git worktree setup was free
+    // and flaked under load. A serial runner hits the barrier timeout
+    // and fails the peak assert instead of hanging.
+    let active = 0;
+    let peak = 0;
+    let releaseBarrier;
+    const barrier = new Promise((r) => { releaseBarrier = r; });
     const batch = await runSubagentBatch({
       jobs: [
         { prompt: 'job one', agent: 'reader' },
@@ -138,15 +147,18 @@ test('batch runs subagents at the same time in isolated worktrees and returns su
       runOne: async (job, meta) => {
         seen.push({ job, worktree: meta.worktree, repoRoot: root });
         await writeFile(path.join(meta.isolated, `sub-${job.index}.txt`), `work by ${job.index}\n`);
-        await new Promise((r) => setTimeout(r, 250));
+        active += 1;
+        peak = Math.max(peak, active);
+        if (active >= 2) releaseBarrier();
+        await Promise.race([barrier, new Promise((r) => setTimeout(r, 10_000))]);
+        active -= 1;
         return { summary: `summary ${job.index}` };
       },
     });
-    const elapsed = Date.now() - started;
     assert.equal(batch.results.length, 2);
     assert.deepEqual(batch.summaries, ['summary 0', 'summary 1']);
     assert.equal(batch.concurrency, 2);
-    assert.ok(elapsed < 480, `two 250ms jobs should overlap; took ${elapsed}ms`);
+    assert.ok(peak >= 2, `both jobs must be inside runOne at once; peak was ${peak}`);
     assert.notEqual(seen[0].worktree.path, seen[1].worktree.path);
     assert.notEqual(seen[0].worktree.path, root);
     assert.equal(seen[0].worktree.kind, 'git-worktree');
