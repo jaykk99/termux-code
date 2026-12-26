@@ -1051,3 +1051,63 @@ depth only (487), no new demote. Refusals 0. Venice untouched
 Tests: tests/audit-488.test.mjs registered, full suite
 4585 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 489 — served generatedBy/flags, CC all-in/serviceArea, anchor champion/strike, duplicate guest-fields/status, backend null/mint/Inferway (2026-12-26)
+
+488 top5 verified first, all five real.
+(1) Served generatedBy/produced/handled/processed/executed/
+run/hosted/powered/routedThrough/servedThrough/answeredVia/
+assigned/backendName/engine/runtime/modelHost/inference/
+serving/compute/host, ambiguous accelerator/gpu/device/
+hardware/nodes/partition/cell/slot/lane/cluster/pod/instance/
+container/service/endpoint ids, and proxied/cacheHit/stale/
+replayed/memoized/shadow/canary/impaired/reduced/limited/
+safe/transferred/handedOff/escalated/alternative/proxy flags
+passed a strict pin. Strong any value, ambiguous carrier any /
+top-level model-shaped only; endpoint URL is not a model.
+(2) CC allIn/inclusive/costs/charges/afterFees/covered/total/
+spread/markup/conversion/fx/network/net/settlement false,
+supported/coverage/availability/serviceArea lists without
+Canada, before-spread/excluding/plus conversion-network-FX,
+payable separately, US residents, not serving Canada, cards
+not accepted, settlement differ, market movement and not-exact
+verified exact and won best. Honest all-in true stays exact.
+(3) Anchor champion/endorse/insist/demand/require/mandate/
+verdict/answer/choice/winner/takes-it/forever/always/period/
+all-the-way/hereafter/moving-ahead and strike/scratch/toss/
+trash/junk/shelve/sideline/yank/pull/dump/boycott/shun/steer-
+clear/hands-off/off-limits/not-allowed never extracted or
+superseded. Bare prefer is not a final word (targeted:
+prefer-over supersedes only the named thing).
+(4) Duplicate guest conduit/pipe/goBetween/handler/hoster/
+subprovider/wholesaler/access/ingress/egress/hop/bastion/
+sidecar/envoy/mesh/balancer/dispatcher/scheduler/orchestrator/
+controller/manager/forwarding/*By fields entered automatic
+plans; congested/warming/cold/booting/provisioning/scaling/
+flaky/unstable/impaired/exhausted/sleeping/disconnected/
+unknown status and scheduling/dispatch/routing/network/
+transfer/download/upload/serialization/tokenization/sampling/
+TTLT/completion/request/api/provider/upstream/backend/model/
+call/roundTrip/hop/proxy/gateway/relay/handshake/connect/dns/
+tls/overhead latency won the merge. Guest safest.
+(5) Backend present-null item4 fields minted depth; fallback/
+secondary/standby/alternate/reserve/backup/overflow/
+spillover/failover/preferred/chosen/selected/assigned/routed/
+serving/hosting/inference/compute/cloud/remote/hosted/
+managed/external/upstream/downstream/origin/gateway/proxy/
+relay/bridge compounds/pool/backend/service/smart-router
+backend words minted depth; Inferway in item4 fields counted
+depth 2. Unknown canonical, custom:backend/horde-any real,
+gateway as a provider name stays a real route.
+Live bounded 2026-12-26, catalogue first (18 Horde rows both
+checks; Vesper and RPBizkit absent, no call), strict served,
+TOOL_OK + CODE 42 + PADLOCK 759 prompt (6 calls, max 6):
+Inferway qwen/qwen4-35b-a3b-uncensored empty reply then 90s
+stall; Stheno v3.2 eta0/q0 then eta16/q400, 90s stall then
+invalid tool calls — already demoted depth only (487), no new
+demote. Refusals 0. Venice untouched (dead-local endpoint).
+Money bench 9/9, refusals 0, invented 0; no real money moved,
+Real $0.
+Tests: tests/audit-489.test.mjs registered, full suite
+4591 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.

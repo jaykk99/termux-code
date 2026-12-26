@@ -433,6 +433,7 @@
     "tests/audit-486.test.mjs",
     "tests/audit-487-money.test.mjs",
     "tests/audit-487.test.mjs",
-    "tests/audit-488.test.mjs"
+    "tests/audit-488.test.mjs",
+    "tests/audit-489.test.mjs"
   ]
 }
