@@ -123,7 +123,7 @@ test('466 exact pass restores; expiry restores; corrupt store cold-starts', asyn
 });
 
 test('466 params penalty <12B in idle score; exact-pass pins unchanged', () => {
-  const stheno = 'koboldcpp/L3-8B-Stheno-v3.2';
+  const stheno = 'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M';
   const cydonia = 'koboldcpp/Cydonia-24B-v4zg-Q4_K_M';
   const rocinante = 'koboldcpp/Rocinante-X-12B-v1';
   // 8B pays 12-8=4 pin places; 12B+ pays nothing.

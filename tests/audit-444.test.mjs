@@ -116,7 +116,7 @@ test('444 silent build: artifact changed passed, unchanged null, summary leg kep
 test('444 model demote: Qwen/Qwen4-35B-A3B below exact-pass pins, sibling unchanged', () => {
   const demoted = 'Qwen/Qwen4-35B-A3B';
   const exactPins = [
-    'koboldcpp/L3-8B-Stheno-v3.2',
+    'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M',
     'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M',
     'koboldcpp/Rocinante-X-12B',
     'koboldcpp/Rocinante-X-12B-v1',
@@ -136,7 +136,7 @@ test('444 model demote: Qwen/Qwen4-35B-A3B below exact-pass pins, sibling unchan
   // mini-magnum, SynthRP) all seat ahead of the demoted rung.
   const rows = [
     { name: demoted, count: 2, eta: 0, performance: 20, jobs: 9 },
-    { name: 'koboldcpp/L3-8B-Stheno-v3.2', count: 1, eta: 0 },
+    { name: 'koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M', count: 1, eta: 0 },
     { name: 'koboldcpp/Rocinante-X-12B-v1', count: 1, eta: 0 },
     { name: 'koboldcpp/Qwen4-35B-A3B-Uncensored', count: 1, eta: 0 },
     { name: 'koboldcpp/gemma-4-E4B-it-Q4_K_M', count: 1, eta: 0 },
@@ -151,7 +151,7 @@ test('444 model demote: Qwen/Qwen4-35B-A3B below exact-pass pins, sibling unchan
   const horde = (id) => ({ id, provider: 'horde', auth: 'horde', eta: 0, workers: 1 });
   const heavy = orderRoutes([
     horde(demoted),
-    horde('koboldcpp/L3-8B-Stheno-v3.2'),
+    horde('koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M'),
     horde('koboldcpp/Qwen4-35B-A3B-Uncensored'),
     horde('koboldcpp/gemma-4-E4B-it-Q4_K_M'),
   ], 'heavy').map((m) => m.id);
