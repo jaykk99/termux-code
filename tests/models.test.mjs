@@ -526,7 +526,7 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.deepEqual(list.filter((m) => m.provider === 'horde').map((m) => m.id), ['any']);
     });
 
-    it('lists venice guest only when the Worker GET advertises the new build', async () => {
+    it('lists only guest models advertised by modern and legacy Workers', async () => {
       responder = (url) => {
         if (url.includes('aihorde.net')) return jsonRes([]);
         if (url.includes('venice-guest')) return jsonRes({ ok: true, models: [{ id: 'deepseek-v4-1-flash-uncensored' }] });
@@ -540,7 +540,9 @@ describe('live model-list fetchers (mocked fetch)', () => {
         return jsonRes({ data: [] });
       };
       const old = await listModels({});
-      assert.equal(old.filter((m) => m.provider === 'venice-guest').length, 0, 'dead old-build guest rows are replaced');
+      assert.deepEqual(old.filter((m) => m.provider === 'venice-guest').map((m) => m.id), ['deepseek-v4-1-flash-uncensored']);
+      responder = () => jsonRes({ ok: true, models: [], model: 'deepseek-v4-1-flash-uncensored' });
+      assert.ok(!(await listModels({})).some((m) => m.provider === 'venice-guest'));
     });
 
     it('resolves a pinned worker only while it is online', async () => {
