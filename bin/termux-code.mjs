@@ -22,7 +22,7 @@ import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities } from '../lib/models.mjs';
@@ -2596,7 +2596,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         { attempt: event.attempt || 1 });
     } else if (event.type === 'provider-status') {
       if (event.status === 'guest-switch') {
-        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null, retry: event.retry ?? null, total: event.total ?? null, pinned: event.pinned === true });
+        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null, retry: event.retry ?? null, total: event.total ?? null, pinned: event.pinned === true, reason: event.reason ?? null });
         workStatus.waiting(cleanScreen ? 'working on this step' : line);
         if (cleanScreen || compactProgress) console.log(C.dim('  ' + line));
         else narration.note(line);
@@ -2776,7 +2776,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (event.type === 'provider-status') {
       if (event.status === 'guest-switch') {
-        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null, retry: event.retry ?? null, total: event.total ?? null, pinned: event.pinned === true });
+        const line = guestSwitchLine({ fromLabel: event.fromLabel || event.fromModelId || null, toLabel: event.toLabel || event.toModelId || null, retry: event.retry ?? null, total: event.total ?? null, pinned: event.pinned === true, reason: event.reason ?? null });
         narration.note(line);
         if (cleanScreen) console.log(C.dim('  ' + line));
         return;
@@ -5402,6 +5402,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log('  Offline receipt OCR and Excel export: ' + metrics.localAlternative);
       }
       metrics.stopReason = 'provider_error';
+      if (err instanceof FailoverError) {
+        if (err.zeroRequests === true || err.pinnedUnavailable) metrics.noEligibleRoute = true;
+        if (err.guestTurnSpent === true) metrics.guestTurnSpent = true;
+      }
       noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
         'every provider route failed before the task finished',
         'wait for a provider to answer, then resume; the task checkpoint is kept');
@@ -8439,7 +8443,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (sideScript) {
           sideVerifyNote = `\n[Research gate] Running ${sideScript} does not verify the research: a side script asserting hardcoded data proves nothing about accuracy. The research gate judges ${progress.outputFile} against the fetched sources at finish; cite fetched URLs verbatim and make every date/codename match a fetched source.`;
         }
-        const full = sideScript ? null : observedCheckStatus(command, result, checkEvidenceOpts);
+        const nodeTestSource = !sideScript && /^node --test\b/.test(command)
+          ? await readNodeTestSource(root, command).catch(() => undefined)
+          : undefined;
+        const checkOptsHere = nodeTestSource !== undefined
+          ? { ...checkEvidenceOpts, testSource: nodeTestSource } : checkEvidenceOpts;
+        const full = sideScript ? null : observedCheckStatus(command, result, checkOptsHere);
         if (full === 'passed' && checkEvidenceOpts.testFileBody !== undefined) {
           const ev = plainNodeTestEvidence(command, result, checkEvidenceOpts);
           if (ev.status === 'passed' && ev.assertCount >= 1 && !cleanScreen) {
@@ -8448,7 +8457,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         const focused = !sideScript && !full && (call.name === 'run_tests' || call.name === 'bash') && !agent.isReconActive?.() &&
           supportsLocalPlanning(recoveredCoding?.prompt ?? originalRequest)
-          ? focusedNodeCheckStatus(command, result)
+          ? focusedNodeCheckStatus(command, result, checkOptsHere)
           : null;
         // A focused check on the workspace's only test file IS the
         // whole-project check (live 2026-12-16: from-scratch build ran
@@ -8914,9 +8923,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (/^Unknown tool:/.test(String(result ?? ''))) unknownToolCalls += 1;
       const checkCommandText = String(call.args?.command ?? defaultTestCommand ?? '');
+      const focusedTestSource = !sideVerifyNote && /^node --test\b/.test(checkCommandText)
+        ? await readNodeTestSource(root, checkCommandText).catch(() => undefined)
+        : undefined;
       const focusedCheckRun = !sideVerifyNote &&
         (call.name === 'bash' || call.name === 'run_tests') &&
-        focusedNodeCheckStatus(checkCommandText, result);
+        focusedNodeCheckStatus(checkCommandText, result,
+          focusedTestSource !== undefined ? { testSource: focusedTestSource } : {});
       if (focusedCheckRun && !projectCheck) {
         recordSummaryCheck(metrics.summaryChecks, checkCommandText.trim(), focusedCheckRun);
         if (focusedCheckRun === 'passed' && observedCheck !== 'failed') {
