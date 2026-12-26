@@ -1111,3 +1111,60 @@ Real $0.
 Tests: tests/audit-489.test.mjs registered, full suite
 4591 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 490 — served completed-By/delegate/flags, CC allCosts/operating/miner, anchor it-is/lock/say-no, duplicate delegate/frontend/status, backend broker/fleet (2026-12-26)
+
+489 top5 verified first, all five real.
+(1) Served completed/fulfilled/delivered/returned/replied/
+written/created/authored/supplied/provided/dispatched/
+scheduled/managed/controlled/orchestrated/forwarded/relayed
+By, servedFrom/routedVia/answeredThrough, ambiguous delegate/
+replacement/broker/aggregator/hub/switch/router ids/names, and
+delegated/cachedResponse/precomputed/synthetic/simulated flags
+passed a strict pin. Strong any value, ambiguous carrier any /
+top-level model-shaped only.
+(2) CC allCosts/allCharges/totalCosts/totalCharges/
+costsDeducted/afterAll/post/netReceive/settled/exactAmount/
+exactQuote/exactRate/firm/binding/grossToNet false, operating/
+sales region/locale/market/jurisdiction/territory/country and
+singular market/jurisdiction/territory/country/region/locale
+without Canada, miner/withdrawal/processing/service/
+convenience/gas fees-charges-may, no/declined cards, debit/
+bank-wire only, amount less/varies, availability/liquidity,
+expires, not firm, reference, mid-market, outside Canada,
+non-Canadian verified exact and won best. Honest true and
+Canada/en-CA places stay exact.
+(3) Anchor X-it-is/lock-in/decide/decided/from-here/is-the-one/
+is-it/that-done and say-no-to/decommission/done-with/no-more
+never extracted or superseded. Bare prefer is not a final word
+(targeted: prefer-over supersedes only the named thing).
+(4) Duplicate guest delegate/representative/hub/lane/path/
+switch/loadBalancer/reverseProxy/frontend (+names) and
+brokered/aggregated/operated/channeled/routed/served/
+completed/fulfilled/supplied/provided By fields entered
+automatic plans; retrying/backoff/capacity/critical/alerting
+status and coldStart/warmup/startup/boot/spinup/tool/stream/
+chunk/encode/embedding/retrieval/search/function/provisioning/
+scaling/throttle/backoff/retry/switch/broker/aggregator/hub/
+node/worker/executor/operator/channel/lane/route/path latency
+won the merge. Guest safest.
+(5) Backend present-null item4 fields minted depth; broker/
+aggregator/hub/switch/router/node/worker/cluster/fleet/
+ensemble/collective/federation/syndicate/consortium/
+marketplace/exchange compounds/pool/backend words minted
+depth; Inferway in item4 fields counted depth 2. Unknown
+canonical, custom:backend/horde-any real, gateway/broker as a
+provider name stays a real route.
+Live bounded 2026-12-26, catalogue first (20 Horde rows both
+checks; Vesper absent, no call), strict served, TOOL_OK +
+CODE 42 + PADLOCK 759 prompt (4 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored PASS 11.2s exact served;
+RPBizkit eta0/q0 PASS 16.7s exact served; Stheno v3.2 eta0/q0
+padlock FAIL 343 then tool/code/padlock FAIL — already demoted
+depth only (487), no new demote. Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9/9, refusals 0, invented 0; no real money moved,
+Real $0.
+Tests: tests/audit-490.test.mjs registered, full suite
+4608 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
