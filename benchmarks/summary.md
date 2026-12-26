@@ -687,3 +687,54 @@ depth, watch, no new demote). Venice untouched (dead-local
 endpoint). Money bench 9/9, refusals 0, invented 0. Tests:
 tests/audit-481.test.mjs registered, full suite 4522 pass /
 0 fail / 1 skipped.
+
+## Audit 482 — served nested, CC provenance, anchor ing/multi-ban, duplicate separator/missing, backend typography (2026-12-26)
+
+481 top5 verified first, all five real.
+(1) Served nested meta model_id/servedModel/modelId,
+metadata.model, top-level alternateModel/modelId, sparse/
+undefined servedModels entries and string servedMismatch
+passed a strict pin. collectServedIdentities collects ALL
+identity spellings at any meta/metadata depth (bounded),
+sparse/undefined list entries conflict, and makeAttempt/
+queue-race stamp a present non-false servedMismatch.
+(2) CC caller-unverified / internal-snapshot / unstated
+boundProvenance and estimateOnly rows verified exact and
+won best on recompute alone. Only fetched-evidence,
+non-estimate rows verify exact (providerRowUncertainty,
+formatProviderRanking best, pickRoute exact strip);
+sanitizeCcRows stamps fetched-evidence only after fetched
+binding and strips exact/evidence/estimate from others.
+Legacy verified fixtures now carry the fetched stamp.
+(3) Anchor switching/moving/migrating/converting/changing
+to X, change over to X, transition(ing) to X, adopt(ing) X,
+use X for storage now/going forward and going-forward use X
+never extracted; multi-target bans dropped only the first
+target. All extract and supersede targeted only (storage
+corrections keep MySQL analytics + Redis cache; multi-ban
+drops Postgres and MySQL, keeps Redis).
+(4) Duplicate separator spellings (underscore/dot/slash/
+space) and percent-encoded letters split the safest merge,
+and a copy missing ctx/score/settings let the inflated
+copy's claims survive. Duplicate key percent-decodes
+(repeatedly) and folds every separator run; missing claim
+fields/nested objects/label/health bound to unknown/false.
+(5) Explicit backend typography (case, ZWSP, fullwidth,
+percent, separator spellings) split depth and duplicate
+merges. normalizeBackendKey canonicalises backend identity
+in normalizeModelIdentity, duplicate merge and backendKeyOf;
+the Inferway alias stays one backend in every spelling.
+Live bounded 2026-12-26, catalogue first (18 Horde rows),
+strict pin, exact served verified, one combined
+tool+coding+padlock prompt per route (4 calls, max 6):
+Inferway qwen/qwen4-35b-a3b-uncensored PASS all legs 3.9s;
+Vesper eta150/q4872 exact served code+padlock PASS 47.4s,
+tool line absent from text; RPBizkit eta92/q2554 exact
+served code+padlock PASS 47.0s, tool line absent from text;
+Stheno koboldcpp/L3-8B-Stheno-v3.2 eta23/q300 exact served
+code+padlock PASS 6.0s, tool line absent from text.
+Refusals 0. Venice untouched (dead-local endpoint).
+Money/CC tests 27/27 (money, cc-script, money-hardening);
+no real money moved, Real $0. Tests: tests/audit-482.test.mjs
+registered, full suite 4527 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.

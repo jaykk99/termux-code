@@ -242,7 +242,7 @@ test('478 CC: whole direct, boolean belowMinimum, exact recompute', () => {
 
   const exactBase = {
     ok: true, coin: 'BTC', delivery: 'direct own wallet', exactReceive: true,
-    evidenceBound: true, unknownFees: [], feePct: 0, fixedFeeCad: 0,
+    evidenceBound: true, boundProvenance: 'fetched-evidence', unknownFees: [], feePct: 0, fixedFeeCad: 0,
     spreadPct: 0, networkFeeCoin: 0, payCad: 30, priceCad: 1000,
   };
   const fakeExact = { ...exactBase, provider: 'FakeExact', receiveCoin: 9 };
