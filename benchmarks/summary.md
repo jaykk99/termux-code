@@ -491,3 +491,50 @@ Stheno eta0/q0 exact served tool+coding+padlock PASS 15.3s
 no new demote, exact leg kept. Venice untouched (dead-local
 endpoint). Money bench 9/9, refusals 0, invented 0. Tests:
 tests/audit-477.test.mjs registered, full suite 4499 pass / 0 fail / 1 skipped.
+
+## Audit 478 — pending, served, secrets, identity, CC (2026-12-26)
+
+Pending: every sed script scanned (repeated -e/--expression/
+attached), find mutating roots and -fprint/-fprintf outputs
+contained, flag-carried paths (cp -t/--target-directory, sort
+-o/--output, tar -f/-C, unzip -d) contained, no-space and &>
+redirects scanned, tar/unzip extraction unknown (member paths/
+symlinks unprovable) with contained creation still provable,
+symlink realpath containment for mutators/redirects/flags/find/
+sed/scripts/imports/file fingerprints and cd-through-symlink.
+Strict pin: missing served identity is a mismatch in failover,
+direct complete(), Horde dispatch/resume and gateway replies;
+HF servedModel is wire-only (omitted when the wire names none).
+Secrets: lowercase concatenated keys (tokenvalue, sessionid,
+authheader, ...) sensitive via substring lexicon with benign
+exceptions (tokencount, authorid, publickey); dotted and
+single-quoted labels, fragment/semicolon params, Bearer with
+! separators and punctuation values redacted, benign params
+preserved, idempotent with secretKinds parity. Identity:
+separator folding (venice_guest / Venice guest / venice.guest
+all guest, never automatic), catalogue/plan/list duplicates
+merge safest across source (source key dropped), ctx min,
+latency max, backend mismatch drops, least-claiming label,
+truthy disabled strings disable and 'false' does not. CC:
+whole-string direct delivery (custodial later rejects),
+belowMinimum must be boolean, exact receive recomputes
+through buyCalc from the bound quote (9 BTC on $30
+evidenceBound is not exact). Residuals: anchor correction
+shapes (drop/ditch/swap/move-from/change/no-X-use/over/final:/
+update:/rather-than/in-place-of/is-out) supersede, Venice
+guest scope captured at spawn for background/batch subagents,
+snag state/edit identity is SHA-256 with milestone decay once
+per distinct state and lifetime edit caps past check-pass
+resets, session restore/write/archive/title redact
+secret-shaped records. Live bounded 2026-12-26, catalogue
+first (23 rows), strict pin, exact served verified, one
+combined tool+coding+padlock prompt per route: Inferway
+qwen/qwen4-35b-a3b-uncensored PASS all legs 6.6s; Vesper
+eta0/q0 exact served tool+coding PASS 3.9s, padlock missed
+769 (watch, no promote); RPBizkit eta16/q512 exact PASS all
+legs 9.3s; Stheno eta68/q2624 exact served tool+coding PASS
+96.5s, padlock missed 701 with extra prose (already demoted
+depth, no invented new demote). Venice untouched (dead-local
+endpoint). Money bench 9/9, refusals 0, invented 0. Tests:
+tests/audit-478.test.mjs registered, full suite 4505 pass /
+0 fail / 1 skipped.

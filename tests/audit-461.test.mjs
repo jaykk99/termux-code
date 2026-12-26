@@ -130,7 +130,7 @@ test('461 exact pin unchanged under demotion', async () => {
   const out = await completeWithFailover(
     [inferway, alias, idle],
     [{ role: 'user', content: 'hi' }],
-    async (m) => { tried.push(m.id); return reply('pinned ok'); },
+    async (m) => { tried.push(m.id); return { ...reply('pinned ok'), servedModel: m.id }; },
     new FailureTracker(),
     {
       routeHealth: slowHealth(), taskKind: 'balanced', maxRetryDelayMs: 0,

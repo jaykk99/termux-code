@@ -62,7 +62,7 @@ function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0, models = [MO
         const reply = replies[Math.min(index, replies.length - 1)];
         const send = () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(reply));
+          res.end(JSON.stringify({ ...reply, servedModel: body.model?.id }));
         };
         const delay = typeof chatDelayMs === 'function' ? chatDelayMs(index) : chatDelayMs;
         if (delay > 0) setTimeout(send, delay);

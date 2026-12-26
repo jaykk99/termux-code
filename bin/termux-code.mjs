@@ -1194,6 +1194,12 @@ export async function completeViaGateway(gateway, model, messages, gatewayToken,
   // the raw markup to the user as the final answer (live 2026-12-02: a
   // recon run's answer was literally "<|channel>thought ...").
   if (typeof data.text === 'string') data.text = stripThinking(data.text);
+  // Audit 478: gateway served identity is wire evidence only —
+  // a model/servedModel field rides through, never fabricated
+  // from the request, so strict pins fail unproven gateway serves.
+  if (!data.servedModel && typeof data.model === 'string' && data.model.trim()) {
+    data.servedModel = data.model.trim();
+  }
   // The gateway reply must match local complete()'s shape: turn() pushes
   // reply.assistantMessage into the history, so a missing field poisons
   // every later message with an undefined entry (the gateway then 400s
@@ -12051,11 +12057,16 @@ async function main(workspaceOverride = null) {
   const spawnAgent = async (prompt, context = '', agentName = null, opts = {}) => {
     const resolved = resolveSpawnAgent(namedAgents, agentName);
     if (resolved.error) return resolved.error;
+    // Audit 478: capture THIS turn's Venice guest scope at spawn.
+    // A background job executing after the next user turn begins
+    // must not steal/burn that turn's one guest call.
+    const guestAttempted = turnGuestAttempted;
     if ((opts.background === true || resolved.def?.background === true) && taskManager) {
-      const started = taskManager.start({ prompt, context, agent: resolved.def?.name || null });
+      const started = taskManager.start({ prompt, context, agent: resolved.def?.name || null, guestAttempted });
       return `Started background sub-agent task ${started.id}${started.agent ? ` (${started.agent})` : ''}. Result arrives later; /tasks lists it.`;
     }
-    return runSubagent(prompt, context, resolved.def, opts.worktreePath ? { worktreePath: opts.worktreePath } : {});
+    return runSubagent(prompt, context, resolved.def,
+      { ...(opts.worktreePath ? { worktreePath: opts.worktreePath } : {}), guestAttempted });
   };
 
   profileLap('before-catalogue');
@@ -13347,7 +13358,7 @@ async function main(workspaceOverride = null) {
    * fill the main conversation with its transcript. It reports back in text;
    * the main session decides what to do with that.
    */
-  const runSubagent = async (taskPrompt, extraContext = '', agentDef = null, { worktreePath = null } = {}) => {
+  const runSubagent = async (taskPrompt, extraContext = '', agentDef = null, { worktreePath = null, guestAttempted = null } = {}) => {
     // A named agent gets its own instructions, tool allowlist and model; an
     // unnamed task keeps the generic sub-agent contract. buildSubagentRun is
     // pure and tested: the sub-agent's message list starts empty apart from
@@ -13392,7 +13403,8 @@ async function main(workspaceOverride = null) {
       runRoot,
       // Subagents draw from the same live swarm pool as the main agent:
       // no task type is pinned to one route.
-      (opts) => completeFor(sub, null, inToolScope(allowedTools), opts),
+      (opts) => completeFor(sub, null, inToolScope(allowedTools),
+        guestAttempted ? { ...(opts || {}), guestAttempted } : opts),
       { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken },
       // No spawn: a sub-agent must not start another one, or a misbehaving
       // model can nest tasks until the step budget is the only limit.
@@ -13448,7 +13460,8 @@ async function main(workspaceOverride = null) {
     const resolved = resolveSpawnAgent(namedAgents, job.agent);
     if (resolved.error) throw new Error(resolved.error);
     const wtPath = meta?.worktree?.ok && meta.worktree.isolated ? meta.worktree.path : null;
-    return runSubagent(job.prompt, job.context || '', resolved.def, { worktreePath: wtPath });
+    return runSubagent(job.prompt, job.context || '', resolved.def,
+      { worktreePath: wtPath, guestAttempted: job.guestAttempted || null });
   };
   const onSubagentEvent = async (ev) => {
     const payload = ev.type === 'start'
@@ -13471,8 +13484,12 @@ async function main(workspaceOverride = null) {
     },
   });
   const spawnBatch = async (jobs, { background = false } = {}) => {
+    // Audit 478: one captured guest scope for the whole batch,
+    // taken at spawn, shared by every job in it.
+    const guestAttempted = turnGuestAttempted;
     const normalized = (Array.isArray(jobs) ? jobs : []).map((j) => ({
       prompt: String(j?.prompt || '').trim(), context: String(j?.context || '').trim(), agent: j?.agent ? String(j.agent) : null,
+      guestAttempted,
     })).filter((j) => j.prompt);
     if (!normalized.length) return 'task tasks needs at least one job with a prompt.';
     for (const j of normalized) {

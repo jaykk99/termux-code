@@ -283,8 +283,8 @@ test('476 Venice: one call per turn across steps/subagents sharing the mark', as
   const guestAttempted = { attempted: false }; // turn-scoped, shared
   let guestCalls = 0;
   const completeFn = async (model) => {
-    if (isGuestModel(model)) { guestCalls += 1; return okReply('guest answer'); }
-    return okReply('horde answer');
+    if (isGuestModel(model)) { guestCalls += 1; return okReply('guest answer', { servedModel: model.id }); }
+    return okReply('horde answer', { servedModel: model.id });
   };
   // Step 1 (pinned guest) succeeds — success parks nothing, so
   // only the shared turn mark stops step 2/subagent re-spending.
