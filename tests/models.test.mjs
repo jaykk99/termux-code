@@ -455,10 +455,9 @@ describe('live model-list fetchers (mocked fetch)', () => {
       // Dec 17: Skyfall-31B-v4.2 (6 workers) passed the refusal probe and
       // is pinned right behind Qwen4; the 2-4B Gemmas no longer seat
       // ahead of the 26B MeroMero in the idle bucket. The Dec 17 8B
-      // rungs (Lunaris/Lumimaid/Super-Nova) and demigod-goliath-120b
-      // are admitted unpinned, so they follow the pinned list
-      // biggest-first (120B ahead of the 8Bs when its queue is idle;
-      // its usual ~225s eta seats it behind idle rungs instead).
+      // rungs (Lunaris/Lumimaid/Super-Nova) are admitted unpinned, so
+      // they follow the pinned list biggest-first. demigod-goliath-120b
+      // was removed from the allowlist 2026-12-26 after a live refusal.
       responder = () => jsonRes([
         { name: 'koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1', count: 1, eta: 0 },
         { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 1, eta: 0 },
@@ -476,10 +475,9 @@ describe('live model-list fetchers (mocked fetch)', () => {
       assert.deepEqual(models.map((m) => m.id), [
         'aphrodite/TheDrummer/Skyfall-31B-v4.2',
         'koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic',
-        // Slice E: demigod-goliath-120b pinned as depth; the 2-4B
-        // Gemmas are out of preferred entirely (trivial/fast only)
+        // demigod-goliath-120b removed 2026-12-26 (live refusal); the
+        // 2-4B Gemmas are out of preferred entirely (trivial/fast only)
         // and seat last among the non-demoted, biggest-first.
-        'koboldcpp/demigod-goliath-120b',
         'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
         'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
         'koboldcpp/L3-Super-Nova-RP-8B',

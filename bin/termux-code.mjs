@@ -8891,7 +8891,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stepWrote = true;
         // Only a task-relevant write resets failure/no-write/loop
         // streaks; notes/scratch/unrelated writes are not progress.
-        if (pathsFromCall(call).some((p) => isRelevantProgressWrite(p, anchor.deliverables))) {
+        if (pathsFromCall(call).some((p) => isRelevantProgressWrite(p, anchor.deliverables, root))) {
           stepRelevantWrite = true;
           wroteSinceFailure = true;
           lastTestFailure = null;
@@ -9191,7 +9191,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (ok && (wroteFiles(call.name, result) || bashWriteTargets)) {
           const written = bashWriteTargets ?? pathsFromCall(call);
           for (const w of written) stepWrittenPaths.add(w);
-          if (written.some((w) => isRelevantProgressWrite(w, anchor.deliverables))) {
+          if (written.some((w) => isRelevantProgressWrite(w, anchor.deliverables, root))) {
             stepRelevantWrite = true;
             wroteSinceFailure = true;
           }
