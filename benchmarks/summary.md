@@ -145,3 +145,22 @@ compareQuotes flags any individual zero provider/network fee
 unverified unless the binding fetched segment explicitly says
 that fee is zero/free. Tests: tests/audit-457.test.mjs
 registered.
+
+## Audit 459 — lexical false passes: compaction synonyms/negation, assert counting (2026-12-25) tc10c
+
+Controlled only, not a live pass. Compaction validateModelSummary:
+approval/destructive-adjacent sentences are stripped without an
+exact owner quote, now including synonyms (greenlight/greenlit,
+ship it, go-ahead, okayed, sanctioned, endorsed, blessing) and
+destructive verb+target pairs (clear/empty/flush + live database/
+production/records, wipe/purge/drop/truncate). False negations
+(not only/just, never mind, no doubt) no longer read as negated,
+negation is judged per clause, real negated claims and exact owner
+quotes (incl. short "ship it", unless the owner negated it) are
+kept. Verify assert counting: test.skip/it.todo/describe.skip and
+{skip:true} callbacks, shadowed assert/expect bindings (local,
+param, fake import; node:assert/vitest imports still count),
+helpers called only from dead branches or short-circuits, and
+assertions after process.exit/return/throw no longer count;
+reachable top-level/test/helper assertions still pass. Tests:
+tests/audit-459.test.mjs registered.
