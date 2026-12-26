@@ -229,7 +229,7 @@ test('479 strict served: conflicting identities reject, all present agree', asyn
 test('479 CC: bound quote mismatch, unknownFees string, hex/string types', () => {
   const base = {
     ok: true, coin: 'BTC', delivery: 'direct own wallet', exactReceive: true,
-    evidenceBound: true, unknownFees: [], feePct: 0, fixedFeeCad: 0,
+    evidenceBound: true, boundProvenance: 'fetched-evidence', unknownFees: [], feePct: 0, fixedFeeCad: 0,
     spreadPct: 0, networkFeeCoin: 0, payCad: 30, priceCad: 1000,
     receiveCoin: 0.03, provider: 'Honest', domain: 'honest.example',
   };

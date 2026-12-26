@@ -170,7 +170,7 @@ test('480 session fork: default title from legacy source meta redacted', async (
 test('480 CC: missing-coin row never inherits bound coin / exact label', () => {
   const base = {
     ok: true, coin: 'BTC', delivery: 'direct own wallet', exactReceive: true,
-    evidenceBound: true, unknownFees: [], feePct: 0, fixedFeeCad: 0,
+    evidenceBound: true, boundProvenance: 'fetched-evidence', unknownFees: [], feePct: 0, fixedFeeCad: 0,
     spreadPct: 0, networkFeeCoin: 0, payCad: 30, priceCad: 1000,
     receiveCoin: 0.03, provider: 'Honest', domain: 'honest.example',
     feeCad: 0, totalCostPct: 0, breakEvenPriceCad: 1000, kyc: 'none', spreadNote: '',

@@ -123,7 +123,7 @@ test('481 served: present malformed identity fields conflict, strict rejects', a
 test('481 CC: missing pay/price never inherits bound / exact / best', () => {
   const base = {
     ok: true, coin: 'BTC', delivery: 'direct own wallet', exactReceive: true,
-    evidenceBound: true, unknownFees: [], feePct: 0, fixedFeeCad: 0,
+    evidenceBound: true, boundProvenance: 'fetched-evidence', unknownFees: [], feePct: 0, fixedFeeCad: 0,
     spreadPct: 0, networkFeeCoin: 0, payCad: 30, priceCad: 1000,
     receiveCoin: 0.03, provider: 'Honest', domain: 'honest.example',
     feeCad: 0, totalCostPct: 0, breakEvenPriceCad: 1000, kyc: 'none', spreadNote: '',
