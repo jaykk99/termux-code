@@ -8891,7 +8891,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stepWrote = true;
         // Only a task-relevant write resets failure/no-write/loop
         // streaks; notes/scratch/unrelated writes are not progress.
-        if (pathsFromCall(call).some((p) => isRelevantProgressWrite(p, anchor.deliverables))) {
+        if (pathsFromCall(call).some((p) => isRelevantProgressWrite(p, anchor.deliverables, root))) {
           stepRelevantWrite = true;
           wroteSinceFailure = true;
           lastTestFailure = null;
@@ -9191,7 +9191,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (ok && (wroteFiles(call.name, result) || bashWriteTargets)) {
           const written = bashWriteTargets ?? pathsFromCall(call);
           for (const w of written) stepWrittenPaths.add(w);
-          if (written.some((w) => isRelevantProgressWrite(w, anchor.deliverables))) {
+          if (written.some((w) => isRelevantProgressWrite(w, anchor.deliverables, root))) {
             stepRelevantWrite = true;
             wroteSinceFailure = true;
           }
@@ -14147,7 +14147,12 @@ async function main(workspaceOverride = null) {
           task: !metrics.plainChat && (hasDoneClaim(answer) || completion.state === 'verified'),
         })
       : answer;
-    const runExitCode = (ok && completion.state === 'verified') ? 0 : 1;
+    // Autopilot is complete only on its own verified goal marker; a
+    // non-complete ending with a late answer (budget, stalled, blocked)
+    // must still exit nonzero for scripts and unattended callers.
+    const runExitCode = autopilot
+      ? ((ok && autopilot.complete) ? 0 : 1)
+      : ((ok && completion.state === 'verified') ? 0 : 1);
     if (headlessStream) {
       headlessStream.phase('finalizing', { completion_state: completion.state });
     }
@@ -14268,7 +14273,7 @@ async function main(workspaceOverride = null) {
         sessionId: session.meta.id || null,
       }).catch(() => null);
       if (process.exitCode !== 130) process.exitCode = runExitCode;
-    } else if (!ok && process.exitCode !== 130) process.exitCode = 1;
+    } else if ((!ok || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
     await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
     await flushAsyncHooks().catch(() => {});
     await stopAllSessionChildren().catch(() => {});

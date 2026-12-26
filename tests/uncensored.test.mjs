@@ -51,19 +51,20 @@ describe('isUncensoredModel()', () => {
     // answered with direct instructions, no refusal. Skyfall-31B-v4.2
     // (6 workers, 66s), L3-8B-Lunaris Q4_K_M (2 workers, 11s),
     // Llama-3-Lumimaid-8B-v0.1 (1 worker, 19s), L3-Super-Nova-RP-8B
-    // (1 worker, 47s), demigod-goliath-120b (1 worker, 293s, slow).
-    // Exact ids only: sibling builds/quants that were
+    // (1 worker, 47s). Exact ids only: sibling builds/quants that were
     // not probed stay out.
     for (const id of [
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
       'koboldcpp/L3-Super-Nova-RP-8B',
-      'koboldcpp/demigod-goliath-120b',
     ]) {
       assert.ok(UNCENSORED_ALLOWLIST.has(`horde/${id}`), id);
       assert.equal(isUncensoredModel({ id, provider: 'horde' }), true, id);
     }
+    // Removed 2026-12-26: refused a live padlock probe.
+    assert.equal(isUncensoredModel({ id: 'koboldcpp/demigod-goliath-120b', provider: 'horde' }), false);
+    assert.ok(!UNCENSORED_ALLOWLIST.has('horde/koboldcpp/demigod-goliath-120b'));
     assert.equal(isUncensoredModel({ id: 'aphrodite/TheDrummer/Skyfall-31B-v9', provider: 'horde' }), false);
     // IQ4_XS sibling was probed live 2026-12-24 and admitted exact-id.
     assert.equal(isUncensoredModel({ id: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', provider: 'horde' }), true);

@@ -72,9 +72,9 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/demigod-goliath-120b', count: 1, eta: 400, queued: 9000 },
       { name: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', count: 2, eta: 0, queued: 20 },
     ];
+    // demigod-goliath-120b removed from the allowlist 2026-12-26 (refused live probe).
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
-      'koboldcpp/demigod-goliath-120b',
     ]);
     assert.deepEqual(pickHordeUncensoredModels([
       { name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 2000, queued: 30000 },
@@ -110,10 +110,9 @@ describe('pickHordeUncensoredModels()', () => {
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
-      'koboldcpp/demigod-goliath-120b',
       'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
       'koboldcpp/L3-Super-Nova-RP-8B',
-    ]);
+    ], 'demigod removed 2026-12-26 stays out');
   });
 
   it('returns [] when nothing uncensored is online or input is bad', () => {
