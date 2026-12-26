@@ -304,3 +304,33 @@ brace) and MiMo-V2.6-Distill-Qwen-9B (exact+coding FAIL), both
 still admitted as depth. Inferway guest PASS 3.9s same probe:
 front rung kept. Venice never tested (dead-local endpoint).
 Tests: tests/audit-465.test.mjs registered.
+
+## Audit 467 — pending-effect fingerprint, anchor contract budget (2026-12-25) tc10c
+
+Controlled only, not a live phone pass. (1) pendingTool stored only
+name/target/startedAt, so a kill mid-call resumed with no way to
+tell whether the side effect landed and could blindly repeat it.
+Before a mutating/external call it now records a secret-redacted
+args hash, the provider idempotency key when the args carry one
+(else a local effect id), and a bounded pre-state fingerprint
+(target file hash/mtime/size; bounded git-status hash for local
+bash, checkpoint dir excluded) plus the expected post-state hash
+for write/append/edit/delete/move — never raw secret args or
+content. Resume re-fingerprints: expected post-state match =
+landed, skip redo and read back; fingerprint unchanged = redo
+allowed once; anything else = exact WARNING unknown with pre/post
+hashes. Browser/money/phone and external bash (curl/push/publish/
+URL) are always unknown, never auto-redo blind; a recorded
+idempotency key may be reused verbatim after verifying external
+state, never a new one. Legacy/tampered records assess unknown.
+(2) Anchor: small routes keep only the anchor head (~800 chars),
+but deliverables/exact values were unbounded there and
+must/never/only/exact constraints lived only in the verbatim tail,
+so a trailing NEVER past the clip vanished. Constraints are now
+extracted from the full prompt (never/do-not ranked first, windowed
+around the keyword), and the head is contract-first budgeted:
+constraints, deliverables and exact values capped with +N more
+inside 800, full lists below the head, verbatim ask last. Venice
+never tested (dead-local endpoint). Tests: tests/audit-467.test.mjs
+registered (kill-after-effect landed skip, unchanged redo, unknown
+warn, external never-auto, git fingerprint, anchor budget).

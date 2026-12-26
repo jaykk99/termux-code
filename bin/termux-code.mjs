@@ -117,6 +117,7 @@ import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinu
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
 import { checkpointRelates, clearTaskCheckpoint, clearCheckpointsByPromptHash, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, mergeHordeJobEvent, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
+import { buildPendingTool, assessPendingTool } from '../lib/pending-effect.mjs';
 import { parseAgentHooks } from '../lib/subagent-config.mjs';
 import { writeCrashJournal, readCrashJournal, clearCrashJournal, crashNoticeLine, signalExitCode, createCrashBrake, hotChildCrashedFast, RESUME_ENV } from '../lib/session-guard.mjs';
 import { destructiveShellReason } from '../lib/destructive.mjs';
@@ -7926,15 +7927,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (!cleanScreen) console.log('\n' + toolHeader(sanitizeNarrationText(call.name, { max: 80 }), arg));
       const toolStarted = Date.now();
       if (!heldResults.has(call) && !agent.isSubagent &&
-          ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch', 'bash', 'process', 'money', 'browser', 'phone_control'].includes(call.name)) {
-        // Intent record before a mutating/external call: if the
-        // session closes mid-call, resume verifies whether it landed
-        // instead of blindly redoing it.
-        pendingToolState = {
-          name: call.name,
-          target: String(call.args.path || call.args.command || call.args.action || '').slice(0, 200),
-          startedAt: new Date().toISOString(),
-        };
+          ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch', 'delete_file', 'move_file', 'rename_file', 'download_file', 'bash', 'process', 'money', 'browser', 'phone_control'].includes(call.name)) {
+        // Intent record before a mutating/external call (audit 467):
+        // args hash + idempotency/effect id + pre-state fingerprint
+        // (no raw secret args), so a kill mid-call resumes with a
+        // landed/unchanged/unknown verdict instead of blind redo.
+        pendingToolState = await buildPendingTool(call, { root }).catch(() => null);
         await saveTaskCheckpoint('interrupted').catch(() => null);
       }
       const researchSuffix = ['web_search', 'fetch_url'].includes(call.name)
@@ -10285,7 +10283,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (recovered.plan?.length) {
           console.log(box(planLines(recovered.plan), { title: 'resuming plan', colour: C.sky }));
         }
-        const note = { role: 'user', content: recoveryInstruction(recovered) };
+        // Fingerprint verdict for a call in flight at the kill
+        // (audit 467): landed skip / unchanged redo / unknown warn.
+        const pendingAssessment = recovered.pendingTool
+          ? await assessPendingTool(recovered.pendingTool, { root }).catch(() => null) : null;
+        const note = { role: 'user', content: recoveryInstruction(recovered, { pendingAssessment }) };
         let lastUser = -1;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
           if (messages[i]?.role === 'user') { lastUser = i; break; }
