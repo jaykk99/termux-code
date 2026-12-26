@@ -108,5 +108,5 @@ Owner request: remove "qwen 80b" (Qwen3-Coder-Next, 80B MoE, `horde/koboldcpp/Qw
 Checks:
 
 - Focused set (slice-e, better-models, uncensored, uncensored-default, audit-375/378/385/386/398/399/406/444): 90 tests, 90 pass, 0 fail.
-- Full suite on `e71f907` + this change: exit 0 — 4378 tests, 4378 pass, 0 fail (354.7s). The suite regenerated `benchmarks/pentest-report.md` (run metadata only); it was reverted and is not part of this change.
+- Full suite: the pre-merge run on `e71f907` + this change was exit 0 — 4378 tests, 4378 pass, 0 fail (354.7s). `origin/main` then advanced to `66791a5` (audit456 provider park/alias fix); that tip was merged cleanly into `main`, and the post-merge full-suite run was exit 0 — 4384 tests, 4384 pass, 0 fail (362.5s). The suite regenerated `benchmarks/pentest-report.md` (run metadata only); it was reverted and is not part of this change.
 - Code, tests and this note are committed on `main`, pushed to `origin/main`, and confirmed with `git ls-remote origin refs/heads/main`.
