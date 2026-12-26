@@ -164,3 +164,24 @@ helpers called only from dead branches or short-circuits, and
 assertions after process.exit/return/throw no longer count;
 reachable top-level/test/helper assertions still pass. Tests:
 tests/audit-459.test.mjs registered.
+
+## Audit 461 — Inferway seed stale: p50 floor, slow demotion, hedge clamp (2026-12-25) tc10c
+
+Cold 3s seed re-seeded a backend that had just paid 27.1s live
+(idle Horde 15.4-16.5s), and race-unavailable sequential walks
+paid the full latency first. Observed latency samples now persist
+in route health; predicted cost floors the seed at observed p50
+(upper median, alias ids merged as one backend, stale >30min
+re-probes at seed). Two consecutive samples >15s demote Inferway
+behind the first idle Horde (eta <=30) in race preflight and the
+sequential walk until a fresh fast success or 30-min expiry; a
+fast failure never restores, no idle Horde / warm-fast / exact
+pin keep the front, parks persist unchanged (456). Learned hedge
+(SwarmHealth default 8s, widening to 45s) is clamped 6-8s when
+Inferway leads an idle Horde hedge, no t0 parallel burn; a hedge
+sleep that loses its wake race is cancelled, not left as a live
+timer. Live bounded 2026-12-25: Inferway qwen4 exact-tool PASS
+1.9s (warm, front kept), Horde catalogue 18 / idle 9, top idle
+koboldcpp/Qwen4-35B-A3B-Uncensored (eta 11, 1 worker) exact-tool
+PASS 6.1s; no exact demote earned. Venice untouched (dead-local
+endpoint). Tests: tests/audit-461.test.mjs registered.
