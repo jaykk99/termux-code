@@ -343,7 +343,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(replies.length, 0);
       assert.ok(lines.some(line => line.includes('local-marker.txt')));
       assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
-      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; the task continues automatically or /resume picks it up.')));
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint status follows. Review saved progress before resuming.')));
       assert.ok(!lines.some(line => /say continue/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -398,7 +398,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(out, null); // still unfinished at the hard ceiling
       assert.equal(calls, 10); // five windows of two steps
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
-      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (10/10); 10 tool results recorded.')));
+      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (10/10); 10 tool results recorded. Checkpoint status follows. Review saved progress before resuming.')));
       assert.equal(metrics.stopReason, 'step_budget');
       assert.equal(checkpoints, 11); // one per tool result plus final budget checkpoint
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -415,7 +415,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(out, null);
       assert.equal(calls, 40); // five windows of eight, not a hard stop at eight
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
-      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (40/40); 40 tool results recorded.')));
+      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (40/40); 40 tool results recorded. Checkpoint status follows. Review saved progress before resuming.')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

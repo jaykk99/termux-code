@@ -49,3 +49,14 @@ test('parseExact rejects floats and values beyond 18 decimals', () => {
   assert.equal(parseExact(12), 12n * UNIT);
   assert.equal(parseExact('$1,234.50'), parseExact('1234.5'));
 });
+
+test('rejects malformed grouping and misplaced currency symbols', () => {
+  for (const value of ['1,2', '12,34.56', '1.2,3', '1$2', '$$12', '12$', '$10%', '1,,000', '1,234,56', '-$-1', '1%%']) {
+    assert.equal(parseExact(value), null, value);
+  }
+});
+test('valid grouped amounts, negative currencies and percent strings remain exact', () => {
+  for (const [value, expected] of [['$1,234.50', '1234.50'], ['-$1,234.50', '-1234.50'], ['$-1,234.50', '-1234.50'], ['1,234,567.89', '1234567.89'], ['-1.25%', '-1.25'], ['0.35%', '0.35'], ['1200.05', '1200.05']]) {
+    assert.equal(formatExact(parseExact(value), { places: 2 }), expected, value);
+  }
+});
