@@ -78,7 +78,18 @@ park is anti-burn, never rotation/cap evasion; expired parks prune
 and the route resumes. The two Inferway ids are one backend
 (`backendKeyOf` in `lib/models.mjs`): a provider park covers both,
 depth counts distinct backends, and a race hedge is a distinct
-backend, never the alias.
+backend, never the alias. Exact-tool verdicts persist the same way
+(audit 466): invalid tool calls in a production turn record an
+exact fail in route health (6h expiry, atomic lockfile write-through,
+route names + timestamps only), seating the rung below exact-pass
+siblings in the walk and race preflight across restart/parallel
+processes (refresh before selection); a reply carrying a valid tool
+call records an exact pass and restores it, expiry also restores,
+and an exact pin still wins. Idle score carries a params term
+(<12B: one pin place per B below 12) so a weak idle rung no longer
+seats ahead of idle 24-26B exact-pass depth on pin+eta alone;
+static demotions (`HORDE_DEMOTED_ORDER`) and exact-pass pins are
+unchanged.
 
 ## Add a model or provider
 Model on an existing provider: one entry in the registry in
