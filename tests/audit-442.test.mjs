@@ -45,7 +45,7 @@ test('audit442 stale snapshot: priced estimate rows, route non-null, exact never
 });
 
 test('audit442 fresh snapshot unchanged: same numbers, no stale label', () => {
-  const fresh = rankProviders({ coin: 'BTC', payCad: 200, priceCad: 100000, now: at('2026-12-25T00:00:00Z') });
+  const fresh = rankProviders({ coin: 'BTC', payCad: 200, priceCad: 100000, now: at('2026-12-24T00:00:00Z') });
   const stale = rankProviders({ coin: 'BTC', payCad: 200, priceCad: 100000, now: at('2027-01-18T00:00:00Z') });
   assert.ok(fresh.some((r) => r.ok));
   for (const r of fresh) assert.equal(r.stale, undefined, 'fresh rows carry no stale flag');
@@ -53,8 +53,9 @@ test('audit442 fresh snapshot unchanged: same numbers, no stale label', () => {
   for (const r of fresh.filter((x) => x.ok)) {
     assert.equal(byName.get(r.provider).receiveCoin, r.receiveCoin, 'stale degrades the label, never the numbers');
   }
-  // Boundary: exactly 30 days is fresh, 31 is stale.
-  assert.ok(rankProviders({ coin: 'BTC', payCad: 200, priceCad: 100000, now: at('2027-01-17T00:00:00Z') }).every((r) => !r.stale));
+  // Boundary (audit473): 6 days fresh, 7 days stale.
+  assert.ok(rankProviders({ coin: 'BTC', payCad: 200, priceCad: 100000, now: at('2026-12-24T00:00:00Z') }).every((r) => !r.stale));
+  assert.ok(rankProviders({ coin: 'BTC', payCad: 200, priceCad: 100000, now: at('2026-12-25T00:00:00Z') }).filter((r) => r.ok).every((r) => r.stale));
 });
 
 test('audit442 stale REAL prepare: allowed to owner tap, warning blocker-note not hard block', async () => {

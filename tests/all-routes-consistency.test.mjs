@@ -82,15 +82,14 @@ describe('venice-guest per-model failover', () => {
     assert.equal(tracker.isQuotaBlocked?.('venice-guest'), true, 'failed pinned guest parks the shared route');
   });
 
-  it('a capped guest model tries the next guest model and a fresh session, never a day park', async () => {
+  it('a capped guest model parks the route, no sibling/fresh retry (audit473)', async () => {
     const tracker = new FailureTracker();
     const tried = [];
     const err = new Error('venice-guest daily cap reached');
     err.capped = true;
     await assert.rejects(completeWithFailover(guestModels, [], async (m) => { tried.push(m.id); throw err; }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
-    assert.ok(tried.length >= 2, `capped guest should switch and retry fresh, got ${JSON.stringify(tried)}`);
-    assert.ok(tried.includes('olafangensan-glm-4.7-flash-heretic'), 'next listed guest model was tried');
-    assert.equal(tracker.isQuotaBlocked('venice-guest'), false, 'no day/provider park on a cap');
+    assert.deepEqual(tried, ['deepseek-v4-1-flash-uncensored'], 'one capped attempt, no rotation');
+    assert.equal(tracker.isQuotaBlocked('venice-guest'), true, 'cap parks the guest provider 15 min');
   });
 
   it('when a pinned guest model fails, the whole guest route is parked so outage walks skip it', async () => {

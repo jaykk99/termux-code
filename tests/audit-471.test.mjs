@@ -208,7 +208,7 @@ test('external scripts lexical; no-local-effect bash unknown; local file bash re
 
     // Local file bash: unchanged redo kept, changed unknown.
     for (const command of ['cp seed.txt copy.txt', 'echo done > out.txt', 'mkdir -p build',
-      'sed -i s/x/y/ seed.txt', 'node migrate.mjs', 'npm test']) {
+      'sed -i s/x/y/ seed.txt', 'node run-tests.mjs', 'npm test']) { // audit473: generic script no longer local by name
       assert.equal(hasLocalFileEffect(command), true, command);
       const pending = await buildPendingTool({ name: 'bash', args: { command } }, { root });
       assert.equal(pending.effectClass, 'bash', command);

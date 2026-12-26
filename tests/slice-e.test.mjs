@@ -43,12 +43,14 @@ describe('slice E uncensored flagships', () => {
   it('pins flagships first and weak 2-4B rungs not at all', () => {
     // Audit 444: Qwen/Qwen4-35B-A3B demoted out of the flagship
     // head (padlock partial FAIL); Uncensored sibling keeps its pin.
+    // Audit 473: Vesper seated #3 (best present exact-pass 15.5s
+    // live while top Qwen4 pins absent; GLM PASS 60.3s).
     assert.deepEqual(HORDE_PREFERRED_ORDER.slice(0, 5), [
       'koboldcpp/Qwen4-35B-A3B-OBLITERATED',
       'koboldcpp/Qwen4-35B-A3B-Uncensored',
+      'koboldcpp/debug-Vesper-26B-A4B-Nocturne.i1-Q4_K_M_hb16',
       'Qwen/Qwen3.8-Flash-Next',
       'aphrodite/TheDrummer/Skyfall-31B-v4.2',
-      'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
     ]);
     assert.ok(!HORDE_PREFERRED_ORDER.some((id) => /E[24]B/.test(id)), 'weak Gemmas unpinned');
     assert.equal(hordeParams('GLM-Steam-320B-A18B-v2'), 320);

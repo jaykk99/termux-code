@@ -11,7 +11,10 @@ while a route might recover.
    (never rotate). Other Inferway uncensored listings are 401 key-gated.
 2. AI Horde (main leg): anonymous, uncensored allowlist only (`lib/uncensored.mjs`).
    Live catalogue from `https://aihorde.net/api/v2/status/models?type=text`,
-   refreshed with TTL; a flaky fetch never shrinks the chain. Queue-aware
+   refreshed with TTL; a flaky fetch never shrinks the chain. A preferred
+   pin absent from the live catalogue demotes below present exact-pass
+   rungs (pin kept, restores when present; /doctor warns on top-pin
+   absence) instead of seating from a stale snapshot. Queue-aware
    (one ETA table, `lib/eta-policy.mjs`): the sequential walk skips only
    an extreme/stalled queue before submit (`queued` > 25,000 or
    `eta` > 1,800s), with a plain work-status line; the race preflight is
@@ -38,15 +41,14 @@ while a route might recover.
 3. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
 4. venice-guest (last resort only): Cloudflare Worker, three guest-usable
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
-   Heretic, Venice Uncensored 1.2), ~8-15 prompts per browser session, ~1 min
-   per reply. Never first, never burned by tests or doctor probes. On a cap
-   the Worker drops the capped browser session, rotates to the next listed
-   model, and keeps serving; termux-code walks the guest models and never
-   parks the route until midnight. A short plain switch line is shown. When
-   the user picked a guest model, termux-code sends `pinned: true`; the Worker
-   retries that same model on fresh sessions up to 2 times, then reports
-   capped, and never rotates a pinned pick to another model. No proxies or
-   visitor-identity changes are used.
+   Heretic, Venice Uncensored 1.2), ~8 replies/day guest budget, ~1 min
+   per reply, text tool protocol only (`tools: false`). Never first, never
+   burned by tests or doctor probes. One truth (audit 473): on a cap the
+   guest route PARKS — 15 min provider park in failover plus capped state
+   on disk, a short plain park line shown. No session/model rotation, no
+   fresh-session retry, pinned or not (`pinned: true` only names the model;
+   a capped pinned pick parks like any other and is never substituted).
+   No proxies or visitor-identity changes are used.
 
 Task routing (`lib/task-routing.mjs`) orders within the pool: heavy tasks
 strongest first, fast tasks smallest first, manual `--model` pin wins.

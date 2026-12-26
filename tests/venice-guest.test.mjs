@@ -57,12 +57,12 @@ describe('venice-guest state', () => {
     assert.equal(veniceGuestCapUntil(late), late + 60 * 60 * 1000);
   });
 
-  it('status line names ready / capped switching / broken without a probe', () => {
+  it('status line names ready / capped parked / broken without a probe', () => {
     const now = Date.UTC(2026, 11, 17, 12, 0, 0);
     assert.match(veniceGuestStatusLine({ state: 'ready', updatedAt: now }, now), /venice-guest ready/);
     assert.match(
       veniceGuestStatusLine({ state: 'capped', cappedUntil: now + 3600_000, updatedAt: now }, now),
-      /venice-guest capped; next request switches to a fresh browser session and next model/);
+      /venice-guest capped; guest route parked \(no rotation; not probed\)/);
     assert.match(
       veniceGuestStatusLine({ state: 'broken', reason: 'HTTP 403', updatedAt: now }, now),
       /venice-guest broken: HTTP 403/);
@@ -135,7 +135,7 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.equal(reply.toolCalls[0].name, 'list_dir');
   });
 
-  it('capped shape does not park until midnight; the next call asks for a fresh session', async (t) => {
+  it('capped shape parks 15 min; next call carries no fresh flag (audit473)', async (t) => {
     const { env } = await stateEnv(t);
     calls = [];
     responder = () => jsonRes({ ok: false, capped: true, error: 'Daily limit reached: budget spent.' });
@@ -146,16 +146,17 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.equal(isTransientError(err), false);
     const saved = JSON.parse(await readFile(env.VENICE_GUEST_STATE_FILE, 'utf8'));
     assert.equal(saved.state, 'capped');
-    assert.ok(saved.cappedUntil <= Date.now(), 'cap state expired at once');
+    assert.ok(saved.cappedUntil > Date.now() && saved.cappedUntil <= Date.now() + 15 * 60 * 1000, 'cap state parks 15 min');
     assert.deepEqual(Object.keys(saved).sort(), ['cappedUntil', 'reason', 'state', 'updatedAt']);
-    // Next request is sent at once, with fresh:true, and is not blocked.
+    // No fresh-session rotation flag is ever sent (failover park is
+    // what stops re-asking; the call path itself never rotates).
     calls = [];
-    responder = () => jsonRes({ ok: true, text: 'fresh session answer', model: guestModel.id });
+    responder = () => jsonRes({ ok: true, text: 'later answer', model: guestModel.id });
     const reply = await complete(guestModel, [{ role: 'user', content: 'hi again' }], env);
-    assert.equal(reply.text, 'fresh session answer');
+    assert.equal(reply.text, 'later answer');
     assert.equal(calls.length, 1);
     const body = JSON.parse(calls[0].options.body);
-    assert.equal(body.fresh, true);
+    assert.equal(body.fresh, undefined);
   });
 
   it('credits wording without the capped flag still parks', async (t) => {
@@ -254,8 +255,8 @@ describe('veniceGuestPrompt / echo strip', () => {
   });
 });
 
-describe('failover — capped venice-guest switches model/session, never parks the day', () => {
-  it('pinned capped venice tries a fresh session round, does not substitute Horde, and does not park the day', async () => {
+describe('failover — capped venice-guest parks, never rotates (audit473)', () => {
+  it('pinned capped venice parks provider, one attempt, does not substitute Horde', async () => {
     const horde = { id: 'h1', provider: 'horde', auth: 'horde', free: true, label: 'Horde uncensored' };
     const tracker = new FailureTracker();
     const tried = [];
@@ -270,10 +271,11 @@ describe('failover — capped venice-guest switches model/session, never parks t
     };
     await assert.rejects(completeWithFailover([guestModel, horde], [], completeFn, tracker,
       { pinFirst: { id: guestModel.id, provider: 'venice-guest' }, pinStrict: true }));
-    assert.ok(tried.length >= 2, 'capped guest got at least one fresh-session retry');
-    assert.ok(tried.every((id) => id === guestModel.id), 'strict pin never substituted Horde or another provider');
-    assert.ok(tracker.quotaRemainingMs('venice-guest') < 15 * 60 * 1000,
-      'no day park; the next request can try a fresh session');
+    assert.deepEqual(tried, [guestModel.id], 'one capped attempt, no fresh-session retry');
+    assert.ok(tracker.modelParked('venice-guest', guestModel.id), 'guest model parked on cap');
+    assert.ok(tracker.quotaRemainingMs('venice-guest') > 0
+      && tracker.quotaRemainingMs('venice-guest') <= 15 * 60 * 1000,
+      'guest provider parked 15 min, no rotation');
   });
 
   it('route deadline clears the Worker browser-session duration', () => {
@@ -294,7 +296,7 @@ describe('doctor — venice-guest state without a probe', () => {
     };
     recordVeniceGuestState({ state: 'capped', cappedUntil: Date.now() + 3600_000 }, { env });
     let report = await doctorChecks({ ...base, veniceGuestState: readVeniceGuestState({ env }) });
-    assert.ok(report.rows.some((r) => /venice-guest capped; next request switches/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
+    assert.ok(report.rows.some((r) => /venice-guest capped; guest route parked/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
     report = await doctorChecks({
       ...base,
       veniceGuestState: { state: 'broken', reason: 'Venice guest: HTTP 403', updatedAt: Date.now() },
