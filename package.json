@@ -428,6 +428,7 @@
     "tests/audit-484-pr.test.mjs",
     "tests/audit-484-provider.test.mjs",
     "tests/audit-484-tools.test.mjs",
-    "tests/audit-485.test.mjs"
+    "tests/audit-485.test.mjs",
+    "tests/audit-485-pr.test.mjs"
   ]
 }
