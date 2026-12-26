@@ -394,3 +394,36 @@ assess via the old single-file path. Venice never tested
 foreign unknown, rename+repeat compose, multi sequential landed/
 unchanged/foreign, download create/delta landed + unchanged +
 vanished unknown, tampered records bounded).
+
+## Audit 471 — pending download/coverage/external lexical (2026-12-25) tc10c
+
+Controlled only, not a live phone pass. Audit-470 rank1-3.
+(1) Download: a size/mtime/hash delta falsely proved landed for a
+truncated file or an mtime touch. Landed now requires the
+expected size and/or sha256 to match (explicit args or a bounded
+HEAD through proxyFetch: content-length, Digest sha-256,
+x-amz-meta-sha256, 64-hex etag); with no expected value a changed
+file assesses unknown with a download-to-temp-and-compare
+instruction, and an mtime-only change is never landed.
+(2) Coverage: the bin pending gate hardcoded a subset and
+exempted subagents, missing http_request, github_api,
+composio_execute/search (gateway), phone, device, make_dir,
+run_tests, task and qualified MCP names (mcp__server__tool). The
+gate is the shared isPendingToolName predicate now, make_dir
+lands on directory-exists, run_tests is local bash, the rest
+external unknown, and a subagent's in-flight call records into
+the parent checkpoint through a sink (exact-effect clear, batch
+siblings keep theirs) instead of being exempt. (3) External
+lexical: node/python send/notify/email/sms scripts, gh,
+termux-*, sms and fetch/post shapes classify external (also
+re-derived from a legacy record's command), bash with no
+provable local file effect assesses unknown instead of
+unchanged, and provably local file bash (redirect, cp, mkdir,
+sed -i, local script, npm test) keeps unchanged redo allowed.
+No raw secret args, prompts, message bodies or phone numbers
+stored as targets. Venice never tested (dead-local endpoint).
+Tests: tests/audit-471.test.mjs registered (truncated unknown,
+mtime unknown, expected match landed + checkpoint round-trip,
+no-HEAD temp-compare unknown, coverage names/classes/targets,
+bin gate + subagent sink, external scripts, local redo);
+audit-470 download assertions updated to the superseding rule.

@@ -176,7 +176,7 @@ test('multi_edit sequential simulation: landed skip, unchanged redo, foreign unk
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('download_file: expectedExists, landed on create/delta, unchanged redo, vanished unknown', async () => {
+test('download_file: expectedExists, no expected size/hash = changed unknown (471), unchanged redo, vanished unknown', async () => {
   const root = await tmp();
   try {
     const call = { name: 'download_file', args: { url: 'https://example.com/f.bin?token=abc123secret', path: 'dl/f.bin' } };
@@ -190,22 +190,23 @@ test('download_file: expectedExists, landed on create/delta, unchanged redo, van
     const before = await assessPendingTool(pending, { root });
     assert.equal(before.state, 'unchanged');
     assert.equal(before.redo, 'allowed');
-    // Lands (new file): skip redo.
+    // Audit 471 supersedes delta-landed: with no expected size/hash
+    // a new file may be truncated, so changed = unknown temp-compare.
     const { mkdir } = await import('node:fs/promises');
     await mkdir(path.join(root, 'dl'), { recursive: true });
     await writeFile(path.join(root, 'dl/f.bin'), 'payload-bytes');
     const landed = await assessPendingTool(pending, { root });
-    assert.equal(landed.state, 'landed');
-    assert.equal(landed.redo, 'skip');
-    assert.match(landed.note, /size\/mtime delta/);
+    assert.equal(landed.state, 'unknown');
+    assert.equal(landed.redo, 'never-auto');
+    assert.match(landed.note, /downloading to a temp file and comparing/);
 
-    // Overwrite of an existing file: size/hash delta = landed,
+    // Overwrite delta without expected values is likewise unknown;
     // identical fingerprint = unchanged, vanished = unknown.
     const again = await buildPendingTool(call, { root });
     assert.equal(again.files[0].preState.exists, true);
     assert.equal((await assessPendingTool(again, { root })).state, 'unchanged');
     await writeFile(path.join(root, 'dl/f.bin'), 'different-size-payload');
-    assert.equal((await assessPendingTool(again, { root })).state, 'landed');
+    assert.equal((await assessPendingTool(again, { root })).state, 'unknown');
     const third = await buildPendingTool(call, { root });
     await unlink(path.join(root, 'dl/f.bin'));
     const vanished = await assessPendingTool(third, { root });
