@@ -102,18 +102,22 @@ test('interrupted download on update keeps the old install running', async (t) =
   // Simulate a download that dies partway: git shim creates a partial
   // staging tree (bin present, lib missing) then fails.
   const shimDir = await mkdtemp(path.join(os.tmpdir(), 'tc-installer-shim-'));
+  const realGit = (await run('which', ['git'])).stdout.trim();
   t.after(() => rm(shimDir, { recursive: true, force: true }));
   await writeFile(
     path.join(shimDir, 'git'),
     [
       '#!/usr/bin/env bash',
-      'if [ "$1" = "clone" ]; then',
+      // audit-464: staging clone is `git -c ... clone` from the cache;
+      // kill any clone invocation, not just $1.
+      'case " $* " in *" clone "*)',
       '  dest="${@: -1}"',
       '  mkdir -p "$dest/bin"',
       '  echo partial > "$dest/bin/termux-code.mjs"',
       '  exit 1',
-      'fi',
-      'exec /usr/bin/env git "$@"',
+      '  ;;',
+      'esac',
+      `exec ${JSON.stringify(realGit)} "$@"`, // audit-464: cache path calls git before clone; env git would recurse into this shim
       '',
     ].join('\n'),
     { mode: 0o755 },
