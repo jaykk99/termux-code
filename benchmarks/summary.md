@@ -738,3 +738,59 @@ Money/CC tests 27/27 (money, cc-script, money-hardening);
 no real money moved, Real $0. Tests: tests/audit-482.test.mjs
 registered, full suite 4527 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 483 — served arrays/carriers, CC negation/estimate, anchor past/multi, duplicate nonalnum/entity/unlisted, backend @/entity/missing (2026-12-26)
+
+482 top5 verified first, all five real.
+(1) Served identities in arrays (meta:[{model}]), carriers
+(data/response/result/payload/usage/choices), used/upstream/
+provider/worker model fields, modelID, served_models, and
+case/separator key spellings (ServedModel, served-model) passed
+a strict pin; deep nesting past the old bound was unexamined.
+collectServedIdentities collects every identity spelling in
+arrays/carriers at any depth within a node/depth bound;
+overflow past the bound conflicts, never silently agrees.
+(2) CC fetched-evidence rows also saying isEstimate/estimated/
+quoteType:'estimate', negated provenance, unavailable, or
+Canada no-longer-offers/not-available verified exact and won
+best. Shared ccExactBlockerReasons strips exact for any
+estimate spelling, estimate quote type, and negation/exclusion
+claim across providerRowUncertainty, pickRoute, sanitizeCcRows
+(never stamps exact over a blocker) and the evidence segment.
+(3) Anchor moved/migrated/switched/converted/changed/
+transitioned/adopted and use-X-from-now-on never extracted;
+3-target comma bans ('Never use Postgres, MySQL, or Mongo')
+and replace-two dropped only some targets. Past/from-now/multi
+all extract; comma-list bans, replace-two and past from/to
+drop every named target, unnamed corrections supersede one
+targeted clause only (Redis/MySQL/Mongo kept).
+(4) Duplicate @ # comma fraction-slash and HTML-entity
+separators split the safest merge (guest evade), and
+supportsTools/context_length/paramsB/status/state plus
+unlisted claims survived a bare duplicate. One shared fold
+decodes percent+entities and folds every nonalphanumeric run
+(duplicate, guest identity, backend); listed claims bound,
+status/state worst-or-unknown, unlisted claims bound generic-
+safest (missing unknown/false, min/AND/intersect/recurse).
+(5) Backend @/entity spellings split depth; missing backend
+merged order-dependently and nonstring backend survived.
+Same fold is one depth unit; missing-beside-explicit bounds
+merged backend unknown (null) any order, present nonstring/
+empty backend drops the duplicate, missing/nonstring never
+mints depth in backendKeyOf.
+Live bounded 2026-12-26, catalogue first (17 Horde rows;
+Vesper absent from live catalogue, no call), strict pin, exact
+served verified, plain TOOL_OK + CODE 42 + PADLOCK 759 prompt,
+toolCalls printed (4 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored stalled 90s twice, no served
+proof; RPBizkit eta0/q0 exact served 16.5s, answered with a
+bash toolCall echoing TOOL_OK / CODE add(19,23) / PADLOCK 759
+(text empty, legs in toolCalls); Stheno
+koboldcpp/L3-8B-Stheno-v3.2 eta26/q664 exact served
+TOOL_OK + CODE 42 PASS 15.6s, padlock 795 missed (already
+demoted depth, watch, no new demote). Refusals 0. Venice
+untouched (dead-local endpoint). Money/CC tests 27/27
+(money, cc-script, money-hardening); no real money moved,
+Real $0. Tests: tests/audit-483.test.mjs registered, full
+suite 4532 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
