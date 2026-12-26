@@ -436,6 +436,10 @@
     "tests/audit-488.test.mjs",
     "tests/audit-489.test.mjs",
     "tests/audit-490.test.mjs",
+    "tests/audit-491.test.mjs",
+    "tests/audit-492.test.mjs",
+    "tests/audit-493.test.mjs",
+    "tests/audit-494.test.mjs",
     "tests/audit-route-wait.test.mjs",
     "tests/audit-hookwatch-live.test.mjs"
   ]

@@ -1168,3 +1168,338 @@ Real $0.
 Tests: tests/audit-490.test.mjs registered, full suite
 4608 pass / 0 fail / 1 skipped.
 Phone unproven until /update plus a real phone task.
+
+## Audit 491 — served inferred-By/Under/Via/From, CC everyCost/places/notes, anchor final-answer/bans, duplicate emissary/guestRoute/status, backend intermediary/fleet-words (2026-12-26)
+
+490 top5 verified first, all five real.
+(1) Served inferred/computed/rendered/emitted/output/responded/
+drafted/composed/synthesized/sampled/decoded/spoken/narrated/
+formulated/crafted/penned/typed/printed/echoed/transmitted/
+broadcast/published/issued/released By, served/answered/
+completed/routed Under, inferred/computed Via, answered/
+completed/generated/inferred From, ambiguous intermediary/
+middleman/goBetween/envoy/emissary/conduit/channel/gateway/relay/
+forwarder/dispatcher/scheduler/manager/controller/orchestrator/
+supervisor/coordinator/facilitator/mediator/arbiter/proxyNode/
+upstream/downstream/origin/source/host/serving/inference/node
+(+Id/Name), and canned/templated/prerecorded/fabricated/emulated/
+mocked/stubbed/placeholder/offline/batched/filtered/censored/
+redacted/sanitized/moderated flags passed a strict pin. Strong
+any value, ambiguous carrier any / top-level model-shaped only.
+Careful: quantized/distilled/truncated stay honest, never flags.
+(2) CC everyCost/grandTotal/bottomLine/netNet/takeHome/payout/
+credited/delivered/received/youReceive/youGet/fullyLoaded/true/
+real/effective/actual/confirmed/promised and payout/credit/
+delivery/settlement exact false, availability/valid/offered/
+sold/distributed places without Canada, credited-differ, network/
+conversion charges, ACH/SEPA/Interac only, rate refresh, final
+depends on chain, deduction/holdback/reserve withheld, reduced,
+partial fill, dust rounded, inventory/supplies verified exact
+and won best. Careful weaker domiciled/based/licensed/regulated/
+billing/residence/home/origin/incorporated/headquartered US and
+honest true/Canada places stay exact.
+(3) Anchor final-answer/end-of-discussion/no-debate/settles-it/
+my-pick/case-closed/done-deal/sealed/full-stop/bet-on/all-in/
+no-turning-back/henceforth and banned/forbidden/never-again/
+goodbye/kick/boot/door/history/bury/cut never extracted or
+superseded. Bare prefer is not a final word (targeted: prefer-over
+supersedes only the named thing).
+(4) Duplicate guest emissary/supervisor/coordinator/facilitator/
+mediator/arbiter/proxy/host/serving/inference/node (+names),
+By/Under/Via/From fields, automaticGuest/guestRoute/guestLane/
+guestChannel/guestPath/guestRelay/guestGateway entered automatic
+plans; waiting/stalled/hung/unresponsive/flapping status and
+timing/limit/token/admission/render/emit latency won the merge;
+throttled/saturated/queued/stalled/queueFull/unresponsive
+booleans OR-merge. Guest safest.
+(5) Backend present-null item4 fields minted depth; intermediary/
+middleman/goBetween/envoy/emissary/conduit/channel/forwarder/
+dispatcher/scheduler/manager/controller/orchestrator/supervisor/
+coordinator/facilitator/mediator/arbiter/source/hostNode/
+cooperative/alliance/coalition/guild/cartel/ring/mesh/grid/swarm/
+hive/colony/farm/clearinghouse/switchboard/bureau/agency/desk/
+board/registry/directory/catalog/index/repository/reserve/bank/
+vault/mart/bazaar compounds/pool/backend words minted depth;
+Inferway in inferredBy counted depth 1. Unknown canonical,
+custom:backend/horde-any real, gateway/emissary as a provider
+name stays a real route.
+Live bounded 2026-12-26, catalogue first (19 Horde rows both
+checks; Vesper absent, no call), strict served, TOOL_OK +
+CODE 42 + PADLOCK 759 prompt (6 attempts, max 6; last Stheno
+reprobe parked, no network call): Inferway
+qwen/qwen4-35b-a3b-uncensored exact served, toolCall echo
+TOOL_OK 3.9s then TOOL_OK/42/759 tokens 4.0s; RPBizkit eta0/q0
+exact served toolCall TOOL_OK only 10.6s/5.6s, code/padlock legs
+missing; Stheno v3.2 eta0/q0 invalid tool calls 88.6s — already
+demoted depth only (487), no new demote. Refusals 0. Venice
+untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+49/49 pass, refusals 0, invented 0 in those checks; live money
+bench not run (would exceed the max-6 live bound), no real
+money moved, Real $0.
+Tests: tests/audit-491.test.mjs registered, full suite
+4614 pass / 0 fail / 1 skipped.
+Phone unproven until /update plus a real phone task.
+
+## Audit 492 — served operated-By/Under/Via/From, CC netAmount/places/notes, anchor end-of-story/bans, duplicate guestBroker/status, backend dealer/fleet-words (2026-12-26)
+
+491 top5 verified first, all five real.
+(1) Served operated/backed/performed/brokered/vendored/
+deployed/instantiated By, generated/inferred/produced Under,
+routed/dispatched/created/produced/supplied/delivered From,
+produced/generated/handled/processed/executed/authored Via,
+servedVia other, ambiguous dealer/vendor/supplier/operator/
+performer/distributor/reseller/platform/bridge/pipeline/
+loadBalancer (+Id/Name), and scripted/hardcoded/static/
+ruleBased/heuristic/approximated/recorded/intercepted/
+rewritten/edited/trimmed/truncatedResponse flags passed a
+strict pin. Strong any value, ambiguous carrier any /
+top-level model-shaped only. Careful: quantized/distilled/
+truncated stay honest, never flags.
+(2) CC netAmount/proceeds/remittance/disbursement/transfer/
+walletCredit/quoted/settlement/clear/spendable/usable/
+balance/account/deposit/withdrawable/redeemable/cashOut/
+exit/liquidation false, eligible/service/market/permitted/
+allowed/coverage/reach/customer/buyer/purchaser/residency/
+resident(s)/citizens/nationals places without Canada, wire/
+cash/US-citizens/miner/withdrawal fees-charges deducted/
+retain/rounded/spread/liquidity/congestion/inventory/stock/
+fill-capped notes verified exact and won best. Careful
+domicile/domiciled US and honest true/Canada stay exact.
+(3) Anchor end-of-story/period/locked/last-word/no-discussion/
+non-negotiable/take-it-or-leave-it/or-bust/just-nothing-else/
+champion/winner/always/moving-hereafter and out-with/evict/
+exile/dead/RIP/wave-goodbye/kiss-goodbye/must-go/take-out/
+never/absolutely-finished/through-with never extracted or
+superseded. Bare prefer is not a final word (targeted:
+prefer-over supersedes only the named thing).
+(4) Duplicate guest dealer/performer/engine/runtime/pipeline/
+operator/instance names, guestBroker/Vendor/Operator/
+Endpoint/Instance/Engine/Runtime/Platform/Hub/Bridge/Router/
+Via/Through/Mode/Access/Enabled, By/Under/Via/From fields,
+automaticGuestMode entered automatic plans; intermittent/
+backlogged/timedOut/cooling/starting status and handling/
+operation/delivery/vendor/engine/endpoint/instance latency
+won the merge; degraded/busy/backlogged/paused/unreachable/
+intermittent/limited/slow/failing/timedOut/erroring booleans
+OR-merge. Guest safest.
+(5) Backend present-null item4 fields minted depth; dealer/
+supplier/operator/executor/processor/handler/performer/
+runner/engine/runtime/deployment/endpoint/instance/replica/
+shard/partnership/platform/system/infrastructure/fabric/
+backbone/spoke/tunnel/pipeline/loadBalancer/distributor/
+reseller/wholesaler/retailer/merchant/storefront/outlet/
+depot/warehouse/treasury/custodian/settlement/clearing/
+ledger/exchangeHouse/tradingDesk/orderBook/liquidity/model/
+gpu/server/host compounds/pool/backend words minted depth;
+Inferway in item4 fields counted depth 1. Unknown canonical,
+custom:backend/horde-any real, aggregator/reseller/router
+as a provider name stays a real route.
+Live bounded 2026-12-26, catalogue first (19 Horde rows both
+checks; Vesper absent, no call), strict served, TOOL_OK +
+CODE 42 + PADLOCK 759 prompt (3 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored PASS 34.6s exact served,
+toolCall echo TOOL_OK, TOOL_OK/42/759; RPBizkit eta62/q2154
+PASS 7.0s exact served, toolCall + tokens; Stheno v3.2
+eta26/q350 PASS 46.8s exact served, toolCall + tokens —
+already demoted depth only (487), one pass does not undemote.
+Refusals 0. Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+38/38 pass, refusals 0, invented 0 in those checks; live money
+bench not run (would exceed the max-6 live bound), no real
+money moved, Real $0.
+Tests: tests/audit-492.test.mjs registered, full suite
+4626 pass / 1 fail / 1 skipped; the one fail is the timing
+test timeouts.test.mjs ticks under load, passing isolated
+34/34 on rerun.
+Phone unproven until /update plus a real phone task.
+
+## Audit 493 — served provisioned-By/Under/Via/From, CC earnings/places/notes, anchor final-call/bans, duplicate guestDealer/status, backend franchise/nucleus-words (2026-12-26)
+
+492 top5 verified first, all five real (1205 probe fails).
+(1) Served provisioned/furnished/equipped/driven/fueled/
+underwritten/syndicated/licensed/offered/marketed/retailed/
+wholesaled/franchised/leased/sponsored/curated/allocated By,
+hosted/operated/run/executed/deployed/offered/marketed/sold/
+licensed/supplied/provided/delivered Under, delivered/supplied/
+provided/completed/fulfilled/returned/replied/written/created/
+dispatched/forwarded/relayed/brokered/vendored Via, handled/
+processed/executed/authored/operated/deployed/hosted/powered/
+run From, ambiguous wholesaler/retailer/merchant/storefront/
+outlet/franchise/licensee/licensor/sponsor/underwriter/
+syndicator/curator/provisioner/furnisher/lessor/lessee/
+marketer/seller (+Id/Name), and paraphrased/summarized/
+condensed/abbreviated/shortened/reworded/transformed/adapted/
+modified/altered/manipulated/doctored/forged/faked/counterfeit/
+imitation/pseudo/artificial/synthesised/boilerplate/formulaic/
+sanitised/expurgated/bowdlerized/abridged/excerpted/clipped/
+pruned/spliced/stitched/assembled/extrapolated flags passed a
+strict pin. Strong any value, ambiguous carrier any /
+top-level model-shaped only, flags anchored (lastModified is a
+timestamp). Careful: quantized/distilled/truncated/generated
+stay honest, never flags.
+(2) CC earnings/revenue/income/profit/gain/refund/rebate/
+cashback/reward/bonus/settled/credit/delivery/wallet/coin/
+receive/remitted/disbursed/paidOut/withdrawal/redeem/
+liquidate/amount/total/subtotal/value false, jurisdiction/
+territory/country/locale/nation/state/province/location/
+geography/zone/area/district/citizenship/nationality/passport/
+taxResidency/card/issuer/cardIssuer/bank/payment/destination/
+paymentDestination/recipient/payee/payer/holder/owner/user/
+member/client/consumer/shopper/trader/investor places without
+Canada, bank/e-transfer/prepaid/gift/PayPal/Apple/Google-only,
+USD-only, CAD/Canada declined, no-Canada-service, lower/
+haircut/markdown, conversion/network/gas/processing/service/
+convenience/exchange/trading/spread/markup/fx/tax deducted/
+withheld, partial settlement, quote slip/valid-at-checkout,
+US-bank/Canadian-Visa/Mastercard/Amex/foreign notes verified
+exact and won best. Careful domicile/KYC, honest true/Canada,
+and honest zeros (networkFeeCoin:0, totalCostPct:0) stay exact;
+493 nouns strip only on false, never on 0.
+(3) Anchor final-call/that's-final/settled/decided/decision-
+made/no-arguments/done-for-good/permanently/forever/from-here/
+going-ahead/henceforth/or-nothing/only-ever/that's-enough/
+mic/QED/over-and-out/king/reigns/long-live/takes-the-win/
+for-the-win/FTW/go-team and ostracize/cross/delete/erase/wipe/
+flush/bin/murder/execute/terminate/eradicate/abolish/cancel/
+cancelled/dead/farewell/goodbye/not-ever/never-ever/anything-
+but/everything-but/all-but never extracted or superseded.
+Bare prefer is not a final word (targeted: prefer-over only).
+(4) Duplicate guest item1 By/Under/Via/From fields, retailer..
+seller (+names), guestDealer/Wholesaler/Retailer/Merchant/
+Franchise/Sponsor/Licensee/Licensor/Curator/Provisioner/
+Automatic/Allowed/Permitted/Available/Active/Live/Online/
+Ready/Open/Closed/Blocked/Disabled/Banned/Denied/Rejected/
+Refused, automaticGuestAllowed..Refused entered automatic
+plans; lagging/sluggish/stuck/jammed/clogged/depleted/drained/
+empty/dry/starved/pending/delayed/deferred/postponed/
+interrupted/faulty/glitchy/buggy/erratic/spotty/patchy/
+inconsistent/unreliable/inaccessible/old/aged/outdated/killed/
+crashed/panicked/overwhelmed/swamped/flooded/buried/backed/
+overdue/late/reduced/restricted/maxed/filled/packed/crowded/
+occupied/engaged/inUse/locked/seized/barred/denied/rejected/
+refused/forbidden/prohibited/excluded/dropped/cut/severed/
+snapped status and dealer/wholesaler/merchant/franchise/
+sponsor/licensee/curator/provisioner/furnisher/lessor/marketer/
+seller/buyer/client/customer/tenant/bridge/pipeline/platform/
+deployment/replica/shard/cluster/pod/container/host/server/
+gpu/accelerator/device/hardware/partition/cell/slot/park
+latency won the merge; lagging..snapped booleans OR-merge.
+Guest safest.
+(5) Backend present-null item4 fields minted depth; franchise/
+licensee/licensor/sponsor/underwriter/syndicator/curator/
+provisioner/furnisher/lessor/lessee/marketer/seller/buyer/
+purchaser/consumer/client/customer/tenant/landlord/franchisee/
+franchisor/owner/holder/keeper/guardian/steward/trustee/
+fiduciary/agent/representative/delegate/attorney/advocate/
+champion/patron/backer/supporter/funder/financier/investor/
+shareholder/stakeholder/associate/affiliate/subsidiary/
+division/branch/office/committee/council/commission/authority/
+administration/management/leadership/executive/director/chief/
+head/boss/overseer/regulator/inspector/auditor/examiner/
+reviewer/assessor/evaluator/appraiser/judge/negotiator/
+organizer/planner/switcher/relayer/carrier/transporter/shipper/
+deliverer/courier/messenger/ambassador/diplomat/consul/liaison/
+portal/doorway/entrance/entry/access/ingress/egress/exit/inlet/
+intake/exhaust/vent/duct/pipe/tube/hose/wire/cable/line/link/
+connection/junction/wheel/gear/cog/lever/pulley/motor/machine/
+apparatus/equipment/tool/instrument/implement/utensil/gadget/
+widget/contraption/mechanism/framework/structure/architecture/
+foundation/heart/center/centre/middle/nexus/focus/locus/site/
+place/location/position/spot/point/station/post/camp/
+storehouse/archive/library/safe/locker/cabinet/shelf/rack/bin/
+box/crate/vessel/tank/reservoir/pond/lake/sea/ocean/river/
+stream/flow/current/tide/wave/surge/rush/flood/deluge/torrent/
+cascade/waterfall/fountain/spring/root/seed/germ/embryo/kernel/
+nucleus compounds/pool/backend words minted depth; Inferway in
+item4 fields counted depth 1. Unknown canonical, custom:backend/
+horde-any real, franchise/agent/owner/center/site as a provider
+name stays a real route.
+Live bounded 2026-12-26, catalogue first (18 then 19 Horde
+rows; Vesper absent both, no call), strict served, TOOL_OK +
+CODE 42 + PADLOCK 759 prompt (5 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored PASS 22.8s exact served toolCall
+echo TOOL_OK, re-probe PASS 5.4s exact served, toolCall +
+CODE 42/PADLOCK 759; RPBizkit eta0/q0 PASS 16.9s exact served
+toolCall echo TOOL_OK, re-probe eta51/q1490 stalled 111s in
+queue (no demote, proven rung); Stheno v3.2 eta26/q350 strict
+FAIL 90.0s no served identity, fallback won — already demoted
+depth only (487), stays demoted. Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+51/51 pass, refusals 0, invented 0 in those checks; live money
+bench not run (would exceed the max-6 live bound), no real
+money moved, Real $0.
+Tests: tests/audit-493.test.mjs registered, full suite
+4632 pass / 1 fail / 1 skipped; the one fail was audit-489
+Postgres-not-allowed anchor (493 banOnly change), fixed and
+passing isolated with audit-493/task-drift 15/15.
+Phone unproven until /update plus a real phone task.
+
+## Audit 494 — STRUCTURAL generic patterns, not lexicon treadmill (2026-12-26)
+
+Unknown is unproven, safest bound, careful exceptions explicit.
+Novel-stem probes (zorp/wobble/custodian/annihilate shapes, not
+list membership): models 636/637 (bare explicit backend 'zorp'
+is a named backend like 'acme', not unknown), CC 302/302,
+anchor 370/373 (Lock/sealed/locked earlier thing affirm, probe
+expectation wrong). Audit493 listed bypasses kept as regression
+samples in tests/audit-494.test.mjs.
+(1) Served: any *By/*Under/*Via/*From/*Through/*To/*With field
+strong identity whatever its stem; guest*/automaticGuest*/*Guest
+prefix/suffix strong; any unknown key ambiguous (any string in a
+carrier, model-shaped slash at top level); any unknown true
+boolean/flag word conflict. Careful quantized/distilled/
+truncated/generated, lastModified/timestamps/validFrom, bare
+worker/pod/host, endpoint URLs, descriptive text, textMode/
+textProtocol/repaired, reasoning/thinking fragments stay honest
+(live Inferway reasoning fragments and RPBizkit textProtocol
+caught and fixed, see live below).
+(2) CC: any false noun strips exact unless negating a bad flag
+or KYC/step/only requirement (minFeeApplied:false honest); any
+unknown true flag strips unless positive/capability/amount/
+accepted/included/locked/guaranteed/final; any place-like value
+without Canada strips whatever its key; generic note grammar
+(only/declined/deducted/may-apply/plus/extra/subject-to/
+Canada-negative/foreign/US/amount-may-move). Careful domicile/
+KYC/honest Canada/CAD/credit-card/accepted/included/net-after
+stay exact.
+(3) Anchor: final/ban grammar generic by shape+class+context
+(leading/trailing/colon/is-phrase/verb+thing/thing+verb/
+phrasal incl check-off/comparison/anything-but/no-never-ever/
+sentence-final marker, framing strips Use-X-now/Only-use-X/
+Henceforth-X/Update:-use-X). Bare prefer non-final, prefer-over
+targeted, task/descriptive/maybe/example non-final, affirm
+earlier thing drops nothing collateral, ordinary prose
+(Build it before testing, Without a doubt, Update the file)
+not a correction.
+(4) Duplicate: guest*/automaticGuest*/*Guest any-field marker
+safest, unknown status/health worst, unknown bool OR-merge
+(capability/positive AND), any *Ms/*TimeMs/*LatencyMs/*Latency/
+*Time latency max, negative/missing bounds unknown.
+(5) Backend: present-null any identity-ish/unknown field never
+depth (honest-nullable catalogue fields stay depth), unknown-
+word compounds generic segment canonical unknown, Inferway any
+field one depth, custom:backend + horde/any + provider-name
+(franchise/agent/owner/center/site/gateway) real, entity colon
+named compound real.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call), strict served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (6 calls, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored exact served toolCall echo
+TOOL_OK 19.0s, re-probe 67.5s exact served toolCall (reasoning
+fragments falsely conflicted, fixed), final re-probe PASS 5.1s
+exact served strict toolCall echo TOOL_OK, text 42/759 legs
+missed (tool only); RPBizkit eta0/q0 exact served toolCall echo
+TOOL_OK 25.0s and 35.4s (textProtocol:true falsely invalid,
+fixed), text legs missed, proven rung kept; Stheno v3.2
+eta26/q350 exact served text TOOL_OK/CODE 42/PADLOCK 759
+23.6s, no tool call, stays demoted depth only. Refusals 0.
+Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run (max-6 live bound
+used), no real money moved, Real $0.
+Tests: tests/audit-494.test.mjs registered, full suite
+4639 pass / 0 fail / 1 skipped (4640 tests).
+Phone unproven until /update plus a real phone task.

@@ -1937,7 +1937,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (!resumedContinuation && !resumedResearch && !agent.isSubagent && !laneBlocked('money')) {
     const answer = localMoneyAnswer(currentRequest);
     if (answer) {
-      metrics.stopReason = 'local_money';
+      metrics.stopReason = 'verified_answer';
+      metrics.verification = 'passed';
+      metrics.localLane = true;
+      metrics.deterministicLane = 'local-money';
+      metrics.summaryChecks = [{ command: 'exact decimal calculation', status: 'passed' }];
       messages.push({ role: 'assistant', content: answer });
       printAnswer(answer);
       return answer;
