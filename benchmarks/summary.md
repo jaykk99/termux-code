@@ -632,3 +632,58 @@ koboldcpp/L3-8B-Stheno-v3.2 eta42/q512 exact PASS all legs
 (dead-local endpoint). Money bench 9/9, refusals 0, invented
 0. Tests: tests/audit-480.test.mjs registered, full suite
 4517 pass / 0 fail / 1 skipped.
+
+## Audit 481 — pending link/.., served malformed, CC pay/price, anchor targeted, duplicate NFKC (2026-12-26)
+
+480 top5 verified first, all five real.
+(1) Pending path.resolve lexically cancelled link/.. to the
+workspace while the kernel lands in the parent of link's
+target: echo/cp/mv/cd through link/.. assessed provably local
+while landing outside, and mv dest followFinal=false moved
+INTO a dest symlink dir outside. Resolution is segment-wise
+now (expand each symlink in place, broken links via readlink,
+'..' pops the resolved path, loop = unprovable) across
+redirects, mutators, flag paths, find, cd, script/import scan
+and file fingerprints; mv/ln destination follows its final
+symlink, sources/rm stay local, inside-link paths stay
+provable. (2) Served present-malformed fields were ignored:
+servedModel=pin beside hordeWorker:null, servedModels:null,
+servedConflict:'true' or meta:'other' passed a strict pin.
+Only undefined is absent now; null/empty/non-string identity
+fields (incl. model_name), non-boolean servedConflict/
+servedMismatch and non-object meta all conflict; makeAttempt
+collects reply and params separately so a valid param cannot
+hide a malformed reply field, and Horde/HF coalescing no
+longer hides a null spelling. (3) CC row missing pay/price
+inherited the bound amounts and verified exact in the
+ranking. Bound pay/price now require the row's own stated
+amounts exactly (rowMatchesBoundQuote, uncertainty recompute
+from row amounts, pickRoute bound includes price); internal
+buyCalc/rankProviders rows state both and stamp
+boundProvenance internal-snapshot, evidence rows
+fetched-evidence, caller rows caller-unverified. Legacy
+447/450 verified fixtures now state pay/price. (4) Anchor
+'Use X now', migrate/move/convert/switch-back to X never
+extracted, and named/unnamed corrections collaterally
+dropped an unrelated 'Must use Redis for cache'. Correction
+patterns cover those shapes; supersede is targeted only:
+named replaced thing only, else same purpose/context, else
+same category (SQLite replaces Postgres, not Redis), else
+sole/nearest candidate; ban-only never sweeps. (5) Duplicate
+id NFKC/format/ZWSP spellings (fullwidth, du<ZWSP>p) split
+the safest merge and the inflated copy kept its seat.
+normalizeModelId NFKC-folds and strips every format char;
+duplicate key case-folds, decodes percent separators, folds
+unicode dashes (shared by catalogue-refresh, selectHordeRungs
+and backend depth). Live bounded 2026-12-26, catalogue first
+(17 Horde rows), strict pin, exact served verified, one
+combined tool+coding+padlock prompt per route (max 4):
+Inferway qwen/qwen4-35b-a3b-uncensored PASS all legs 18.0s;
+Vesper eta146/q5028 exact PASS all legs 47.7s; RPBizkit
+eta0/q0 exact PASS all legs 15.4s; Stheno
+koboldcpp/L3-8B-Stheno-v3.2 eta0/q0 exact served
+tool+coding PASS 79.4s, padlock missed (475, already demoted
+depth, watch, no new demote). Venice untouched (dead-local
+endpoint). Money bench 9/9, refusals 0, invented 0. Tests:
+tests/audit-481.test.mjs registered, full suite 4522 pass /
+0 fail / 1 skipped.
