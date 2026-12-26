@@ -173,9 +173,14 @@ test('474 CC small buy: unknown minimum fee warned and tiered; 200 unchanged', (
     ok: true, payCad: 30, delivery: 'custodial then withdraw', domain: 'kraken.com',
     minPurchaseCad: 12.5, unknownFees: ['snapshot'], stale: false,
   };
+  // Audit 476: tier credit recompute-only; KnownFee carries
+  // full fields and a recomputing receive.
   const tiered = pickRoute([
-    { ...base, provider: 'UnknownFee', receiveCoin: 0.010, minFeeCad: null },
-    { ...base, provider: 'KnownFee', receiveCoin: 0.0099, minFeeCad: 1.5 },
+    { ...base, provider: 'UnknownFee', receiveCoin: 0.029, minFeeCad: null },
+    {
+      ...base, provider: 'KnownFee', receiveCoin: 0.0285, minFeeCad: 1.5,
+      priceCad: 1000, feePct: 0, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0,
+    },
   ]);
   assert.equal(tiered.provider, 'KnownFee');
   assert.doesNotMatch(tiered.pickedWhy, /minimum fee unpublished/);
@@ -184,8 +189,13 @@ test('474 CC small buy: unknown minimum fee warned and tiered; 200 unchanged', (
   assert.equal(picked200.provider, 'Coinbase');
   assert.doesNotMatch(picked200.pickedWhy, /minimum fee unpublished/);
   const tier200 = pickRoute([
-    { ...base, payCad: 200, provider: 'UnknownFee', receiveCoin: 0.010, minFeeCad: null },
-    { ...base, payCad: 200, provider: 'KnownFee', receiveCoin: 0.0099, minFeeCad: 1.5 },
+    { ...base, payCad: 200, provider: 'UnknownFee', receiveCoin: 0.199, minFeeCad: null },
+    {
+      ...base, payCad: 200, provider: 'KnownFee', receiveCoin: 0.1985, minFeeCad: 1.5,
+      priceCad: 1000, feePct: 0, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0,
+    },
   ]);
-  assert.equal(tier200.provider, 'UnknownFee', '200 CAD ranking unchanged');
+  // Audit 476 materiality past $100: missing fee fields at
+  // $200 still tier (plausible $5 min fee > 0.5% of pay).
+  assert.equal(tier200.provider, 'KnownFee', '200 CAD min-fee tier material');
 });

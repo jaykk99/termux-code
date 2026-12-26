@@ -54,6 +54,13 @@ while a route might recover.
    `guestAttempted` mark), and a gateway timeout/rate-limit parks the
    guest route too — only a failure proving Venice was never reached
    (gateway BAD_MODEL/NO_KEY/host) leaves the direct walk its one call.
+   Audit 476: the guest mark is turn-scoped in the bin (one object
+   shared by every step and subagent of the user turn; success does
+   not park, the mark is the guard), and guest identity is
+   trim/case-normalized provider-or-auth in every selector
+   (routing, flagship/workhorse, provider swarm, module swarm,
+   long-form, catalogue refresh, planning panel) — an auth-alias
+   row never seats first or internal.
 
 Task routing (`lib/task-routing.mjs`) orders within the pool: heavy tasks
 strongest first, fast tasks smallest first, manual `--model` pin wins.
@@ -104,7 +111,17 @@ rung), and eta past the idle cap keeps worsening on a log tail
 (eta31 is not eta900). A manual pin present in the catalogue
 keeps the seat exact; an absent/returning demotion clears the
 manual flag and surfaces the swap instead of locking the
-substitute as a strict pin.
+substitute as a strict pin. Audit 476: a manual/strict Horde pin
+dispatches with restriction exactly [pin] (pin always included
+past the top-16 cut), never switches worker on
+NoEligibleWorker/fault/unusable/queue-timeout, and a substitute
+serve surfaces as a mismatch instead of returning as the pin;
+health and exact-tool verdicts credit the served worker
+(`hordeWorker`), never the requested pin, and a Horde reply with
+no served proof strikes/demotes nobody. Warm-bucket (31-300s)
+ordering scores like idle, congestion is queued-per-worker at
+any eta, and duplicate catalogue rows merge worst
+(eta/queued) in catalogue, picker and submit paths.
 
 ## Add a model or provider
 Model on an existing provider: one entry in the registry in

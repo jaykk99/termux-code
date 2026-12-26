@@ -25,7 +25,7 @@ import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskRepor
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
-import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus } from '../lib/models.mjs';
+import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
@@ -380,13 +380,13 @@ export function defaultModel(models) {
     // call) and capped (~8 prompts/day on the Worker egress), so it is a
     // picker choice and a failover rung, not the seat a fresh session
     // starts in. The user picks it explicitly.
-    models.find((m) => m.free === true && m.provider !== 'horde' && m.provider !== 'bro' && m.provider !== 'venice-guest' && isUncensoredModel(m)) ||
+    models.find((m) => m.free === true && m.provider !== 'horde' && m.provider !== 'bro' && !isGuestModel(m) && isUncensoredModel(m)) ||
     models.find((m) => m.provider !== 'horde' && isUncensoredModel(m) && (m.auth === 'bearer' || m.auth === 'none')) ||
-    models.find((m) => m.provider !== 'horde' && m.provider !== 'venice-guest' && isUncensoredModel(m)) ||
+    models.find((m) => m.provider !== 'horde' && !isGuestModel(m) && isUncensoredModel(m)) ||
     models.find((m) => m.provider === 'horde' && isUncensoredModel(m)) ||
     // Venice guest never seats automatically, even as the only row:
     // pin-only, ~8/day cap (audit 2026-12-24).
-    models.find((m) => m.provider !== 'venice-guest' && isUncensoredModel(m)) ||
+    models.find((m) => !isGuestModel(m) && isUncensoredModel(m)) ||
     null
   );
 }
@@ -676,7 +676,7 @@ export function seedCatalogue(freeOnly, allModels = false) {
     // drops rows the Worker build cannot serve. Seeding them here
     // put unverified dead guest rungs in the REPL plan before the
     // background refresh landed (cap ~8/day, pin/last-resort only).
-    .filter((m) => m.provider !== 'venice-guest')
+    .filter((m) => !isGuestModel(m))
     .filter(isUncensoredModel);
 }
 
@@ -12726,6 +12726,16 @@ async function main(workspaceOverride = null) {
    */
   let activeTurnSignal = null;
   let activeTurnAbort = null;
+  // Audit 476: ONE Venice guest call per user TURN, shared by
+  // every step and subagent of that turn. The mark used to be
+  // created per completeFor() call (per step), and a successful
+  // guest reply parks nothing, so a multi-step turn burned the
+  // ~8/day cap step after step. Reset only at a new user turn
+  // (one-shot entry, REPL input); autopilot is one user ask, so
+  // its cycles share the scope. Internal calls filter guest out
+  // before dispatch and never spend it.
+  let turnGuestAttempted = { attempted: false };
+  const beginGuestTurn = () => { turnGuestAttempted = { attempted: false }; };
   // Wall-clock deadline of the active one-shot build; every provider wait and
   // step ceiling is clamped to the remaining budget so no call or next route
   // can outlive it.
@@ -12909,9 +12919,9 @@ async function main(workspaceOverride = null) {
     // its ~8/day cap is for the user's own turns, not bookkeeping.
     // The chain drops it and a venice seat re-seats on the next route.
     const internal = narrationOpts?.internal === true;
-    const pool = internal ? models.filter((m) => m.provider !== 'venice-guest' && m.auth !== 'venice-guest') : models;
+    const pool = internal ? models.filter((m) => !isGuestModel(m)) : models;
     let primary = preferredModel || model;
-    if (internal && (primary.provider === 'venice-guest' || primary.auth === 'venice-guest')) {
+    if (internal && isGuestModel(primary)) {
       if (!pool.length) throw new Error('internal call skipped: only venice-guest is available and its daily cap is not spent on bookkeeping');
       primary = pool[0];
     }
@@ -12955,8 +12965,9 @@ async function main(workspaceOverride = null) {
     // from weak Horde). Conversation turns only — an internal
     // summarize call must not burn a capped pin's daily budget.
     chainOpts.manualModel = msgs === messages && !preferredModel && modelManuallyChosen;
-    // Audit 475: one guest call per turn across gateway + direct
-    // walks and re-walks (shared mark created in completeFor).
+    // Audit 475/476: one guest call per turn across gateway +
+    // direct walks, re-walks, steps and subagents (shared
+    // turn-scoped mark, reset only on a new user turn).
     chainOpts.guestAttempted = narrationOpts?.guestAttempted;
     chainOpts.routeHealth = sessionRouteHealth;
     chainOpts.swarmHealth = sessionSwarmHealth;
@@ -13068,7 +13079,13 @@ async function main(workspaceOverride = null) {
           const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
-          }, pinned: chainOpts.manualModel === true && (m.provider === 'venice-guest' || m.auth === 'venice-guest'), onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
+          }, pinned: chainOpts.manualModel === true && isGuestModel(m),
+            // Audit 476: manual/strict Horde pin dispatch is exact
+            // inside complete() — restriction=[pin], no worker
+            // switch, failure surfaces. Only the pin candidate
+            // itself gets the flag, never a fallback rung.
+            pinStrict: chainOpts.manualModel === true && m.provider === primary.provider
+              && String(m.id).trim() === String(primary.id).trim(), onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
           if (bigForCall) bigForCall.ingested = true;
           return pending;
         },
@@ -13129,7 +13146,7 @@ async function main(workspaceOverride = null) {
       deadlineMs: activeBuildDeadlineMs,
     });
     const completedFailures = [];
-    const guestAttempted = { attempted: false };
+    const guestAttempted = narrationOpts?.guestAttempted || turnGuestAttempted;
     // A long turn or autopilot run outlives the startup catalogue:
     // refresh a stale snapshot before this step walks it. Fresh
     // snapshots cost one timestamp check and no fetch.
@@ -13583,7 +13600,7 @@ async function main(workspaceOverride = null) {
             maxTurns: args.maxTurns ?? null,
             deadlineMs: deadline,
             swarmModuleRoutes: () => sessionSwarmHealth.order(
-              models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
+              models.filter((m) => m && !isGuestModel(m) &&
                 (m.provider === 'freeai' || m.provider === 'horde')),
               { taskKind: 'general' }),
             swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
@@ -13905,6 +13922,7 @@ async function main(workspaceOverride = null) {
     // One-shot Ctrl-C must stop a pending request and its child processes too.
     let oneShotCtl = new AbortController();
     activeTurnAbort = oneShotCtl;
+    beginGuestTurn(); // audit 476: new user turn, fresh guest scope
     const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
       seconds: args.buildBudget, env: process.env, bigBuild: hasDeliverableContract(prompt) ? false : detectBigBuild(prompt).needed,
       hugeInput: Number(inputMeta.receivedChars || 0) >= BIG_PROMPT_THRESHOLD || Boolean(activeBigPrompt),
@@ -14063,7 +14081,7 @@ async function main(workspaceOverride = null) {
           gatewayToken: cfg.gatewayToken,
         }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
-            models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
+            models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),
             { taskKind: 'general' }),
           swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
@@ -16503,6 +16521,7 @@ async function main(workspaceOverride = null) {
     const turnCtl = new AbortController();
     activeTurnSignal = turnCtl.signal;
     activeTurnAbort = turnCtl;
+    beginGuestTurn(); // audit 476: new user turn, fresh guest scope
     // Ctrl-C during the prep above (before this controller existed) still
     // stops the turn it was aimed at.
     if (queueInterruptRequested) turnCtl.abort();
@@ -16561,7 +16580,7 @@ async function main(workspaceOverride = null) {
       // fallback chain inside a single worker) and health-ordered keyless
       // routes. Only freeai + Horde workers; venice-guest stays untouched.
       swarmModuleRoutes: () => sessionSwarmHealth.order(
-        models.filter((m) => m && m.provider !== 'venice-guest' && m.auth !== 'venice-guest' &&
+        models.filter((m) => m && !isGuestModel(m) &&
           (m.provider === 'freeai' || m.provider === 'horde')),
         { taskKind: 'general' }),
       swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {

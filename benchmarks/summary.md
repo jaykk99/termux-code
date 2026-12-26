@@ -427,3 +427,32 @@ mtime unknown, expected match landed + checkpoint round-trip,
 no-HEAD temp-compare unknown, coverage names/classes/targets,
 bin gate + subagent sink, external scripts, local redo);
 audit-470 download assertions updated to the superseding rule.
+
+## Audit 476 — pin dispatch, pending bypasses, Venice turn scope, CC, pool (2026-12-26)
+
+Strict Horde pin dispatches restriction=[pin] with no worker
+switch and substitute serves surface as mismatch; health and
+exact-tool verdicts credit the served worker only. Pending
+assessment: whole-segment heads (redirect never launders),
+exec wrappers/find -exec/tar --to-command unknown, cd-tracked
+cwd, npm pre/post lifecycle and make include/-C bodies scanned,
+unresolved npm/make unknown, no-space imports and
+createRequire/require aliases tracked, cargo/pytest/go/npm ci
+unknown. Venice guest mark is turn-scoped across steps and
+subagents; guest identity trim/case provider-or-auth in every
+selector. CC pickRoute: priced rows all carry equal valid
+payCad, exact fields validCad, min-fee tier recompute-only,
+materiality past $100. Pool: warm bucket scores, congestion
+queued-per-worker at any eta, duplicate rows merge worst.
+Residuals: anchor reserves last/correction/must, camelCase
+secret keys and Bearer forms redacted, append/delete state
+return no longer counts as breaker progress. Live bounded
+2026-12-26, catalogue first, strict pin, exact served-worker
+verified: Inferway qwen4 tool PASS 8.1s; Vesper eta0 exact
+PASS tool+coding+padlock 10.5s; RPBizkit eta105/q3377 exact
+PASS all legs 62.9s; Stheno eta26/q992 exact served
+tool+coding PASS 15.7s, padlock arithmetic missed 720 (already
+demoted depth, exact leg passed, no new demote). Venice
+untouched (dead-local endpoint). Money bench 9/9, refusals 0,
+invented 0. Tests: tests/audit-476.test.mjs registered, full
+suite 4492 pass / 0 fail.

@@ -293,32 +293,38 @@ test('475 CC min-fee materiality, validation, recompute tier, mixed payCad', () 
     ok: true, payCad: 30, delivery: 'custodial then withdraw', domain: 'kraken.com',
     minPurchaseCad: 12.5, unknownFees: ['snapshot'], stale: false,
   };
+  const knownFee = {
+    ...base, provider: 'KnownFee', receiveCoin: 0.0285, minFeeCad: 1.5,
+    priceCad: 1000, feePct: 0, fixedFeeCad: 0, spreadPct: 0, networkFeeCoin: 0,
+  };
   // ''/false/-5 are unknown, never published $0 tier credit.
+  // Audit 476: tier credit is recompute-only, so KnownFee
+  // carries full fee fields and a recomputing receive.
   for (const fake of ['', false, -5, 'abc']) {
     const picked = pickRoute([
-      { ...base, provider: 'FakeKnown', receiveCoin: 0.010, minFeeCad: fake },
-      { ...base, provider: 'KnownFee', receiveCoin: 0.0099, minFeeCad: 1.5 },
+      { ...base, provider: 'FakeKnown', receiveCoin: 0.029, minFeeCad: fake },
+      knownFee,
     ]);
     assert.equal(picked.provider, 'KnownFee', `minFeeCad ${JSON.stringify(fake)} is unknown`);
   }
   // Unknown-minimum-fee word order both ways.
   for (const note of ['unknown minimum fee', 'minimum fee unknown', 'unpublished minimum fee']) {
     const picked = pickRoute([
-      { ...base, provider: 'Noted', receiveCoin: 0.010, minFeeCad: 1.5, unknownFees: [note] },
-      { ...base, provider: 'KnownFee', receiveCoin: 0.0099, minFeeCad: 1.5 },
+      { ...base, provider: 'Noted', receiveCoin: 0.029, minFeeCad: 1.5, unknownFees: [note] },
+      knownFee,
     ]);
     assert.equal(picked.provider, 'KnownFee', note);
   }
   // Known $20 fee on $30 buy, receive ignores it: no tier credit.
   const inflated = pickRoute([
-    { ...base, provider: 'Inflated', receiveCoin: 0.028, priceCad: 1000, minFeeCad: 20 },
-    { ...base, provider: 'KnownFee', receiveCoin: 0.0099, minFeeCad: 1.5 },
+    { ...base, provider: 'Inflated', receiveCoin: 0.029, priceCad: 1000, minFeeCad: 20 },
+    knownFee,
   ]);
   assert.equal(inflated.provider, 'KnownFee', 'tier only when receive recomputes');
   // Recomputing known fee keeps credit (fee $1.50 floors receive).
   const recomputing = pickRoute([
-    { ...base, provider: 'UnknownFee', receiveCoin: 0.010, minFeeCad: null },
-    { ...base, provider: 'KnownFee', receiveCoin: 0.0099, minFeeCad: 1.5 },
+    { ...base, provider: 'UnknownFee', receiveCoin: 0.029, minFeeCad: null },
+    knownFee,
   ]);
   assert.equal(recomputing.provider, 'KnownFee');
   // Mixed payCad rejected, not first-row amount.
