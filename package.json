@@ -440,6 +440,12 @@
     "tests/audit-492.test.mjs",
     "tests/audit-493.test.mjs",
     "tests/audit-494.test.mjs",
+    "tests/audit-495.test.mjs",
+    "tests/audit-496.test.mjs",
+    "tests/audit-497.test.mjs",
+    "tests/audit-498.test.mjs",
+    "tests/audit-499.test.mjs",
+    "tests/audit-500.test.mjs",
     "tests/audit-route-wait.test.mjs",
     "tests/hookwatch-one-file.test.mjs",
     "tests/audit-hookwatch-live.test.mjs"

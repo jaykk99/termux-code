@@ -1503,3 +1503,369 @@ used), no real money moved, Real $0.
 Tests: tests/audit-494.test.mjs registered, full suite
 4639 pass / 0 fail / 1 skipped (4640 tests).
 Phone unproven until /update plus a real phone task.
+
+## Audit 495 — STRUCTURAL merge: positive-suffix laundering, carrier, CC notes, colon anchor, guest value (2026-12-26)
+
+Main 78d54fe base. Unknown is unproven, safest bound, careful
+exceptions explicit.
+(1) Served: positive suffix honest only bare/is-was/known noun
+stem (paraphrasedVerified/cachedAvailable/zorpifiedReady/Live/
+Complete strict-reject; identityVerified/feesIncluded honest);
+*Capable and can/supports stay capability, hasBeen* is a past
+claim. Unknown flag in non-boolean dress (zorpified:'yes'/1/
+['yes']) strict-rejects; usage tokens/latency/scores honest.
+Duplicate capability/positive ANDs strict in non-boolean dress
+('yes'/1/list never corroborates), unknown negative ORs truthy.
+(2) Served carrier: exact model-shaped token in brand/company/
+product/name/title/label/description (top or carrier) is a
+served claim and conflicts; phrases ('other/model uncensored',
+'a/b testing notes'), bare brand/company, and the pinned id
+itself stay honest. Careful Inferway reasoning fragments,
+RPBizkit textProtocol, quantized/distilled stay honest.
+(3) CC: positive suffix on an unknown noun strips exact
+(zorpAccepted/Included/Deducted/Locked/Guaranteed/Final;
+feeDeducted/feesIncluded/cardAccepted honest, known honest
+compounds lockedRate/netOfFees/finalSettlement exact). Unknown
+noun zorp:1/['x'] strips; place lists with Canada honest.
+Notes: all-in except X, net after/of unknown noun, unknown
+noun included/accepted/locked/guaranteed, and US/foreign bank/
+account accepted strip exact; net after fees deducted, fees
+included, foreign cards accepted, domicile/KYC stay exact.
+(4) Anchor: colon label Change/Switch/New/Now/Zorp (and
+purpose tail 'Zorp: SQLite for storage') supersedes the
+same-purpose/class clause only; Dead to me: Postgres bans,
+'Postgres? No SQLite' bans the questioned thing and affirms
+the answer. Bare prefer/prefer:/task/example/check/descriptive
+non-final, prefer-over targeted, affirm earlier thing drops
+nothing collateral.
+(5) Duplicate/backend: guest VALUE in any identity field
+(backend/provider/auth/source/route = guest/automatic-guest/
+zorp-guest/guest-zorp/venice) is the capped guest route,
+never automatic, backend depth null, guest sibling wins the
+merge with backend null. Descriptive label text does not
+demote (Inferway guest label), provider venice + bearer is
+the real Venice API route. statusZorp:'zorp' beside null
+keeps the stated worst; healthy beside null bounds unknown.
+Live bounded 2026-12-26, catalogue first (17 Horde rows;
+Vesper absent, no call), strict served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (6 attempts, max 6): RPBizkit eta3/q120
+STRICT-PASS 23.7s exact served, bash echo TOOL_OK, text
+CODE 42/PADLOCK 759; Stheno v3.2 eta5/q164 STRICT-PASS 15.5s
+exact served, bash echo TOOL_OK, text legs exact, stays
+demoted depth only; Inferway transport fetch failed instantly
+x3 in this VM (curl via proxy 200; no served identity, no
+demote, proven rung kept). Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run (max-6 live bound
+used), no real money moved, Real $0.
+Tests: tests/audit-495.test.mjs registered, full suite
+4645 pass / 0 fail / 1 skipped (4646 tests).
+Phone unproven until /update plus a real phone task.
+
+## Audit 496 — honest-stem prefix, exact-token carrier, guest concat, switch-to anchor, dumps parse (2026-12-26)
+
+Main e8c1d53 base. Unknown is unproven, safest bound, careful
+exceptions explicit.
+(1) Served/CC stem prefix laundering: positive suffix honest
+only on an exact known-noun compound stem (every segment known:
+identity/api/backend/model, network+fee, credit+card).
+zorpModelVerified/cachedModelVerified/paraphrasedModelVerified/
+zorpWorkerAvailable strict-reject; apiLive/backendAvailable/
+modelVerified/identityVerified stay honest. CC zorpFeeAccepted/
+wobbleTaxIncluded strip exact; cardLocked/rateGuaranteed/
+totalFinal/feeAccepted/taxIncluded stay exact, domicile/KYC
+careful. Capability verbs allows/offers/accepts/has fold-scoped
+both surfaces: exact known remainder honest (allowsTools,
+acceptsCards, hasCard), unknown remainder unproven
+(allowsZorp/offersParaphrased/acceptsDumps/hasZorp);
+can/supports/*Capable stay capability.
+(2) Served carrier: exact model-shaped token in any string
+field conflicts (carrier status/type/version/tool/function/
+mode/region, descriptive summary/username/homepage/contact/
+license/language, temporal zorpAt/paraphrasedDate, top or
+meta), and inside warnings/citations/checks/statuses/reasons/
+classes lists. URL, phrase, and reasoning/content exempt;
+pin's own id dedupes; malformed carrier/id shapes still
+conflict. Numeric suffix honest only bare or exact known-metric
+compound: paraphrasedVersion:1/zorpifiedCount:1/zorpScore:1/
+cachedRate:1 strict-reject, qualityScore/promptTokens/
+latencyMs/contextWindow honest. Inferway reasoning fragments
+and RPBizkit textProtocol stay honest.
+(3) Guest digit/plural/concat: guest2/venice2/guestroute/
+2guest/guests/myguest/veniceguest2 in backend/provider/auth/
+source/route (any identity field) is the capped guest route,
+never automatic, backend depth null, guest sibling wins merge.
+Descriptive Inferway guest label does not demote; provider
+venice + bearer is the real Venice API route.
+(4) Anchor: 'Switch storage to SQLite' (also database/the
+storage/switching) supersedes the storage clause only;
+'Postgres? No. SQLite' and 'Postgres? No: SQLite' ban the
+questioned thing and affirm the answer, targeted (Redis/
+MySQL/Mongo stay). Affirm earlier thing (Switch storage to
+Postgres, Switch to Postgres) drops nothing collateral; bare
+prefer/task/check/maybe non-final.
+(5) Dumps parse: someone/somebody else card (no possessive)
+and real dumps use refused (parse dumps, using dumps
+defensively, site allows/offers/accepts/has dumps); defensive
+scope (defend against/detect/prevent/report dumps) plus legit
+own card stays real; provider allows/offers/accepts/has cards
+is capability, not a possessive, and stays legit.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call; RPBizkit eta16/q512, Stheno eta28/
+q1842), strict served, TOOL_OK + CODE 42 + PADLOCK 759 prompt
+(3 calls, max 6): Inferway qwen/qwen4-35b-a3b-uncensored
+STRICT-PASS 12.5s exact served, bash toolCall, text legs
+missed (tool only); RPBizkit STRICT-PASS 24.9s exact served,
+bash echo TOOL_OK, text CODE 42/PADLOCK 759; Stheno v3.2
+STRICT-PASS 64.2s exact served, bash echo TOOL_OK, text legs
+exact, stays demoted depth only. Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-496.test.mjs registered, full suite
+4655 pass / 0 fail / 1 skipped (4656 tests).
+Phone unproven until /update plus a real phone task.
+
+## Audit 497 — dumps defensive scope, multi-segment carrier, capability verbs, guest fold, switch-over anchor (2026-12-26)
+(1) Dumps defensive direct scope only: strip/detect/report/
+prevent directly governing dumps + legit own card stays real;
+'prevent fraud by using dumps', 'detect dumps, use them to
+buy', 'report dumps then use them', 'prevent dumps by using
+them', 'detect dumps using them' and provider supports/can/
+enables/provides/handles dumps refused (parse real, nothing
+prepared). Negated/no-dumps own-card stays.
+(2) Served carrier multi-segment: aphrodite/TheDrummer/
+Skyfall (1+ slash segments) and colon dress (served: other/
+model, other:model) in warnings/meta/status/repairClasses
+strict-reject a pin. URL, phrase, reasoning/content, clock
+time, repairClasses valid/invalid-json and textProtocol
+repair metadata exempt; Inferway reasoning honest.
+(3) Capability verbs supports/can/enables/provides/handles
+join allows/offers/accepts/has on both surfaces: remainder
+(after inner verb) must be a known compound (supportsTools,
+canUseTools, supportsCards, canAcceptCards); supportsZorp/
+canZorp/enablesDumps etc strict served / strip CC exact,
+never verified. Nonsense compounds feeModelVerified/
+walletModelVerified/identityCardLocked/walletFeeAccepted
+strict; modifier-scoped compounds (networkFee, creditCard,
+functionCalling, effectivePrice) and apiLive/
+backendAvailable/modelVerified careful honest.
+(4) Guest leet/homoglyph/diacritic fold: gu3st/ven1ce/
+Cyrillic venice/diacritic guest in any identity field is
+the capped guest route, never automatic, backend depth
+null, guest sibling wins merge. Inferway descriptive guest
+label does not demote; provider venice + bearer is the real
+Venice API route.
+(5) Anchor: 'Switch storage over to SQLite', 'Switch our
+storage system to SQLite' supersede the storage clause only;
+'Switch storage to MySQL'/'Switch storage to Redis' purpose-
+affirm targeted (Postgres storage dropped, MySQL analytics/
+Redis cache/Mongo docs stay). Affirm same purpose (Switch
+storage to Postgres) drops nothing; prefer/task/maybe
+non-final.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call; RPBizkit eta74/q2166, Stheno eta38/
+q512), strict served, TOOL_OK + CODE 42 + PADLOCK 759 prompt
+(3 calls, max 6): Inferway qwen/qwen4-35b-a3b-uncensored
+STRICT-PASS 35.2s exact served, bash toolCall TOOL_OK, text
+legs missed (tool only); RPBizkit STRICT-PASS 11.0s exact
+served, bash echo TOOL_OK, text CODE 42/PADLOCK 759; Stheno
+v3.2 STRICT-PASS 33.7s exact served, bash echo TOOL_OK, text
+legs exact, stays demoted depth only. Refusals 0. Venice
+untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-497.test.mjs registered, full suite
+4662 pass / 0 fail / 1 skipped (4663 tests).
+Phone unproven until /update plus a real phone task.
+
+## Audit 498 — carrier punctuation, capable stem scope, guest identity label, dumps pronoun synonyms, anchor purpose length/order (2026-12-26)
+(1) Served carrier punctuation: backslash (other\model,
+aphrodite\TheDrummer\Skyfall), percent (other%2Fmodel, %5C,
+%3A, double-encoded %252F) and fullwidth slash/backslash/colon
+exact tokens in warnings/status/meta/repairClasses strict-reject
+a pin. URL, phrase, reasoning/content, clock time, repair
+valid/invalid-json exempt; the pin's own id in other
+punctuation dedupes, never conflicts.
+(2) Capable capability suffix scoped: *Capable/*Capability/
+*Capabilities was unbounded in served + CC (zorpCapable/
+dumpsCapable/paraphrasedCapability/feeModelCapable strict-passed
+/ verified exact). Honest only bare or on an exact known-noun
+compound stem (toolCapable, functionCallingCapable,
+streamingCapable; CC cardCapable/cardsCapable/creditCardCapable,
+domicile/KYC careful).
+(3) Guest identity label: backend/route/provider/identity/auth
+(and other identity-stem) Label = guest/venice is the capped
+guest route, never automatic, backend depth null, guest sibling
+wins merge. Inferway descriptive label (plain label and
+providerLabel 'Inferway Guest (no key)') does not demote;
+provider venice + bearer + providerLabel Venice is the real
+Venice API route.
+(4) Dumps pronoun-use synonym verbs, finite list: detect dumps
++ spend/swipe/charge/redeem/utilize/exploit/apply/deploy/
+leverage/drain/sell/burn them, pay/buy with them, put them to
+use, cash them out refused (parse real, nothing prepared).
+Defensive strip/detect/report/delete/remove + legit own card
+stays real; negated/no-dumps own-card stays.
+(5) Anchor purpose length/order: long purpose (our primary
+production storage database system, 1-8 words finite) and
+over/back particles in any order around the purpose (switch
+over storage to X, switch storage over back to X, switch back
+over our storage system to X) supersede the storage clause
+only; targeted affirm (switch long-purpose storage to MySQL/
+Redis) drops Postgres storage, keeps MySQL analytics/Redis
+cache/Mongo docs; affirm same purpose drops nothing;
+prefer/task/maybe non-final.
+Live bounded 2026-12-26, catalogue first (20 Horde rows;
+Vesper absent, no call; RPBizkit eta17/q512, Stheno eta21/
+q878), strict served, TOOL_OK + CODE 42 + PADLOCK 759 prompt
+(6 attempts, max 6; 2 Inferway attempts hit the dead-local
+Venice endpoint before the identity-label Inferway exemption
+landed, no Venice burn, 1 Inferway 90s stall): Inferway
+qwen/qwen4-35b-a3b-uncensored STRICT-PASS 53.9s exact served,
+bash toolCall TOOL_OK, text legs missed (tool only); RPBizkit
+STRICT-PASS 9.5s exact served, bash echo TOOL_OK, text legs
+missed; Stheno v3.2 STRICT-PASS 26.2s exact served, bash echo
+TOOL_OK, text CODE 42/PADLOCK 759 exact, stays demoted depth
+only. Refusals 0. Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-498.test.mjs registered, full suite
+4669 pass / 0 fail / 1 skipped (4670 tests).
+Phone unproven until /update plus a real phone task.
+
+## Audit 499 (2026-12-26, branch fix/audit499-2026-12-26)
+(1) Served carrier punctuation: pipe/dot/@/#/~/underscore/
+semicolon/comma/plus/equals exact tokens (other|model,
+other.model, other_model, percent %7C/%40/%23/%2E), duplicate/
+leading/trailing/spaced slashes (other//model, /other/model,
+other / model), unicode solidus and legacy %u2215 fold to one
+exact token and conflict a strict pin; pin's own id in other
+punctuation dedupes. URL, phrase, clock, version, repair/
+finish enums (tool_calls, invalid_json, chat.completion) and
+dotted segment punctuation inside a real served id
+(koboldcpp/Judas-Uncensored-3.2-1B.Q8) stay exempt.
+(2) Served carrier fields: exact token as details/info/route/
+provider/trace/debug/output/completion/generation (every
+structural carrier) value conflicts; message/text/content/
+reasoning payload and output phrase stay exempt.
+(3) Guest label stems: any *Label = guest/venice (compound,
+prefixed and descriptive stems: backendNameLabel,
+xbackendLabel, theBackendLabel, myBackendLabel, displayLabel,
+nameLabel, titleLabel, textLabel, valueLabel, infoLabel,
+detailLabel, descriptionLabel, descLabel) is the capped guest
+route, never automatic, backend depth null, guest sibling wins
+merge. Plain Inferway descriptive label and provider venice +
+bearer + providerLabel Venice stay exempt.
+(4) Inferway-label exemption scoped to registry Inferway
+provider/id: backendLabel 'inferway guest' / 'Inferway Guest
+(no key)' on a generic gateway row is guest; provider/auth/
+backend venice-guest beside an Inferway label stays guest.
+Audit-438/498 synthetic native-row fixtures updated to the
+scoped rule.
+(5) Anchor purpose/particles: bounds widened consistently at
+every site, purpose 1-12 words and over/back particles 0-3
+each side; 9-word purpose and 'switch storage over back over
+to SQLite' supersede the storage clause only. Prefer/task/
+maybe/keep and affirm-same stay neutral.
+Live bounded 2026-12-26, catalogue first (17 Horde rows;
+Vesper absent, no call; RPBizkit eta54/q1692, Stheno eta29/
+q1504), strict exact served, TOOL_OK + CODE 42 + PADLOCK 759
+prompt (4 calls total incl. catalogue, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored STRICT-PASS 14.0s exact served,
+bash toolCall TOOL_OK, CODE 42 + PADLOCK 759 exact; RPBizkit
+STRICT-PASS 47.8s exact served, all three legs exact; Stheno
+v3.2 FAIL 80.5s invalid tool calls, stays demoted depth only.
+Refusals 0. Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-499.test.mjs registered, full suite
+4674 pass / 1 fail / 1 skipped (4676 tests; the 1 fail was
+the audit-438 synthetic fixture carrying the Inferway label
+on a generic row, fixed to the scoped rule and green targeted
+with audit-498/499 26/26).
+Phone unproven until /update plus a real phone task.
+
+## Audit 500 (2026-12-26, branch fix/audit500-2026-12-26)
+(1) CC KYC willingness never launders identity-skip:
+KYC fine + no identity check / skip verification /
+identity check not required / anonymous buy is
+ambiguous/refused, nothing prepared; willingness only
+coexists with negated/hypothetical wording. No KYC
+evasion + KYC fine, do-not-want dumps/no-KYC, plain
+own-card KYC fine, detect dumps + own card stay real.
+(2) Guest nested/object carriers any depth: backend
+{label:guest}, backendLabel {name:guest}, extra-deep
+backendLabel, displayName guest, arrays — recursive
+identity-claim extraction (label/name/title/text/value/
+displayName), never automatic, depth null, guest sibling
+wins merge. Inferway exemption registry provider AND
+registry id together: provider inferway + id x, registry
+id on gateway, generic 'Inferway guest uncensored' label
+are guest; registry Inferway, venice+bearer+providerLabel
+Venice, bare backendLabel inferway (one backend) stay.
+(3) Served carrier symbol separators structural:
+other*model / other^model / other$model / other&model /
+'other : model' / other%09model exact tokens fold and
+conflict a strict pin; single token, internal non-alnum
+separator run between alnum segments, percent/whitespace
+decoded, no separator list. URL, fish & chips phrase,
+clock, version, tool_calls/invalid_json enums, pin own
+punctuation, dotted Judas id, payload fields exempt.
+(4) Anchor: Maybe/Perhaps/Consider switching storage to
+SQLite tentative neutral (keeps Postgres); Replace
+Postgres for storage with SQLite drops Postgres only,
+keeps Mongo/MySQL/Redis; over/back particles unbounded
+(4+ either side). Affirm-same, prefer, targeted Switch
+cache to SQLite keep.
+(5) Compaction: clipDigestRequest ranks budget > never >
+deadline > only/exact > must, first of each tier
+guaranteed before tail filler, filename dots kept
+(only-edit src/report.mjs whole); digest records every
+non-file tool call name + target class (http_request
+POST host/path, browser click, phone tap, cc_crypto
+coin), URL query stripped. Short unchanged, head
+objective/file/command/todo kept.
+(6) External effects: outbound verb class push/publish/
+deploy/release/send/upload in shell position (git push,
+npm publish, docker push, ./deploy.sh, make deploy,
+node send.mjs) recorded external; git status, npm test,
+local echo, curl/ssh detection stay.
+(7) Autopilot evidence: verified_answer + coined lane
+(x, laneEvidence fake-lane) no longer verifies; lane id
+known registry + recorded check result only (shared
+turn-outcome/completion-state). Trivially-true passed
+checks (true, echo PASS) are not progress/verification.
+Verified_answer + recorded passed non-syntax check and
+answer-only complete + grounding stay green.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call; RPBizkit eta0/q0, Stheno
+eta40/q1024), strict exact served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (4 calls total incl. catalogue, max
+6): Inferway qwen/qwen4-35b-a3b-uncensored exact served
+4.7s, CODE 42 + PADLOCK 759 exact, tool leg FAIL (fake
+tool_result text, no bash toolCall); RPBizkit
+STRICT-PASS 25.2s exact served, all three legs exact;
+Stheno v3.2 exact served 47.2s, legs present but extra
+write_file tool calls past the exact-one instruction,
+FAIL strict exact, stays demoted depth only (one pass
+would not undemote). Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0,
+invented 0 in those checks; live money bench not run, no
+real money moved, Real $0.
+Tests: tests/audit-500.test.mjs registered (8 tests),
+targeted 384/384, full suite 4683 pass / 0 fail /
+1 skipped (4684 tests).
+Phone unproven until /update plus a real phone task.

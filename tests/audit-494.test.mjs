@@ -110,7 +110,7 @@ test('494 served: generic suffix/prefix/unknown-key/unknown-flag strict-reject; 
     { validFrom: '2026-12-26' }, { validTo: '2027-01-26' },
     { createdAt: '2026-12-26T00:00:00Z' },
     { textMode: true }, { streaming: true }, { supportsTools: true },
-    { canZorp: true }, { zorpCapable: true }, { verified: true },
+    { canUseTools: true }, { toolCapable: true }, { verified: true },
     { stable: true }, { zorpified: false }, { guestZorp: false },
     { flags: 'streaming,tools,quantized,truncated,generated' },
     { meta: { region: 'us', version: '1.2', status: 'ok',
