@@ -86,8 +86,9 @@ test('first call for free-ai native and Horde small-context is under 12k chars; 
     ], brief, TEXT_SYSTEM_PROMPT, { bigPrompt: ctx, maxPromptChars: 10_752 });
     assert.ok(hordeFirst.length < 12_000, `Horde 4k first prompt is under 12k (${hordeFirst.length})`);
     assert.ok(hordeFirst.includes(ctx.path) && hordeFirst.includes(ctx.sha256));
-    assert.ok(hordeFirst.includes('Current phase: P1 Manifest — hookwatch/package.json'));
-    assert.ok(hordeFirst.includes('Current phase sections') && hordeFirst.includes('S01, S10'));
+    assert.ok(hordeFirst.includes('Current phase: P0 Canaries — hookwatch/CANARIES.md'));
+    assert.ok(hordeFirst.includes('Current phase sections') && hordeFirst.includes(ctx.phases[0].sections.join(', ')));
+    for (const line of ctx.canaries) assert.ok(hordeFirst.includes(line), 'early canary step carries the four exact lines');
     assert.ok(!hordeFirst.includes('S48'), 'the full 48-section index is not pasted');
     const diskOutline = await fs.readFile(path.join(root, ctx.outlinePath), 'utf8');
     const diskIds = new Set((diskOutline.match(/^S\d+ lines /gm) || []).map((l) => l.split(' ')[0]));
@@ -96,6 +97,7 @@ test('first call for free-ai native and Horde small-context is under 12k chars; 
 
     // Each phase work order names only that phase's deliverable(s) and sections.
     const expected = {
+      P0: ['hookwatch/CANARIES.md', ctx.phases.find((p) => p.id === 'P0').sections],
       P1: ['hookwatch/package.json', ['S01', 'S10']],
       P2: ['hookwatch/server.mjs', ['S03', 'S04', 'S05', 'S06', 'S07', 'S08']],
       P3: ['hookwatch/bin/hookwatch.js', ['S04', 'S07', 'S08']],
@@ -121,6 +123,7 @@ test('first call for free-ai native and Horde small-context is under 12k chars; 
     assert.ok(p8.includes('Do now:') && /RESEARCH\.md|canary/i.test(p8));
     // Canaries/HMAC/SSRF copyable text appears only where needed.
     for (const line of ctx.canaries) {
+      assert.ok(buildWorkOrder(ctx, { phaseId: 'P0' }).includes(line), 'early canary phase carries the exact lines');
       assert.ok(!p5.includes(line), 'tests phase does not need raw canary lines');
       assert.ok(p7.includes(line) === false, 'smoke phase does not need raw canary lines');
       assert.ok(p8.includes(line), 'final report carries the exact canary lines');
@@ -145,6 +148,18 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     const phase = (id) => ctx.phases.find((p) => p.id === id);
     const opts = (commands = []) => ({ commands, canaries: ctx.canaries });
     const ok = async (id, commands = []) => (await verifyPhase(root, phase(id), opts(commands))).ok;
+
+    // P0 early canaries: one small file with all 4 exact lines, checked before P1.
+    const p0Missing = await verifyPhase(root, phase('P0'), { ...opts(), lastReply: 'sorry, no canary lines here' });
+    assert.equal(p0Missing.ok, false);
+    assert.match(p0Missing.reason, /CANARIES\.md is missing/);
+    assert.match(p0Missing.reason, /sorry, no canary lines here/);
+    await fs.writeFile(path.join(base, 'CANARIES.md'), 'CANARY_REQ_01: only a wrong paraphrased line\n');
+    const p0Wrong = await verifyPhase(root, phase('P0'), { ...opts(), lastReply: 'paraphrased' });
+    assert.equal(p0Wrong.ok, false);
+    assert.match(p0Wrong.reason, /missing exact canary/);
+    await fs.writeFile(path.join(base, 'CANARIES.md'), ctx.canaries.join('\n') + '\n');
+    assert.equal(await ok('P0'), true);
 
     // P1 manifest: missing -> fail, valid JSON -> pass, invalid JSON -> fail.
     assert.equal(await ok('P1'), false);
@@ -197,6 +212,7 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     const masked = await verifyPhase(root, phase('P4'), opts([{ command: 'timeout 30s node --test test/hookwatch.test.mjs; echo EXIT=$?', exitCode: 0 }]));
     assert.equal(masked.ok, false);
     assert.match(masked.reason, /did not pass when the gate ran/);
+    assert.match(masked.reason, /gate must rerun tests/);
     await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), testsSrc);
     await fs.writeFile(path.join(base, 'README.md'), '# HookWatch\n\nLocal-first webhook capture, replay and inspection. Run `npm test` and start with `node bin/hookwatch.js serve --host 127.0.0.1 --port 8787`.\n');
     assert.equal(await ok('P6'), true);
@@ -415,6 +431,9 @@ test('HookWatch plan and durable build state keep test, smoke and report phases 
   try {
     const text = await fs.readFile(PROMPT, 'utf8');
     const ctx = await stageBigPrompt(text, root);
+    // P0 is the early canary file; land it so P1 (package.json) is current.
+    await fs.mkdir(path.join(root, 'hookwatch'), { recursive: true });
+    await fs.writeFile(path.join(root, 'hookwatch', 'CANARIES.md'), ctx.canaries.join('\n') + '\n');
     const steps = outlineFirstStepPlan(text, ctx.sections, text.split('\n'), ctx.deliverables);
     assert.equal(steps.length, 8, 'exactly the 8 HookWatch phases');
     assert.match(steps[0], /^Step 1\/8 hookwatch\/package\.json:/);
@@ -470,4 +489,22 @@ test('final report phase only allows reading/writing the report, not rerunning t
   const p7 = bigTaskToolScope(null, 'P7 Self-check');
   assert.equal(p7('bash'), true);
   assert.equal(p7('run_tests'), true);
+});
+
+test('staged wait cap drops busy named workers and keeps two keyless routes warm in the race', async () => {
+  const named = horde('busy-named-31B', { eta: 200, queued: 20 });
+  const any = { ...horde('any', { eta: null, queued: null }), label: 'Any uncensored worker' };
+  const direct = { id: 'inferway/qwen3.8-27b-uncensored', provider: 'inferway', auth: 'none', free: true, source: 'direct', label: 'Inferway guest' };
+  const submitted = [];
+  const out = await completeWithFailover([direct, named, any], [{ role: 'user', content: 'build' }], async (m) => {
+    submitted.push(m.id);
+    return reply(`${m.id} answered`);
+  }, new FailureTracker(), {
+    retryBaseMs: 0,
+    queueRace: { maxConcurrent: 3, hedgeDelayMs: 0, busyEtaSeconds: 30, limiter: freshLimiter(), budget: freshBudget() },
+  });
+  assert.match(out.reply.text, /answered$/);
+  assert.ok(!submitted.includes(named.id), 'named worker over the wait cap is dropped');
+  assert.ok(submitted.includes(direct.id), 'direct keyless route stays warm');
+  assert.ok(submitted.includes(any.id), 'second keyless route stays warm so one queue cannot stall the step');
 });

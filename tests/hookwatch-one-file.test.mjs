@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageBigPrompt, buildFileFocusPrompt, buildWorkOrder, piecePlanFor } from '../lib/prompt-input.mjs';
 import { verifyPhase, nextPhaseFor, isStubFile } from '../lib/phase-checkpoint.mjs';
-import { bigPromptContinuationText, hordeQueueBudgetMs, pickHordeUncensoredModels } from '../lib/agent.mjs';
+import { bigPromptContinuationText, hordeQueueBudgetMs, pickHordeUncensoredModels, noteHordeRouteWait } from '../lib/agent.mjs';
 import { clearHordeWorkerMemory, noteHordeWorkerNoAnswer, noteHordeWorkerCutDown } from '../lib/models.mjs';
 import { truncatedWriteTarget } from '../lib/large-write.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
@@ -85,7 +85,7 @@ test('phase gate rejects missing files, stubs and the literal /hook/:source endp
     assert.match(nextPhaseFor({
       deliverables: ctx.deliverables, phases: ctx.phases,
       completedPhases: [], canaries: ctx.canaries,
-    }), /^P1 /);
+    }), /^P0 /);
 
     // A stub manifest is not a manifest.
     await fs.writeFile(path.join(base, 'package.json'), '{"name":"hookwatch"}');
@@ -170,10 +170,57 @@ test('phase gate rejects missing files, stubs and the literal /hook/:source endp
     assert.ok(ordered.indexOf('GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3') > ordered.indexOf('koboldcpp/RPBizkit-Gemma4-v2-26B-A4B'));
     clearHordeWorkerMemory();
 
+    // Measured answer time from this run's log beats catalogue order.
+    noteHordeRouteWait('Qwen/Qwen4-35B-A3B', 900);
+    noteHordeRouteWait('koboldcpp/RPBizkit-Gemma4-v2-26B-A4B', 4_000);
+    const measured = pickHordeUncensoredModels(feed, { waitCapSeconds: 30 });
+    assert.equal(measured[0], 'Qwen/Qwen4-35B-A3B');
+    // A route with live eta over the wait cap is dropped; unknown eta stays.
+    const capped = pickHordeUncensoredModels([
+      { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 45, queued: 10 },
+      { name: 'koboldcpp/RPBizkit-Gemma4-v2-26B-A4B', count: 1, eta: 20, queued: 5 },
+      { name: 'Qwen/Qwen4-35B-A3B', count: 1, eta: null, queued: 5 },
+    ], { waitCapSeconds: 30 });
+    assert.ok(!capped.includes('GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3'), 'eta over cap is dropped');
+    assert.ok(capped.includes('koboldcpp/RPBizkit-Gemma4-v2-26B-A4B'));
+    assert.ok(capped.includes('Qwen/Qwen4-35B-A3B'), 'unknown eta is not over the cap');
+    clearHordeWorkerMemory();
+
     // Shell reads of the staged prompt are held while a phase is active.
     const guard = new PromptPathGuard();
     const held = guard.check({ name: 'bash', args: { command: `cat ${ctx.path}` } }, ctx);
     assert.ok(held && /PROMPT_READ_HELD/.test(held.note));
     assert.equal(guard.check({ name: 'bash', args: { command: 'node --test test/hookwatch.test.mjs' } }, ctx), null);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('P4 gate kills a leaked-handle test at the hard timeout and shows its last output', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-leak-gate-'));
+  try {
+    const dir = path.join(root, 'hookwatch', 'test');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'hookwatch.test.mjs'), `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+test('LEAK_HANDLE_MARKER passes then leaks an interval', () => {
+  process.stderr.write('LEAK_HANDLE_MARKER passed; interval still open' + String.fromCharCode(10));
+  setInterval(() => {}, 1000);
+  assert.ok(true);
+});
+test('second ok', () => { assert.ok(true); });
+`);
+    const started = Date.now();
+    const verdict = await verifyPhase(root, {
+      id: 'P4', title: 'Tests', deliverables: ['hookwatch/test/hookwatch.test.mjs'],
+    }, {
+      commands: [{ command: 'node --test test/hookwatch.test.mjs', exitCode: 0 }],
+      canaries: [], testTimeoutMs: 900,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(verdict.ok, false);
+    assert.match(verdict.reason, /hung: node --test did not exit within 900ms/);
+    assert.match(verdict.reason, /killed child \(SIGTERM then SIGKILL\)/);
+    assert.match(verdict.reason, /last output:/);
+    assert.match(verdict.reason, /LEAK_HANDLE_MARKER/);
+    assert.ok(elapsed < 6000, `leak test was killed promptly (${elapsed}ms)`);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
