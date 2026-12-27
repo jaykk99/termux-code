@@ -285,10 +285,11 @@ test('502 autopilot: sys.exit/require-fs/cat/head/pass0/nonexistent/scriptRuns-x
     assert.equal(ev({ summaryChecks: [check] }).verified, true, check.command);
   }
   // Files exist / structured runs verify.
+  // Audit 503: finishCheck binds to root (/tmp here).
   assert.equal(ev({ finishCheck: { ok: true,
-    checkedFiles: [`${process.cwd()}/package.json`] } }).verified, true);
+    checkedFiles: ['/tmp'] } }).verified, true);
   assert.equal(ev({ finishCheck: { ok: true,
-    scriptRuns: [{ file: 'check.mjs', exitCode: 0, timedOut: false }] } }).verified, true);
+    scriptRuns: [{ file: '/tmp', exitCode: 0, timedOut: false }] } }).verified, true);
   assert.equal(turnOutcome({ stopReason: 'verified_answer',
     verification: 'passed',
     summaryChecks: [{ command: 'cat out.txt', status: 'passed' }] }).status,
