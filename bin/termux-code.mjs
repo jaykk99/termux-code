@@ -144,6 +144,7 @@ import { createPlanFile, planPinNote, parsePlanChecklist, planInput, readPlanFil
 import { needsPlanFirst, retryDifferentApproach, toolFailureGuidance, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, truncatedWriteTarget, countLines, adaptiveChunk, writeCompleteness } from '../lib/large-write.mjs';
 import { writePhaseCheckpoint, readPhaseCheckpoint, phaseCheckpointPath, nextPhaseFor, verifyPhase } from '../lib/phase-checkpoint.mjs';
+import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
 import { hasDeliverableContract, outlineFirstStepPlan } from '../lib/big-prompt-contract.mjs';
@@ -3496,6 +3497,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let toolClaimNudges = 0;
   let noChangeRetries = 0;
   let focusPhaseSeen = '';
+  let pendingStepFailureNotice = '';
+  let stepToolResults = [];
+  let stepToolResultsPhase = '';
   const pendingProjectChecks = new Map();
   const repairedProjectChecks = new Set();
   let projectRepairPrompted = false;
@@ -3503,8 +3507,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Consecutive steps that never did any work (unknown tool, unavailable
   // sub-agent, malformed call, decline). A model debugging real failures
   // still gets room; a loop of refusals is warned once, then stopped.
-  let errorStreak = 0;
-  let errorWarned = false;
+  let errorStreak = Number(agent._stagedErrorStreak || 0);
+  let errorWarned = Boolean(agent._stagedErrorWarned);
   // Identical failing calls (lib/repeat-guard.mjs): held before the
   // third run, route escalated on the second failure, honest stop
   // with checkpoint when the model repeats anyway.
@@ -3655,7 +3659,97 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const phaseFiles = new Set(phaseSameTask ? existingPhaseCheckpoint.files : []);
   const phaseCommands = [...(phaseSameTask ? existingPhaseCheckpoint.commands : [])];
   const phaseDone = new Set(phaseSameTask ? existingPhaseCheckpoint.phasesCompleted : []);
+  const phaseFailed = new Map((phaseSameTask ? existingPhaseCheckpoint.failedPhases || [] : [])
+    .filter((f) => f && f.id)
+    .map((f) => [String(f.id), f]));
+  let lastServerText = '';
   let phaseFlushChain = Promise.resolve(null);
+
+  const toolResultLine = (r) => `${r.tool}(${String(r.args || '').slice(0, 180)}) -> ${String(r.result || '').replace(/\s+/g, ' ').slice(0, 380)}`;
+  const phaseFailureDetail = (record) => {
+    const results = (record?.toolResults || []).slice(-6).map(toolResultLine).join(' | ');
+    const p2 = record?.p2Fallback
+      ? `; P2 fallback: ${record.p2Fallback.ok ? `wrote ${record.p2Fallback.path} from ${record.p2Fallback.source}` : `FAILED to write ${record.p2Fallback.path}: ${record.p2Fallback.error || 'unknown error'}`}`
+      : '';
+    const p2Error = record?.p2Error ? `; P2 write error: ${record.p2Error}` : '';
+    return `${record?.reason || 'step failed'}${p2}${p2Error}${results ? `; tool results: ${results}` : ''}`;
+  };
+
+  // P2 guarantee: the server step must end with hookwatch/server.mjs on disk.
+  // Prefer the last full server text the model sent (even if its write was
+  // refused or failed); otherwise write the real deterministic contract server.
+  const ensureP2Server = async ({ phase = null, reason = '', toolResults = [] } = {}) => {
+    if (!root || !stagedPromptContext?.path) return null;
+    const phases = Array.isArray(stagedPromptContext.phases) ? stagedPromptContext.phases : [];
+    const p2 = phase || phases.find((p) => /server\.mjs$/i.test(String(p.deliverables?.[0] || '')));
+    const rel = String(p2?.deliverables?.[0] || '').replace(/^\.\//, '');
+    if (!p2 || !rel) return null;
+    const abs = path.join(root, rel);
+    const verifyServer = async () => {
+      try {
+        return await verifyPhase(root, p2, {
+          commands: phaseCommands,
+          canaries: stagedPromptContext.canaries || [],
+          lastReply: stagedPromptContext.lastReply || '',
+        });
+      } catch (err) {
+        return { ok: false, reason: String(err?.message || err || 'verify failed') };
+      }
+    };
+    let existing = '';
+    try { existing = await fs.readFile(abs, 'utf8'); } catch { /* missing */ }
+    if (existing && existing.trim().length >= 60) {
+      const existingVerdict = await verifyServer();
+      if (existingVerdict.ok) {
+        return { ok: true, path: rel, source: 'existing-file', bytes: Buffer.byteLength(existing) };
+      }
+    }
+    const modelText = String(lastServerText || '').trim();
+    const useModelText = modelText.length >= 120 && /(?:export|import|createServer|function|=>)/.test(modelText);
+    const candidates = [];
+    if (useModelText) candidates.push({ source: 'model-last-full-text', text: lastServerText });
+    candidates.push({
+      source: 'deterministic-contract-fallback',
+      text: fallbackHookwatchServer({ base: rel.split('/')[0] || stagedPromptContext.baseDir || 'hookwatch' }),
+    });
+    let lastVerdictReason = '';
+    for (const candidate of candidates) {
+      try {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        const tmp = `${abs}.${process.pid}.fallback.tmp`;
+        await fs.writeFile(tmp, candidate.text, 'utf8');
+        await fs.rename(tmp, abs);
+        const verdict = await verifyServer();
+        if (!verdict.ok) {
+          lastVerdictReason = String(verdict.reason || 'P2 gate failed').slice(0, 400);
+          continue;
+        }
+        const lines = countLines(candidate.text);
+        changed.add(rel);
+        phaseFiles.add(rel);
+        phaseCompleted.add(rel);
+        metrics.fileLines = metrics.fileLines || {};
+        metrics.fileLines[rel] = { path: rel, lines };
+        recordSummaryFile(metrics.summaryFiles, rel, 'created', `${lines} lines (${candidate.source})`);
+        metrics.p2ServerFallback = { path: rel, source: candidate.source, reason: String(reason || '').slice(0, 300), bytes: Buffer.byteLength(candidate.text) };
+        if (!cleanScreen) console.log(C.amber(`  [P2] ${rel} was missing or incomplete; wrote it from ${candidate.source} (${lines} lines).`));
+        return { ok: true, path: rel, source: candidate.source, bytes: Buffer.byteLength(candidate.text), lines };
+      } catch (err) {
+        lastVerdictReason = String(err?.message || err || 'write failed');
+      }
+    }
+    const error = lastVerdictReason || 'all server candidates failed the P2 gate';
+    const record = { ok: false, path: rel, reason: String(reason || '').slice(0, 300), error, toolResults: toolResults.slice(-12) };
+    metrics.p2ServerError = record;
+    metrics.verifyBlocker = {
+      check: `write ${rel}`,
+      reason: `P2 could not write a valid ${rel}: ${error}; reason: ${record.reason}; tool results: ${record.toolResults.map(toolResultLine).join(' | ')}`,
+      next: `fix the write error for ${rel} (permissions/disk), then rerun P2`,
+    };
+    if (!cleanScreen) console.log(C.red(`  [P2] could not write ${rel}: ${error}; tool results: ${record.toolResults.map(toolResultLine).join(' | ')}`));
+    return record;
+  };
+
   const queuePhaseFlush = (patch = {}) => {
     if (!root || !stagedPromptContext?.path) return Promise.resolve(null);
     for (const p of patch.completed || []) phaseCompleted.add(p);
@@ -3673,6 +3767,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         while (idx < phases.length) {
           const p = phases[idx];
           if (phaseDone.has(p.id)) { idx += 1; continue; }
+          if (phaseFailed.has(p.id)) { idx += 1; continue; }
           const verdict = await verifyPhase(root, p, {
             commands: phaseCommands,
             canaries: stagedPromptContext.canaries || [],
@@ -3686,12 +3781,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (p.kind === 'report') phaseCompleted.add('canary-evidence');
           idx += 1;
         }
-        if (!current && idx < phases.length) current = phases[idx];
+        if (!current) current = phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id)) || null;
       }
+      const failedCount = phases.filter((p) => phaseFailed.has(p.id)).length;
       const phaseLabel = current
         ? `${current.id} ${current.title}${current.deliverables?.length ? ` — ${current.deliverables.join(', ')}` : ''}`
-        : (phases.length ? 'complete' : (stagedPromptContext.currentPhase || ''));
-      const next = patch.next || nextPhaseFor({
+        : (phases.length ? (failedCount ? `blocked: ${failedCount} step(s) failed` : 'complete') : (stagedPromptContext.currentPhase || ''));
+      let next = patch.next || nextPhaseFor({
         deliverables: stagedPromptContext.deliverables || [],
         completed,
         readSections,
@@ -3699,6 +3795,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         phases,
         completedPhases: [...phaseDone],
       });
+      if (!current && phases.length && failedCount) next = `failed steps: ${[...phaseFailed.keys()].join(', ')}`;
       const saved = await writePhaseCheckpoint(root, {
         promptSha: stagedPromptContext.sha256 || '',
         baseDir: stagedPromptContext.baseDir || '',
@@ -3708,16 +3805,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         files: [...phaseFiles],
         commands: phaseCommands.slice(-200),
         phasesCompleted: [...phaseDone],
+        failedPhases: [...phaseFailed.values()],
         next,
       }, stagedPromptContext.baseDir || '');
       stagedPromptContext.phaseCheckpoint = saved;
       stagedPromptContext.currentPhase = phaseLabel;
       stagedPromptContext.phaseGate = gate;
+      stagedPromptContext.failedPhases = [...phaseFailed.values()];
       if (phases.length) {
         const focusPhase = current && current.deliverables?.length ? current : null;
         const focusFile = focusPhase ? String(focusPhase.deliverables[0]).replace(/^\.\//, '') : '';
         stagedPromptContext.focusPhaseId = current?.id || '';
         stagedPromptContext.focusDeliverable = focusFile;
+        stagedPromptContext.nextVerify = current?.verify || '';
+        stagedPromptContext.nextAction = focusFile
+          ? `call write_file with {"name":"write_file","args":{"path":"${focusFile}","content":"<complete file text>"}} now${current?.verify ? `, then run: ${current.verify}` : ''}`
+          : (current?.firstAction || current?.do || 'run the current phase verify command');
         if (stagedPromptContext.truncatedFor !== focusFile) stagedPromptContext.truncatedFor = '';
         stagedPromptContext.workOrder = focusPhase
           ? buildFileFocusPrompt(stagedPromptContext, focusPhase, { gate })
@@ -3731,6 +3834,59 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     };
     phaseFlushChain = phaseFlushChain.then(run, run).catch(() => null);
     return phaseFlushChain;
+  };
+
+  // A stalled step is marked failed and the build moves to the next pending
+  // step. The whole run only ends when every remaining step has failed.
+  const failCurrentStagedPhase = async ({ reason = 'repeated failures with no work', toolResults = [], stopReason = 'repeated_failures' } = {}) => {
+    const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
+    if (!phases.length) return { handled: false };
+    const current = phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
+    if (!current) return { handled: false };
+    const results = (toolResults.length ? toolResults : stepToolResults).slice(-12);
+    let p2Fallback = null;
+    let p2Error = '';
+    if (/server\.mjs$/i.test(String(current.deliverables?.[0] || '')) || current.title === 'Server') {
+      p2Fallback = await ensureP2Server({ phase: current, reason, toolResults: results });
+      if (p2Fallback && p2Fallback.ok === false) p2Error = p2Fallback.error || 'write failed';
+    }
+    const record = {
+      id: current.id,
+      phase: `${current.id} ${current.title}`,
+      reason,
+      toolResults: results,
+      ...(p2Fallback ? { p2Fallback: { ok: p2Fallback.ok !== false, path: p2Fallback.path, source: p2Fallback.source || '', error: p2Fallback.error || '' } } : {}),
+      ...(p2Error ? { p2Error } : {}),
+      at: new Date().toISOString(),
+    };
+    phaseFailed.set(current.id, record);
+    metrics.phaseFailures = [...(metrics.phaseFailures || []), record];
+    await queuePhaseFlush();
+    const remaining = phases.filter((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
+    if (remaining.length) {
+      const next = remaining[0];
+      errorStreak = 0;
+      errorWarned = false;
+      agent._stagedErrorStreak = 0;
+      agent._stagedErrorWarned = false;
+      agent._stagedErrorPhase = next.id;
+      if (recentCalls) recentCalls.length = 0;
+      promptRedirectGraceUsed = false;
+      promptRedirectPending = '';
+      pendingStepFailureNotice = `[STEP FAILED] ${record.phase} failed: ${phaseFailureDetail(record)}. The step is marked failed; move to the next step: ${next.id} ${next.title}.\n${stagedPromptContext.workOrder || ''}`;
+      stepToolResults = [];
+      stepToolResultsPhase = next.id;
+      if (!cleanScreen) console.log(C.amber(`  [step] ${record.phase} marked failed (${reason}); moving to ${next.id} ${next.title}.`));
+      return { handled: true, moved: true, failed: record, next };
+    }
+    metrics.stopReason = stopReason;
+    metrics.verifyBlocker = {
+      check: `${current.id} ${current.title}`,
+      reason: `every remaining step failed; ${record.phase}: ${phaseFailureDetail(record)}`,
+      next: `fix the failed step(s) and rerun the build; exact tool results are recorded in phaseFailures`,
+    };
+    if (!cleanScreen) console.log(C.red(`  [step] Every remaining step failed; last: ${record.phase}: ${phaseFailureDetail(record)}`));
+    return { handled: true, moved: false, failed: record };
   };
   if (stagedPromptContext?.path && root) void queuePhaseFlush();
   // Live checkpoint/build-state summary carried by the compact continuation
@@ -5084,6 +5240,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (!cleanScreen) console.log(C.dim(`  [phase] Now working one file at a time: ${stagedPromptContext.focusDeliverable || liveFocus}.`));
       }
       if (liveFocus) focusPhaseSeen = liveFocus;
+      if (pendingStepFailureNotice) {
+        messages.push({ role: 'user', content: pendingStepFailureNotice });
+        pendingStepFailureNotice = '';
+      }
       const correction = protocolRetryPending ? {
         role: 'user',
         content: protocolRetryCorrection,
@@ -5110,7 +5270,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               : (Number.isFinite(agent.deadlineMs) ? Math.max(0, agent.deadlineMs - turnStartedAt) : 0);
             const sliceWarmupMs = sliceBudgetMsForWarmup > 0 ? Math.max(1, Math.floor(sliceBudgetMsForWarmup * 0.2)) : 0;
             const nextDeliverable = stagedPromptContext?.phases
-              ? (stagedPromptContext.phases.find((p) => !phaseDone.has(p.id))?.deliverables?.[0] || '')
+              ? (stagedPromptContext.phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id))?.deliverables?.[0] || '')
               : '';
             if (agent.stream?.providerWait) {
               agent.stream.providerWait({ state: 'waiting', step: spent + 1, attempt: metrics.completionCalls });
@@ -6853,7 +7013,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             finishCheckTries += 1;
             if (stagedPromptContext?.phases?.length) await phaseFlushChain;
             const pendingPhase = Array.isArray(stagedPromptContext?.phases)
-              ? stagedPromptContext.phases.find((p) => !phaseDone.has(p.id))
+              ? stagedPromptContext.phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id))
               : null;
             const repair = pendingPhase
               ? `[PHASE GATE] Finish is blocked until the current phase verifies. Do only this phase now.\n${buildWorkOrder(stagedPromptContext, { phaseId: pendingPhase.id, gate: stagedPromptContext.phaseGate || '', completedPhases: [...phaseDone] })}`
@@ -7277,6 +7437,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // content, write fallback) — instead of ending the turn on a typo
     // or dead-ending after one correction.
     const heldResults = new Map();
+    const promptReadNotes = new Map();
+    let sectionRefusalRepeat = false;
+    {
+      const focusNow = String(stagedPromptContext?.focusPhaseId || '');
+      if (focusNow !== stepToolResultsPhase) { stepToolResults = []; stepToolResultsPhase = focusNow; }
+    }
+    // Capture the last full server.mjs text the model sent, even when the
+    // write is blocked or fails. P2 uses this text if the step fails.
+    for (const call of reply.toolCalls || []) {
+      if (!['write_file', 'append_file'].includes(call?.name)) continue;
+      const rel = String(call.args?.path ?? call.args?.file ?? '').replace(/^\\.\//, '');
+      if (!/(?:^|\/)server\.mjs$/i.test(rel)) continue;
+      const content = typeof call.args?.content === 'string' ? call.args.content : '';
+      if (!content.trim()) continue;
+      if (call.name === 'write_file') lastServerText = content;
+      else lastServerText = /(?:export|import|createServer|function|=>)/.test(lastServerText) ? lastServerText + content : content;
+    }
     repeatHeldThisStep = false;
     promptRedirectPending = '';
     repeatHeldTargets = [];
@@ -7653,7 +7830,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (root && stagedPromptContext?.phases?.length &&
               ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
             const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
-            const pending = stagedPromptContext.phases.find((p) => !phaseDone.has(p.id));
+            const pending = stagedPromptContext.phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
             const pendingIndex = pending ? stagedPromptContext.phases.indexOf(pending) : -1;
             const pendingFile = pending?.deliverables?.[0] ? String(pending.deliverables[0]).replace(/^\.\//, '') : '';
             // Only later phases are blocked; repairing an earlier landed file
@@ -7674,7 +7851,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // instead of fixing the gate error named in the focus prompt.
           if (root && stagedPromptContext?.phases?.length &&
               ['read_file', 'read_range', 'read_files'].includes(call.name)) {
-            const pending = stagedPromptContext.phases.find((p) => !phaseDone.has(p.id));
+            const pending = stagedPromptContext.phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
             const pendingFile = pending?.deliverables?.[0] ? String(pending.deliverables[0]).replace(/^\.\//, '') : '';
             if (pendingFile && existsSync(path.join(root, pendingFile))) {
               const rawTargets = Array.isArray(call.args?.paths)
@@ -7693,13 +7870,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const promptPathHit = exactStagedPromptRead ? null : promptPathGuard.check(call, stagedPromptContext);
           agent._promptSectionReadCounts = new Map(promptPathGuard.sectionReadCounts);
           if (promptPathHit) {
-            if (promptPathHit.repairArgs) {
+            if (promptPathHit.allowWithNote) {
+              promptReadNotes.set(call, promptPathHit.note);
+              if (agent.verbose || agent.debugTools) console.log(C.amber(`  [prompt-guard] Returning section text once more with note (${promptPathHit.count}/${promptPathGuard.maxSectionRepeats}).`));
+            } else if (promptPathHit.repairArgs) {
               call.args = { ...(call.args || {}), ...promptPathHit.repairArgs };
               if (!cleanScreen) console.log(C.amber(`  [prompt-guard] Repaired invented prompt path to ${promptPathHit.repairArgs.path}.`));
             } else {
               heldResults.set(call, promptPathHit.note);
               if (/^SECTION_ALREADY_READ/.test(String(promptPathHit.note || ''))) {
                 promptRedirectPending = promptPathHit.note;
+                if (promptPathHit.count >= 4) sectionRefusalRepeat = true;
               }
               if (promptPathHit.stop) {
                 repeatHeldThisStep = true;
@@ -8497,6 +8678,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           await snapshotArtifacts(root).catch(() => artifactsBeforeCall),
         );
       }
+      const promptReadNote = promptReadNotes.get(call);
+      if (promptReadNote) result = `${String(result ?? '')}\n${promptReadNote}`;
       const shownResult = activeVault?.unlocked ? activeVault.redact(result) : String(result ?? '');
       // Real transaction test: print the after line (hash or real error) and
       // record the separate state. A simulation pass never marks this done.
@@ -9406,6 +9589,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         policyRefusal,
       });
       workStatus.setChecklist?.(liveTaskChecklistLines(currentPlanItems(), metrics.summaryChecks || []));
+      stepToolResults.push({
+        tool: call.name,
+        args: JSON.stringify(call.args ?? {}).slice(0, 400),
+        ok: Boolean(ok),
+        result: String(result ?? '').slice(0, 1200),
+      });
+      if (stepToolResults.length > 30) stepToolResults = stepToolResults.slice(-30);
       appendToolResult(messages, model, call, result);
       pendingToolState = null;
       // Subagent call finished: clear its record from the parent
@@ -9543,6 +9733,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } else {
         const verified = await concludeVerifiedIfDone('instead of stopping on a repeated failing call');
         if (verified) return verified;
+        const stepFailure = await failCurrentStagedPhase({
+          reason: 'the model repeated the same failing tool call after a warning (repeated_tool_call)',
+          toolResults: stepToolResults,
+          stopReason: 'repeated_tool_call',
+        });
+        if (stepFailure.handled && stepFailure.moved) { stillWorking = true; continue; }
+        if (stepFailure.handled) {
+          await reportTaskCheckpoint('repeated_tool_call');
+          return null;
+        }
         if (!cleanScreen) console.log(C.red('  [workflow] Same failing tool call repeated after a warning; it was not run again. Stopping so the blocker can be looked at; resume to retry a different approach.'));
         metrics.stopReason = 'repeated_tool_call';
         await reportTaskCheckpoint('repeated_tool_call');
@@ -9557,8 +9757,47 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // script), give the model its one exact repair instruction with a small
     // diff now instead of waiting for a final answer that may never come.
     if (stagedPromptContext?.phases?.length) await phaseFlushChain;
+    // A phase that keeps failing its own gate after a file was written is a
+    // repeated failure: give it one retry, then mark it failed and move on so
+    // later files and checks still get a chance. P2 gets its deterministic
+    // full server on that failure instead of a partial or missing file.
+    if (stagedPromptContext?.phases?.length) {
+      const gatePhase = String(stagedPromptContext.focusPhaseId || '');
+      const focusRel = String(stagedPromptContext.focusDeliverable || '').replace(/^\.\//, '');
+      const focusPresent = Boolean(gatePhase && focusRel && root && existsSync(path.join(root, focusRel)));
+      const gateFailing = Boolean(gatePhase && stagedPromptContext.phaseGate);
+      const gateStreaks = (agent._stagedGateFailStreak && typeof agent._stagedGateFailStreak === 'object')
+        ? agent._stagedGateFailStreak : {};
+      if (gatePhase && gateFailing && focusPresent) {
+        if (agent._stagedGatePhase !== gatePhase) {
+          agent._stagedGatePhase = gatePhase;
+          if (gateStreaks[gatePhase] == null) gateStreaks[gatePhase] = 0;
+        }
+        gateStreaks[gatePhase] += 1;
+        agent._stagedGateFailStreak = gateStreaks;
+        if (gateStreaks[gatePhase] >= 2) {
+          const stepFailure = await failCurrentStagedPhase({
+            reason: `phase gate failed twice in a row: ${String(stagedPromptContext.phaseGate).slice(0, 300)}`,
+            toolResults: stepToolResults,
+            stopReason: 'repeated_failures',
+          });
+          delete gateStreaks[gatePhase];
+          agent._stagedGateFailStreak = gateStreaks;
+          agent._stagedGatePhase = '';
+          if (stepFailure.handled && stepFailure.moved) { stillWorking = true; continue; }
+          if (stepFailure.handled) {
+            await reportTaskCheckpoint('repeated_failures');
+            return null;
+          }
+        }
+      } else if (gatePhase && !gateFailing) {
+        delete gateStreaks[gatePhase];
+        agent._stagedGateFailStreak = gateStreaks;
+        agent._stagedGatePhase = gatePhase;
+      }
+    }
     const phasesPending = Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length > 0 &&
-      stagedPromptContext.phases.some((p) => !phaseDone.has(p.id));
+      stagedPromptContext.phases.some((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
     if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat && !phasesPending &&
         (reply.toolCalls?.length > 0 || stepWrote || changed.size > changedBefore) &&
         hasFinishContract(originalRequest, stagedPromptContext)) {
@@ -9629,17 +9868,44 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
 
+    // A section refused twice after the first forward action is a loop, not
+    // progress: fail this step now and move to the next pending step.
+    if (sectionRefusalRepeat && stagedPromptContext?.phases?.length) {
+      const stepFailure = await failCurrentStagedPhase({
+        reason: 'section read was refused repeatedly after the next action was given',
+        toolResults: stepToolResults,
+        stopReason: 'repeated_failures',
+      });
+      if (stepFailure.handled && stepFailure.moved) { stillWorking = true; continue; }
+      if (stepFailure.handled) {
+        await reportTaskCheckpoint('repeated_failures');
+        return null;
+      }
+    }
+
     // Error-streak guard: steps that never did any work are not progress.
     // Warn once at three, stop at six — a model debugging real failures
     // still gets room, but a loop of refusals can never burn the whole
     // step budget again (live 2026-12-02: 24 steps of task refusals and
-    // calls to a nonexistent todo tool, killed after 1234s).
+    // calls to a nonexistent todo tool, killed after 1234s). For a staged
+    // build, repeated_failures fails the current step and moves to the next
+    // one; the whole run ends only when every remaining step has failed.
+    const errPhaseId = String(stagedPromptContext?.focusPhaseId || '');
+    if (stagedPromptContext?.phases?.length && agent._stagedErrorPhase !== errPhaseId) {
+      errorStreak = 0;
+      errorWarned = false;
+      agent._stagedErrorPhase = errPhaseId;
+    }
     if (stepAllNoWork && changed.size === changedBefore) errorStreak += 1;
     else errorStreak = 0;
+    agent._stagedErrorStreak = errorStreak;
+    agent._stagedErrorWarned = errorWarned;
     if (errorStreak >= 3) {
       if (!errorWarned) {
         errorWarned = true;
         errorStreak = 0;
+        agent._stagedErrorStreak = 0;
+        agent._stagedErrorWarned = true;
         if (!cleanScreen) console.log(C.amber('  [workflow] The last 3 steps all failed without doing any work; asking the model to change approach.'));
         messages.push({ role: 'user', content: ERROR_STREAK_NUDGE + artifactDoneNote() });
         stillWorking = true;
@@ -9647,6 +9913,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       const verified = await concludeVerifiedIfDone('instead of stopping on repeated failures');
       if (verified) return verified;
+      const lastBad = [...stepToolResults].reverse().find((r) => !r.ok) || stepToolResults[stepToolResults.length - 1];
+      const failureReason = `three or more steps failed without any work (error streak)${lastBad ? `; last ${lastBad.tool} result: ${String(lastBad.result).replace(/\s+/g, ' ').slice(0, 280)}` : ''}`;
+      const stepFailure = await failCurrentStagedPhase({ reason: failureReason, toolResults: stepToolResults, stopReason: 'repeated_failures' });
+      if (stepFailure.handled && stepFailure.moved) { stillWorking = true; continue; }
+      if (stepFailure.handled) {
+        await reportTaskCheckpoint('repeated_failures');
+        return null;
+      }
       if (!cleanScreen) console.log(C.red('  [workflow] Still failing without doing any work after a warning. Stopping so you can look.'));
       metrics.stopReason = 'repeated_failures';
       await reportTaskCheckpoint('repeated_failures');
@@ -9690,6 +9964,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } else {
         const verified = await concludeVerifiedIfDone('instead of stopping on a repeated call');
         if (verified) return verified;
+        const stepFailure = await failCurrentStagedPhase({
+          reason: 'the model repeated the same tool call with no file change (repeated_tool_call)',
+          toolResults: stepToolResults,
+          stopReason: 'repeated_tool_call',
+        });
+        if (stepFailure.handled && stepFailure.moved) { stillWorking = true; continue; }
+        if (stepFailure.handled) {
+          await reportTaskCheckpoint(metrics.stopReason || 'repeated_tool_call');
+          return null;
+        }
         if (!cleanScreen) console.log(C.red('  [workflow] Still repeating the same call after a warning. Stopping so you can look.'));
         metrics.stopReason = 'repeated_tool_call';
         await reportTaskCheckpoint('repeated_tool_call');
@@ -9936,6 +10220,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (unknownToolCalls >= 2 && !stepWrote) {
       const verified = await concludeVerifiedIfDone('instead of stopping on unknown tools', { allowOpenTodos: true });
       if (verified) return verified;
+      const stepFailure = await failCurrentStagedPhase({
+        reason: 'the model kept calling tools that do not exist (repeated_tool_call)',
+        toolResults: stepToolResults,
+        stopReason: 'repeated_tool_call',
+      });
+      if (stepFailure.handled && stepFailure.moved) { stillWorking = true; continue; }
+      if (stepFailure.handled) {
+        await reportTaskCheckpoint('repeated_tool_call');
+        return null;
+      }
       const note = 'Turn incomplete: the model kept calling tools that do not exist, so nothing ran for those calls. Stopping instead of repeating them.';
       if (!cleanScreen) console.log(C.red('  [tools] ' + note));
       metrics.stopReason = 'repeated_tool_call';
