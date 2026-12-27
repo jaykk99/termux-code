@@ -18,7 +18,8 @@ import { runTool, run } from '../lib/tools.mjs';
 import { checkNamedBuiltinImports, moduleExportNames } from '../lib/import-check.mjs';
 import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
 import { turn } from '../bin/termux-code.mjs';
-import { checkWriteGate } from '../lib/write-gate.mjs';
+import { checkWriteGate, requiredFileStubReason } from '../lib/write-gate.mjs';
+import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PROMPT = path.join(ROOT, 'benchmarks', 'hookwatch-prompt-100k.txt');
@@ -404,6 +405,186 @@ test('run sweeps a background process group that keeps stdio open, and turn repo
     const cp = await readPhaseCheckpoint(root, 'hookwatch');
     assert.deepEqual((cp.phaseTimings || []).map((t) => t.id), ['P1', 'P2']);
     assert.ok(cp.phaseStartedAt && cp.phaseStartedAt.P1 > 0, 'phase start times persist in the checkpoint');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('per-step budget stops a P4 step that keeps calling a slow route and fails it with the exact gate reason', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-step-budget-'));
+  try {
+    const text = await fs.readFile(PROMPT, 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    const p4 = ctx.phases.find((p) => p.id === 'P4');
+    ctx.phases = [p4];
+    const metrics = {};
+    const realErr = console.error;
+    const logs = [];
+    console.error = (...a) => { logs.push(a.join(' ')); };
+    const started = Date.now();
+    let calls = 0;
+    try {
+      await turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: text }],
+        null, root,
+        async () => {
+          calls += 1;
+          return await new Promise(() => {}); // a slow route that never answers
+        },
+        {},
+        {
+          metrics, qualityGates: false, verify: { enabled: false }, autoContinue: false,
+          maxSteps: 4, promptContext: ctx,
+          buildBudgetMs: 1600, deadlineMs: Date.now() + 30_000,
+          toolRunner: (name, args, c) => runTool(name, args, { ...c, approve: async () => true }),
+        },
+      );
+    } finally {
+      console.error = realErr;
+    }
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 8_000, `step ended at its budget instead of hanging (elapsed=${elapsed}ms)`);
+    assert.equal(calls, 1, 'no further model call after the budget was hit');
+    const failure = (metrics.phaseFailures || []).find((f) => f.id === 'P4' || /^P4\b/.test(String(f.phase || '')));
+    assert.ok(failure, 'P4 was marked failed');
+    assert.match(failure.reason, /step budget 3s exceeded/);
+    assert.match(failure.reason, /hookwatch\/test\/hookwatch\.test\.mjs is missing/);
+    const timing = (metrics.phaseTimings || []).find((t) => t.id === 'P4');
+    assert.equal(timing?.status, 'failed');
+    assert.ok(logs.some((l) => /\[step-budget\] P4 Tests model call stopped at/.test(l)), logs.join('\n'));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('P4 test file with placeholder inside a quoted string passes; a real stub still fails', async () => {
+  const quoted = "import test from 'node:test';\nimport assert from 'node:assert/strict';\n" +
+    "test('quoted placeholder is data', () => { const label = 'placeholder demo'; assert.equal(label.includes('placeholder'), true); });\n" +
+    [1, 2, 3, 4].map((n) => `test('CANARY_REQ_0${n} literal', () => assert.ok('CANARY_REQ_0${n}'.includes('CANARY_REQ_0${n}')));\n`).join('');
+  assert.equal(Boolean(requiredFileStubReason('hookwatch/test/hookwatch.test.mjs', quoted)), false,
+    'quoted placeholder is not a stub marker');
+  assert.match(String(requiredFileStubReason('hookwatch/test/hookwatch.test.mjs', '// placeholder stub\nexport {};\n')),
+    /placeholder|stub/i, 'a real placeholder stub still fails the gate');
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-p4-quoted-'));
+  try {
+    const text = await fs.readFile(PROMPT, 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    const p4 = ctx.phases.find((p) => p.id === 'P4');
+    ctx.phases = [p4];
+    const metrics = {};
+    const realErr = console.error;
+    const logs = [];
+    console.error = (...a) => { logs.push(a.join(' ')); };
+    let calls = 0;
+    try {
+      await turn(
+        model,
+        [{ role: 'system', content: 'sys' }, { role: 'user', content: text }],
+        null, root,
+        async (opts) => {
+          calls += 1;
+          if (calls === 1) {
+            opts?.onProviderEvent?.({
+              type: 'route-failed', provider: 'horde', modelId: 'slow-route', status: 503,
+              error: Object.assign(new Error('HTTP 503 busy'), { status: 503 }), latencyMs: 12,
+            });
+            throw Object.assign(new Error('HTTP 503 busy'), { status: 503 });
+          }
+          if (calls === 2) return toolReply('write_file', { path: 'hookwatch/test/hookwatch.test.mjs', content: quoted });
+          if (calls === 3) return toolReply('bash', { command: 'cd hookwatch && node --test test/hookwatch.test.mjs' });
+          return plain('Done.');
+        },
+        {},
+        {
+          metrics, qualityGates: false, verify: { enabled: false }, autoContinue: false,
+          maxSteps: 4, promptContext: ctx,
+          buildBudgetMs: 5_000, deadlineMs: Date.now() + 30_000,
+          toolRunner: (name, args, c) => runTool(name, args, { ...c, approve: async () => true }),
+        },
+      );
+    } finally {
+      console.error = realErr;
+    }
+    assert.equal(calls >= 2, true, `provider failure retried the next route (calls=${calls})`);
+    assert.ok(metrics.providerErrors?.length, 'provider error was logged in metrics');
+    assert.equal(metrics.providerErrors[0].route, 'horde/slow-route');
+    assert.equal(metrics.providerErrors[0].status, 503);
+    assert.match(metrics.providerErrors[0].message, /503 busy/);
+    assert.ok(logs.some((l) => /\[provider-error\].*route=horde\/slow-route.*http=503.*message=.*503 busy/.test(l)), logs.join('\n'));
+    const timing = (metrics.phaseTimings || []).find((t) => t.id === 'P4');
+    assert.equal(timing?.status, 'passed', JSON.stringify(metrics.phaseFailures || []));
+    const written = await fs.readFile(path.join(root, 'hookwatch', 'test', 'hookwatch.test.mjs'), 'utf8');
+    assert.match(written, /'placeholder demo'/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('P2 budget expiry writes and verifies the deterministic server fallback as passed, not failed', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-p2-budget-fallback-'));
+  try {
+    const text = await fs.readFile(PROMPT, 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    ctx.phases = [ctx.phases.find((p) => p.id === 'P2')];
+    const metrics = {};
+    const started = Date.now();
+    let calls = 0;
+    await turn(
+      model,
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: text }],
+      null, root,
+      async () => {
+        calls += 1;
+        if (calls === 1) return await new Promise(() => {});
+        return plain('Done.');
+      },
+      {},
+      {
+        metrics, qualityGates: false, verify: { enabled: false }, autoContinue: false,
+        maxSteps: 2, promptContext: ctx,
+        buildBudgetMs: 1000, deadlineMs: Date.now() + 30_000,
+        toolRunner: (name, args, c) => runTool(name, args, { ...c, approve: async () => true }),
+      },
+    );
+    assert.ok(Date.now() - started < 8_000, 'P2 stopped at its budget');
+    const timing = (metrics.phaseTimings || []).find((t) => t.id === 'P2');
+    assert.equal(timing?.status, 'passed', JSON.stringify(metrics.phaseFailures || []));
+    assert.equal(metrics.p2ServerFallback?.source, 'deterministic-contract-fallback');
+    assert.ok((metrics.p2ServerFallback?.bytes || 0) > 1000);
+    assert.ok(existsSync(path.join(root, 'hookwatch', 'server.mjs')), 'fallback server landed on disk');
+    assert.equal((metrics.phaseFailures || []).length, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('P7 self-check serves real HTML, captures an event, and runs the generated test file', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-p7-selfcheck-'));
+  try {
+    const app = path.join(root, 'hookwatch');
+    await fs.mkdir(path.join(app, 'bin'), { recursive: true });
+    await fs.mkdir(path.join(app, 'test'), { recursive: true });
+    await fs.writeFile(path.join(app, 'package.json'), JSON.stringify({ name: 'hookwatch', type: 'module', private: true }));
+    await fs.writeFile(path.join(app, 'server.mjs'), fallbackHookwatchServer());
+    await fs.writeFile(path.join(app, 'bin', 'hookwatch.js'), "import { createServer } from '../server.mjs';\n" +
+      "const args = process.argv.slice(2);\n" +
+      "const val = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : ''; };\n" +
+      "const host = val('--host') || '127.0.0.1';\n" +
+      "const port = Number(val('--port') || 0);\n" +
+      "const server = createServer();\n" +
+      "server.listen(port, host, () => console.log('listening ' + host + ':' + server.address().port));\n");
+    await fs.writeFile(path.join(app, 'index.html'), '<!doctype html><html><head><title>HookWatch</title></head><body><h1>HookWatch dashboard</h1><p>capture listener and replay controls</p></body></html>');
+    await fs.writeFile(path.join(app, 'test', 'hookwatch.test.mjs'), "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => assert.equal(1, 1));\n");
+    const res = await runHookwatchSelfCheck(root, 'hookwatch', { testTimeoutMs: 10_000 });
+    assert.equal(res.ok, true, res.reason);
+    assert.match(res.checks.join('\n'), /GET \/ -> 200 real HTML/);
+    assert.match(res.checks.join('\n'), /POST \/hook\/demo -> 201 source demo/);
+    assert.match(res.checks.join('\n'), /GET \/events -> 200/);
+    assert.equal(res.commands.length, 2);
+    assert.match(res.commands[0].command, /127\.0\.0\.1.*\/hook\/demo/);
+    assert.equal(res.commands[1].command, 'node --test hookwatch/test/hookwatch.test.mjs');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

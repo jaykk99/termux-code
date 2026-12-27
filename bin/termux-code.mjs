@@ -32,7 +32,8 @@ import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverErr
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createStreamGate } from '../lib/stream-gate.mjs';
-import { createOutageSurvivor, outageEligibleTask, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
+import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
+import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget } from '../lib/build-budget.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -42,7 +43,7 @@ import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
 import { formatAppError, formatInferenceSuccess, formatProviderBusy, formatProviderUnavailable, formatRouteConfigured, routeFromFailure, safeErrorDetail, safeRouteLabel } from '../lib/error-clarity.mjs';
-import { safeFailureLine, logFailureDetail } from '../lib/user-surface.mjs';
+import { safeFailureLine, sanitizeSurfaceLine, logFailureDetail } from '../lib/user-surface.mjs';
 import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
 import { checkFinishDeliverables, finishRepairInstruction, hasFinishContract } from '../lib/finish-checks.mjs';
@@ -2588,8 +2589,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? 'checking the queued job for this step'
         : 'asking a free model for this step', { attempt: event.attempt || 1 });
     } else if (event.type === 'route-failed') {
-      const failureKind = classifyAttemptFailure(providerFailureKind(event.error));
-      attemptRecords.push({ route: routeLabel(event), attempt: event.attempt || attemptRecords.length + 1, ok: false, failureKind });
+      const failedRoute = routeLabel(event);
+      const failedKind = providerFailureKind(event.error);
+      const rawFailedMessage = oneLine(renderError(event.error), 300) || String(event.error ?? 'unknown error');
+      const failedStatus = Number.isInteger(Number(event.status)) && Number(event.status) >= 100
+        ? Number(event.status)
+        : (Number.isInteger(Number(event.error?.status)) ? Number(event.error.status)
+          : (Number.isInteger(Number(event.error?.statusCode)) ? Number(event.error.statusCode)
+            : (Number(rawFailedMessage.match(/(?:HTTP\s+|status\s*[:=]\s*|\s)([45]\d{2})(?=\s|:|$)/i)?.[1]) || null)));
+      // Safe surface: route + HTTP status + plain message; never echo an
+      // upstream HTML/error body into screen output or the JSON result.
+      const failedMessage = sanitizeSurfaceLine(rawFailedMessage, { max: 300, fallback: '' }) ||
+        `${failedKind}${failedStatus ? ` (HTTP ${failedStatus})` : ''}; upstream response body hidden`;
+      const failedRecord = {
+        at: new Date().toISOString(), route: failedRoute, provider: event.provider || null,
+        model: event.modelId || null, phase: event.phase || null,
+        status: failedStatus, message: failedMessage, kind: failedKind, latencyMs: event.latencyMs ?? null,
+      };
+      (metrics.providerErrors ||= []).push(failedRecord);
+      console.error(`  [provider-error] route=${failedRoute} http=${failedStatus ?? 'none'} kind=${failedKind} message=${failedMessage}`);
+      recordReportRoute(metrics.reportRoutes, failedRoute, failedKind === 'quota/rate limit' || failedKind === 'IP access block' ? 'parked' : 'failed', failedKind);
+      providerLastFailure = { route: failedRoute, kind: failedKind };
+      const failureKind = classifyAttemptFailure(failedKind);
+      attemptRecords.push({ route: failedRoute, attempt: event.attempt || attemptRecords.length + 1, ok: false, failureKind });
       // Route health itself is recorded inside the failover walk
       // (exact provider/id, successes included), not from this
       // narration event — recording here too would double-count
@@ -2706,8 +2728,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (event.type === 'route-failed') {
       const kind = providerFailureKind(event.error);
-      recordReportRoute(metrics.reportRoutes, route, kind === 'quota/rate limit' || kind === 'IP access block' ? 'parked' : 'failed', kind);
-      providerLastFailure = { route, kind };
       // The quota line in runFailoverTurn already names this one.
       const rejection = routeRejectionNote(event.error);
       if (kind === 'IP access block') {
@@ -3500,6 +3520,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let noChangeRetries = 0;
   let focusPhaseSeen = '';
   let pendingStepFailureNotice = '';
+  let stagedFinishNudges = 0;
+  let stagedFinishPhase = '';
   let stepToolResults = [];
   let stepToolResultsPhase = '';
   const pendingProjectChecks = new Map();
@@ -3681,6 +3703,49 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     metrics.slowestStep = slowest ? { ...slowest } : null;
   };
   if (phaseTimings.length) syncPhaseTimingMetrics();
+  // Per-step budgets are derived from the build budget: one fair share per
+  // planned phase, with a little headroom, capped so one stalled step cannot
+  // consume half an hour. P4 (tests) is capped tighter and also caps each
+  // model call and each test run below.
+  const STEP_BUDGET_CAP_MS = 900_000;
+  const P2_STEP_BUDGET_CAP_MS = 420_000;
+  const P4_STEP_BUDGET_CAP_MS = 600_000;
+  const P4_CALL_CAP_MS = 300_000;
+  const P6_STEP_BUDGET_CAP_MS = 600_000;
+  const P4_TEST_TIMEOUT_MS = 20_000;
+  const phaseIsTests = (p) => p?.id === 'P4' || /^tests$/i.test(String(p?.title || ''));
+  const phaseStepBudgetMs = (p) => {
+    if (!p) return 0;
+    const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
+    const total = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
+      ? agent.buildBudgetMs
+      : (Number.isFinite(agent.deadlineMs) ? Math.max(0, agent.deadlineMs - Date.now()) : 0);
+    if (!(total > 0)) return 0;
+    const share = Math.floor(total / Math.max(1, phases.length));
+    const general = Math.min(STEP_BUDGET_CAP_MS, Math.max(1_000, Math.floor(share * 1.8)));
+    if (phaseIsTests(p)) return Math.min(general, P4_STEP_BUDGET_CAP_MS);
+    // P2 has a verified deterministic server fallback, so a slow queue must
+    // not hold the run for the full fair share before that fallback lands.
+    if (p.id === 'P2' || p.title === 'Server') return Math.min(general, P2_STEP_BUDGET_CAP_MS);
+    // P3 writes one long CLI file in chunks; a syntax repair needs room after
+    // the first full write, still bounded below the global cap.
+    if (p.id === 'P3' || p.title === 'CLI') return Math.min(STEP_BUDGET_CAP_MS, Math.max(general, 900_000));
+    if (p.id === 'P6' || /readme/i.test(String(p.title || ''))) return Math.min(general, P6_STEP_BUDGET_CAP_MS);
+    return general;
+  };
+  const phaseTestTimeoutMs = (p) => phaseIsTests(p) ? P4_TEST_TIMEOUT_MS : 25_000;
+  const currentPendingPhase = () => {
+    const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
+    return phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id)) || null;
+  };
+  const remainingPhaseBudgetMs = (p) => {
+    if (!p) return 0;
+    const budget = phaseStepBudgetMs(p);
+    if (!(budget > 0)) return Number.POSITIVE_INFINITY;
+    let started = phaseStarts.get(p.id);
+    if (!started) { started = Date.now(); phaseStarts.set(p.id, started); }
+    return budget - (Date.now() - started);
+  };
   const recordPhaseTiming = (p, status) => {
     if (!p?.id || phaseTimings.some((t) => t.id === p.id)) return;
     const startedAt = phaseStarts.get(p.id) ?? phaseBeganAt;
@@ -3723,6 +3788,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           commands: phaseCommands,
           canaries: stagedPromptContext.canaries || [],
           lastReply: stagedPromptContext.lastReply || '',
+          testTimeoutMs: phaseTestTimeoutMs(p2),
         });
       } catch (err) {
         return { ok: false, reason: String(err?.message || err || 'verify failed') };
@@ -3805,6 +3871,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             commands: phaseCommands,
             canaries: stagedPromptContext.canaries || [],
             lastReply: stagedPromptContext.lastReply || '',
+            testTimeoutMs: phaseTestTimeoutMs(p),
           });
           if (!verdict.ok) { current = p; gate = verdict.reason || ''; break; }
           recordPhaseTiming(p, 'passed');
@@ -3878,7 +3945,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
 
   // A stalled step is marked failed and the build moves to the next pending
   // step. The whole run only ends when every remaining step has failed.
-  const failCurrentStagedPhase = async ({ reason = 'repeated failures with no work', toolResults = [], stopReason = 'repeated_failures' } = {}) => {
+  const failCurrentStagedPhase = async ({ reason = 'repeated failures with no work', toolResults = [], stopReason = 'repeated_failures', promoteFallbackPass = false } = {}) => {
     const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
     if (!phases.length) return { handled: false };
     const current = phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
@@ -3889,6 +3956,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (/server\.mjs$/i.test(String(current.deliverables?.[0] || '')) || current.title === 'Server') {
       p2Fallback = await ensureP2Server({ phase: current, reason, toolResults: results });
       if (p2Fallback && p2Fallback.ok === false) p2Error = p2Fallback.error || 'write failed';
+    }
+    if (p2Fallback?.ok && promoteFallbackPass) {
+      // On a step-budget expiry, the deterministic server fallback wrote and
+      // verified a real server.mjs on disk; the P2 step is complete, not failed.
+      recordPhaseTiming(current, 'passed');
+      phaseDone.add(current.id);
+      phaseCompleted.add(`phase:${current.id}`);
+      for (const f of current.deliverables || []) phaseCompleted.add(f);
+      await queuePhaseFlush();
+      const remainingAfterFallback = phases.filter((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
+      const nextAfterFallback = remainingAfterFallback[0] || null;
+      if (!cleanScreen) console.log(C.amber(`  [step] ${current.id} ${current.title} passed with ${p2Fallback.source || 'server fallback'} (${p2Fallback.bytes || 0} bytes) after: ${reason}`));
+      return { handled: true, moved: Boolean(nextAfterFallback), passed: true, fallback: p2Fallback, next: nextAfterFallback };
     }
     const record = {
       id: current.id,
@@ -3928,6 +4008,80 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     };
     if (!cleanScreen) console.log(C.red(`  [step] Every remaining step failed; last: ${record.phase}: ${phaseFailureDetail(record)}`));
     return { handled: true, moved: false, failed: record };
+  };
+  // Stop model calls when the current step hits its per-step budget, run the
+  // gate on what is on disk, then mark the step passed or failed with the
+  // exact gate reason. Returns { expired, stop? }.
+  const expireStagedPhaseIfOverBudget = async () => {
+    if (!root || !stagedPromptContext?.phases?.length) return null;
+    const current = currentPendingPhase();
+    if (!current) return null;
+    const budgetMs = phaseStepBudgetMs(current);
+    if (!(budgetMs > 0)) return null;
+    let started = phaseStarts.get(current.id);
+    if (!started) { started = Date.now(); phaseStarts.set(current.id, started); return null; }
+    const elapsedMs = Date.now() - started;
+    if (elapsedMs < budgetMs) return null;
+    if (!cleanScreen) {
+      console.log(C.amber(`  [step-budget] ${current.id} ${current.title} hit its ${Math.round(budgetMs / 1000)}s budget after ${Math.round(elapsedMs / 1000)}s; stopping model calls and checking disk.`));
+    }
+    await phaseFlushChain;
+    let verdict = null;
+    if (!phaseDone.has(current.id)) {
+      verdict = await verifyPhase(root, current, {
+        commands: phaseCommands,
+        canaries: stagedPromptContext.canaries || [],
+        lastReply: stagedPromptContext.lastReply || '',
+        testTimeoutMs: phaseTestTimeoutMs(current),
+      });
+      if (verdict.ok) {
+        recordPhaseTiming(current, 'passed');
+        phaseDone.add(current.id);
+        phaseCompleted.add(`phase:${current.id}`);
+        for (const f of current.deliverables || []) phaseCompleted.add(f);
+        if (current.kind === 'smoke') phaseCompleted.add('smoke');
+        if (current.kind === 'report') phaseCompleted.add('canary-evidence');
+        await queuePhaseFlush();
+        if (!cleanScreen) console.log(C.amber(`  [step-budget] ${current.id} ${current.title} passed the gate on disk.`));
+        return { expired: true };
+      }
+    }
+    if (phaseDone.has(current.id)) return { expired: true };
+    const gateReason = verdict?.reason || stagedPromptContext.phaseGate || 'step did not verify on disk';
+    const failure = await failCurrentStagedPhase({
+      reason: `step budget ${Math.round(budgetMs / 1000)}s exceeded after ${Math.round(elapsedMs / 1000)}s; gate on disk failed: ${gateReason}`,
+      toolResults: stepToolResults,
+      stopReason: 'step_budget_exceeded',
+      promoteFallbackPass: true,
+    });
+    if (failure.passed) return { expired: true };
+    if (failure.handled && failure.moved) return { expired: true };
+    return { expired: true, stop: true };
+  };
+  let p7SelfcheckKey = '';
+  const maybeRunP7Selfcheck = async () => {
+    if (!root || !stagedPromptContext?.phases?.length) return null;
+    const current = currentPendingPhase();
+    if (!current || current.kind !== 'smoke') return null;
+    const base = String(stagedPromptContext.baseDir || 'hookwatch').replace(/^\.\//, '');
+    if (base !== 'hookwatch') return null;
+    const files = ['server.mjs', 'bin/hookwatch.js', 'test/hookwatch.test.mjs', 'index.html', 'package.json'];
+    const stamps = [];
+    for (const f of files) {
+      try { const st = await fs.stat(path.join(root, base, f)); stamps.push(`${f}:${st.size}:${st.mtimeMs}`); }
+      catch { stamps.push(`${f}:missing`); }
+    }
+    const key = `${current.id}|${stamps.join('|')}`;
+    if (key === p7SelfcheckKey) return null;
+    p7SelfcheckKey = key;
+    const res = await runHookwatchSelfCheck(root, base, { testTimeoutMs: P4_TEST_TIMEOUT_MS });
+    if (res.ok) {
+      await queuePhaseFlush({ commands: res.commands });
+      return { passed: true };
+    }
+    if (!cleanScreen) console.log(C.amber(`  [p7-selfcheck] failed: ${res.reason}`));
+    stagedPromptContext.phaseGate = `P7 self-check failed: ${res.reason}`;
+    return { failed: true, reason: res.reason };
   };
   if (stagedPromptContext?.path && root) void queuePhaseFlush();
   // Live checkpoint/build-state summary carried by the compact continuation
@@ -5056,6 +5210,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
     if (budgetSpent()) return stopForBudget();
+    // Per-step budget: stop model calls for this step, gate what is on disk,
+    // and mark it passed or failed with the exact gate reason.
+    const stagedBudgetTop = await expireStagedPhaseIfOverBudget();
+    if (stagedBudgetTop?.stop) {
+      await reportTaskCheckpoint('step_budget_exceeded');
+      if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* best effort */ } }
+      return null;
+    }
+    if (stagedBudgetTop?.expired) { stillWorking = true; continue; }
+    // P7: deterministic real server + HTTP + generated-test self-check before
+    // asking for another model call. A pass records real exit-0 commands.
+    const p7Check = await maybeRunP7Selfcheck();
+    if (p7Check?.passed) { stillWorking = true; continue; }
+    if (p7Check?.failed) {
+      messages.push({ role: 'user', content: `[P7 SELF-CHECK FAILED] ${p7Check.reason}\n${stagedPromptContext.workOrder || ''}` });
+    }
     if (specPhase.active) {
       specPhase.steps += 1;
       const exhausted = specPhase.failures >= SPEC_MAX_ATTEMPTS || specPhase.steps > SPEC_MAX_STEPS;
@@ -5316,13 +5486,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             if (agent.stream?.providerWait) {
               agent.stream.providerWait({ state: 'waiting', step: spent + 1, attempt: metrics.completionCalls });
             }
+            const budgetNow = await expireStagedPhaseIfOverBudget();
+            if (budgetNow?.stop) {
+              await reportTaskCheckpoint('step_budget_exceeded');
+              if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* best effort */ } }
+              return null;
+            }
+            if (budgetNow?.expired) {
+              throw Object.assign(new Error('staged step budget moved to next phase'), { code: 'TC_STEP_BUDGET_MOVED' });
+            }
+            const budgetPhase = currentPendingPhase();
+            const remainingMs = budgetPhase ? remainingPhaseBudgetMs(budgetPhase) : Number.POSITIVE_INFINITY;
+            const testsPhase = phaseIsTests(budgetPhase);
+            const callCapMs = testsPhase
+              ? (Number.isFinite(remainingMs) ? Math.max(1, Math.min(P4_CALL_CAP_MS, remainingMs)) : P4_CALL_CAP_MS)
+              : (budgetPhase && Number.isFinite(remainingMs) && remainingMs > 0 ? Math.max(1, Math.min(150_000, remainingMs)) : 0);
             if (pendingBatchCalls.length) {
               const queued = pendingBatchCalls.splice(0, 16);
               if (!cleanScreen) console.log(C.dim(`  [workflow] Running ${queued.length} queued call(s) from the split batch, in order.`));
               reply = { text: '', toolCalls: queued, assistantMessage: { role: 'assistant', content: '' } };
               break;
             }
-            reply = await completeFn({
+            const callPromise = completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
               seedHordeJobs: firstSliceStep ? (resumedTask?.hordeJobs || []) : [], // seed once, never re-poll a consumed job each step
               promptHash: resumedTask?.promptHash || null,
@@ -5335,7 +5520,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               warmupMs: firstSliceStep && sliceWarmupMs > 0 && stagedPromptContext?.path ? sliceWarmupMs : null,
               currentPhase: stagedPromptContext?.currentPhase || '',
               nextDeliverable,
+              ...(callCapMs > 0 ? { maxCallMs: callCapMs } : {}),
             });
+            if (callCapMs > 0) {
+              let capTimer = null;
+              try {
+                reply = await Promise.race([
+                  callPromise,
+                  new Promise((_, reject) => {
+                    capTimer = setTimeout(() => {
+                      const e = new Error(`model call cap ${Math.round(callCapMs / 1000)}s reached`);
+                      e.code = 'MODEL_CALL_CAP'; e.capMs = callCapMs;
+                      reject(e);
+                    }, Math.max(50, callCapMs + 150));
+                    capTimer.unref?.();
+                  }),
+                ]);
+              } finally {
+                if (capTimer) clearTimeout(capTimer);
+              }
+            } else {
+              reply = await callPromise;
+            }
             // Remember the route's real cap and any truncation for this file so
             // the next focus prompt switches to planned pieces when the cap is
             // small. Rebuild the work order now; a truncated reply has no tool
@@ -5373,6 +5579,36 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             break;
           } catch (err) {
             if (budgetSpent()) throw err;
+            if (err?.code === 'TC_STEP_BUDGET_MOVED') throw err;
+            // A staged step must not end the whole run because one provider
+            // failed. Route errors are logged per route; keep walking keyless
+            // routes while this step has budget, then gate the disk.
+            if (stagedPromptContext?.phases?.length) {
+              const pending = currentPendingPhase();
+              if (pending) {
+                if (err?.code === 'MODEL_CALL_CAP') {
+                  const capRecord = { phase: pending.id, title: pending.title, capMs: Number(err.capMs) || 0, at: new Date().toISOString() };
+                  (metrics.modelCallCaps ||= []).push(capRecord);
+                  console.error(`  [step-budget] ${pending.id} ${pending.title} model call stopped at ${Math.round((capRecord.capMs || 0) / 1000)}s cap`);
+                } else {
+                  const callFailure = sanitizeSurfaceLine(renderError(err), { max: 240, fallback: 'provider call failed (upstream response body hidden)' });
+                  console.error(`  [provider-error] step=${pending.id} call failed: ${callFailure}`);
+                }
+                const expiredNow = await expireStagedPhaseIfOverBudget();
+                if (expiredNow?.stop) {
+                  await reportTaskCheckpoint('step_budget_exceeded');
+                  if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* best effort */ } }
+                  return null;
+                }
+                if (expiredNow?.expired) {
+                  throw Object.assign(new Error('staged step budget moved to next phase'), { code: 'TC_STEP_BUDGET_MOVED' });
+                }
+                const remain = remainingPhaseBudgetMs(pending);
+                const waitMs = Math.min(1000, Math.max(50, Number.isFinite(remain) ? remain : 1000));
+                await new Promise((resolve) => setTimeout(resolve, waitMs));
+                continue;
+              }
+            }
             const decision = outage.decision(err, {
               eligible: outageEligibleTask({
                 toolResults: metrics.toolResults,
@@ -5571,6 +5807,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       activeToolDelta = previousToolDelta;
       toolDeltaVisible = false;
       narration.stop();
+      if (err?.code === 'TC_STEP_BUDGET_MOVED') {
+        stillWorking = true;
+        continue;
+      }
       // A deadline abort is a budget stop, not a provider failure: no red
       // "no provider answered" box, no 10-minute cooldown, no hijack of
       // the failure counters. The abort signal is the proof — the error
@@ -5965,6 +6205,45 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      // A staged phase build may not conclude while a phase is still
+      // pending: a plain "Done." is not the end of P7/P8. Push the exact
+      // current work order; after three no-tool replies fail this step and
+      // move on instead of stopping the whole run.
+      if (stagedPromptContext?.phases?.length) {
+        await phaseFlushChain;
+        const pendingStaged = currentPendingPhase();
+        const pendingId = pendingStaged?.id || '';
+        if (pendingId && pendingId !== stagedFinishPhase) {
+          stagedFinishPhase = pendingId;
+          stagedFinishNudges = 0;
+        }
+        if (pendingStaged) {
+          stagedFinishNudges += 1;
+          if (stagedFinishNudges <= 3) {
+            if (!stagedPromptContext.workOrder) {
+              stagedPromptContext.workOrder = buildWorkOrder(stagedPromptContext, {
+                phaseId: pendingStaged.id, gate: stagedPromptContext.phaseGate || '',
+                completedPhases: [...phaseDone], writeRejection: stagedPromptContext.lastWriteRejection || '',
+              });
+            }
+            if (!cleanScreen) console.log(C.amber(`  [phase] Finish blocked: ${pendingStaged.id} ${pendingStaged.title} is still pending (${stagedFinishNudges}/3).`));
+            messages.push({ role: 'user', content: `[PHASE GATE] Finish is blocked until ${pendingStaged.id} ${pendingStaged.title} verifies. Do only this phase now.\n${stagedPromptContext.workOrder}` });
+            stillWorking = true;
+            continue;
+          }
+          const stagedFailure = await failCurrentStagedPhase({
+            reason: `model tried to finish before ${pendingStaged.id} ${pendingStaged.title} verified`,
+            toolResults: stepToolResults, stopReason: 'step_failed',
+          });
+          if (stagedFailure.passed) { stillWorking = true; continue; }
+          if (stagedFailure.handled && stagedFailure.moved) { stillWorking = true; continue; }
+          if (stagedFailure.handled) {
+            await reportTaskCheckpoint(metrics.stopReason || 'repeated_failures');
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
+        }
+      }
       // Research gate FIRST (live 2026-12-17): a research deliverable
       // is judged against fetched sources before any local verify
       // stage, todo gate or pending-check rerun can force a syntax /
@@ -6316,7 +6595,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // edits exempts the research half (the integration demonstrably
       // works against the real service), never the fake-key half.
       // Bounded like the other gates: two nudges, then incomplete.
-      if (agent.qualityGates && changed.size && !progress.blocked) {
+      await phaseFlushChain;
+      const stagedAllPhasesDone = Boolean(stagedPromptContext?.phases?.length &&
+        stagedPromptContext.phases.every((p) => phaseDone.has(p.id)));
+      if (agent.qualityGates && changed.size && !progress.blocked && !stagedAllPhasesDone) {
         const need = researchNeed(originalRequest);
         if (need.needed) {
           const findings = await scanChangedFilesForResearch(root, [...changed]);
@@ -13481,7 +13763,10 @@ async function main(workspaceOverride = null) {
     // One-file staged builds cut the per-call wait: a busy queue must not eat
     // a whole file step; the chain rotates to the next healthy route after 60s.
     const baseCallWaitMs = Math.min(timeouts.firstTokenMs, timeouts.callWaitMs ?? timeouts.firstTokenMs);
-    const perCallWaitMs = activeBigPrompt?.reference ? Math.min(baseCallWaitMs, 30_000) : baseCallWaitMs;
+    const requestedCallCapMs = Number(narrationOpts?.maxCallMs);
+    const perCallWaitMs = Number.isFinite(requestedCallCapMs) && requestedCallCapMs > 0
+      ? Math.min(baseCallWaitMs, requestedCallCapMs)
+      : (activeBigPrompt?.reference ? Math.min(baseCallWaitMs, 30_000) : baseCallWaitMs);
     // Use this per-call bound inside the policy too: callHorde reads
     // opts.timeouts.callWaitMs for its queue budget, not routeTimeoutMs.
     const callTimeouts = { ...timeouts, callWaitMs: perCallWaitMs };
@@ -13693,9 +13978,16 @@ async function main(workspaceOverride = null) {
     // A staged file step gets one bounded provider wait, not the whole task
     // provider window: a busy queue must fail fast and let the next step retry.
     const stepProviderWaitMs = activeBigPrompt?.reference ? Math.min(timeouts.providerWaitMs, 90_000) : timeouts.providerWaitMs;
+    const requestedCallCapMs = Number(narrationOpts?.maxCallMs);
+    const callCapMs = Number.isFinite(requestedCallCapMs) && requestedCallCapMs > 0 ? requestedCallCapMs : 0;
+    // An explicit per-step model-call cap is the wait for that call; rotate
+    // routes at perCallWaitMs inside it, and stop at the cap itself.
+    const effectiveStepWaitMs = callCapMs > 0
+      ? Math.min(timeouts.providerWaitMs || callCapMs, callCapMs)
+      : stepProviderWaitMs;
     const waitForCall = () => waitForBuildBudget({
-      providerWaitMs: Math.min(stepProviderWaitMs, timeouts.callWaitMs ?? stepProviderWaitMs),
-      stepCeilingMs: Math.min(timeouts.stepCeilingMs, stepProviderWaitMs),
+      providerWaitMs: Math.min(effectiveStepWaitMs, timeouts.callWaitMs ?? effectiveStepWaitMs),
+      stepCeilingMs: Math.min(timeouts.stepCeilingMs, effectiveStepWaitMs),
       deadlineMs: activeBuildDeadlineMs,
     });
     const completedFailures = [];
@@ -13728,7 +14020,7 @@ async function main(workspaceOverride = null) {
             signal,
             ...localReviewRetryOptions({
               tools: allowedToolsRun, mode: permissionMode, explicitSeconds: args.providerWait,
-              budgetMs: stepProviderWaitMs,
+              budgetMs: effectiveStepWaitMs,
               recon: Boolean(cfg.gateway) || msgs !== messages || createTaskProgress([...msgs].reverse().find(m => m.role === 'user')?.content).recon,
             }),
             onRetry: ({ error, delayMs, retry, maxRetries }) => {

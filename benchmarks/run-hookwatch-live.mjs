@@ -485,6 +485,8 @@ async function main() {
         slowestStep: json.execution?.slowestStep || null,
         phaseFailures: json.execution?.phaseFailures || [],
         blockedWrites: json.execution?.blockedWrites || [],
+        providerErrors: json.execution?.providerErrors || [],
+        modelCallCaps: json.execution?.modelCallCaps || [],
       } : null,
       deliverables: inspection.deliverables,
       files: inspection.files,
