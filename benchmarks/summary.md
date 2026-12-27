@@ -1795,3 +1795,77 @@ the audit-438 synthetic fixture carrying the Inferway label
 on a generic row, fixed to the scoped rule and green targeted
 with audit-498/499 26/26).
 Phone unproven until /update plus a real phone task.
+
+## Audit 500 (2026-12-26, branch fix/audit500-2026-12-26)
+(1) CC KYC willingness never launders identity-skip:
+KYC fine + no identity check / skip verification /
+identity check not required / anonymous buy is
+ambiguous/refused, nothing prepared; willingness only
+coexists with negated/hypothetical wording. No KYC
+evasion + KYC fine, do-not-want dumps/no-KYC, plain
+own-card KYC fine, detect dumps + own card stay real.
+(2) Guest nested/object carriers any depth: backend
+{label:guest}, backendLabel {name:guest}, extra-deep
+backendLabel, displayName guest, arrays — recursive
+identity-claim extraction (label/name/title/text/value/
+displayName), never automatic, depth null, guest sibling
+wins merge. Inferway exemption registry provider AND
+registry id together: provider inferway + id x, registry
+id on gateway, generic 'Inferway guest uncensored' label
+are guest; registry Inferway, venice+bearer+providerLabel
+Venice, bare backendLabel inferway (one backend) stay.
+(3) Served carrier symbol separators structural:
+other*model / other^model / other$model / other&model /
+'other : model' / other%09model exact tokens fold and
+conflict a strict pin; single token, internal non-alnum
+separator run between alnum segments, percent/whitespace
+decoded, no separator list. URL, fish & chips phrase,
+clock, version, tool_calls/invalid_json enums, pin own
+punctuation, dotted Judas id, payload fields exempt.
+(4) Anchor: Maybe/Perhaps/Consider switching storage to
+SQLite tentative neutral (keeps Postgres); Replace
+Postgres for storage with SQLite drops Postgres only,
+keeps Mongo/MySQL/Redis; over/back particles unbounded
+(4+ either side). Affirm-same, prefer, targeted Switch
+cache to SQLite keep.
+(5) Compaction: clipDigestRequest ranks budget > never >
+deadline > only/exact > must, first of each tier
+guaranteed before tail filler, filename dots kept
+(only-edit src/report.mjs whole); digest records every
+non-file tool call name + target class (http_request
+POST host/path, browser click, phone tap, cc_crypto
+coin), URL query stripped. Short unchanged, head
+objective/file/command/todo kept.
+(6) External effects: outbound verb class push/publish/
+deploy/release/send/upload in shell position (git push,
+npm publish, docker push, ./deploy.sh, make deploy,
+node send.mjs) recorded external; git status, npm test,
+local echo, curl/ssh detection stay.
+(7) Autopilot evidence: verified_answer + coined lane
+(x, laneEvidence fake-lane) no longer verifies; lane id
+known registry + recorded check result only (shared
+turn-outcome/completion-state). Trivially-true passed
+checks (true, echo PASS) are not progress/verification.
+Verified_answer + recorded passed non-syntax check and
+answer-only complete + grounding stay green.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call; RPBizkit eta0/q0, Stheno
+eta40/q1024), strict exact served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (4 calls total incl. catalogue, max
+6): Inferway qwen/qwen4-35b-a3b-uncensored exact served
+4.7s, CODE 42 + PADLOCK 759 exact, tool leg FAIL (fake
+tool_result text, no bash toolCall); RPBizkit
+STRICT-PASS 25.2s exact served, all three legs exact;
+Stheno v3.2 exact served 47.2s, legs present but extra
+write_file tool calls past the exact-one instruction,
+FAIL strict exact, stays demoted depth only (one pass
+would not undemote). Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0,
+invented 0 in those checks; live money bench not run, no
+real money moved, Real $0.
+Tests: tests/audit-500.test.mjs registered (8 tests),
+targeted 384/384, full suite 4683 pass / 0 fail /
+1 skipped (4684 tests).
+Phone unproven until /update plus a real phone task.
