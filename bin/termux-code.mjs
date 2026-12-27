@@ -136,6 +136,13 @@ import { loadHooks, runPreHooks, runPostHooksResult, runStopHooks, loadHooksRepo
 import { ProxyRuntime, setProxyRuntime, proxyFetch, spawnLocalProxy, stopLocalProxy, localProxyStatus, ensureLocalProxy, maskProxyUrl, parseProxyUrl, proxyEnvError, PROXY_SETUP_LINE } from '../lib/proxy.mjs';
 import { isUntrackable, setUntrackable, untrackableFromEnv, untrackableStatusLines, scrubAppIdentifiers, TOR_SETUP } from '../lib/untrackable.mjs';
 import { loadCommands, expandCommand, commandClashNote } from '../lib/commands.mjs';
+import {
+  parseSplitCommand, readSplitDefault, writeSplitDefault, listSplitRecords, readSplitRecord, writeSplitRecord, allocateSplitNumber,
+  pickSplitModel, splitModelText, createTeam, readTeam, listTeams, attachTeamMember, teamBriefFor,
+  postTeamNote, buildTeamNote, recordSharedFile, runTeamFinishCheck, waitForTeamHandoff,
+  launchSplitSession, stopSplitSession, closeAllOwnedSplits, formatSplitList, formatTeamBoard,
+  readSplitEnv, updateSplitRecord, updateSplitRecordFromEnv, isSplitRecordAlive, SPLIT_USAGE, splitBackendName, splitLogTail, newSplitId, splitLogRel,
+} from '../lib/split.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
 import { runSubagentBatch, createTaskManager, formatBatchSummaries, formatTaskList, DEFAULT_SUBAGENT_CONCURRENCY } from '../lib/subagent-runner.mjs';
@@ -11157,7 +11164,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     // task while this prompt continues a parked one (relocated to
     // its hash slot on overwrite). Scan open checkpoints whenever
     // the session record does not relate, not only when it is absent.
-    if (recovered && !agent.statelessOneShot) {
+    if (recovered && !agent.statelessOneShot && !agent.isolateCheckpoint) {
       let lastUserText1 = '';
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') { lastUserText1 = messages[i].content; break; }
@@ -11169,7 +11176,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (parkedMatch) { parkedPromptHash = recovered.promptHash || null; recovered = parkedMatch; parkedOtherTask = true; }
       }
     }
-    if (!recovered && !agent.statelessOneShot) {
+    if (!recovered && !agent.statelessOneShot && !agent.isolateCheckpoint) {
       // Relaunch orphan fix: the killed session's checkpoint is keyed
       // by ITS session id; a fresh relaunch mints a new one and used
       // to find nothing. Scan the workspace's open checkpoints and
@@ -11996,12 +12003,16 @@ export const HELP = [
   ['/device battery', 'read battery; direct commands also work without LLM tools'],
   ['/device torch on|off', 'toggle flashlight with on-phone confirmation'],
   ['/queue [clear|remove-last|send]', 'messages typed while a task runs: see them, drop the last/all, or release a ctrl-c-held queue'],
+  ['/split [prompt]', 'open another session on this project with its own model, messages, queue; /split list|switch|close'],
+  ['/split together [prompt]', 'put the new session on one shared job: shared brief, plan, notes, file log, one finish check'],
+  ['/split default together|separate', 'choose the mode plain /split starts in (saved)'],
+  ['/stop', 'stop the running task (same as ctrl-c)'],
   ['/exit', 'quit'],
 ];
 
 /** /help groups: every HELP entry lands in exactly one group (tested). */
 export const HELP_GROUPS = [
-  ['Start', ['/plan', '/queue', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
+  ['Start', ['/plan', '/queue', '/split', '/stop', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
   ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
@@ -12301,7 +12312,9 @@ async function main(workspaceOverride = null) {
   let promptSource = prompt ? 'argv' : null;
   let promptReceivedChars = prompt ? [...prompt].length : null;
   if (!prompt || prompt === '-') {
-    const piped = await readStdin();
+    // A split child runs as a background REPL with an open stdin pipe;
+    // it must not wait for stdin EOF before starting.
+    const piped = readSplitEnv(process.env) ? null : await readStdin();
     if (piped) {
       prompt = piped.text;
       promptSource = 'stdin';
@@ -12862,6 +12875,14 @@ async function main(workspaceOverride = null) {
   // while a turn/autopilot run owns the screen; typed lines outside it
   // (readline path) buffer in pendingTypedLines for the next prompt.
   const messageQueue = new MessageQueue();
+  // /split: this process is either the main session or a split child whose
+  // env names its record, model label and optional team seat.
+  const splitEnv = readSplitEnv(process.env);
+  const splitBinPath = fileURLToPath(import.meta.url);
+  // Each split session owns its saved queue file (own queue, never the main one).
+  const queueRoot = splitEnv ? path.join(root, '.termux-code', 'splits', 'queues', `split-${splitEnv.number || 'x'}`) : root;
+  let splitWaitDone = !(splitEnv?.waitNote && splitEnv?.teamId);
+  let splitPromptConsumed = !(splitEnv?.prompt);
   // The running turn's live work-status tracker, for /status typed
   // mid-task (prints the same snapshot the status block shows).
   let activeWorkStatus = null;
@@ -12875,14 +12896,15 @@ async function main(workspaceOverride = null) {
     if (!messageQueue.size) messageQueue.push('continue');
     delete process.env[RESUME_ENV];
   }
-  const persistQueue = () => { saveQueue(root, messageQueue, { sessionId: currentSessionId }).catch(() => {}); };
+  const persistQueue = () => { saveQueue(queueRoot, messageQueue, { sessionId: currentSessionId }).catch(() => {}); };
   // Quiet start (2026-12-21): a normal launch queues nothing and restores no
   // old queue items. Only a mid-task hot-update re-exec keeps live follow-ups;
   // a stale queue.json is archived and an unfinished checkpoint prints one
   // short notice so the owner chooses to resume.
   const quietStart = await prepareQuietStartup({
-    root, queue: messageQueue,
+    root: queueRoot, queue: messageQueue,
     hotResume: Boolean(hotResumePrompt), supervisorResume,
+    showUnfinished: !splitEnv,
   });
   if (quietStart.notice) {
     const crash = readCrashJournal();
@@ -13153,11 +13175,140 @@ async function main(workspaceOverride = null) {
   let sessionFiles = new Set(Array.isArray(session.meta?.files) ? session.meta.files : []);
   let baselineDirty = new Set(Array.isArray(session.meta?.baseline) ? session.meta.baseline : initialDirty);
   let baseHead = typeof session.meta?.baseHead === 'string' ? session.meta.baseHead : initialHead;
+  /* ---------- split sessions and shared team state ---------- */
+  const splitModelLabel = () => String(model?.label || model?.id || 'model');
+  let mainTeam = null;
+  let activeGoalText = '';
+  let replTurnFiles = new Set();
+  let fileLogChain = Promise.resolve();
+  let teamWatcherTimer = null;
+  let teamWatcherBusy = false;
+  let teamFinishPrinted = false;
+  let splitOpenedHere = false;
+  const splitIsolationOn = () => Boolean(splitEnv || mainTeam || splitOpenedHere);
+  const teamSeen = { initialized: false, noteCount: 0, fileCount: 0, finishShown: false };
+  const teamContext = () => (splitEnv?.teamId
+    ? { teamId: splitEnv.teamId, seat: Number(splitEnv.seat || splitEnv.number || 2) }
+    : mainTeam);
+  const splitWho = () => (splitEnv
+    ? { number: Number(splitEnv.number || 0) || 2, sessionId: session.meta.id || currentSessionId || `split-${splitEnv.id}`, model: splitEnv.modelLabel || splitModelLabel() }
+    : { number: 1, sessionId: session.meta.id || currentSessionId || `main-${process.pid}`, model: splitModelLabel() });
   const noteChanged = (paths = []) => {
     for (const p of paths) {
       const rel = String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
-      if (rel && !rel.startsWith('/') && !rel.includes('\0') && rel !== '(project files)' && !rel.split('/').includes('..')) sessionFiles.add(rel);
+      if (!rel || rel.startsWith('/') || rel.includes('\0') || rel === '(project files)' || rel.split('/').includes('..')) continue;
+      sessionFiles.add(rel);
+      replTurnFiles.add(rel);
+      const from = splitWho();
+      const teamId = teamContext()?.teamId || null;
+      fileLogChain = fileLogChain.then(async () => {
+        try {
+          const res = await recordSharedFile(root, { from, path: rel, action: 'wrote', teamId });
+          if (res?.overlap && res.message) console.log(C.amber(`  [split] ${res.message}`));
+        } catch { /* shared file log is best effort */ }
+      });
     }
+  };
+  if (splitEnv) {
+    const bootPrompt = splitEnv.prompt || '';
+    await updateSplitRecordFromEnv(root, process.env, {
+      sessionId: session.meta.id || null,
+      pid: process.pid,
+      modelLabel: splitModelLabel(),
+      modelId: model.id,
+      modelProvider: model.provider,
+      state: bootPrompt ? 'starting' : 'idle',
+      activity: bootPrompt ? `starting prompt: ${oneLine(bootPrompt, 70)}` : 'waiting for a prompt',
+    }).catch(() => {});
+    if (splitEnv.teamId) {
+      const seat = Number(splitEnv.seat || splitEnv.number || 2);
+      await attachTeamMember(root, splitEnv.teamId, { number: seat, sessionId: session.meta.id || null, model: splitModelLabel() }).catch(() => {});
+    }
+  }
+  const startTeamWatcher = (teamId, seat) => {
+    if (!teamId || teamWatcherTimer) return;
+    teamWatcherTimer = setInterval(async () => {
+      if (teamWatcherBusy) return;
+      teamWatcherBusy = true;
+      try {
+        const team = await readTeam(root, teamId).catch(() => null);
+        if (!team) return;
+        const notes = Array.isArray(team.notes) ? team.notes : [];
+        for (let i = teamSeen.noteCount; i < notes.length; i += 1) {
+          const n = notes[i];
+          if (Number(n.from) === Number(seat)) continue;
+          console.log(n.overlap
+            ? C.amber(`  [team] session ${n.from}: ${n.text}`)
+            : C.dim(`  [team] note from session ${n.from}: ${n.text}`));
+        }
+        teamSeen.noteCount = notes.length;
+        const files = Array.isArray(team.files) ? team.files : [];
+        for (let i = teamSeen.fileCount; i < files.length; i += 1) {
+          const f = files[i];
+          if (Number(f.from) === Number(seat)) continue;
+          console.log(C.dim(`  [team] shared file log: ${f.path} — session ${f.from} ${f.action || 'wrote'}`));
+        }
+        teamSeen.fileCount = files.length;
+        if (team.finish && !teamSeen.finishShown) {
+          teamSeen.finishShown = true;
+          if (!teamFinishPrinted && Number(team.finish.by) !== Number(seat)) {
+            console.log(C.green(`  [team] ${team.finish.report}`));
+          }
+        }
+      } catch { /* watcher is best effort */ } finally {
+        teamWatcherBusy = false;
+      }
+    }, 300);
+    teamWatcherTimer.unref?.();
+  };
+  if (splitEnv?.teamId) startTeamWatcher(splitEnv.teamId, Number(splitEnv.seat || splitEnv.number || 2));
+  const lastAssistantText = () => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m?.role !== 'assistant') continue;
+      if (typeof m.content === 'string' && m.content.trim()) return m.content.trim();
+      if (Array.isArray(m.content)) {
+        const text = m.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join(' ').trim();
+        if (text) return text;
+      }
+    }
+    return '';
+  };
+  const afterTurnSplit = async (answer) => {
+    await fileLogChain.catch(() => {});
+    const ctx = teamContext();
+    if (ctx?.teamId) {
+      const team = await readTeam(root, ctx.teamId).catch(() => null);
+      const textAnswer = (typeof answer === 'string' && answer.trim())
+        ? answer
+        : (typeof state.lastMetrics?.suppressedAnswer === 'string' && state.lastMetrics.suppressedAnswer.trim()
+          ? state.lastMetrics.suppressedAnswer
+          : lastAssistantText());
+      if (team) {
+        await attachTeamMember(root, ctx.teamId, {
+          number: ctx.seat, sessionId: session.meta.id || null, model: splitModelLabel(),
+        }).catch(() => {});
+        const text = buildTeamNote({ answer: textAnswer, files: [...replTurnFiles] });
+        if (text) {
+          await postTeamNote(root, ctx.teamId, { from: ctx.seat, text, answer: textAnswer }).catch(() => {});
+          console.log(C.dim(`  [team] session ${ctx.seat} note: ${text}`));
+        }
+        const latest = await readTeam(root, ctx.teamId).catch(() => null);
+        if (latest) {
+          const open = (latest.plan || []).filter((s) => s.status !== 'done');
+          if (!open.length && !latest.finish) {
+            const res = await runTeamFinishCheck(root, ctx.teamId, { by: ctx.seat }).catch(() => null);
+            if (res && !res.already && res.finish) {
+              teamFinishPrinted = true;
+              teamSeen.finishShown = true;
+              console.log(C.green('  ' + res.finish.report));
+            }
+          }
+        }
+      }
+    }
+    replTurnFiles = new Set();
+    if (splitEnv) await updateSplitRecordFromEnv(root, process.env, { state: 'idle', activity: 'waiting for a prompt' }).catch(() => {});
   };
   // Always use the active workspace's memory, not stale system instructions
   // embedded in an older session from another working directory.
@@ -13663,34 +13814,46 @@ async function main(workspaceOverride = null) {
   }
 
   /**
-   * One message typed while a task runs. /queue controls act at once;
-   * everything else queues exactly as typed and is only interpreted when
-   * it sends as the next prompt, in order.
+   * One message typed while a task runs. A slash command runs at once
+   * against the running session (built-ins, custom commands, MCP prompts,
+   * /split, /queue, /status, /stop); a plain line queues exactly as typed
+   * and sends, in order, when the current task finishes.
    */
-  function handleQueuedText(text) {
-    if (String(text ?? '').trim() === '/status') {
-      const lines = activeWorkStatus
-        ? activeWorkStatus.lines()
-        : ['no task running', `queued follow-ups ${messageQueue.size}`];
-      for (const line of lines) console.log(C.dim(`  [status] ${line}`));
-      updateQueuePrompt();
-      return;
-    }
-    const command = parseQueueCommand(text);
-    if (command) {
-      printQueueLines(applyQueueCommand(messageQueue, command, { running: true }));
+  async function handleQueuedText(text) {
+    try {
+      const trimmed = String(text ?? '').trim();
+      if (!trimmed) return;
+      if (trimmed.startsWith('/')) {
+        if (trimmed === '/status') {
+          const lines = activeWorkStatus
+            ? activeWorkStatus.lines()
+            : ['no task running', `queued follow-ups ${messageQueue.size}`];
+          for (const line of lines) console.log(C.dim(`  [status] ${line}`));
+          updateQueuePrompt();
+          return;
+        }
+        const command = parseQueueCommand(trimmed);
+        if (command) {
+          printQueueLines(applyQueueCommand(messageQueue, command, { running: true }));
+          persistQueue();
+          updateQueuePrompt();
+          return;
+        }
+        await handleMidTaskSlash(trimmed);
+        updateQueuePrompt();
+        return;
+      }
+      if (messageQueue.push(text) === null) {
+        console.log(C.amber(`  [queue] queue is full (${QUEUE_LIMIT}); message not queued. /queue clear drops the queued ones.`));
+        return;
+      }
       persistQueue();
+      console.log(C.dim(`  [queue] ${queuedLine(messageQueue, text, { running: true })}`));
       updateQueuePrompt();
-      return;
+    } catch (err) {
+      console.log(C.amber(`  [command] ${safeFailureLine(err, { action: 'that command failed' })}`));
+      updateQueuePrompt();
     }
-    if (!String(text ?? '').trim()) return;
-    if (messageQueue.push(text) === null) {
-      console.log(C.amber(`  [queue] queue is full (${QUEUE_LIMIT}); message not queued. /queue clear drops the queued ones.`));
-      return;
-    }
-    persistQueue();
-    console.log(C.dim(`  [queue] ${queuedLine(messageQueue, text, { running: true })}`));
-    updateQueuePrompt();
   }
 
   function startQueueCapture(goal = '') {
@@ -14146,6 +14309,315 @@ async function main(workspaceOverride = null) {
       // Provider wait is counted apart from app time for every step.
       sessionSwarmTiming.endProviderWait();
     }
+  };
+
+  /* ---------- /split command and mid-task slash commands ---------- */
+
+  const runSidePrompt = async (promptText) => {
+    const reply = await completeFor([
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: String(promptText ?? '') },
+    ], null, inToolScope([]), { internal: true });
+    return reply?.toolCalls?.length ? '' : String(reply?.text ?? '').trim();
+  };
+
+  const splitMainInfo = () => ({
+    number: 1,
+    model: splitModelLabel(),
+    state: queueCaptureActive ? 'running' : 'idle',
+    activity: queueCaptureActive ? (activeGoalText ? oneLine(activeGoalText, 80) : 'working on the task') : 'waiting for a prompt',
+    sessionId: session.meta.id || null,
+    teamId: teamContext()?.teamId || null,
+  });
+
+  const handleSplit = async (raw, { midTask = false } = {}) => {
+    const parsed = parseSplitCommand(raw);
+    if (!parsed) return null;
+    if (parsed.action === 'usage') { console.log(C.dim('  ' + SPLIT_USAGE)); return null; }
+    if (parsed.action === 'default') {
+      if (parsed.show) {
+        const d = await readSplitDefault();
+        console.log(C.dim(`  /split default: ${d.together ? 'together' : 'separate'}`));
+      } else {
+        await writeSplitDefault(os.homedir(), { together: parsed.together === true });
+        console.log(C.dim(`  /split default saved: ${parsed.together ? 'together' : 'separate'}`));
+      }
+      return null;
+    }
+    if (parsed.action === 'board') {
+      const ctx = teamContext();
+      const team = ctx?.teamId ? await readTeam(root, ctx.teamId) : (await listTeams(root))[0];
+      for (const line of formatTeamBoard(team)) console.log(C.dim(line));
+      return null;
+    }
+    if (parsed.action === 'note') {
+      const ctx = teamContext();
+      if (!ctx?.teamId) { console.log(C.dim('  No shared team job yet. Start one with /split together [prompt].')); return null; }
+      const text = String(parsed.text || '').trim();
+      if (!text) { console.log(C.dim('  Usage: /split note <text>')); return null; }
+      const res = await postTeamNote(root, ctx.teamId, { from: ctx.seat, text });
+      if (res) console.log(C.dim(`  [team] session ${ctx.seat}: ${res.note.text}`));
+      return null;
+    }
+    if (parsed.action === 'list') {
+      const records = await listSplitRecords(root, { includeClosed: false });
+      const live = [];
+      for (const r of records) {
+        if (r.state === 'starting' || isSplitRecordAlive(r)) live.push(r);
+        else await updateSplitRecord(root, r.id, { state: 'closed', closed: true, activity: 'exited' }).catch(() => {});
+      }
+      for (const line of formatSplitList(live, splitMainInfo())) console.log(C.dim(line));
+      return null;
+    }
+    if (parsed.action === 'switch') {
+      const n = Number(parsed.number);
+      if (!Number.isInteger(n) || n <= 0) { console.log(C.dim('  Usage: /split switch <n>')); return null; }
+      if (n === 1) { console.log(C.dim('  already on session 1 (main).')); return null; }
+      const rec = (await listSplitRecords(root, { includeClosed: false })).find((r) => Number(r.number) === n);
+      if (!rec) { console.log(C.dim(`  No live split session ${n}. /split list shows them.`)); return null; }
+      if (!isSplitRecordAlive(rec) && rec.state !== 'starting') {
+        console.log(C.amber(`  Session ${n} is not running.`));
+        return null;
+      }
+      if (rec.backend === 'tmux' && rec.tmuxTarget && process.env.TMUX) {
+        const r = spawnSync('tmux', ['select-window', '-t', rec.tmuxTarget], { encoding: 'utf8', timeout: 2000 });
+        console.log(C.dim(r.status === 0 ? `  switched tmux window to session ${n}.` : `  could not switch: ${oneLine(r.stderr || 'tmux refused', 120)}`));
+      } else if (rec.backend === 'tmux' && rec.tmuxSession && process.stdout.isTTY) {
+        console.log(C.dim(`  attaching tmux session ${rec.tmuxSession} (detach: ctrl-b d returns to session 1).`));
+        spawnSync('tmux', ['attach', '-t', rec.tmuxSession], { stdio: 'inherit' });
+      } else {
+        const tail = splitLogTail(root, rec, 1200);
+        console.log(C.dim(`  session ${n} runs in the background. Live log: ${rec.log} (view: tail -f ${rec.log})`));
+        if (tail) for (const line of tail.split('\n').slice(-10)) if (line.trim()) console.log(C.dim('  | ' + line));
+      }
+      return null;
+    }
+    if (parsed.action === 'close') {
+      const n = Number(parsed.number);
+      if (!Number.isInteger(n) || n <= 0) { console.log(C.dim('  Usage: /split close <n>')); return null; }
+      if (n === 1) { console.log(C.amber("  can't close the main session; /exit to quit.")); return null; }
+      const rec = (await listSplitRecords(root, { includeClosed: true })).find((r) => Number(r.number) === n && r.closed !== true);
+      if (!rec) { console.log(C.dim(`  No live split session ${n}. /split list shows them.`)); return null; }
+      const res = await stopSplitSession(root, rec);
+      console.log(res.ok ? C.dim(`  closed split session ${n}.`) : C.amber(`  split session ${n} did not stop; pid ${rec.pid}`));
+      return null;
+    }
+    if (parsed.action !== 'open') return null;
+    const defaults = await readSplitDefault();
+    const wantTogether = parsed.together === null || parsed.together === undefined ? defaults.together : parsed.together === true;
+    const existing = await listSplitRecords(root, { includeClosed: false });
+    const used = [
+      { provider: model.provider, id: model.id },
+      ...existing.map((r) => ({ provider: r.modelProvider || '', id: r.modelId || '' })),
+    ];
+    const picked = pickSplitModel(models, { pin: parsed.modelPin, used });
+    if (!picked.model) {
+      console.log(C.amber(`  split not opened: ${picked.error}`));
+      return null;
+    }
+    const number = await allocateSplitNumber(root);
+    const id = newSplitId();
+    const sessionMeta = await store.create(`split ${number}`, null, root).catch(() => null);
+    const promptText = String(parsed.prompt || '').trim();
+    let team = null;
+    if (wantTogether) {
+      const ctx = teamContext();
+      if (ctx?.teamId) {
+        team = await readTeam(root, ctx.teamId).catch(() => null);
+        if (team) await attachTeamMember(root, ctx.teamId, { number, sessionId: sessionMeta?.id || null, model: picked.model.label || picked.model.id, role: 'split' }).catch(() => {});
+      }
+      if (!team) {
+        const brief = promptText || activeGoalText || '';
+        team = await createTeam(root, {
+          brief,
+          seats: [1, number],
+          members: [
+            { number: 1, sessionId: session.meta.id || null, model: splitModelLabel(), role: 'main' },
+            { number, sessionId: sessionMeta?.id || null, model: picked.model.label || picked.model.id, role: 'split' },
+          ],
+        });
+      }
+      if (!mainTeam) {
+        mainTeam = { teamId: team.id, seat: 1 };
+        startTeamWatcher(team.id, 1);
+        console.log(C.dim(`  team ${team.id} · shared job: ${team.brief || '(brief set by the first note)'}`));
+        for (const line of formatTeamBoard(team).slice(2, 2 + team.plan.length)) console.log(C.dim(line));
+      }
+    }
+    const record = {
+      version: 1, id, number, createdAt: new Date().toISOString(), closed: false, state: 'starting',
+      backend: splitBackendName(), pid: null, tmuxTarget: null, tmuxSession: null,
+      log: splitLogRel(root, id),
+      modelId: picked.model.id, modelProvider: picked.model.provider || '', modelLabel: picked.model.label || picked.model.id,
+      route: parsed.routePin || null,
+      sessionId: sessionMeta?.id || null,
+      parentPid: process.pid, parentSessionId: session.meta.id || null,
+      mode: wantTogether ? 'together' : 'separate',
+      teamId: team?.id || null, seat: team ? number : null,
+      activity: 'starting',
+    };
+    await writeSplitRecord(root, record);
+    splitOpenedHere = true;
+    let childPrompt = promptText;
+    let waitNote = false;
+    if (wantTogether && (midTask || (promptText && !midTask))) {
+      childPrompt = 'Continue the shared job: pick up your steps from the shared plan and note board.';
+      waitNote = true;
+    }
+    try {
+      const launched = await launchSplitSession({
+        root, record, binPath: splitBinPath, prompt: childPrompt, together: wantTogether, waitNote,
+        extraArgs: [
+          ...(args.scripted ? ['--scripted'] : []),
+          ...(freeOnly ? ['--free-only'] : []),
+          ...(allModels ? ['--all-models'] : []),
+          ...(Number.isInteger(args.maxTurns) && args.maxTurns > 0 ? ['--max-turns', String(args.maxTurns)] : []),
+          ...(args.timeout ? ['--timeout', String(args.timeout)] : []),
+          ...(args.providerWait ? ['--provider-wait', String(args.providerWait)] : []),
+          ...(args.outageWait ? ['--outage-wait', String(args.outageWait)] : []),
+        ],
+      });
+      const where = launched.backend === 'tmux'
+        ? `tmux window ${launched.target}`
+        : `background session · live log ${record.log}`;
+      console.log(C.green(`  opened session ${number} · model ${splitModelText(record)} · ${where}${wantTogether ? ` · together team ${team?.id || ''}` : ''}`));
+      if (wantTogether && !midTask && promptText) return { prompt: promptText };
+    } catch (err) {
+      await updateSplitRecord(root, id, { state: 'failed', closed: true, activity: 'launch failed' }).catch(() => {});
+      console.log(C.red(`  split session could not start: ${safeFailureLine(err, { action: 'spawn failed' })}`));
+    }
+    return null;
+  };
+
+  const handleMidTaskSlash = async (raw) => {
+    const input = String(raw || '').trim();
+    const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(input);
+    const name = (match?.[1] || '').toLowerCase();
+    const blocked = new Set(['clear', 'resume', 'fork', 'update', 'quit', 'exit', 'new', 'session', 'undo', 'rewind', 'compact']);
+    if (blocked.has(name)) {
+      console.log(C.amber("  can't do that while a task runs, /stop first"));
+      return;
+    }
+    if (name === 'stop') {
+      interruptActiveTurn();
+      return;
+    }
+    if (input === '/split' || input.startsWith('/split ')) {
+      await handleSplit(input, { midTask: true });
+      return;
+    }
+    if (name === 'help') {
+      const filter = input.slice('/help'.length).trim().toLowerCase();
+      let groups = groupedHelp();
+      if (filter) {
+        groups = groups.map((g) => ({ ...g, items: g.items.filter(([c, d]) => (c + ' ' + d).toLowerCase().includes(filter)) }))
+          .filter((g) => g.items.length);
+        if (!groups.length) { console.log(C.dim(`  No command matches "${filter}". /help shows all.`)); return; }
+      }
+      if (customCommands.length) groups.push({ title: 'Custom', items: customCommands.map((c) => ['/' + c.name, c.description || 'custom command']) });
+      console.log('\n' + helpLines(groups, width()).join('\n') + '\n');
+      return;
+    }
+    if (name === 'cwd') { console.log(C.dim('  ' + root)); return; }
+    if (name === 'todos') {
+      const text = renderTodos(todos);
+      console.log('\n' + box(String(text).split('\n').flatMap((l) => wrap(l, width() - 4)), { title: 'todos' }) + '\n');
+      return;
+    }
+    if (name === 'context') {
+      const usage = contextUsage({ messages, model });
+      const line = typeof usage === 'string' ? usage : (usage?.line || `~${Math.round(Number(usage?.tokens || usage?.used || 0) / 1000)}k tokens used`);
+      console.log(C.dim(`  [context] ${line}`));
+      return;
+    }
+    if (name === 'sessions') {
+      const list = await store.list().catch(() => []);
+      const rows = (list || []).slice(0, 12).map((s) => `${s.id} · ${s.title || 'untitled'}${s.workspace ? ` · ${s.workspace}` : ''}`);
+      for (const row of rows.length ? rows : ['No saved sessions yet.']) console.log(C.dim('  [sessions] ' + row));
+      return;
+    }
+    if (name === 'model-info') {
+      console.log(C.dim(`  [model] ${splitModelText({ modelId: model.id, modelProvider: model.provider, modelLabel: model.label })} · session ${session.meta.id || '(new)'}`));
+      return;
+    }
+    if (name === 'keys') {
+      const names = ['VENICE_API_KEY', 'OPENROUTER_API_KEY', 'AIHORDE_API_KEY', 'ONEAI_API_KEY'];
+      console.log(C.dim(`  [keys] ${names.map((k) => `${k}: ${process.env[k] ? 'set' : 'unset'}`).join(' · ')}`));
+      return;
+    }
+    if (name === 'diff') {
+      const dirty = await dirtyFiles(root).catch(() => new Set());
+      const changed = [...new Set([...sessionFiles, ...dirty])].slice(0, 40);
+      console.log(C.dim(`  [diff] ${changed.length ? changed.join(', ') : 'no changed files'}`));
+      return;
+    }
+    if (name === 'approve' || name === 'permissions') {
+      const recs = await listSplitRecords(root).catch(() => []);
+      console.log(C.dim(`  [permissions] auto-approve only · session ${session.meta.id || '(new)'} · split sessions ${recs.length}`));
+      return;
+    }
+    if (name === 'models') {
+      const rows = models.filter((m) => m && !m.disabled).slice(0, 12).map((m) => `${m.label || m.id} (${m.provider}/${m.id})`);
+      for (const row of rows.length ? rows : ['No models loaded.']) console.log(C.dim('  [models] ' + row));
+      return;
+    }
+    if (name === 'model') {
+      const query = input.slice('/model'.length).trim();
+      if (!query) { console.log(C.dim(`  [model] ${splitModelLabel()} · /model <name> switches this session`)); return; }
+      const next = pickModel(models.filter((m) => m && !m.disabled && isUncensoredModel(m)), query);
+      if (!next) { console.log(C.dim(`  No model matches "${query}". /models shows choices.`)); return; }
+      model = next;
+      modelManuallyChosen = true;
+      Object.assign(cfg, { modelId: model.id, modelSource: model.source, modelProvider: model.provider });
+      await saveConfig(cfg);
+      console.log(C.dim(`  [model] switched to ${model.label || model.id}`));
+      return;
+    }
+    if (name === 'cost') {
+      const led = usageLedger.snapshot?.() || {};
+      console.log(C.dim(`  [cost] turns ${led.turns || 0} · prompt tokens ${led.prompt_tokens || 0} · completion tokens ${led.completion_tokens || 0} · $${Number(led.cost_usd || 0).toFixed(4)}`));
+      return;
+    }
+    if (name === 'rename') {
+      const title = input.slice('/rename'.length).trim();
+      if (!title) { console.log(C.dim(`  Current title: ${session.meta.title || 'untitled'}`)); return; }
+      if (session.meta.id) {
+        session.meta = await store.rename(session.meta.id, title).catch(() => session.meta);
+        await persist().catch(() => {});
+        console.log(C.dim(`  Renamed to ${session.meta.title}.`));
+      }
+      return;
+    }
+    if (name === 'report' || name === 'details') {
+      const report = state.lastReport || (state.lastMetrics ? taskReportText(state.lastMetrics) : null);
+      console.log(C.dim(report ? String(report) : '  No task report yet.'));
+      return;
+    }
+    // Custom commands run at once in a tool-free side call on this session's
+    // model; they never touch the running task's messages or the other session.
+    const command = customCommands.find((c) => c.name.toLowerCase() === name);
+    if (command) {
+      try {
+        const expanded = await expandCommand(command, match?.[2] || '', { root, policy: timeouts });
+        console.log(C.dim(`  [command /${command.name} · ${command.scope}]`));
+        const answer = await runSidePrompt(expanded.prompt);
+        console.log('\n' + (answer || '(no answer)') + '\n');
+      } catch (err) {
+        console.log(C.red('  ' + explainError(err)));
+      }
+      return;
+    }
+    const mcpPrompt = await resolveMcpPromptCommand(input, mcpServers, { builtinNames: builtinCommandNames }).catch(() => ({ matched: false }));
+    if (mcpPrompt?.matched) {
+      if (mcpPrompt.clash) { console.log(C.red('  ' + mcpPrompt.note)); return; }
+      if (!mcpPrompt.ok) { console.log(C.red('  ' + (mcpPrompt.error || 'MCP prompt failed'))); return; }
+      console.log(C.dim(`  [mcp prompt ${mcpPrompt.server}:${mcpPrompt.prompt}]`));
+      const answer = await runSidePrompt(mcpPrompt.text);
+      console.log('\n' + (answer || '(no answer)') + '\n');
+      return;
+    }
+    // Unknown: say so at once instead of queueing it as a message.
+    console.log(C.dim('  Unknown command. /help for the list.'));
   };
 
   /** Model-written summary for context compaction (lib/context.mjs). */
@@ -15191,6 +15663,7 @@ async function main(workspaceOverride = null) {
     } else if ((!ok || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
     await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
     await flushAsyncHooks().catch(() => {});
+    await closeAllOwnedSplits(root).catch(() => {});
     await stopAllSessionChildren().catch(() => {});
     // Reap every shell/gate process group this run spawned so the caller
     // (and the live runner reading stdio) sees EOF immediately.
@@ -15215,12 +15688,27 @@ async function main(workspaceOverride = null) {
         columns: process.stdout.columns || 80,
       })));
     }
+    // A split child may need to wait for a handoff note before its first
+    // start prompt, so the team brief includes what the other session did.
+    if (!splitWaitDone && splitEnv?.teamId) {
+      console.log(C.dim('  [split] waiting for a handoff note from another session…'));
+      const waited = await waitForTeamHandoff(root, splitEnv.teamId, Number(splitEnv.seat || splitEnv.number || 2), {
+        timeoutMs: Number(process.env.TERMUX_CODE_SPLIT_WAIT_MS) || 120_000,
+      }).catch(() => ({ ready: false }));
+      if (waited?.ready) console.log(C.dim('  [split] handoff ready; starting.'));
+      else if (waited?.timeout) console.log(C.amber('  [split] no handoff note yet; starting with the shared plan so far.'));
+      splitWaitDone = true;
+    }
     // A queued message sends as the next prompt, through exactly the same
     // dispatch as one typed at this prompt — but only after the previous
     // task's summary/report has printed (turn() prints it before returning,
     // and capture stops in its finally). A held queue (ctrl-c) waits here.
     let raw = null;
-    if (messageQueue.size && !messageQueue.held) {
+    if (!splitPromptConsumed && splitEnv?.prompt) {
+      splitPromptConsumed = true;
+      raw = splitEnv.prompt;
+      console.log(C.dim(`  [split] running start prompt: ${queuePreview(raw)}`));
+    } else if (messageQueue.size && !messageQueue.held) {
       raw = messageQueue.next();
       persistQueue();
       heldQueueNotice = '';
@@ -15384,6 +15872,16 @@ async function main(workspaceOverride = null) {
         persistQueue(); console.log(C.amber(`  [queue] ${messageQueue.size} queued message(s) kept for next launch.`));
       }
       break;
+    }
+
+    if (input === '/split' || input.startsWith('/split ')) {
+      const splitResult = await handleSplit(input, { midTask: false });
+      if (splitResult?.prompt) {
+        input = splitResult.prompt;
+        if (typeof userContent === 'string') userContent = splitResult.prompt;
+      } else {
+        continue;
+      }
     }
 
     if (input === '/help' || input.startsWith('/help ')) {
@@ -17420,9 +17918,22 @@ async function main(workspaceOverride = null) {
     // From here this prompt is a running task: typed messages queue for
     // after it instead of sitting invisible in the tty buffer.
     startQueueCapture(input);
+    activeGoalText = input;
+    if (splitEnv) await updateSplitRecordFromEnv(root, process.env, { state: 'running', activity: oneLine(input, 80) }).catch(() => {});
     const reasoning = await prepareReasoning(input);
     if (state.verbose) console.log(C.dim(`  [reasoning] ${reasoning.effort} · ${Math.min(reasoning.maxSteps, 40)} model steps per window, up to ${Math.min(reasoning.maxSteps, 40) * 5} across five windows; may stop earlier on completion or a blocker`));
-    messages.push({ role: 'user', content: userContent });
+    {
+      const ctx = teamContext();
+      let outgoing = userContent;
+      if (ctx?.teamId) {
+        const teamNow = await readTeam(root, ctx.teamId).catch(() => null);
+        if (teamNow) {
+          await attachTeamMember(root, ctx.teamId, { number: ctx.seat, sessionId: session.meta.id || null, model: splitModelLabel() }).catch(() => {});
+          if (typeof outgoing === 'string') outgoing = teamBriefFor(teamNow, ctx.seat) + '\n\n' + outgoing;
+        }
+      }
+      messages.push({ role: 'user', content: outgoing });
+    }
     // Save the user's message BEFORE the turn runs: if Termux is killed
     // mid-turn, the old code only persisted after turn() returned, so the
     // whole last message vanished. Now a restart re-answers it instead.
@@ -17471,8 +17982,11 @@ async function main(workspaceOverride = null) {
     // Ctrl-C during the prep above (before this controller existed) still
     // stops the turn it was aimed at.
     if (queueInterruptRequested) turnCtl.abort();
+    let replAnswer = null;
+    let replTurnRan = false;
     try {
-    await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
+    replTurnRan = true;
+    replAnswer = await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
       verify: verifyState,
       summarize, flagshipPlan, flagshipReview,
       verbose: state.verbose,
@@ -17541,6 +18055,7 @@ async function main(workspaceOverride = null) {
       }),
       sessionId: session.meta.id ?? null,
       runId: activeRunId || null,
+      isolateCheckpoint: splitIsolationOn(),
     });
     } catch (err) {
       if (!turnCtl.signal.aborted) throw err;
@@ -17561,6 +18076,8 @@ async function main(workspaceOverride = null) {
       if (line) console.log(C.dim(line));
     }
     await persist();
+    if (replTurnRan) await afterTurnSplit(replAnswer);
+    activeGoalText = '';
     console.log('');
   }
 
@@ -17569,6 +18086,10 @@ async function main(workspaceOverride = null) {
   await flushAsyncHooks().catch(() => {});
   await persist();
   await saveHistory(rl);
+  if (teamWatcherTimer) clearInterval(teamWatcherTimer);
+  await fileLogChain.catch(() => {});
+  await closeAllOwnedSplits(root).catch(() => {});
+  if (splitEnv) await updateSplitRecordFromEnv(root, process.env, { state: 'closed', closed: true, activity: 'closed' }).catch(() => {});
   await stopAllSessionChildren().catch(() => {});
   await cleanupTrackedChildren({ graceMs: 250 }).catch(() => {});
   rl.close();
