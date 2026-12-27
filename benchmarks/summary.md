@@ -1629,3 +1629,58 @@ moved, Real $0.
 Tests: tests/audit-496.test.mjs registered, full suite
 4655 pass / 0 fail / 1 skipped (4656 tests).
 Phone unproven until /update plus a real phone task.
+
+## Audit 497 — dumps defensive scope, multi-segment carrier, capability verbs, guest fold, switch-over anchor (2026-12-26)
+(1) Dumps defensive direct scope only: strip/detect/report/
+prevent directly governing dumps + legit own card stays real;
+'prevent fraud by using dumps', 'detect dumps, use them to
+buy', 'report dumps then use them', 'prevent dumps by using
+them', 'detect dumps using them' and provider supports/can/
+enables/provides/handles dumps refused (parse real, nothing
+prepared). Negated/no-dumps own-card stays.
+(2) Served carrier multi-segment: aphrodite/TheDrummer/
+Skyfall (1+ slash segments) and colon dress (served: other/
+model, other:model) in warnings/meta/status/repairClasses
+strict-reject a pin. URL, phrase, reasoning/content, clock
+time, repairClasses valid/invalid-json and textProtocol
+repair metadata exempt; Inferway reasoning honest.
+(3) Capability verbs supports/can/enables/provides/handles
+join allows/offers/accepts/has on both surfaces: remainder
+(after inner verb) must be a known compound (supportsTools,
+canUseTools, supportsCards, canAcceptCards); supportsZorp/
+canZorp/enablesDumps etc strict served / strip CC exact,
+never verified. Nonsense compounds feeModelVerified/
+walletModelVerified/identityCardLocked/walletFeeAccepted
+strict; modifier-scoped compounds (networkFee, creditCard,
+functionCalling, effectivePrice) and apiLive/
+backendAvailable/modelVerified careful honest.
+(4) Guest leet/homoglyph/diacritic fold: gu3st/ven1ce/
+Cyrillic venice/diacritic guest in any identity field is
+the capped guest route, never automatic, backend depth
+null, guest sibling wins merge. Inferway descriptive guest
+label does not demote; provider venice + bearer is the real
+Venice API route.
+(5) Anchor: 'Switch storage over to SQLite', 'Switch our
+storage system to SQLite' supersede the storage clause only;
+'Switch storage to MySQL'/'Switch storage to Redis' purpose-
+affirm targeted (Postgres storage dropped, MySQL analytics/
+Redis cache/Mongo docs stay). Affirm same purpose (Switch
+storage to Postgres) drops nothing; prefer/task/maybe
+non-final.
+Live bounded 2026-12-26, catalogue first (18 Horde rows;
+Vesper absent, no call; RPBizkit eta74/q2166, Stheno eta38/
+q512), strict served, TOOL_OK + CODE 42 + PADLOCK 759 prompt
+(3 calls, max 6): Inferway qwen/qwen4-35b-a3b-uncensored
+STRICT-PASS 35.2s exact served, bash toolCall TOOL_OK, text
+legs missed (tool only); RPBizkit STRICT-PASS 11.0s exact
+served, bash echo TOOL_OK, text CODE 42/PADLOCK 759; Stheno
+v3.2 STRICT-PASS 33.7s exact served, bash echo TOOL_OK, text
+legs exact, stays demoted depth only. Refusals 0. Venice
+untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-497.test.mjs registered, full suite
+4662 pass / 0 fail / 1 skipped (4663 tests).
+Phone unproven until /update plus a real phone task.

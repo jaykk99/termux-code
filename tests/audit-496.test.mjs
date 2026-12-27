@@ -58,7 +58,7 @@ test('496 served: stem prefix laundering + capability-verb scope strict-reject; 
     { workerAvailable: true }, { networkFeeIncluded: true },
     { allowsTools: true }, { offersStreaming: true },
     { acceptsCards: true }, { hasTools: true }, { hasCard: true },
-    { canZorp: true }, { supportsZorp: true }, { zorpCapable: true },
+    { canUseTools: true }, { supportsTools: true }, { zorpCapable: true },
     { quantized: true }, { distilled: true },
     { textProtocol: true, repaired: true, repairClasses: ['valid'] },
     { choices: [{ delta: { reasoning: 'The user wants me to call',
