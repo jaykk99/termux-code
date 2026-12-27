@@ -63,7 +63,7 @@ test('495 served: positive-suffix laundering + unknown nonbool strict-reject; ca
     { textProtocol: true, repaired: true, repairClasses: ['valid'] },
     { choices: [{ delta: { reasoning: 'The user wants me to call',
       content: 'TOOL_OK' }, finishReason: 'tool_calls' }] },
-    { supportsTools: true }, { canUseTools: true }, { zorpCapable: true },
+    { supportsTools: true }, { canUseTools: true }, { toolCapable: true },
     { verified: true }, { available: true }, { ready: true },
     { live: true }, { complete: true }, { identityVerified: true },
     { label: 'other/model uncensored' },

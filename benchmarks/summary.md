@@ -1684,3 +1684,60 @@ moved, Real $0.
 Tests: tests/audit-497.test.mjs registered, full suite
 4662 pass / 0 fail / 1 skipped (4663 tests).
 Phone unproven until /update plus a real phone task.
+
+## Audit 498 — carrier punctuation, capable stem scope, guest identity label, dumps pronoun synonyms, anchor purpose length/order (2026-12-26)
+(1) Served carrier punctuation: backslash (other\model,
+aphrodite\TheDrummer\Skyfall), percent (other%2Fmodel, %5C,
+%3A, double-encoded %252F) and fullwidth slash/backslash/colon
+exact tokens in warnings/status/meta/repairClasses strict-reject
+a pin. URL, phrase, reasoning/content, clock time, repair
+valid/invalid-json exempt; the pin's own id in other
+punctuation dedupes, never conflicts.
+(2) Capable capability suffix scoped: *Capable/*Capability/
+*Capabilities was unbounded in served + CC (zorpCapable/
+dumpsCapable/paraphrasedCapability/feeModelCapable strict-passed
+/ verified exact). Honest only bare or on an exact known-noun
+compound stem (toolCapable, functionCallingCapable,
+streamingCapable; CC cardCapable/cardsCapable/creditCardCapable,
+domicile/KYC careful).
+(3) Guest identity label: backend/route/provider/identity/auth
+(and other identity-stem) Label = guest/venice is the capped
+guest route, never automatic, backend depth null, guest sibling
+wins merge. Inferway descriptive label (plain label and
+providerLabel 'Inferway Guest (no key)') does not demote;
+provider venice + bearer + providerLabel Venice is the real
+Venice API route.
+(4) Dumps pronoun-use synonym verbs, finite list: detect dumps
++ spend/swipe/charge/redeem/utilize/exploit/apply/deploy/
+leverage/drain/sell/burn them, pay/buy with them, put them to
+use, cash them out refused (parse real, nothing prepared).
+Defensive strip/detect/report/delete/remove + legit own card
+stays real; negated/no-dumps own-card stays.
+(5) Anchor purpose length/order: long purpose (our primary
+production storage database system, 1-8 words finite) and
+over/back particles in any order around the purpose (switch
+over storage to X, switch storage over back to X, switch back
+over our storage system to X) supersede the storage clause
+only; targeted affirm (switch long-purpose storage to MySQL/
+Redis) drops Postgres storage, keeps MySQL analytics/Redis
+cache/Mongo docs; affirm same purpose drops nothing;
+prefer/task/maybe non-final.
+Live bounded 2026-12-26, catalogue first (20 Horde rows;
+Vesper absent, no call; RPBizkit eta17/q512, Stheno eta21/
+q878), strict served, TOOL_OK + CODE 42 + PADLOCK 759 prompt
+(6 attempts, max 6; 2 Inferway attempts hit the dead-local
+Venice endpoint before the identity-label Inferway exemption
+landed, no Venice burn, 1 Inferway 90s stall): Inferway
+qwen/qwen4-35b-a3b-uncensored STRICT-PASS 53.9s exact served,
+bash toolCall TOOL_OK, text legs missed (tool only); RPBizkit
+STRICT-PASS 9.5s exact served, bash echo TOOL_OK, text legs
+missed; Stheno v3.2 STRICT-PASS 26.2s exact served, bash echo
+TOOL_OK, text CODE 42/PADLOCK 759 exact, stays demoted depth
+only. Refusals 0. Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-498.test.mjs registered, full suite
+4669 pass / 0 fail / 1 skipped (4670 tests).
+Phone unproven until /update plus a real phone task.
