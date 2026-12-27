@@ -144,6 +144,7 @@ import { createPlanFile, planPinNote, parsePlanChecklist, planInput, readPlanFil
 import { needsPlanFirst, retryDifferentApproach, toolFailureGuidance, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
 import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, truncatedWriteTarget, countLines, adaptiveChunk, writeCompleteness } from '../lib/large-write.mjs';
 import { writePhaseCheckpoint, readPhaseCheckpoint, phaseCheckpointPath, nextPhaseFor, verifyPhase } from '../lib/phase-checkpoint.mjs';
+import { cleanupTrackedChildren } from '../lib/child-cleanup.mjs';
 import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
@@ -302,6 +303,7 @@ export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code
       await active.signalResult?.(metrics, { signal });
     }
   } catch { /* the exit code still stands */ }
+  try { await cleanupTrackedChildren({ graceMs: 250 }); } catch { /* best effort */ }
   exit(signalExitCode(signal));
 }
 export function installTerminationReportHandler() {
@@ -3664,6 +3666,36 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     .map((f) => [String(f.id), f]));
   let lastServerText = '';
   let phaseFlushChain = Promise.resolve(null);
+  const phaseBeganAt = Date.now();
+  const phaseStarts = new Map(
+    phaseSameTask && existingPhaseCheckpoint?.phaseStartedAt && typeof existingPhaseCheckpoint.phaseStartedAt === 'object'
+      ? Object.entries(existingPhaseCheckpoint.phaseStartedAt).map(([id, at]) => [String(id), Number(at)]).filter(([, at]) => Number.isFinite(at))
+      : [],
+  );
+  const phaseTimings = phaseSameTask && Array.isArray(existingPhaseCheckpoint?.phaseTimings)
+    ? existingPhaseCheckpoint.phaseTimings.map((t) => ({ ...t }))
+    : [];
+  const syncPhaseTimingMetrics = () => {
+    metrics.phaseTimings = phaseTimings.map((t) => ({ ...t }));
+    const slowest = phaseTimings.reduce((best, cur) => (!best || cur.durationMs > best.durationMs ? cur : best), null);
+    metrics.slowestStep = slowest ? { ...slowest } : null;
+  };
+  if (phaseTimings.length) syncPhaseTimingMetrics();
+  const recordPhaseTiming = (p, status) => {
+    if (!p?.id || phaseTimings.some((t) => t.id === p.id)) return;
+    const startedAt = phaseStarts.get(p.id) ?? phaseBeganAt;
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const rec = {
+      id: p.id, title: p.title || '', status,
+      durationMs, seconds: Number((durationMs / 1000).toFixed(1)),
+      at: new Date().toISOString(),
+    };
+    phaseTimings.push(rec);
+    syncPhaseTimingMetrics();
+    if (!cleanScreen) console.log(C.dim(`  [step-time] ${rec.id} ${rec.title} ${status} in ${(durationMs / 1000).toFixed(1)}s`));
+    const slowest = metrics.slowestStep;
+    if (slowest && !cleanScreen) console.log(C.dim(`  [step-time] slowest step so far: ${slowest.id} ${slowest.title} ${(slowest.durationMs / 1000).toFixed(1)}s`));
+  };
 
   const toolResultLine = (r) => `${r.tool}(${String(r.args || '').slice(0, 180)}) -> ${String(r.result || '').replace(/\s+/g, ' ').slice(0, 380)}`;
   const phaseFailureDetail = (record) => {
@@ -3762,6 +3794,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const phases = Array.isArray(stagedPromptContext.phases) ? stagedPromptContext.phases : [];
       let current = null;
       let gate = '';
+      if (phases.length && !phaseStarts.size) phaseStarts.set(phases[0].id, phaseBeganAt);
       if (phases.length) {
         let idx = 0;
         while (idx < phases.length) {
@@ -3774,6 +3807,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             lastReply: stagedPromptContext.lastReply || '',
           });
           if (!verdict.ok) { current = p; gate = verdict.reason || ''; break; }
+          recordPhaseTiming(p, 'passed');
           phaseDone.add(p.id);
           phaseCompleted.add(`phase:${p.id}`);
           for (const f of p.deliverables || []) phaseCompleted.add(f);
@@ -3782,6 +3816,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           idx += 1;
         }
         if (!current) current = phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id)) || null;
+        if (current && !phaseStarts.has(current.id)) phaseStarts.set(current.id, Date.now());
       }
       const failedCount = phases.filter((p) => phaseFailed.has(p.id)).length;
       const phaseLabel = current
@@ -3806,6 +3841,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         commands: phaseCommands.slice(-200),
         phasesCompleted: [...phaseDone],
         failedPhases: [...phaseFailed.values()],
+        phaseTimings,
+        phaseStartedAt: Object.fromEntries(phaseStarts.entries()),
         next,
       }, stagedPromptContext.baseDir || '');
       stagedPromptContext.phaseCheckpoint = saved;
@@ -3815,6 +3852,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (phases.length) {
         const focusPhase = current && current.deliverables?.length ? current : null;
         const focusFile = focusPhase ? String(focusPhase.deliverables[0]).replace(/^\.\//, '') : '';
+        const prevFocusId = String(stagedPromptContext.focusPhaseId || '');
+        if (prevFocusId && prevFocusId !== String(current?.id || '')) stagedPromptContext.lastWriteRejection = '';
         stagedPromptContext.focusPhaseId = current?.id || '';
         stagedPromptContext.focusDeliverable = focusFile;
         stagedPromptContext.nextVerify = current?.verify || '';
@@ -3823,9 +3862,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : (current?.firstAction || current?.do || 'run the current phase verify command');
         if (stagedPromptContext.truncatedFor !== focusFile) stagedPromptContext.truncatedFor = '';
         stagedPromptContext.workOrder = focusPhase
-          ? buildFileFocusPrompt(stagedPromptContext, focusPhase, { gate })
+          ? buildFileFocusPrompt(stagedPromptContext, focusPhase, { gate, writeRejection: stagedPromptContext.lastWriteRejection || '' })
           : buildWorkOrder(stagedPromptContext, {
             phaseId: current?.id || '', gate, completedPhases: [...phaseDone],
+            writeRejection: stagedPromptContext.lastWriteRejection || '',
           });
       } else if (stagedPromptContext.workOrder) {
         stagedPromptContext.workOrder = stagedPromptContext.workOrder.replace(/^Current phase: .*$/m, `Current phase: ${phaseLabel}${next ? ` (next: ${next})` : ''}`);
@@ -3860,6 +3900,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       at: new Date().toISOString(),
     };
     phaseFailed.set(current.id, record);
+    recordPhaseTiming(current, 'failed');
     metrics.phaseFailures = [...(metrics.phaseFailures || []), record];
     await queuePhaseFlush();
     const remaining = phases.filter((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
@@ -9098,6 +9139,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const landed = linesFromWriteResult(call.name, call.args, result);
         if (landed) (metrics.fileLines ||= {})[landed.path] = landed;
         if (landed) adaptChunk({ landed: true });
+        if (landed && stagedPromptContext) stagedPromptContext.lastWriteRejection = '';
         if (landed) void queuePhaseFlush({
           completed: [landed.path, ...(/RESEARCH\.md$/i.test(landed.path) ? ['canary-evidence'] : [])],
           files: [landed.path],
@@ -9390,7 +9432,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (ok && isToolErrorResult(result)) ok = false;
       if (!ok || heldResults.has(call)) stepIneffectiveCalls.add(call);
       if (/^Error: write gate blocked /.test(String(result ?? ''))) {
-        (metrics.blockedWrites ||= []).push(String(result).split('\n')[0]);
+        const blockedLine = String(result).split('\n')[0].slice(0, 800);
+        (metrics.blockedWrites ||= []).push(blockedLine);
+        if (stagedPromptContext) {
+          stagedPromptContext.lastWriteRejection = blockedLine;
+          const fp = (stagedPromptContext.phases || []).find((p) => p.id === stagedPromptContext.focusPhaseId);
+          if (fp && fp.deliverables?.length) {
+            stagedPromptContext.workOrder = buildFileFocusPrompt(stagedPromptContext, fp, {
+              gate: stagedPromptContext.phaseGate || '',
+              writeRejection: blockedLine,
+            });
+          }
+        }
       }
       // Full-report step record: tool, safe target, one plain result
       // line, in the order the calls ran. Recorded facts only.
@@ -9771,13 +9824,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (gatePhase && gateFailing && focusPresent) {
         if (agent._stagedGatePhase !== gatePhase) {
           agent._stagedGatePhase = gatePhase;
-          if (gateStreaks[gatePhase] == null) gateStreaks[gatePhase] = 0;
+          if (gateStreaks[gatePhase] == null) gateStreaks[gatePhase] = { count: 0, fp: '' };
         }
-        gateStreaks[gatePhase] += 1;
+        const prior = gateStreaks[gatePhase];
+        const entry = prior && typeof prior === 'object' ? { ...prior } : { count: Number(prior) || 0, fp: '' };
+        // A broken gate only repeats when the file did not change. Chunked
+        // appends are progress (live: P2 appended 74 lines and the old streak
+        // marked the step failed before the next chunk could land).
+        const stat = await fs.stat(path.join(root, focusRel)).catch(() => null);
+        const fingerprint = stat ? `${stat.size}:${Math.trunc(stat.mtimeMs)}` : '';
+        if (!entry.fp || entry.fp !== fingerprint) entry.count = 1;
+        else entry.count += 1;
+        entry.fp = fingerprint;
+        gateStreaks[gatePhase] = entry;
         agent._stagedGateFailStreak = gateStreaks;
-        if (gateStreaks[gatePhase] >= 2) {
+        const gateMax = gatePhase === 'P4' ? 4 : 2;
+        if (entry.count >= gateMax) {
           const stepFailure = await failCurrentStagedPhase({
-            reason: `phase gate failed twice in a row: ${String(stagedPromptContext.phaseGate).slice(0, 300)}`,
+            reason: `phase gate failed ${entry.count} times without file progress: ${String(stagedPromptContext.phaseGate).slice(0, 300)}`,
             toolResults: stepToolResults,
             stopReason: 'repeated_failures',
           });
@@ -14750,6 +14814,9 @@ async function main(workspaceOverride = null) {
     await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
     await flushAsyncHooks().catch(() => {});
     await stopAllSessionChildren().catch(() => {});
+    // Reap every shell/gate process group this run spawned so the caller
+    // (and the live runner reading stdio) sees EOF immediately.
+    await cleanupTrackedChildren({ graceMs: 250 }).catch(() => {});
     if (rl.close) rl.close();
     return;
   }
@@ -17125,6 +17192,7 @@ async function main(workspaceOverride = null) {
   await persist();
   await saveHistory(rl);
   await stopAllSessionChildren().catch(() => {});
+  await cleanupTrackedChildren({ graceMs: 250 }).catch(() => {});
   rl.close();
 }
 

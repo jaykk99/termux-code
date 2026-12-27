@@ -453,6 +453,7 @@
     "tests/hookwatch-one-file.test.mjs",
     "tests/live-run-lock.test.mjs",
     "tests/hookwatch-repeat-step.test.mjs",
+    "tests/hookwatch-live-fixes.test.mjs",
     "tests/audit-hookwatch-live.test.mjs"
   ]
 }

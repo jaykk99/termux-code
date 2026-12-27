@@ -191,22 +191,45 @@ async function walkFiles(dir, rel = '', out = []) {
 
 function runCmd(cmd, args, { cwd, env, input, timeout = 60_000 } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env: env || process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, {
+      cwd, env: env || process.env, stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let settled = false;
     const cap = (s, chunk) => (s + chunk.toString()).slice(-250_000);
     child.stdout.on('data', (d) => { stdout = cap(stdout, d); });
     child.stderr.on('data', (d) => { stderr = cap(stderr, d); });
+    const killTree = (sig) => {
+      try {
+        if (child.pid && process.platform !== 'win32') process.kill(-child.pid, sig);
+        else child.kill(sig);
+      } catch { try { child.kill(sig); } catch {} }
+    };
     let killTimer = null;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve({ code, stdout, stderr, timedOut });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      // Ask the child to print its partial verdict/report before any kill.
-      try { child.kill('SIGTERM'); } catch {}
-      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 10_000);
+      // Ask the child to print its partial verdict/report, then kill its group.
+      killTree('SIGTERM');
+      killTimer = setTimeout(() => { killTree('SIGKILL'); finish(124); }, 10_000);
     }, timeout);
-    child.on('error', (err) => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve({ code: 127, stdout, stderr: String(err?.message || err), timedOut }); });
-    child.on('close', (code) => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve({ code: code ?? 1, stdout, stderr, timedOut }); });
+    child.on('error', (err) => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); finish(127); });
+    child.on('close', (code) => finish(code ?? 1));
+    // If the CLI exited but something in its group kept stdio open, reap the
+    // group after a short drain so the runner never hangs until its timeout.
+    child.on('exit', () => {
+      const drain = setTimeout(() => { if (!settled) killTree('SIGKILL'); }, 1_000);
+      drain.unref?.();
+    });
     if (child.stdin) {
       child.stdin.on('error', () => {});
       child.stdin.end(input ?? '');
@@ -458,6 +481,10 @@ async function main() {
         reportRoutes: json.execution?.reportRoutes,
         changedFiles: json.execution?.summaryFiles,
         reportSteps: json.execution?.reportSteps,
+        phaseTimings: json.execution?.phaseTimings || [],
+        slowestStep: json.execution?.slowestStep || null,
+        phaseFailures: json.execution?.phaseFailures || [],
+        blockedWrites: json.execution?.blockedWrites || [],
       } : null,
       deliverables: inspection.deliverables,
       files: inspection.files,
@@ -553,6 +580,12 @@ async function main() {
     lines.push(`- Exact canary quotes: ${r.quotes?.ok === true ? `verified ${r.quotes.found}/${r.quotes.expected} (RESEARCH.md ${r.quotes.researchFound ?? '?'}/${r.quotes.expected}, CANARIES.md ${r.quotes.canaryFile ? 'read' : 'missing'})` : `not verified (${r.quotes?.found ?? 0}/${r.quotes?.expected ?? 4}; RESEARCH.md ${r.quotes?.researchFound ?? 0}/${r.quotes?.expected ?? 4})`}; built-code markers ${Object.entries(r.canaryMarkers || {}).filter(([, v]) => v).length}/4`);
     lines.push(`- Independent HTTP smoke: ${r.smoke?.ok === true ? 'verified' : r.smoke?.reason || 'not run; cannot claim PASS'}`);
     lines.push(`- Exact ending error / blocker: ${mdEscape(r.error || 'none')}`);
+    if (r.execution?.phaseTimings?.length) {
+      const times = r.execution.phaseTimings.map((t) => `${t.id} ${t.title}: ${(Number(t.durationMs) / 1000).toFixed(1)}s (${t.status || 'done'})`).join('; ');
+      const slow = r.execution.slowestStep;
+      lines.push(`- Step times: ${mdEscape(times)}${slow ? `; slowest: ${slow.id} ${slow.title} ${(Number(slow.durationMs) / 1000).toFixed(1)}s` : ''}`);
+    }
+    if (r.execution?.blockedWrites?.length) lines.push(`- Blocked writes (${r.execution.blockedWrites.length}): ${mdEscape(r.execution.blockedWrites.slice(-4).join(' | '))}`);
     if (r.execution?.reportRoutes?.length) {
       lines.push(`- Route trace: ${mdEscape(r.execution.reportRoutes.map((x) => `${x.route}=${x.status}${x.reason ? `(${x.reason})` : ''}`).join('; '))}`);
     }
