@@ -69,7 +69,7 @@ import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib
 import { createLineEditor } from '../lib/line-editor.mjs';
 import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT, saveQueue } from '../lib/message-queue.mjs';
 import { prepareQuietStartup } from '../lib/startup.mjs';
-import { parseShellPrompt, expandFileMention, stageBigPrompt, buildWorkOrder, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
+import { parseShellPrompt, expandFileMention, stageBigPrompt, buildWorkOrder, buildFileFocusPrompt, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
@@ -3495,6 +3495,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let stallNudges = 0;
   let toolClaimNudges = 0;
   let noChangeRetries = 0;
+  let focusPhaseSeen = '';
   const pendingProjectChecks = new Map();
   const repairedProjectChecks = new Set();
   let projectRepairPrompted = false;
@@ -3712,9 +3713,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       stagedPromptContext.currentPhase = phaseLabel;
       stagedPromptContext.phaseGate = gate;
       if (phases.length) {
-        stagedPromptContext.workOrder = buildWorkOrder(stagedPromptContext, {
-          phaseId: current?.id || '', gate, completedPhases: [...phaseDone],
-        });
+        const focusPhase = current && current.deliverables?.length ? current : null;
+        stagedPromptContext.focusPhaseId = current?.id || '';
+        stagedPromptContext.focusDeliverable = focusPhase ? String(focusPhase.deliverables[0]).replace(/^\.\//, '') : '';
+        stagedPromptContext.workOrder = focusPhase
+          ? buildFileFocusPrompt(stagedPromptContext, focusPhase, { gate })
+          : buildWorkOrder(stagedPromptContext, {
+            phaseId: current?.id || '', gate, completedPhases: [...phaseDone],
+          });
       } else if (stagedPromptContext.workOrder) {
         stagedPromptContext.workOrder = stagedPromptContext.workOrder.replace(/^Current phase: .*$/m, `Current phase: ${phaseLabel}${next ? ` (next: ${next})` : ''}`);
       }
@@ -3729,6 +3735,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // send this instead of the original 100k prompt bytes.
   const bigPromptContinuationForTurn = () => {
     if (!stagedPromptContext?.reference) return '';
+    const focus = typeof stagedPromptContext.focusDeliverable === 'string' ? stagedPromptContext.focusDeliverable.trim() : '';
+    if (focus) {
+      const landed = [...new Set([
+        ...(activeBuildState?.landed || []).map((m) => m?.path).filter(Boolean),
+        ...changed,
+      ].map((f) => String(f).replace(/^\.\//, '')))].slice(0, 12);
+      return landed.length ? `Files already on disk: ${landed.slice(0, 8).join(', ')}.` : '';
+    }
     const parts = [];
     const plan = activeBuildState?.plan?.length ? activeBuildState.plan : (bigPlan?.order || []);
     if (plan.length) parts.push(`[Build state] File plan: ${plan.join(' -> ')}.`);
@@ -5052,6 +5066,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // on to something else (live 2026-12-10: a malformed first
       // write_file was never re-attempted). Only the tool name is ever
       // included — never the raw malformed text.
+      await phaseFlushChain;
+      // After a phase gate passes, start the next deliverable with a clean
+      // short context: only the system prompt + the new phase focus prompt
+      // are sent, never the old phase's spec reads/tool results.
+      const liveFocus = String(stagedPromptContext?.focusPhaseId || '').trim();
+      if (liveFocus && focusPhaseSeen && liveFocus !== focusPhaseSeen &&
+          Array.isArray(messages) && messages.some((m) => m?.role === 'user')) {
+        const sys = messages.find((m) => m?.role === 'system');
+        messages.length = 0;
+        if (sys) messages.push(sys);
+        messages.push({ role: 'user', content: '## Pinned original request (kept intact on disk)' });
+        syncBigPromptContinuation();
+        if (!cleanScreen) console.log(C.dim(`  [phase] Now working one file at a time: ${stagedPromptContext.focusDeliverable || liveFocus}.`));
+      }
+      if (liveFocus) focusPhaseSeen = liveFocus;
       const correction = protocolRetryPending ? {
         role: 'user',
         content: protocolRetryCorrection,
@@ -5103,6 +5132,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               currentPhase: stagedPromptContext?.currentPhase || '',
               nextDeliverable,
             });
+            if (reply && process.env.TERMUX_CALL_TRACE === '1') {
+              const contextChars = messages.reduce((n, m) => n + String(typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')).length, 0);
+              const promptChars = Number.isFinite(reply.promptCharsSent) ? reply.promptCharsSent : contextChars;
+              const calls = Array.isArray(reply.toolCalls) ? reply.toolCalls : [];
+              const outputChars = Number.isFinite(reply.outputCharsReceived)
+                ? reply.outputCharsReceived
+                : String(reply.text || '').length + calls.reduce((n, c) => n + JSON.stringify(c.args || {}).length, 0);
+              const action = calls.map((c) => {
+                const a = c.args || {};
+                const where = a.path || a.file || a.section || '';
+                const size = (c.name === 'write_file' || c.name === 'append_file') ? `(${String(a.content || '').length}c)` : '';
+                return `${c.name}${where ? `:${where}` : ''}${size}`;
+              }).join('|') || `none(text=${String(reply.text || '').length}c)`;
+              const completion = reply.usage?.completion_tokens ?? reply.usage?.output_tokens ?? 'unknown';
+              console.error(`  [call-trace] call=${metrics.completionCalls} model=${reply.servedModel || reply.hordeWorker || model.id} prompt_chars=${promptChars} context_chars=${contextChars} prompt_tokens~=${promptEstimate} output_limit=${reply.maxTokensSent ?? 'unknown'} output_chars=${outputChars} completion_tokens=${completion} truncated=${Boolean(reply.truncated)} action=${action}`);
+            }
             outage.noteSuccess();
             if (agent.stream?.providerWait) {
               agent.stream.providerWait({ state: 'resolved', step: spent + 1, attempt: metrics.completionCalls });
@@ -7566,6 +7611,48 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // prompt filenames instead of the staged file.
           const exactStagedPromptRead = researchKitPrompt() && ['read_file', 'read_range'].includes(call.name) &&
             String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '') === stagedPromptContext?.path;
+          // One file at a time: while the current phase file is missing or
+          // failed its gate, hold writes aimed at a later phase's file.
+          if (root && stagedPromptContext?.phases?.length &&
+              ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
+            const target = String(call.args?.path ?? call.args?.file ?? '').replace(/^\.\//, '');
+            const pending = stagedPromptContext.phases.find((p) => !phaseDone.has(p.id));
+            const pendingIndex = pending ? stagedPromptContext.phases.indexOf(pending) : -1;
+            const pendingFile = pending?.deliverables?.[0] ? String(pending.deliverables[0]).replace(/^\.\//, '') : '';
+            // Only later phases are blocked; repairing an earlier landed file
+            // after a failing test stays allowed.
+            const laterFile = target && pendingFile && target !== pendingFile &&
+              stagedPromptContext.phases.some((p, i) => i > pendingIndex && (p.deliverables || [])
+                .some((f) => String(f).replace(/^\.\//, '') === target));
+            if (laterFile) {
+              heldResults.set(call,
+                `PHASE_ORDER: the required file for the current phase is ${pendingFile}; it is missing or has not passed its gate yet. Nothing was written. Write ${pendingFile} now with write_file, then append_file the rest if cut off; do not write later deliverables first.`);
+              if (agent.verbose || agent.debugTools) console.log(C.amber(`  [phase] Held ${target}; current deliverable ${pendingFile} is not done yet.`));
+              continue;
+            }
+          }
+          // One file at a time: once the current deliverable exists, do not
+          // spend calls reading other workspace files while its gate is red.
+          // Small routes loop on read_file (120 lines, then micro-compacted)
+          // instead of fixing the gate error named in the focus prompt.
+          if (root && stagedPromptContext?.phases?.length &&
+              ['read_file', 'read_range', 'read_files'].includes(call.name)) {
+            const pending = stagedPromptContext.phases.find((p) => !phaseDone.has(p.id));
+            const pendingFile = pending?.deliverables?.[0] ? String(pending.deliverables[0]).replace(/^\.\//, '') : '';
+            if (pendingFile && existsSync(path.join(root, pendingFile))) {
+              const rawTargets = Array.isArray(call.args?.paths)
+                ? call.args.paths
+                : [call.args?.path ?? call.args?.file].filter(Boolean);
+              const other = rawTargets.map((v) => String(v ?? '').replace(/^\.\//, ''))
+                .find((t) => t && t !== pendingFile);
+              if (other) {
+                heldResults.set(call,
+                  `FOCUS_READ_HELD: ${pendingFile} is the current deliverable and already exists, but its phase gate failed. Do NOT read ${other}; fix ${pendingFile} now with write_file, append_file or edit_file using the gate error in the focus prompt.`);
+                if (agent.verbose || agent.debugTools) console.log(C.amber(`  [phase] Held read of ${other}; fix ${pendingFile} now.`));
+                continue;
+              }
+            }
+          }
           const promptPathHit = exactStagedPromptRead ? null : promptPathGuard.check(call, stagedPromptContext);
           agent._promptSectionReadCounts = new Map(promptPathGuard.sectionReadCounts);
           if (promptPathHit) {
