@@ -168,6 +168,17 @@ the fixture out. Run: `node --test tests/failover.test.mjs`.
 `/doctor` probes the pool: Horde alive/dead with model+worker counts,
 venice-guest deliberately unprobed to save its cap, exact fix lines.
 
+## OpenUncensored (paid, opt-in)
+Set `OPENUNCENSORED_API_KEY` to enable the paid OpenAI-compatible route.
+The explicit `deepseek-v4.1-flash-1214-uncensored` and
+`deepseek-v4.1-flash-1214-uncensored-thinking` IDs are registered at
+$0.33 / million uncached input tokens and $1.32 / million output tokens.
+Cached input pricing is provider-side and is not used for local estimates.
+The route is opt-in: it does not silently replace free routes. On 402/429,
+the existing failover policy parks the route and walks other configured
+routes; it does not rotate identities, evade provider quotas, or top up
+credits. Never commit the API key.
+
 ## Env overrides
 `VENICE_GUEST_ENDPOINT` (Worker URL; dead-local `http://127.0.0.1:9` in
 tests), `AIHORDE_API_KEY` (optional, raises Horde priority),
