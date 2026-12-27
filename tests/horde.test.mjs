@@ -6,7 +6,8 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, hordePrompt, hordePromptBudgetChars, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, hordePrompt, hordePromptBudgetChars, hordeRequestedMaxTokens, resetHordeOutputCaps, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { salvageTruncatedWrite } from '../lib/large-write.mjs';
 import { clearHordeWorkerMemory, noteHordeWorkerFailure } from '../lib/models.mjs';
 
 const HORDE_URL = 'https://aihorde.net/api/v2/generate/text/async';
@@ -18,14 +19,20 @@ const hordeModel = {
 const jsonRes = (body) => ({ ok: true, status: 200, json: async () => body });
 let responder;
 let seenSubmit;
+let workersResponder = null;
 const realFetch = globalThis.fetch;
 before(() => {
-  globalThis.fetch = async (url, options) => responder(url, options);
+  globalThis.fetch = async (url, options) => {
+    if (String(url).includes('/workers?type=text')) {
+      return workersResponder ? workersResponder(url, options) : jsonRes([]);
+    }
+    return responder(url, options);
+  };
 });
 // The worker list is cached for 90s in-process; each test stubs its own feed,
 // so the cache is cleared before every one of them (and by hand inside the
 // cache test itself, which counts the probes).
-beforeEach(() => { clearHordeProbeCache(); clearHordeWorkerMemory(); });
+beforeEach(() => { clearHordeProbeCache(); clearHordeWorkerMemory(); workersResponder = null; });
 after(() => { globalThis.fetch = realFetch; });
 
 describe('Horde prompt budget', () => {
@@ -346,6 +353,99 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits[1].params.max_length, 512);
     assert.deepEqual(submits[0].models, ['koboldcpp/L3-8B-Stheno-v3.2-GGUF']);
     assert.deepEqual(submits[1].models, ['koboldcpp/L3-8B-Stheno-v3.2-GGUF']);
+  });
+
+  it('sends the worker declared max_length (1200) instead of the tuned 512 and keeps context inside the worker cap', async () => {
+    resetHordeOutputCaps();
+    const glm = {
+      ...hordeModel,
+      id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
+    };
+    let submitted = null;
+    workersResponder = async () => jsonRes([{
+      name: 'Idunno', online: true, models: [glm.id],
+      max_length: 1200, max_context_length: 20480,
+    }]);
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) {
+        return jsonRes([{ name: glm.id, count: 1, eta: 0 }]);
+      }
+      if (url.endsWith('/async')) {
+        submitted = JSON.parse(options.body);
+        return jsonRes({ id: 'job-glm' });
+      }
+      return jsonRes({ done: true, generations: [{ text: 'hello 1200 cap', finish_reason: 'stop' }] });
+    };
+    const reply = await complete(glm, [{ role: 'user', content: 'say hi' }], {}, [], { maxTokens: 8192 });
+    assert.equal(submitted.params.max_length, 1200);
+    assert.ok(submitted.params.max_context_length >= 4096 && submitted.params.max_context_length <= 20480);
+    assert.equal(reply.maxTokensSent, 1200);
+    assert.equal(hordeRequestedMaxTokens({ maxTokens: 8192 }, glm.id) >= 1200, true);
+    resetHordeOutputCaps();
+  });
+
+  it('marks an unclosed Horde tool call truncated even when the status has no finish_reason', async () => {
+    let submits = 0;
+    const partial = '<tool_call>\n{"name":"write_file","arguments":{"path":"hookwatch/server.mjs","content":"export const x = 1;\\n';
+    responder = async (url) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) { submits += 1; return jsonRes({ id: 'job-cut-noflag' }); }
+      if (url.includes('/status/job-cut-noflag')) return jsonRes({ done: true, generations: [{ text: partial }] });
+      return jsonRes({});
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'write server.mjs' }], {});
+    assert.equal(submits, 1, 'a cut-off reply must not restart the job');
+    assert.equal(reply.truncated, true);
+    assert.deepEqual(reply.toolCalls, []);
+    assert.match(reply.assistantMessage.content, /write_file/);
+  });
+
+  it('returns a cut-off partial tool call instead of resubmitting, so the same file continues with append_file', async () => {
+    let submits = 0;
+    const partial = '<tool_call>{"name":"write_file","arguments":{"path":"hookwatch/server.mjs","content":"export function createServer() {\\n  return { ok: true };\\n';
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) {
+        submits += 1;
+        return jsonRes({ id: 'job-cut' });
+      }
+      if (url.includes('/status/job-cut')) {
+        return jsonRes({ done: true, generations: [{ text: partial, finish_reason: 'length' }] });
+      }
+      return jsonRes({});
+    };
+    const reply = await complete(hordeModel, [{ role: 'user', content: 'write server.mjs' }], {});
+    assert.equal(submits, 1, 'a cut-off reply must not restart the job');
+    assert.equal(reply.truncated, true);
+    assert.deepEqual(reply.toolCalls, []);
+    assert.match(reply.assistantMessage.content, /write_file/);
+    const salvaged = salvageTruncatedWrite(reply.assistantMessage.content);
+    assert.equal(salvaged.path, 'hookwatch/server.mjs');
+    assert.match(salvaged.content, /export function createServer/);
+  });
+
+  it('honours the cap named by a KudosUpfront error instead of forcing 512', async () => {
+    resetHordeOutputCaps();
+    const glm = { ...hordeModel, id: 'koboldcpp/Kudos-Named-Cap-31B' };
+    const submits = [];
+    let n = 0;
+    responder = async (url, options) => {
+      if (url.includes('/status/models')) return jsonRes([{ name: 'koboldcpp/L3-8B-Stheno-v3.2-GGUF', count: 1, eta: 0 }]);
+      if (url.endsWith('/async')) {
+        const body = JSON.parse(options.body);
+        submits.push(body);
+        n += 1;
+        if (n === 1) return errRes(403, { message: 'This request requires upfront kudos; workers serve up to 768 tokens', rc: 'KudosUpfront' });
+        return jsonRes({ id: 'job-kudos' });
+      }
+      return jsonRes({ done: true, generations: [{ text: 'ok', finish_reason: 'stop' }] });
+    };
+    const reply = await complete(glm, [{ role: 'user', content: 'say hi' }], {}, [], { maxTokens: 8192 });
+    assert.equal(submits.length, 2);
+    assert.ok(submits[0].params.max_length > 512, `first request asks large (${submits[0].params.max_length})`);
+    assert.equal(submits[1].params.max_length, 768);
+    assert.equal(reply.maxTokensSent, 768);
+    resetHordeOutputCaps();
   });
 
   it('surfaces Horde\'s own rc and message when every submit rung fails', async () => {

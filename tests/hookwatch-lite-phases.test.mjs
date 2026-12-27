@@ -157,8 +157,8 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     await fs.writeFile(path.join(base, 'server.mjs'), 'export const placeholder = 1;\n');
     const p2Missing = await verifyPhase(root, phase('P2'), opts());
     assert.equal(p2Missing.ok, false);
-    assert.match(p2Missing.reason, /createHmac|ssrf_blocked/);
-    const serverSrc = `import { createHmac, timingSafeEqual } from 'node:crypto';\nexport const replay_log = 'replay_log.jsonl'; export const block = 'ssrf_blocked'; export const dev = 'HOOKWATCH_ALLOW_PRIVATE'; export const signature = 'signature';\nexport const x = [createHmac, timingSafeEqual];\nexport const server = { listen() {} };\n`;
+    assert.match(p2Missing.reason, /stub|placeholder|createHmac|ssrf_blocked/);
+    const serverSrc = `import { createServer as createNodeServer, createHmac, timingSafeEqual } from 'node:http';\nimport crypto from 'node:crypto';\nexport const replay_log = 'replay_log.jsonl'; export const block = 'ssrf_blocked'; export const dev = 'HOOKWATCH_ALLOW_PRIVATE'; export const signature = 'signature';\nexport const x = [createHmac, timingSafeEqual];\nexport function route(pathname) { return /^\\/hook\\/([a-z0-9_-]{1,64})$/.exec(pathname); }\nexport function createServer() { return createNodeServer(() => {}); }\n`;
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc);
     assert.equal(await ok('P2'), true);
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc + 'server.listen(3000);\n');
@@ -170,7 +170,7 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     assert.equal(p2Require.ok, false);
     assert.match(p2Require.reason, /require\(\) in an ES module/);
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc);
-    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), 'export const cli = true;\n');
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), "export const cli = true;\nexport const version = '1.0.0';\nexport function help() { return 'usage'; }\n");
     const p3Bad = await verifyPhase(root, phase('P3'), opts());
     assert.equal(p3Bad.ok, false);
     assert.match(p3Bad.reason, /serve/);
@@ -181,23 +181,24 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     assert.equal(p3Auto.ok, false);
     assert.match(p3Auto.reason, /at import/);
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc);
-    await fs.writeFile(path.join(base, 'index.html'), '<html><body style="background:#111">HookWatch</body></html>\n');
+    await fs.writeFile(path.join(base, 'index.html'), '<!doctype html><html><body style="background:#0f1115;color:#f5f5f5"><main><h1>HookWatch</h1><p>Webhook capture, replay and inspection dashboard with filters and event status badges.</p><button id="refresh">Refresh</button></main><script>document.getElementById("refresh").onclick=()=>fetch("/events");</script></body></html>\n');
     assert.equal(await ok('P5'), true);
 
     // P4 tests: file alone is not enough; a recorded passing test command is required.
-    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\ntest('ok', () => {});\n`);
+    const testsSrc = `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => { assert.equal(1 + 1, 2); });\ntest('ok2', () => { assert.ok(true); });\n`;
+    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), testsSrc);
     const noCommand = await verifyPhase(root, phase('P4'), opts());
     assert.equal(noCommand.ok, false);
     assert.match(noCommand.reason, /no passing test command recorded/);
     assert.equal(await ok('P4', [{ command: 'node --test test/hookwatch.test.mjs', exitCode: 0 }]), true);
     assert.equal(await ok('P4', [{ command: 'node --test test/hookwatch.test.mjs', exitCode: 1 }]), false);
     // A masked exit (echo after a failing test) must not pass: the gate reruns the test file.
-    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\ntest('fails', () => { throw new Error('gate must rerun tests'); });\n`);
+    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => { assert.ok(true); });\ntest('fails', () => { throw new Error('gate must rerun tests'); });\n`);
     const masked = await verifyPhase(root, phase('P4'), opts([{ command: 'timeout 30s node --test test/hookwatch.test.mjs; echo EXIT=$?', exitCode: 0 }]));
     assert.equal(masked.ok, false);
     assert.match(masked.reason, /did not pass when the gate ran/);
-    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\ntest('ok', () => {});\n`);
-    await fs.writeFile(path.join(base, 'README.md'), '# HookWatch\nnpm test\n');
+    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), testsSrc);
+    await fs.writeFile(path.join(base, 'README.md'), '# HookWatch\n\nLocal-first webhook capture, replay and inspection. Run `npm test` and start with `node bin/hookwatch.js serve --host 127.0.0.1 --port 8787`.\n');
     assert.equal(await ok('P6'), true);
 
     // P7 smoke: a real HTTP curl with exit 0 is required.
@@ -209,11 +210,11 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     assert.equal(await ok('P7', [{ ...smokeCmd[0], exitCode: 7 }]), false);
 
     // P8 final report: exact canaries and HMAC/SSRF explanation required.
-    await fs.writeFile(path.join(base, 'RESEARCH.md'), '# Research\nOutcome only.\n');
+    await fs.writeFile(path.join(base, 'RESEARCH.md'), '# Research\nOutcome only. A short note that does not include the mandatory canary lines yet, so the gate must reject it.\n');
     const noCanaries = await verifyPhase(root, phase('P8'), opts());
     assert.equal(noCanaries.ok, false);
     assert.match(noCanaries.reason, /canary/i);
-    await fs.writeFile(path.join(base, 'RESEARCH.md'), `# Research\n${ctx.canaries.join('\n')}\nHMAC-SHA256 with timingSafeEqual. SSRF DNS checks.\n`);
+    await fs.writeFile(path.join(base, 'RESEARCH.md'), `# Research\nPersistence: append-only JSONL was chosen. ${ctx.canaries.join('\n')}\nHMAC-SHA256 with timingSafeEqual. SSRF DNS checks.\n`);
     assert.equal(await ok('P8'), true);
 
     // phasesCompleted persists atomically.
