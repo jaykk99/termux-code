@@ -458,6 +458,7 @@
     "tests/audit-hookwatch-live.test.mjs",
     "tests/split-sessions.test.mjs",
     "tests/full-test-fixes.test.mjs",
-    "tests/tools-sandbox-fixes.test.mjs"
+    "tests/tools-sandbox-fixes.test.mjs",
+    "tests/state-sessions-fixes.test.mjs"
   ]
 }

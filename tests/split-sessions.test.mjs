@@ -141,6 +141,10 @@ test('/split together team: shared plan, note board handoff, file log and one fi
     assert.equal(team.brief, 'write server.mjs and tests');
     assert.deepEqual([...new Set(team.plan.map((s) => s.owner))].sort(), [1, 2]);
 
+    // The old server.mjs on disk must be replaced and recorded by this run.
+    await fs.writeFile(path.join(root, 'server.mjs'), 'export const ok = "updated";\n', 'utf8');
+    await recordSharedFile(root, { from: { number: 1, sessionId: 's1', model: 'main' }, path: 'server.mjs', action: 'wrote', teamId: team.id });
+
     const first = await postTeamNote(root, team.id, { from: 1, answer: 'done: server.mjs, next is tests' });
     assert.equal(first.stepDone.status, 'done');
     assert.equal(first.stepDone.owner, 1);
@@ -580,9 +584,15 @@ test('PTY: /split together shares one plan, notes show in both, handoff is picke
     setup: async ({ project }) => {
       await fs.writeFile(path.join(project, 'server.mjs'), 'export const ok = true;\n', 'utf8');
     },
-    replyFor: ({ allText }) => {
+    replyFor: ({ allText }, seen) => {
       if (allText.includes('[Team mode · session 2')) return { text: 'done: tests', delay: 200 };
-      if (allText.includes('[Team mode · session 1')) return { text: 'done: server.mjs, next is tests', delay: 400 };
+      if (allText.includes('[Team mode · session 1')) {
+        const count = seen.filter((s) => s.allText.includes('[Team mode · session 1')).length;
+        if (count === 1) {
+          return { text: '', toolCalls: [{ name: 'write_file', args: { path: 'server.mjs', content: 'export const ok = "updated";\n' } }], delay: 150 };
+        }
+        return { text: 'done: server.mjs, next is tests', delay: 250 };
+      }
       return { text: 'ANSWER: done.', delay: 80 };
     },
     steps: [

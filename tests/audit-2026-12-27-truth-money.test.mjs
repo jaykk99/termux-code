@@ -6,7 +6,7 @@
  *    txids are not recognised.
  * 3. completionState says verified with open plan steps, open run errors, or
  *    zero work on an existing checked file.
- * 4. prepareQuietStartup archives queued follow-ups instead of restoring them.
+ * 4. prepareQuietStartup restores saved queued followers held, never auto-sent.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -163,7 +163,7 @@ describe('audit 2026-12-27 completion state', () => {
 });
 
 describe('audit 2026-12-27 queued follow-ups', () => {
-  it('a queued follow-up survives one normal launch and runs, then is gone', async () => {
+  it('a saved follow-up is restored held (never auto-sent), runs only after release, then is gone', async () => {
     const root = await temp();
     try {
       const saved = new MessageQueue();
@@ -174,9 +174,13 @@ describe('audit 2026-12-27 queued follow-ups', () => {
       const firstRun = await prepareQuietStartup({ root, queue: first });
       assert.equal(firstRun.restoredItems, 1);
       assert.deepEqual(first.list(), ['follow-up kept for next launch']);
-      assert.equal(first.next(), 'follow-up kept for next launch', 'the restored item runs');
+      assert.equal(first.held, true, 'restored saved queue is held');
+      assert.equal(first.next(), null, 'the restored item never auto-sends');
+      assert.match(firstRun.notice, /not sent automatically/);
       assert.equal(firstRun.archivedQueue, true);
       assert.equal(await loadQueue(root), null);
+      first.held = false; // explicit /queue send
+      assert.equal(first.next(), 'follow-up kept for next launch', 'released item runs');
 
       const second = new MessageQueue();
       const secondRun = await prepareQuietStartup({ root, queue: second });

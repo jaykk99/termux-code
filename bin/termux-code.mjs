@@ -75,7 +75,7 @@ import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBl
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
 import { readBuildInfo, formatBuildLine, staleInstallLine, parseBuildStamp, BUILD_INFO_FILE } from '../lib/build-info.mjs';
-import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, shouldAttemptHotSwitch, hotSwitchEnv, rollbackAppDirs, readFailedMarker, writeFailedMarker, clearFailedMarker, hotRollbackLine, sameCommit, writeBootOk, readBootOk, crashedBeforeBoot, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
+import { hotUpdateTarget, hotUpdateLine, hotReexecArgs, hotUpdateAllowed, hotSwitchAvailable, shouldAttemptHotSwitch, hotSwitchEnv, rollbackAppDirs, readFailedMarker, writeFailedMarker, clearFailedMarker, hotRollbackLine, sameCommit, writeBootOk, readBootOk, crashedBeforeBoot, HOT_UPDATED_ENV, HOT_RESUME_ENV, HOT_POLL_MS } from '../lib/hot-update.mjs';
 import { formatKeymap } from '../lib/keymap.mjs';
 import {
   commitSessionFiles, previewCommit, renderDiff, dirtyFiles, commitsSince,
@@ -13002,7 +13002,7 @@ async function main(workspaceOverride = null) {
     if (!messageQueue.size) messageQueue.push('continue');
     delete process.env[RESUME_ENV];
   }
-  const persistQueue = () => { saveQueue(queueRoot, messageQueue, { sessionId: currentSessionId }).catch(() => {}); };
+  const persistQueue = () => { saveQueue(queueRoot, messageQueue, { sessionId: messageQueue.sessionId || currentSessionId }).catch(() => {}); };
   // Quiet start (2026-12-21): a normal launch queues nothing and restores no
   // old queue items. Only a mid-task hot-update re-exec keeps live follow-ups;
   // a stale queue.json is archived and an unfinished checkpoint prints one
@@ -13268,6 +13268,9 @@ async function main(workspaceOverride = null) {
   }
   currentSessionId = session.meta.id || currentSessionId;
   currentWorkspace = root;
+  // A restored saved queue stays tied to its saved session id; only that
+  // session may auto-send or release it.
+  const queueSessionMatches = () => !messageQueue.sessionId || Boolean(currentSessionId && messageQueue.sessionId === currentSessionId);
   // Sessions saved before the gateway-shape fix can carry poisoned entries
   // (an undefined assistant message serialized as null); drop them here so
   // a poisoned session self-heals instead of failing every later message.
@@ -13410,7 +13413,8 @@ async function main(workspaceOverride = null) {
         }).catch(() => {});
         const text = buildTeamNote({ answer: textAnswer, files: [...replTurnFiles] });
         if (text) {
-          await postTeamNote(root, ctx.teamId, { from: ctx.seat, text, answer: textAnswer }).catch(() => {});
+          const posted = await postTeamNote(root, ctx.teamId, { from: ctx.seat, text, answer: textAnswer }).catch(() => null);
+          if (posted?.notice) console.log(C.amber(`  [team] ${posted.notice}`));
           console.log(C.dim(`  [team] session ${ctx.seat} note: ${text}`));
         }
         const latest = await readTeam(root, ctx.teamId).catch(() => null);
@@ -13418,10 +13422,15 @@ async function main(workspaceOverride = null) {
           const open = (latest.plan || []).filter((s) => s.status !== 'done');
           if (!open.length && !latest.finish) {
             const res = await runTeamFinishCheck(root, ctx.teamId, { by: ctx.seat }).catch(() => null);
+            if (res?.notice) console.log(C.amber(`  [team] ${res.notice}`));
             if (res && !res.already && res.finish) {
-              teamFinishPrinted = true;
-              teamSeen.finishShown = true;
-              console.log(C.green('  ' + res.finish.report));
+              if (res.ok) {
+                teamFinishPrinted = true;
+                teamSeen.finishShown = true;
+                console.log(C.green('  ' + res.finish.report));
+              } else {
+                console.log(C.amber('  ' + res.finish.report));
+              }
             }
           }
         }
@@ -14476,7 +14485,10 @@ async function main(workspaceOverride = null) {
       const text = String(parsed.text || '').trim();
       if (!text) { console.log(C.dim('  Usage: /split note <text>')); return null; }
       const res = await postTeamNote(root, ctx.teamId, { from: ctx.seat, text });
-      if (res) console.log(C.dim(`  [team] session ${ctx.seat}: ${res.note.text}`));
+      if (res) {
+        console.log(C.dim(`  [team] session ${ctx.seat}: ${res.note.text}`));
+        if (res.notice) console.log(C.amber(`  [team] ${res.notice}`));
+      }
       return null;
     }
     if (parsed.action === 'list') {
@@ -14519,7 +14531,9 @@ async function main(workspaceOverride = null) {
       const rec = (await listSplitRecords(root, { includeClosed: true })).find((r) => Number(r.number) === n && r.closed !== true);
       if (!rec) { console.log(C.dim(`  No live split session ${n}. /split list shows them.`)); return null; }
       const res = await stopSplitSession(root, rec);
-      console.log(res.ok ? C.dim(`  closed split session ${n}.`) : C.amber(`  split session ${n} did not stop; pid ${rec.pid}`));
+      console.log(res.ok
+        ? C.dim(`  closed split session ${n}.`)
+        : C.amber(`  split session ${n} did not stop${res.error ? `: ${res.error}` : rec.pid ? `; pid ${rec.pid}` : ''}`));
       return null;
     }
     if (parsed.action !== 'open') return null;
@@ -15828,7 +15842,7 @@ async function main(workspaceOverride = null) {
       splitPromptConsumed = true;
       raw = splitEnv.prompt;
       console.log(C.dim(`  [split] running start prompt: ${queuePreview(raw)}`));
-    } else if (messageQueue.size && !messageQueue.held) {
+    } else if (messageQueue.size && !messageQueue.held && queueSessionMatches()) {
       raw = messageQueue.next();
       persistQueue();
       heldQueueNotice = '';
@@ -15856,11 +15870,18 @@ async function main(workspaceOverride = null) {
     const queueCommand = parseQueueCommand(input);
     if (queueCommand) {
       printQueueLines(applyQueueCommand(messageQueue, queueCommand));
+      if (queueCommand.action === 'send' || (queueCommand.action === 'clear' && !messageQueue.size)) {
+        messageQueue.sessionId = currentSessionId;
+      }
       persistQueue();
       continue;
     }
     if (!input) continue;
     if (messageQueue.held && messageQueue.size && !input.startsWith('/')) {
+      if (!queueSessionMatches()) {
+        console.log(C.amber(`  [queue] held messages belong to session ${messageQueue.sessionId}; /queue clear drops them.`));
+        continue;
+      }
       // A fresh message while the queue is held goes behind the held
       // messages and releases the whole line in order — queue order is
       // never jumped. /queue clear first if the held ones should go.
@@ -16858,9 +16879,10 @@ async function main(workspaceOverride = null) {
       // app dir after the swap always equals `after`, which made
       // every real update report "Already on the latest build".
       const markerAfter = readFailedMarker(path.join(HOME_DIR, '.termux-code'));
+      const runningAppRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
       const switchWillHappen = Boolean(after && before && !sameCommit(after, before)
         && !(markerAfter && sameCommit(after, markerAfter.commit)) && !child.alreadyFailed
-        && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1' && hotUpdateAllowed(process.env));
+        && hotSwitchAvailable({ appRoot: runningAppRoot, runningCommit: before, env: process.env }));
       const swapped = updateSwappedFromLog(log);
       const line = child.alreadyFailed
         ? `Update ${String(child.ref || '').slice(0, 7)} already failed its start smoke; waiting for a newer build.`
