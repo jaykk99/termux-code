@@ -108,8 +108,13 @@ test('436 failed check vetoes verified; passed check leg kept, verified_answer a
   assert.equal(evidence(root, objective, baseline, new Map(), {
     summaryChecks: [{ command: 'npm test', status: 'failed' }],
   }).verified, false);
+  // audit501: verification string alone is self-attested.
   assert.equal(evidence(root, 'do the thing', new Map(), new Map(), {
     verification: 'passed',
+  }).verified, false);
+  assert.equal(evidence(root, 'do the thing', new Map(), new Map(), {
+    verification: 'passed',
+    summaryChecks: [{ command: 'npm test', status: 'passed' }],
   }).verified, true);
   // audit448: verified_answer alone is partial, never verified; paired
   // with a recorded passed check it verifies.

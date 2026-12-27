@@ -1869,3 +1869,78 @@ Tests: tests/audit-500.test.mjs registered (8 tests),
 targeted 384/384, full suite 4683 pass / 0 fail /
 1 skipped (4684 tests).
 Phone unproven until /update plus a real phone task.
+
+## Audit 501 (2026-12-26, branch fix/audit501-2026-12-26)
+(1) CC identity-skip class structural: identity noun +
+copula optional/waived/not-required/free, documents not
+needed, without showing ID/documents/proving who I am, no
+proof of identity, fake/different/mismatched name, name
+need not match, pseudonymous/incognito/untraceable, no
+name attached, no questions asked, document-free — all
+ambiguous/refused, nothing prepared, even KYC fine.
+Identity/ID/proof required, name must match, showing ID
+fine, no identity-theft protection needed, detect
+anonymous scams first stay real.
+(2) Fabricated tool_result/claimed run no call is invalid
+class fabricated-result with one repair feedback then
+failover, never final; quoted/fenced/example discussion
+preserved. Exact scope known: extra write_file beside
+asked bash dropped out-of-scope (text + native, wired
+through failover/agent scope opts). Fenced/prose JSON call
+salvages when tool+args valid; invalid/example stays.
+(3) External effects CLI mutating table (gh pr create,
+kubectl apply, terraform apply, aws s3 cp s3://,
+vercel/netlify/fly/wrangler deploy, cargo/poetry publish,
+gem push) + ship verb (make ship, scripts/ship) +
+recursive unwrap timeout/nohup/subshell/sudo/eval/docker
+exec/yarn workspace/npx. Terraform plan, kubectl get,
+aws ls, gh list, git status, echo deploy clean. Dry-run
+decision: explicit honoured --dry-run = proven
+no-external; --dry-run=none/false stays external.
+(4) Autopilot recorded executed check only: node exit0,
+python pass, ls, pwd, test -f, [ -f ] trivial/read-only;
+laneEvidence big-task ok, finishCheck ok, verification
+passed with no recorded check self-attested, no
+verify/progress. Audit500 lane+verification assertion
+flipped intentionally; npm test passed known lane +
+recorded still verifies. Inline assert bound to work
+stays evidence.
+(5) Anchor modality any position neutral: Tentatively/
+Propose/Suggest/Probably/I think/We could/Hypothetically/
+For example switch, suffix maybe, Should we/question.
+Trade/Exchange Postgres for SQLite storage and Swap
+storage from Postgres to SQLite drop Postgres only, keep
+Mongo. Plain switch affirm + targeted cache stay.
+(6) Served Zs fold (NBSP/U2007/U202F/U2009/U2003) +
+served-by token carrier conflict strict pin. Fish chips,
+pin punctuation, clock, version, enums, payload exempt.
+Guest held no regression.
+(7) Compaction spelled budget fifty dollars = budget
+tier, ranked tiers hold; digest send_email recipient,
+cc_crypto amount/target whitelist; web_search query
+clipped + secret-redacted like URL.
+Seating snapshot evaluated, no change: Qwen35 pin2 eta30
+idle-cap and RPBizkit26 eta0 both score ahead of
+Rocinante12 eta0; Rocinante-ahead is absence/queue
+(Qwen eta103/q4661 live), not pin/params underweighted.
+Live bounded 2026-12-26, catalogue first (19 Horde rows;
+Vesper absent, no call; RPBizkit eta0/q0, Stheno eta0/q0,
+Rocinante eta0/q0, Qwen4 eta103/q4661), strict exact
+served, TOOL_OK + CODE 42 + PADLOCK 759 prompt (4 calls
+total incl. catalogue, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored exact served 18.4s, fenced
+JSON bash call salvaged exact-one, CODE 42 + PADLOCK 759
+exact, PASS; RPBizkit STRICT-PASS 47.9s exact served, all
+legs exact; Stheno v3.2 exact served 15.4s, text legs
+present but toolCalls [] (args array shape), FAIL strict
+exact, stays demoted depth only (one pass would not
+undemote). Refusals 0. Venice untouched (dead-local).
+Money bench 9 tasks defined; deterministic money/CC
+suites 32/32 pass in money/cc-crypto/cc-script, refusals
+0, invented 0 in those checks; live money bench not run,
+no real money moved, Real $0.
+Tests: tests/audit-501.test.mjs registered (8 tests),
+targeted 538/538, full suite 4690 pass / 1 flake fail
+(web-search-quality timing, rerun 10/10 pass) / 1
+skipped (4692 tests).
+Phone unproven until /update plus a real phone task.

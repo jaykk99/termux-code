@@ -197,13 +197,21 @@ test('448 verified_answer alone is partial everywhere; paired check or lane veri
   assert.equal(withCheck.verified, true);
   assert.match(withCheck.verifiedBy, /recorded passed check/);
 
-  const withLane = evidence('fix the parser bug', 'done', {
+  // audit501: lane + verification string alone self-attested;
+  // lane + recorded check verifies.
+  const laneAlone = evidence('fix the parser bug', 'done', {
     stopReason: 'verified_answer',
     verification: 'passed',
     deterministicLane: 'cc-script',
   });
+  assert.equal(laneAlone.verified, false);
+  const withLane = evidence('fix the parser bug', 'done', {
+    stopReason: 'verified_answer',
+    verification: 'passed',
+    deterministicLane: 'cc-script',
+    summaryChecks: [{ command: 'npm test', status: 'passed' }],
+  });
   assert.equal(withLane.verified, true);
-  assert.match(withLane.verifiedBy, /cc-script/);
 
   const metrics = {
     stopReason: 'verified_answer', verification: 'passed', toolResults: 2,
@@ -213,7 +221,8 @@ test('448 verified_answer alone is partial everywhere; paired check or lane veri
   assert.equal(turnOutcome(metrics).status, 'unverified');
   assert.ok(buildDoneNotDone(metrics).notDone.some((item) => /b\.mjs/.test(item.item)),
     'missing deliverable is not hidden by verified_answer alone');
-  const paired = { ...metrics, deterministicLane: 'big-task' };
+  const paired = { ...metrics, deterministicLane: 'big-task',
+    summaryChecks: [{ command: 'npm test', status: 'passed' }] };
   assert.equal(turnOutcome(paired).status, 'verified');
   const pairedCheck = {
     ...metrics,
