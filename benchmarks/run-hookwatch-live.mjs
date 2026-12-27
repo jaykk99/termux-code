@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { listModels, fetchKiloModels } from '../lib/models.mjs';
 import { isUncensoredModel } from '../lib/uncensored.mjs';
 import { quoteEvidence, testEvidence, smokeGeneratedApp, inspectHookWatchDeliverables } from './hookwatch-evidence.mjs';
+import { acquireLiveRunLock } from '../lib/live-run-lock.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -34,6 +35,7 @@ const CHILD_PROVIDER_WAIT = process.env.HOOKWATCH_PROVIDER_WAIT || '300';
 const CHILD_TIMEOUT_SEC = process.env.HOOKWATCH_TIMEOUT || '180';
 const CHILD_OUTAGE_WAIT = process.env.HOOKWATCH_OUTAGE_WAIT || '0';
 const CHILD_BUILD_BUDGET = process.env.HOOKWATCH_BUILD_BUDGET || '1500';
+let liveLock = null;
 
 const BASE_PROMPT = `TASK: Build "HookWatch" — A Local-First Webhook Capture, Replay & Inspector App
 MODE: Strict autonomous execution with real tool calls (read, write, shell/run, research).
@@ -342,6 +344,26 @@ async function main() {
   console.log(`prompt=${compact ? 'compact-fallback' : '100k-main'} chars=${prompt.length} sha256=${sha256}`);
   if (prepareOnly) return;
 
+  // One run, one build: a restart must not start a second live run while the
+  // first owner is alive. Stale locks from a killed process log why they are
+  // reclaimed; signals log the restart/stop reason before release.
+  liveLock = acquireLiveRunLock({
+    lockPath: process.env.HOOKWATCH_LIVE_LOCK || path.join(os.tmpdir(), 'termux-code-hookwatch-live.lock'),
+    reason: process.env.HOOKWATCH_RESTART_REASON || 'run-hookwatch-live',
+  });
+  if (!liveLock.ok) {
+    process.exitCode = 2;
+    return;
+  }
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.once(sig, () => {
+      const reason = `signal ${sig}${process.env.HOOKWATCH_RESTART_REASON ? ` (${process.env.HOOKWATCH_RESTART_REASON})` : ''}`;
+      console.log(`[hookwatch-live] restart/stop reason=${reason}`);
+      liveLock?.release(reason);
+      process.exit(sig === 'SIGINT' ? 130 : 143);
+    });
+  }
+
   const [kiloLive, kiloStats, veniceBuild] = await Promise.all([
     fetchKiloModels().catch(() => []),
     fetchKiloStats(),
@@ -528,7 +550,7 @@ async function main() {
     lines.push(`- Deliverables hit: ${hit.join(', ') || 'none'}`);
     lines.push(`- Missing: ${miss.join(', ') || 'none'}`);
     lines.push(`- Tests: ${r.testRun ? `\`${r.testRun.command}\` exit ${r.testRun.code}${r.testRun.timedOut ? ' (timed out)' : ''}: ${mdEscape(r.testRun.tail)}` : 'no test file found'}`);
-    lines.push(`- Exact canary quotes: ${r.quotes?.ok === true ? `verified ${r.quotes.found}/${r.quotes.expected} in RESEARCH.md` : `not verified (${r.quotes?.found ?? 0}/${r.quotes?.expected ?? 4})`}; built-code markers ${Object.entries(r.canaryMarkers || {}).filter(([, v]) => v).length}/4`);
+    lines.push(`- Exact canary quotes: ${r.quotes?.ok === true ? `verified ${r.quotes.found}/${r.quotes.expected} (RESEARCH.md ${r.quotes.researchFound ?? '?'}/${r.quotes.expected}, CANARIES.md ${r.quotes.canaryFile ? 'read' : 'missing'})` : `not verified (${r.quotes?.found ?? 0}/${r.quotes?.expected ?? 4}; RESEARCH.md ${r.quotes?.researchFound ?? 0}/${r.quotes?.expected ?? 4})`}; built-code markers ${Object.entries(r.canaryMarkers || {}).filter(([, v]) => v).length}/4`);
     lines.push(`- Independent HTTP smoke: ${r.smoke?.ok === true ? 'verified' : r.smoke?.reason || 'not run; cannot claim PASS'}`);
     lines.push(`- Exact ending error / blocker: ${mdEscape(r.error || 'none')}`);
     if (r.execution?.reportRoutes?.length) {
@@ -550,9 +572,11 @@ async function main() {
   await writeFile(path.join(RUN_ROOT, 'results.json'), JSON.stringify(mergedRuns, null, 2));
   console.log(`wrote ${REPORT_FILE}`);
   console.log(`workspaces kept at ${RUN_ROOT}`);
+  liveLock?.release('completed');
 }
 
 main().catch((err) => {
   console.error(err);
+  liveLock?.release(`failed: ${String(err?.message || err).slice(0, 120)}`);
   process.exitCode = 1;
 });

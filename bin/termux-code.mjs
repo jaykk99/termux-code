@@ -3676,6 +3676,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const verdict = await verifyPhase(root, p, {
             commands: phaseCommands,
             canaries: stagedPromptContext.canaries || [],
+            lastReply: stagedPromptContext.lastReply || '',
           });
           if (!verdict.ok) { current = p; gate = verdict.reason || ''; break; }
           phaseDone.add(p.id);
@@ -5496,6 +5497,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     activeStreamDelta = previousDelta;
     narration.stop();
+    if (stagedPromptContext) stagedPromptContext.lastReply = String(reply.text || '').slice(0, 600);
     if (budgetSpent()) return stopForBudget();
 
     if (reply.toolCalls.length) {
@@ -13175,6 +13177,8 @@ async function main(workspaceOverride = null) {
       maxConcurrent: 3,
       // Start all selected routes together; no hedge wait on a slow lead.
       hedgeDelayMs: 0,
+      // Drop any route whose live eta exceeds the per-call wait cap.
+      busyEtaSeconds: activeBigPrompt?.reference ? Math.max(5, Math.round(perCallWaitMs / 1000)) : undefined,
       hedgeHealth: sessionSwarmHealth,
       swarmHealth: sessionSwarmHealth,
       sticky: sessionStickyRoutes,

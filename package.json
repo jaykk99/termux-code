@@ -451,6 +451,7 @@
     "tests/audit-503.test.mjs",
     "tests/audit-route-wait.test.mjs",
     "tests/hookwatch-one-file.test.mjs",
+    "tests/live-run-lock.test.mjs",
     "tests/audit-hookwatch-live.test.mjs"
   ]
 }

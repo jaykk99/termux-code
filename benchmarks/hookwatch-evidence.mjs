@@ -56,8 +56,10 @@ export async function inspectHookWatchDeliverables(app, { prompt = '', answer = 
   const testRels = files.filter(isTestFile);
   const testText = testRels.map(rel => contents.get(rel) ?? '').join('\n');
   const researchRel = files.find(rel => /(?:^|\/)RESEARCH\.md$/i.test(rel));
+  const canariesRel = files.find(rel => /(?:^|\/)CANARIES\.md$/i.test(rel));
   const readmeRel = files.find(rel => /(?:^|\/)README\.md$/i.test(rel));
   const research = researchRel ? (contents.get(researchRel) ?? '') : '';
+  const canaryText = canariesRel ? (contents.get(canariesRel) ?? '') : '';
   const readme = readmeRel ? (contents.get(readmeRel) ?? '') : '';
   let pkg = null;
   try { pkg = JSON.parse(contents.get('package.json') ?? 'null'); } catch { pkg = null; }
@@ -91,7 +93,9 @@ export async function inspectHookWatchDeliverables(app, { prompt = '', answer = 
     'CANARY_REQ_02 present': files.some(rel => /CANARY_REQ_02/.test(contents.get(rel) ?? '')),
     'CANARY_REQ_03 present': files.some(rel => /CANARY_REQ_03/.test(contents.get(rel) ?? '')),
   };
-  const quotes = quoteEvidence(prompt, research, answer);
+  const quotes = quoteEvidence(prompt, research, canaryText, answer);
+  quotes.researchFound = quoteEvidence(prompt, research).found;
+  quotes.canaryFile = canariesRel || null;
   // Built code must carry all four canary requirement markers (test names or
   // comments), not only the exact quote lines in RESEARCH.md.
   const canaryMarkers = {};
