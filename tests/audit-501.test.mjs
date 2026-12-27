@@ -318,9 +318,12 @@ test('501 served: Zs fold + served-by carrier conflict strict; exemptions + gues
     { repairClasses: ['invalid_json'] },
     { text: 'other\u00a0model' },
     { content: 'served by other*model' },
+    // HookWatch Horde sizing metadata beside exact pin: honest.
+    { maxTokensSent: 1024, promptCharsSent: 1926, outputCharsReceived: 13 },
   ]) {
     assert.equal(conflict(extra), false, JSON.stringify(extra));
   }
+  assert.equal(conflict({ zorpSent: 3 }), true, 'unknown sent stem conflicts');
   // Guest held, no regression.
   const guest = { id: 'x', provider: 'gateway', auth: 'none', free: true,
     label: 'x uncensored', backend: { label: 'guest' } };
