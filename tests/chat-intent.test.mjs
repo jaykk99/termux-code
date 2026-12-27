@@ -258,11 +258,11 @@ describe('chat turns through turn()', () => {
       const text = lines.join('\n').replaceAll(/\x1b\[[0-9;]*m/g, '');
       assert.match(text, /Step 1\/\d+: /);
       assert.match(text, /file todo\.js/);
-      assert.match(text, /Did: wrote todo\.js/);
+      assert.match(text, /writing todo\.js/);
       assert.match(text, /No answer: tried /);
       assert.match(text, /horde\/slow-worker \(timeout\)/);
       assert.match(text, /kilo\/empty-worker \(no reply\)/);
-      assert.match(text, /· step .+ · file todo\.js · next: stop this pass/);
+      assert.match(text, /· step .+ · file todo\.js · next: I will stop here and save the work/);
       assert.doesNotMatch(text, /Snag: nothing answered this time/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });

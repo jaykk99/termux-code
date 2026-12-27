@@ -177,8 +177,8 @@ test('a budget-exhausted staged run stops by itself with one plain line and no e
     const failed = (metrics.phaseFailures || []).find((f) => f.id === 'P4');
     assert.ok(failed, 'P4 was marked failed');
     assert.ok(metrics.phaseBlocked, 'blocked state recorded');
-    assert.match(metrics.phaseBlockedLine || logs.join('\n'), /Build stopped:.*failed steps: P4 Tests.*Next:/);
-    assert.ok(logs.some((l) => /Build stopped:.*failed steps: P4 Tests.*Next:/.test(l)), 'one plain line names failed step and next action');
+    assert.match(metrics.phaseBlockedLine || logs.join('\n'), /I stopped the build:.*failed steps: P4 Tests.*next:/);
+    assert.ok(logs.some((l) => /I stopped the build:.*failed steps: P4 Tests.*next:/.test(l)), 'one plain line names failed step and next action');
     const decision = autoContinueDecision(metrics, { continuations: 0 });
     assert.equal(decision.action, 'stop');
     assert.match(decision.reason, /failed steps: P4/);

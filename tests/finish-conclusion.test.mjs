@@ -171,9 +171,9 @@ describe('bounded failure endings', () => {
       // Done / Not done yet / Next. The bounded honest ending and
       // the full report are not dumped on screen.
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Did: wrote impossible\.mjs$/m);
-      assert.match(text, /^\s*Did: wrote test\/impossible\.test\.mjs$/m);
-      assert.match(text, /^\s*Snag: the check failed/m);
+      assert.match(text, /^\s*writing impossible\.mjs$/m);
+      assert.match(text, /^\s*writing test\/impossible\.test\.mjs$/m);
+      assert.match(text, /^\s*test failed, fixing it/m);
       assert.match(text, /^\s*Not done yet: the check failed 3 times/m);
       assert.doesNotMatch(text, /NODE_TEST|TESTS_PROTECTED|npm install|jest/i);
       // Full detail still saved for /details: exact check, why, next.
@@ -205,7 +205,7 @@ describe('bounded failure endings', () => {
       assert.equal(metrics.stopReason, 'repeated_tool_call');
       assert.equal(calls, 3, 'second unknown tool stops the turn');
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Did: wrote x\.mjs$/m);
+      assert.match(text, /^\s*writing x\.mjs$/m);
       assert.doesNotMatch(text, /tools that do not exist/);
       const saved = await savedReport(root);
       assert.match(saved, /# Full task report \(paused work\)/);
@@ -256,7 +256,7 @@ describe('SIGTERM total report', () => {
     child.stderr.on('data', (c) => { stderr += c; });
     const code = await new Promise((resolve) => child.on('close', resolve));
     assert.equal(code, 143);
-    assert.match(stderr, /SIGTERM received/);
+    assert.match(stderr, /The run was interrupted/);
     assert.match(stdout, /Build the tracker and run the tests/);
     assert.match(stdout, /src\/store\.mjs/);
     assert.match(stdout, /## Not done yet/);

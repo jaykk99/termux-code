@@ -343,7 +343,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(replies.length, 0);
       assert.ok(lines.some(line => line.includes('local-marker.txt')));
       assert.ok(lines.some(line => line.includes('No tool ran for that reply')));
-      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. Checkpoint saved; the task continues automatically or /resume picks it up.')));
+      assert.ok(lines.some(line => line.includes('Earlier tool results recorded this turn: 1. I saved the work; the task continues automatically or /resume picks it up.')));
       assert.ok(!lines.some(line => /say continue/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -398,7 +398,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(out, null); // still unfinished at the hard ceiling
       assert.equal(calls, 10); // five windows of two steps
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
-      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (10/10); 10 tool results recorded.')));
+      assert.ok(lines.some((l) => l.includes('I stopped before finishing because the step budget ran out (10/10); 10 tool results recorded.')));
       assert.equal(metrics.stopReason, 'step_budget');
       assert.equal(checkpoints, 11); // one per tool result plus final budget checkpoint
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -415,7 +415,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
       assert.equal(out, null);
       assert.equal(calls, 40); // five windows of eight, not a hard stop at eight
       assert.equal(lines.filter((l) => l.includes('[deep]')).length, 4);
-      assert.ok(lines.some((l) => l.includes('Task incomplete: model-step budget reached (40/40); 40 tool results recorded.')));
+      assert.ok(lines.some((l) => l.includes('I stopped before finishing because the step budget ran out (40/40); 40 tool results recorded.')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -736,7 +736,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         assert.match(saved, /# Full task report \(paused work\)/);
         assert.match(saved, /## Not done yet/);
         assert.match(saved, /Horde blocked access/);
-        assert.match(saved, /Task saved\. Resume from the checkpoint when a provider is available\./);
+        assert.match(saved, /I saved the work\. Type \/resume when a free route is available\./);
         assert.match(saved, /Check pending — check: provider routes\. Why: every provider route failed/);
         assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
         if (verbose) {
@@ -747,7 +747,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         } else {
           assert.deepEqual(metrics.providerAttemptDetails, ['1. horde: IP access block (HTTP 403)']);
           assertCleanScreen(lines);
-          assert.match(text, /^\s*No answer: tried horde\/a \(access blocked\).*· step .*· file .*· next: stop/m);
+          assert.match(text, /^\s*No answer: tried horde\/a \(access blocked\).*· step .*· file .*· next: I will stop here and save the work/m);
           assert.doesNotMatch(text, /Horde blocked access|Task interrupted by provider failure/);
         }
       }
@@ -769,7 +769,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(displayed, /Horde queue timed out/);
       assert.match(displayed, /not a quota error/);
       assert.match(displayed, /different provider/);
-      assert.match(displayed, /Task checkpoint saved/);
+      assert.match(displayed, /I saved the work/);
       assert.doesNotMatch(displayed, /Every uncensored provider failed/);
       assert.ok(!lines.some((line) => /cool down for 10 minutes/i.test(line)));
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -802,8 +802,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(metrics.stopReason, 'provider_error');
       assert.equal(metrics.verification, 'not_run');
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Did: wrote todo\.js$/m);
-      assert.match(text, /^\s*No answer: tried kilo\/model \(service error\).*· step .*· file todo\.js · next: stop/m);
+      assert.match(text, /^\s*writing todo\.js$/m);
+      assert.match(text, /^\s*No answer: tried kilo\/model \(service error\).*· step .*· file todo\.js · next: I will stop here and save the work/m);
       assert.doesNotMatch(text, /Checks: none run|HTTP 503/);
       // Exact, never vague: check, why, next step — in the saved
       // full report, which /details reprints, not dumped on screen.
@@ -812,7 +812,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.match(saved, /Wrote: todo\.js/);
       assert.match(saved, /Checks: none run/);
       assert.match(saved, /Check pending — check: npm test \(never ran\)\. Why: every provider route failed/);
-      assert.match(saved, /Next: wait for a provider to answer, then resume/);
+      assert.match(saved, /Next: wait for a free route to answer, then type \/resume to pick it up/);
       assert.doesNotMatch(saved, /say "continue"/i);
       assert.doesNotMatch(saved, /Task is not verified/);
       assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
@@ -847,10 +847,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'provider_error');
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Snag: the check failed/m);
-      assert.match(text, /^\s*Did: ran the tests, they passed$/m);
+      assert.match(text, /^\s*test failed, fixing it/m);
+      assert.match(text, /^\s*test passed$/m);
       assert.doesNotMatch(text, /Checks: npm run lint failed|HTTP 503/);
-      assert.match(text, /^\s*No answer: tried kilo\/model \(service error\).*· step .*· next: stop/m);
+      assert.match(text, /^\s*No answer: tried kilo\/model \(service error\).*· step .*· next: I will stop here and save the work/m);
       // The outstanding check is still named exactly, in the saved
       // full report; a passing sibling check does not verify the task.
       const saved = await savedReport(root);
@@ -1046,8 +1046,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       // Clean screen: Did + one plain snag + Done/Not done yet/Next.
       // No raw check output, no diagnosis dump, no paused-work box.
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Did: wrote todo\.js$/m);
-      assert.match(text, /^\s*Snag: the check could not finish\. Your edits are still saved\.$/m);
+      assert.match(text, /^\s*writing todo\.js$/m);
+      assert.match(text, /^\s*the check could not finish; your edits are still saved\.$/m);
       assert.match(text, /^\s*Not done yet: the check timed out/m);
       assert.doesNotMatch(text, /starting-local-test|handing the diagnosis back/);
       assert.ok(!lines.some(line => line.trim() === 'Done.'), 'model Done. claim is not printed as the result');
@@ -1407,7 +1407,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(saved?.prompt, codingMessages().at(-1).content);
       assert.equal(saved?.stopReason, 'no_implementation_evidence');
       assert.equal(saved?.changed, false);
-      assert.ok(lines.some(line => line.includes('Task checkpoint saved')));
+      assert.ok(lines.some(line => line.includes('I saved the work')));
       assert.equal(lines.filter(l => l.includes('asking it to act')).length, 1);
       assert.ok(!lines.some(l => l.includes('Continuing: task has unverified steps')));
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -1561,7 +1561,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       ));
       assert.equal(out, null);
       assert.ok(!lines.some(line => line.includes('Found an unfinished task checkpoint')));
-      assert.ok(lines.some(line => line.includes('Task checkpoint saved')));
+      assert.ok(lines.some(line => line.includes('I saved the work')));
       assert.deepEqual(await readTaskCheckpoint(root, 'sess-A'), firstCheckpoint);
       const secondCheckpoint = await readTaskCheckpoint(root, 'sess-B');
       assert.equal(secondCheckpoint?.prompt, secondRequest);

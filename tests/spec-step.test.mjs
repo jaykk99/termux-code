@@ -53,8 +53,8 @@ test('plain request: spec step holds code writes, bounded repair feeds exact err
   assert.equal(existsSync(join(root, 'app-spec.json')), false, 'invalid spec not written');
   assert.deepEqual(readdirSync(root).filter((f) => f !== '.termux-code'), []);
   assert.ok(logs.some((l) => l.includes('SPEC_FIRST') || l.includes('Held write_file')));
-  assert.ok(logs.some((l) => l.includes('app-spec authoring failed because app_spec validation failed 4 times')));
-  assert.ok(logs.some((l) => l.includes('no stub file was written')));
+  assert.ok(logs.some((l) => l.includes('I stopped because the app plan was not valid after app_spec validation failed 4 times')));
+  assert.ok(logs.some((l) => l.includes('Nothing was written')));
 });
 
 test('plain request: model-authored app_spec spec expands 1000+ line app, tests pass, verified_answer', async () => {

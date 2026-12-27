@@ -172,7 +172,7 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     await fs.writeFile(path.join(base, 'server.mjs'), 'export const placeholder = 1;\n');
     const p2Missing = await verifyPhase(root, phase('P2'), opts());
     assert.equal(p2Missing.ok, false);
-    assert.match(p2Missing.reason, /stub|placeholder|createHmac|ssrf_blocked/);
+    assert.match(p2Missing.reason, /no real content|createHmac|ssrf_blocked/);
     const serverSrc = `import { createServer as createNodeServer } from 'node:http';\nimport crypto, { createHmac, timingSafeEqual } from 'node:crypto';\nexport const replay_log = 'replay_log.jsonl'; export const block = 'ssrf_blocked'; export const dev = 'HOOKWATCH_ALLOW_PRIVATE'; export const signature = 'signature';\nexport const x = [createHmac, timingSafeEqual];\nexport function route(pathname) { return /^\\/hook\\/([a-z0-9_-]{1,64})$/.exec(pathname); }\nexport function createServer() { return createNodeServer(() => {}); }\n`;
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc);
     assert.equal(await ok('P2'), true);

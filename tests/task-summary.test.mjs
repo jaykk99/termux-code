@@ -87,7 +87,7 @@ test('provider-dead ending with no work still reports where things stand', () =>
   assert.match(text, /Stopped: model provider failed/);
   assert.match(text, /No files changed\./);
   assert.match(text, /Check pending — check: no check ran\. Why: every provider route failed/);
-  assert.match(text, /Next: wait for a provider to answer, then resume/);
+  assert.match(text, /Next: wait for a free route to answer, then type \/resume to pick it up/);
   assert.doesNotMatch(text, /say "continue"/i);
   assert.doesNotMatch(text, /Task is not verified\./);
 });

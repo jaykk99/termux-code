@@ -32,7 +32,7 @@ test('error ending before any tool still gets full total report', () => {
   for (const section of SECTIONS) assert.ok(text.includes(section), section);
   assert.match(text, /Files: 1 changed, 120 lines/);
   assert.match(text, /- horde\/model-a: timeout/);
-  assert.match(text, /Next step: wait for a provider to answer, then resume/);
+  assert.match(text, /Next step: wait for a free route to answer, then type \/resume to pick it up/);
   assert.doesNotMatch(text, /say "continue"/i);
 });
 

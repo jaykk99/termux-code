@@ -292,7 +292,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       assert.deepEqual(sleeps, [30_000, 60_000]);
       assert.equal(metrics.outageCycles, 2);
       assert.match(await readFile(path.join(root, 'hello.txt'), 'utf8'), /hi/);
-      assert.ok(lines.some((l) => l.includes('waiting') && l.includes('before trying again') && l.includes('task checkpoint saved')), lines.join('\n'));
+      assert.ok(lines.some((l) => l.includes('waiting') && l.includes('before trying again') && l.includes('i saved the work')), lines.join('\n'));
       assert.ok(!lines.some((l) => l.includes('outage cycle') || l.includes('Every route')), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -325,8 +325,8 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
         const banner = lines.find(l => l.includes('before trying again'));
         assert.ok(banner, lines.join('\n'));
         assert.doesNotMatch(banner, /outage cycle|parked|route/);
-        if (mode === 'blocked') assert.match(banner, /no task checkpoint saved/);
-        else assert.match(banner, /task checkpoint saved/);
+        if (mode === 'blocked') assert.match(banner, /could not save the work/);
+        else assert.match(banner, /i saved the work/);
       } finally { await rm(root, { recursive: true, force: true }); }
     }
   });
@@ -368,7 +368,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
         'resume record exists before the first provider call, not only after a wipeout');
       assert.match(earlyCheckpoint.prompt, /lighthouse/);
       assert.ok(narrationLines.some((l) => /providers unavailable/.test(l) &&
-        /checkpoint saved/.test(l) && /trying the routes again in/.test(l)),
+        /i saved the work/.test(l) && /trying the routes again in/.test(l)),
         narrationLines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -495,7 +495,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       assert.equal(out, null);
       assert.equal(calls, 2, 'one outage cycle, then the budget stops it');
       assert.equal(metrics.stopReason, 'provider_error');
-      assert.ok(lines.some((l) => l.includes('task checkpoint saved')), lines.join('\n'));
+      assert.ok(lines.some((l) => l.includes('i saved the work')), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

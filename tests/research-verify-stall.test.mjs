@@ -355,7 +355,7 @@ describe('research deliverable cap (live thrash 2026-12-17)', () => {
       assert.equal(metrics.finishCheck?.ok, false, JSON.stringify(metrics.finishCheck));
       assert.ok((metrics.remainingDeliverables || []).some((d) => /package\.json/.test(d)),
         JSON.stringify(metrics.remainingDeliverables));
-      assert.ok(lines.some((l) => /research cap reached.*Missing deliverable package\.json/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /research reached its cap.*Missing deliverable package\.json/.test(l)), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -388,7 +388,7 @@ describe('research deliverable cap (live thrash 2026-12-17)', () => {
         }));
       assert.equal(out, null, lines.join('\n'));
       assert.equal(metrics.stopReason, 'research_unverified', lines.join('\n'));
-      assert.ok(lines.some((l) => /research cap reached/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /research reached its cap/.test(l)), lines.join('\n'));
       assert.ok((metrics.remainingDeliverables || []).some((d) => /Zebra|cite only fetched/.test(d)),
         JSON.stringify(metrics.remainingDeliverables));
       // Bounded: cap is 10 research calls, so the turn ends near there,

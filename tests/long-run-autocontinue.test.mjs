@@ -179,7 +179,7 @@ describe('long-run auto-continue', () => {
       assert.equal(agent.metrics.autoContinuations, 3);
       assert.equal(agent.metrics.stopReason, 'budget');
       assert.ok(escalations >= 1, 'route escalation ran during the no-progress slices');
-      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Still left: .+\. I saved the work; type \/resume to pick it up\./.test(l)), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -223,7 +223,7 @@ describe('long-run auto-continue', () => {
       assert.equal(out, null);
       assert.equal(calls, 3, 'initial slice plus two continuations, then the ceiling stops it');
       assert.equal(agent.metrics.autoContinuations, 2);
-      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Still left: .+\. I saved the work; type \/resume to pick it up\./.test(l)), lines.join('\n'));
       const report = await readFile(path.join(root, '.termux-code/last-report.md'), 'utf8');
       assert.match(report, /Run limits: at most 3 time slices and 2h00m \(7200000 ms\) total wall time/);
       assert.match(report, /stopped: hard ceiling on total time slices reached \(3 slices\)/);
@@ -266,7 +266,7 @@ describe('long-run auto-continue', () => {
       assert.equal(calls, 2, `one fresh slice then the total wall ceiling stops it\n${lines.join('\n')}`);
       assert.equal(agent.metrics.autoContinuations, 1);
       assert.equal(agent.deadlineMs, 2500, 'fresh slice is capped by the remaining total wall time');
-      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Still left: .+\. I saved the work; type \/resume to pick it up\./.test(l)), lines.join('\n'));
       assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
       const report = await readFile(path.join(root, '.termux-code/last-report.md'), 'utf8');
       assert.match(report, /Run limits: at most 121 time slices and 2s \(2500 ms\) total wall time/);

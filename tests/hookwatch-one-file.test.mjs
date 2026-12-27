@@ -218,7 +218,7 @@ test('second ok', () => { assert.ok(true); });
     const elapsed = Date.now() - started;
     assert.equal(verdict.ok, false);
     assert.match(verdict.reason, /hung: node --test did not exit within 900ms/);
-    assert.match(verdict.reason, /killed child \(SIGTERM then SIGKILL\)/);
+    assert.match(verdict.reason, /stopped the test process after the timeout/);
     assert.match(verdict.reason, /last output:/);
     assert.match(verdict.reason, /LEAK_HANDLE_MARKER/);
     assert.ok(elapsed < 6000, `leak test was killed promptly (${elapsed}ms)`);

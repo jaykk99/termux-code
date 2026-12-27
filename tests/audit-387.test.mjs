@@ -205,7 +205,7 @@ describe('snag re-arm (audit 387 handoff)', () => {
     assert.equal(isRealCheckCommand('echo test'), false);
     assert.equal(isRealCheckCommand('npm test'), true);
     assert.equal(isRealCheckCommand('node --test tests/x.test.mjs'), true);
-    assert.equal(didLine({ name: 'bash', args: { command: 'echo test' } }, { ok: true }), 'Did: ran a command');
+    assert.equal(didLine({ name: 'bash', args: { command: 'echo test' } }, { ok: true }), 'ran a command');
   });
   it('forget matches exact path token only', () => {
     const d = createNarrationDeduper();

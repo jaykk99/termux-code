@@ -134,7 +134,7 @@ test('P5 rejects a 1-byte index.html write as a stub and retries with the real d
     await fs.writeFile(path.join(root, 'hookwatch', 'index.html'), '1');
     const bypass = await verifyPhase(root, p5, { commands: [], canaries: ctx.canaries });
     assert.equal(bypass.ok, false);
-    assert.match(bypass.reason, /stub/);
+    assert.match(bypass.reason, /no real content yet/);
 
     const real = '<!doctype html><html><head><meta charset="utf-8"><title>HookWatch</title>' +
       '<style>body{background:#0f1115;color:#f5f7fa}</style></head><body>' +
@@ -448,7 +448,7 @@ test('per-step budget stops a P4 step that keeps calling a slow route and fails 
     assert.equal(calls, 1, 'no further model call after the budget was hit');
     const failure = (metrics.phaseFailures || []).find((f) => f.id === 'P4' || /^P4\b/.test(String(f.phase || '')));
     assert.ok(failure, 'P4 was marked failed');
-    assert.match(failure.reason, /step budget 3s exceeded/);
+    assert.match(failure.reason, /ran out of time after 3s/);
     assert.match(failure.reason, /hookwatch\/test\/hookwatch\.test\.mjs is missing/);
     const timing = (metrics.phaseTimings || []).find((t) => t.id === 'P4');
     assert.equal(timing?.status, 'failed');

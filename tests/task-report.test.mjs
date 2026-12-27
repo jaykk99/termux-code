@@ -178,8 +178,8 @@ test('scripted multi-step task prints clean screen and saves the full report', a
     // no full-report dump, tool headers, step list or route plumbing.
     assert.ok(!text.includes('# Full task report'), 'clean screen: full report not dumped by default');
     assert.ok(!text.includes(prompt), 'verbatim prompt stays in the saved report, not on screen');
-    assert.match(text, /Did: wrote greet\.mjs/);
-    assert.match(text, /Did: ran the tests, they passed/);
+    assert.match(text, /writing greet\.mjs/);
+    assert.match(text, /test passed/);
     assert.match(text, /Still missing: write and run tests/);
     assert.match(text, /Done: what landed is saved\./);
     assert.match(text, /Not done yet: the rest of the task\./);
@@ -231,7 +231,7 @@ test('unverified scripted ending reports exact check, reason and next step', asy
     // tool headers or bracket tags. The exact check/reason/next step
     // detail lives in the saved report /details shows.
     assert.doesNotMatch(text, /# Full task report/);
-    assert.match(text, /Did: wrote note\.txt/);
+    assert.match(text, /writing note\.txt/);
     assert.match(text, /Done: what landed is saved\./);
     assert.match(text, /Not done yet: /);
     assert.match(text, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);

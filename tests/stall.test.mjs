@@ -238,7 +238,7 @@ describe('heartbeat wait line', () => {
   });
   it('calm line says checkpoint saved and same step resumes, never Stuck on', () => {
     const line = stallNarrationLine({ routeLabel: 'horde/x', idleMs: 105_000 });
-    assert.match(line, /No new output from horde\/x after 105s; checkpoint saved, switching route and resuming the same step/);
+    assert.match(line, /No new output from horde\/x after 105s; I saved the work, switching route and resuming the same step/);
     assert.doesNotMatch(line, /Stuck on/i);
     const busy = stallNarrationLine({ routeLabel: 'horde/x', idleMs: 240_000, processing: true, jobId: 'job-1' });
     assert.match(busy, /Still waiting on horde\/x job_id=job-1 — the provider reported processing/);

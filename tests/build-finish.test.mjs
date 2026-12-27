@@ -294,9 +294,9 @@ describe('wall-clock build budget', () => {
       assert.equal(calls, 0, 'no model call after the budget is spent');
       assert.equal(metrics.stopReason, 'budget');
       assert.equal(metrics.wallBudgetReached, true);
-      assert.ok(lines.some((l) => /\[budget\] Build wall-clock budget \(7m\) reached; stopping without asking the model for more work/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /\[budget\] Build wall-clock budget \(7m\) reached; I stopped before asking for more work/.test(l)), lines.join('\n'));
       assert.match(metrics.unverified?.reason || '', /build wall-clock budget.*before the build was verified/i);
-      assert.match(metrics.unverified?.nextStep || '', /re-run the same prompt to resume from the saved build state/);
+      assert.match(metrics.unverified?.nextStep || '', /type \/resume to pick up the saved build/);
       const report = await readFile(path.join(root, '.termux-code/last-report.md'), 'utf8');
       assert.match(report, /## Not done yet/);
       assert.match(report, /build wall-clock budget/i);

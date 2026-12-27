@@ -246,7 +246,7 @@ describe('hard plan-step no-progress cap (35m45s on step 1)', () => {
       assert.equal(out, null);
       assert.ok(calls <= 6, `stopped after ${calls} calls`);
       assert.ok(lines.some((l) => l.includes('[plan-cap]') && /skipping that part/.test(l)), lines.slice(-25).join('\n'));
-      assert.ok(lines.some((l) => l.includes('[plan-cap]') && /hard plan-step cap/.test(l)), lines.slice(-25).join('\n'));
+      assert.ok(lines.some((l) => l.includes('[plan-cap]') && /limit/.test(l)), lines.slice(-25).join('\n'));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

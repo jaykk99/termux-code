@@ -285,11 +285,11 @@ export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code
   const signalMetrics = active?.agent ? (active.agent.metrics ||= {}) : null;
   if (signalMetrics && !signalMetrics.plainChat) {
     if (!signalMetrics.stopReason || signalMetrics.stopReason === 'incomplete') signalMetrics.stopReason = 'cancelled';
-    signalMetrics.reportError ??= `stopped by ${signal} (external timeout or kill) before finishing; checkpoint kept; resume from it when ready`;
+    signalMetrics.reportError ??= 'I stopped before finishing. I saved the work; type /resume to pick it up.';
     signalMetrics.unverified ??= {
       check: 'project check',
-      reason: `the process was stopped by ${signal} before the task finished`,
-      nextStep: 'resume from the checkpoint; the check runs before finishing',
+      reason: 'the run was stopped before the task finished',
+      nextStep: 'type /resume to pick it up; the check runs before it finishes',
     };
   }
   // Journal first, sync: whatever happens next, the next launch can
@@ -308,7 +308,7 @@ export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code
   try {
     if (active?.print && !active.agent?.metrics?.plainChat) {
       const metrics = (active.agent.metrics ||= {});
-      console.error(`\n  [interrupt] ${signal} received; printing the full report from the recorded facts.`);
+      console.error('\n  The run was interrupted. Here is where it got to.\n');
       await active.print();
       // One-shot JSON/stream-json callers still need the final result state
       // when a signal stops the process before the normal output path runs.
@@ -1523,7 +1523,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             task: !plainChat && (hasDoneClaim(value) || cs.state === 'verified'),
             // A direct answer keeps its lines: a haiku has three, a list of
             // five names has five. Only progress updates stay at two lines.
-            ...(plainChat ? { maxLines: 20, maxChars: 2000 } : {}),
+            ...(plainChat ? { maxLines: 40, maxChars: 4000, userPrompt: m.reportPrompt || '' } : {}),
           });
         })();
     if (holdForCaller) {
@@ -2446,7 +2446,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   // Clean-screen no-answer line: routes tried and why each gave nothing,
   // the step and file being worked on, and what happens next.
-  const emitNoAnswerLine = ({ err = null, routes = [], next = 'stop this pass; checkpoint saved', key = 'provider-nothing-answered' } = {}) => {
+  const emitNoAnswerLine = ({ err = null, routes = [], next = 'I will stop here and save the work', key = 'provider-nothing-answered' } = {}) => {
     if (!cleanScreen) return false;
     const rows = [];
     const add = (route, kind, message, reason = '') => {
@@ -2672,7 +2672,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         status: failedStatus, message: failedMessage, kind: failedKind, latencyMs: event.latencyMs ?? null,
       };
       (metrics.providerErrors ||= []).push(failedRecord);
-      console.error(`  [provider-error] route=${failedRoute} http=${failedStatus ?? 'none'} kind=${failedKind} message=${failedMessage}`);
+      if (!cleanScreenEnabled(agent) || agent.verbose) {
+        console.error(`  [provider-error] route=${failedRoute} http=${failedStatus ?? 'none'} kind=${failedKind} message=${failedMessage}`);
+      }
       recordReportRoute(metrics.reportRoutes, failedRoute, failedKind === 'quota/rate limit' || failedKind === 'IP access block' ? 'parked' : 'failed', failedKind);
       providerLastFailure = { route: failedRoute, kind: failedKind };
       const failureKind = classifyAttemptFailure(failedKind);
@@ -3296,7 +3298,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       console.log(C.red(`  [real-tx] ${line}`));
     }
     metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []).filter((x) => !/real transaction test:/i.test(String(x))), issue.item])];
-    noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or testnet stub and report the transaction hash or the real error');
+    noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or test network and report the transaction hash or the real error');
     return { state, issue, line };
   };
   // Nudge for the research-first gate below: same 2-per-turn cap;
@@ -3458,7 +3460,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           (missing.length && !reasons[reason]?.includes('still open') ? openSuffix : ''),
         missing.length
           ? `resume the task to finish ${missing[0]}, then the check runs`
-          : 'resume the task from the checkpoint; the check runs before finishing');
+          : 'type /resume to pick it up; the check runs before finishing');
     }
     // Unresolved checks are summary facts: the closing summary (printed
     // once by turn() on every ending) names them instead of a second box.
@@ -3468,10 +3470,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (!root || agent.isSubagent) return;
     const savedTask = await saveTaskCheckpoint(reason);
     if (metrics.hordePause) {
-      if (savedTask) metrics.hordePauseRecovery = 'Task saved. Resume from the checkpoint when a provider is available.';
+      if (savedTask)     metrics.hordePauseRecovery = 'I saved the work. Type /resume when a free route is available.';
       else {
         const target = lastCheckpointFailure?.path || checkpointPath(root, agent.sessionId ?? null);
-        metrics.hordePauseRecovery = `Task checkpoint could not be saved at ${target}; state is kept in memory.`;
+        metrics.hordePauseRecovery = `I could not save the work at ${target}; state is kept in memory.`;
       }
       return;
     }
@@ -3489,13 +3491,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // owner to type continue; only a real ending names the resume path.
     const autoContinues = agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates &&
       !agent.metrics?.plainChat && autoContinueDecision(metrics, {}).action === 'continue';
-    if (!cleanScreen) if (autoContinues) console.log(C.dim('  [recovery] Task checkpoint saved; continuing the task automatically.'));
+    if (!cleanScreen) if (autoContinues) console.log(C.dim('  [recovery] I saved the work; continuing the task automatically.'));
     // A one-shot process exits, so it cannot continue in the same session.
     // Name the real resume path: --resume for a named session, a same-prompt
     // re-run for a stateless one (its 'unsaved' checkpoint).
-    else if (agent.oneShot && agent.sessionId) { if (!cleanScreen) console.log(C.dim(`  [recovery] Task checkpoint saved. Resume it with: termux-code --resume ${agent.sessionId} -p "continue"`)); }
-    else if (agent.oneShot) { if (!cleanScreen) console.log(C.dim('  [recovery] Task checkpoint saved. Re-run the same prompt in this workspace to pick up from it.')); }
-    else { if (!cleanScreen) console.log(C.dim('  [recovery] Task checkpoint saved. The same run continues automatically; /resume picks it up in a new session.')); }
+    else if (agent.oneShot && agent.sessionId) { if (!cleanScreen) console.log(C.dim(`  [recovery] I saved the work. Resume it with: termux-code --resume ${agent.sessionId} -p "continue"`)); }
+    else if (agent.oneShot) { if (!cleanScreen) console.log(C.dim('  [recovery] I saved the work. Re-run the same prompt in this workspace to pick up from it.')); }
+    else { if (!cleanScreen) console.log(C.dim('  [recovery] I saved the work. The same run continues automatically; /resume picks it up in a new session.')); }
   };
   // No closing box here: turn() prints one end-of-task summary on every
   // ending (verified, unverified, blocked, provider-dead) from the facts
@@ -3554,8 +3556,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     metrics.budgetLimitMs = agent.buildBudgetMs || null;
     let stagedBudgetLine = '';
     const stagedNextAction = phaseFailed?.size
-      ? 'fix the failed steps and rerun the build, or resume from the saved checkpoint'
-      : 'rerun with a larger --build-budget, or resume from the saved checkpoint';
+      ? 'fix what failed and run the build again, or type /resume to pick it up'
+      : 'run it again with a larger --build-budget, or type /resume to pick it up';
     if (stagedBuild) {
       metrics.stagedBudgetSpent = true;
       stagedBudgetLine = stagedStopPlainLine({ budgetText: budgetText.toLowerCase() });
@@ -3575,7 +3577,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? 'the same run checks progress and starts a fresh slice while work remains'
         : stagedBuild
           ? stagedNextAction
-          : `re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: ${resumePath}`);
+          : `type /resume to pick up the saved build, or raise --build-budget; resume: ${resumePath}`);
     // A spent slice is a boundary for an auto-continuing run: the caller
     // checks progress and starts a fresh slice of the same length with the
     // checkpoint, files, plan and checks carried over. A non-auto call
@@ -3584,11 +3586,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ? `  [budget] ${budgetText}; time slice ended (${metrics.toolResults} tool result(s) recorded). Checking progress for a fresh slice in the same run.`
       : stagedBuild
         ? `  ${stagedBudgetLine}`
-        : `  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
+        : `  [budget] ${budgetText}; I stopped before asking for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
-      catch { if (!cleanScreen) console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+      catch { if (!cleanScreen) console.log(C.amber('  [session] I could not save the work; recent progress may be lost.')); }
     }
     return null;
   };
@@ -3721,7 +3723,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       !stagedPromptContext.phases.some((p) => /real\s+transaction|real[-_ ]?tx|transaction\s+test/i.test(`${p?.id || ''} ${p?.title || ''}`))) {
     stagedPromptContext.phases = [...stagedPromptContext.phases, {
       id: 'RTX', title: 'Real transaction test', kind: 'real-tx',
-      does: 'Run the real transaction test after the simulation against a local chain or testnet stub; report the transaction hash or the real error.',
+      does: 'Run the real transaction test after the simulation against a local chain or test network; report the transaction hash or the real error.',
       deliverables: [], verify: 'recorded real transaction test command with a transaction hash',
     }];
   }
@@ -3837,15 +3839,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       : 'no failed steps';
     const pendingText = pending ? `; pending: ${pending.id} ${pending.title}` : '';
     const nextAction = failed.length
-      ? 'fix the failed steps and rerun the build, or resume from the saved checkpoint'
-      : 'rerun with a larger --build-budget, or resume from the saved checkpoint';
-    return `Build stopped: ${budgetText ? `${budgetText}; ` : ''}${failedText}${pendingText}. Next: ${nextAction}.`;
+      ? 'fix what failed and run the build again, or type /resume to pick it up'
+      : 'run it again with a larger --build-budget, or type /resume to pick it up';
+    return `I stopped the build: ${budgetText ? `${budgetText}; ` : ''}${failedText}${pendingText}. I saved the work; next: ${nextAction}.`;
   };
   const announceStagedBlocked = ({ budgetText = '', stopReason = 'phase_blocked', nextAction = '' } = {}) => {
     const failed = stagedFailedSteps();
     const action = nextAction || (failed.length
-      ? 'fix the failed steps and rerun the build, or resume from the saved checkpoint'
-      : 'rerun with a larger --build-budget, or resume from the saved checkpoint');
+      ? 'fix what failed and run the build again, or type /resume to pick it up'
+      : 'run it again with a larger --build-budget, or type /resume to pick it up');
     const line = stagedStopPlainLine({ budgetText });
     metrics.phaseBlocked = { failed, nextAction: action, line, ...(budgetText ? { budgetSpent: true } : {}) };
     if (stopReason) metrics.stopReason = stopReason;
@@ -4161,14 +4163,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (current.kind === 'smoke') phaseCompleted.add('smoke');
         if (current.kind === 'report') phaseCompleted.add('canary-evidence');
         await queuePhaseFlush();
-        if (!cleanScreen) console.log(C.amber(`  [step-budget] ${current.id} ${current.title} passed the gate on disk.`));
+        if (!cleanScreen) console.log(C.amber(`  [step-budget] ${current.id} ${current.title} passed its check.`));
         return { expired: true };
       }
     }
     if (phaseDone.has(current.id)) return { expired: true };
     const gateReason = verdict?.reason || stagedPromptContext.phaseGate || 'step did not verify on disk';
     const failure = await failCurrentStagedPhase({
-      reason: `step budget ${Math.round(budgetMs / 1000)}s exceeded after ${Math.round(elapsedMs / 1000)}s; gate on disk failed: ${gateReason}`,
+      reason: `the step ran out of time after ${Math.round(elapsedMs / 1000)}s; the check did not pass yet: ${plainReason(gateReason)}`,
       toolResults: stepToolResults,
       stopReason: 'step_budget_exceeded',
       promoteFallbackPass: true,
@@ -4915,7 +4917,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     printAnswer(summary);
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
-      catch { if (!cleanScreen) console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+      catch { if (!cleanScreen) console.log(C.amber('  [session] I could not save the work; recent progress may be lost.')); }
     }
     return summary;
   };
@@ -5355,7 +5357,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ...(metrics.remainingDeliverables || []),
         ...blocked.failed.map((f) => `${f.phase || f.id} failed: ${f.reason || 'step did not verify'}`),
       ])];
-      noteUnverified('build steps', `phase blocked: ${blocked.failed.length} step(s) failed`, blocked.nextAction);
+      noteUnverified('build steps', `${blocked.failed.length} build steps did not pass`, blocked.nextAction);
       await reportTaskCheckpoint('phase_blocked');
       if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* best effort */ } }
       return null;
@@ -5387,7 +5389,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           ? `app_spec validation failed ${specPhase.failures} times (limit ${SPEC_MAX_ATTEMPTS} attempts)`
           : `the spec step did not finish within ${SPEC_MAX_STEPS} model steps`;
         const errLines = specPhase.lastErrors?.length ? specPhase.lastErrors.join('; ') : 'no validation result was returned';
-        const note = `Turn incomplete: app-spec authoring failed because ${why}. Exact reason: ${errLines}. Nothing was generated and no stub file was written.`;
+        const note = `I stopped because the app plan was not valid after ${why}. Reason: ${errLines}. Nothing was written.`;
         if (!cleanScreen) console.log(C.amber('  [spec] ' + note));
         metrics.stopReason = 'spec_authoring_failed';
         metrics.specAuthoring = {
@@ -5420,14 +5422,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         messages.push({ role: 'user', content: `[Plan-step cap] No real progress on ${capState.planStep} for ${formatElapsed(capState.ageMs)} (hard cap ${formatElapsed(capState.capMs)}). That part is skipped/blocked. Move to the next unfinished part now and do it a completely different way. Do not return to the skipped part this turn.` });
         notePlanProgress();
       } else {
-        const note = `Turn incomplete: no real progress on ${capState.planStep} for ${formatElapsed(capState.ageMs)} (hard plan-step cap ${formatElapsed(capState.capMs)}). Stopping honestly instead of sitting on one plan step; checkpoint kept.`;
+        const note = `I stopped because ${capState.planStep} made no progress for ${formatElapsed(capState.ageMs)} (limit ${formatElapsed(capState.capMs)}). I saved the work; type /resume to pick it up.`;
         if (!cleanScreen) console.log(C.amber('  [plan-cap] ' + note));
         metrics.stopReason = 'plan_step_timeout';
         metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []),
           `${capState.planStep} made no real progress for ${formatElapsed(capState.ageMs)} and hit the hard plan-step cap`])];
         noteUnverified(observedCheckCommand || agent.verify?.command || 'project check',
-          `no real progress on ${capState.planStep} within the hard cap`,
-          'resume from the checkpoint, or split that part smaller');
+          `no real progress on ${capState.planStep} within the time limit`,
+          'type /resume to pick it up, or split that part smaller');
         await reportTaskCheckpoint('plan_step_timeout');
         if (agent.checkpoint) await agent.checkpoint();
         return null;
@@ -5751,7 +5753,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                   console.error(`  [step-budget] ${pending.id} ${pending.title} model call stopped at ${Math.round((capRecord.capMs || 0) / 1000)}s cap`);
                 } else {
                   const callFailure = sanitizeSurfaceLine(renderError(err), { max: 240, fallback: 'provider call failed (upstream response body hidden)' });
-                  console.error(`  [provider-error] step=${pending.id} call failed: ${callFailure}`);
+                  if (!cleanScreenEnabled(agent) || agent.verbose) {
+                    console.error(`  [provider-error] step=${pending.id} call failed: ${callFailure}`);
+                  }
                 }
                 const expiredNow = await expireStagedPhaseIfOverBudget();
                 if (expiredNow?.stop) {
@@ -5824,7 +5828,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const outageCheckpoint = await saveTaskCheckpoint('provider_outage');
             if (agent.checkpoint) {
               try { await agent.checkpoint(); }
-              catch { if (!cleanScreen) console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+              catch { if (!cleanScreen) console.log(C.amber('  [session] I could not save the work; recent progress may be lost.')); }
             }
             const waitText = formatElapsed(decision.delayMs);
             // Say which all-down shape it was: J's instant stop read as
@@ -5839,7 +5843,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 : decision.kind === 'refused'
                   ? 'Every route refused or returned nothing usable'
                   : 'Every route timed out or is down';
-            const saveStatus = outageCheckpoint ? 'Task checkpoint saved' : 'No task checkpoint saved';
+            const saveStatus = outageCheckpoint ? 'I saved the work' : 'I could not save the work';
             // Recorded in full for the end report either way.
             (metrics.outageWaits ||= []).push({
               kind: decision.kind, cycle: decision.cycle, maxCycles: decision.maxCycles,
@@ -5863,7 +5867,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // and the countdown to the next try, refreshed on a
             // tick instead of sitting silent for the whole park.
             const waitStartedAt = Date.now();
-            workStatus.failed(`every route is unavailable right now, waiting ${waitText} before trying again (outage cycle ${decision.cycle}/${decision.maxCycles})`);
+            workStatus.failed(`no route answered right now; waiting ${waitText} before trying again`);
             const narrateWait = () => {
               const remaining = Math.max(0, decision.delayMs - (Date.now() - waitStartedAt));
               narration.start(
@@ -6009,7 +6013,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           err.emptyRepliesOnly
             ? 'every completed provider attempt returned no usable reply before the wait limit'
             : 'every provider route was still busy or down at the wait limit',
-          'resume from the checkpoint');
+          'type /resume to pick it up');
         if (!cleanScreen) console.log(C.amber('  [provider] ' + formatProviderBusy(failedRoute, { waitedMs: providerElapsedMs, detail: 'wait limit reached' }).line));
         if (err.providerFailures?.length) {
           metrics.providerFailures = err.providerFailures;
@@ -6021,12 +6025,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else if (agent.verbose) {
           if (!cleanScreen) console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
         }
-        emitNoAnswerLine({ err, next: 'stop this pass; checkpoint saved' });
+        emitNoAnswerLine({ err, next: 'I will stop here and save the work' });
         if (!cleanScreen) console.log(C.amber('  [provider] No answer this turn — every route was still busy or down at the limit. Ask again, or /model to switch brains.'));
         await reportTaskCheckpoint('provider_wait_limit');
         if (agent.checkpoint) {
           try { await agent.checkpoint(); }
-          catch { if (!cleanScreen) console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+          catch { if (!cleanScreen) console.log(C.amber('  [session] I could not save the work; recent progress may be lost.')); }
         }
         return null;
       }
@@ -6042,7 +6046,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (cleanScreen) {
-          emitNoAnswerLine({ err, next: 'stop this pass; checkpoint saved' });
+          emitNoAnswerLine({ err, next: 'I will stop here and save the work' });
         } else if (!metrics.hordePause) console.log(
           '\n' +
             box(lines.map((line, i) => (i > 1 ? C.dim(line) : line)), {
@@ -6056,7 +6060,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.reportError = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
         if (cleanScreen) {
-          emitNoAnswerLine({ err, next: 'stop this pass; checkpoint saved' });
+          emitNoAnswerLine({ err, next: 'I will stop here and save the work' });
         }
         else {
           console.log('\n' + box(wrap(unavailable.line, width() - 6), { title: C.red('provider unavailable'), colour: C.red }));
@@ -6078,8 +6082,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
         'every provider route failed before the task finished',
-        'wait for a provider to answer, then resume; the task checkpoint is kept');
-      if (!cleanScreen) if (!metrics.hordePause) console.log(C.amber('  [workflow] Task interrupted by provider failure; checkpoint saved so continue resumes exactly here.'));
+        'wait for a free route to answer, then type /resume to pick it up');
+      if (!cleanScreen) if (!metrics.hordePause) console.log(C.amber('  [workflow] Task interrupted by a provider failure; the task is paused at this point.'));
       await reportTaskCheckpoint('provider_error');
       // Also checkpoint on the first completion failure, before any tool
       // result exists. Keep the provider error as the original stop reason.
@@ -6125,16 +6129,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (verified) return verified;
         if (!cleanScreen) console.log(C.red('  [tools] Stopped: every model tried returned invalid tool requests, even after correction retries. No tool ran for that reply.'));
         if (metrics.toolResults > 0) {
-          if (!cleanScreen) console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. Checkpoint saved; the task continues automatically or /resume picks it up.`));
+          if (!cleanScreen) console.log(C.amber(`  [workflow] Earlier tool results recorded this turn: ${metrics.toolResults}. I saved the work; the task continues automatically or /resume picks it up.`));
         }
         metrics.stopReason = 'tool_protocol_error';
         noteUnverified(observedCheckCommand || agent.verify?.command || 'tool calls',
           'every model tried returned invalid tool requests, even after correction retries',
-          'resume from the checkpoint');
+          'type /resume to pick it up');
         await reportTaskCheckpoint('tool_protocol_error');
         if (agent.checkpoint) {
           try { await agent.checkpoint(); }
-          catch { if (!cleanScreen) console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+          catch { if (!cleanScreen) console.log(C.amber('  [session] I could not save the work; recent progress may be lost.')); }
         }
         return null;
       }
@@ -6446,7 +6450,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               stillWorking = true;
               continue;
             }
-            const note = `Turn incomplete: ${progress.outputFile} does not cite the sources it used.`;
+            const note = `I stopped because ${progress.outputFile} does not cite the sources it used.`;
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             if (!cleanScreen) console.log(C.amber('  [citations] ' + note));
             metrics.stopReason = 'output_file_uncited';
@@ -6469,7 +6473,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 stillWorking = true;
                 continue;
               }
-              const note = `Turn incomplete: ${progress.outputFile} does not show the fetched excerpt it used.`;
+              const note = `I stopped because ${progress.outputFile} does not show the fetched excerpt it used.`;
               if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
               metrics.stopReason = 'research_no_excerpt';
               metrics.remainingDeliverables = [note];
@@ -6499,7 +6503,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               stillWorking = true;
               continue;
             }
-            const note = `Turn incomplete: ${progress.outputFile} is not verified (${analysis.issues.map((i) => i.detail).join('; ')}).`;
+            const note = `I stopped because ${progress.outputFile} is not verified (${analysis.issues.map((i) => i.detail).join('; ')}).`;
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             if (!cleanScreen) console.log(C.amber('  [research-gate] ' + note));
             metrics.stopReason = 'research_unverified';
@@ -6565,7 +6569,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (progress.blocked) {
             console.log(C.amber(`  [real-tx] ${line}`));
             metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []).filter((x) => !/real transaction test:/i.test(String(x))), issue.item])];
-            noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or testnet stub and report the transaction hash or the real error');
+            noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or test network and report the transaction hash or the real error');
           } else if (realTxNudges < 2 && claimFinishNudge('real-tx')) {
             realTxNudges += 1;
             console.log(C.amber(`  [real-tx] ${line} Asking for the real transaction test (round ${realTxNudges}/2).`));
@@ -6573,13 +6577,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           } else {
-            const note = `Turn incomplete: ${line}`;
+            const note = `I stopped because ${line}`;
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             console.log(C.red(`  [real-tx] ${note}`));
             metrics.stopReason = issue.code === 'real_transaction_failed' ? 'real_transaction_failed' : 'real_transaction_not_run';
             metrics.verification = 'failed';
             metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []).filter((x) => !/real transaction test:/i.test(String(x))), issue.item])];
-            noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or testnet stub and report the transaction hash or the real error');
+            noteUnverified('real transaction test', issue.reason, 'run the real transaction test against a local chain or test network and report the transaction hash or the real error');
             await reportTaskCheckpoint(metrics.stopReason);
             if (agent.checkpoint) await agent.checkpoint();
             return null;
@@ -6724,7 +6728,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
-          const note = `Turn incomplete: simulation without labelled SIMULATION + real test (${flowCheck.issues.join('; ')}).`;
+          const note = `I stopped because the simulation is missing a labelled SIMULATION note and a real test (${flowCheck.issues.join('; ')}).`;
           noteUnverified('real test after simulation', flowCheck.issues.join('; '), 'label the simulation SIMULATION, then run the real test');
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.amber('  [simulation] ' + note));
@@ -6756,7 +6760,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
-          const note = `Turn incomplete: simulation markers remain in changed files (${simulation.map((f) => `${f.path}:${f.line}`).join(', ')}). Replace them with the real implementation, then run the check.`;
+          const note = `I stopped because simulation markers remain in changed files (${simulation.map((f) => `${f.path}:${f.line}`).join(', ')}). Replace them with the real implementation, then run the check.`;
           noteUnverified(agent.verify?.command || 'project check',
             `simulation markers remain at ${simulation.map((f) => `${f.path}:${f.line}`).join(', ')}`,
             'replace the simulation with the real implementation');
@@ -6806,8 +6810,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               continue;
             }
             const note = fakeKeys.length
-              ? `Turn incomplete: an API key literal remains in changed files (${fakeKeys.map((f) => `${f.path}:${f.line}`).join(', ')}). Use the keyless tier or an env key by name; a hardcoded or placeholder key is not done.`
-              : `Turn incomplete: integration code for ${need.topic} was written with no successful research this turn, so it is guessed. Research the docs, fix the integration, then run the check.`;
+              ? `I stopped because an API key is written in changed files (${fakeKeys.map((f) => `${f.path}:${f.line}`).join(', ')}). Use the keyless tier or an env key by name; a made-up key is not done.`
+              : `I stopped because integration code for ${need.topic} was written without checking the docs this turn, so it is a guess. Research the docs, fix the integration, then run the check.`;
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             if (!cleanScreen) console.log(C.amber('  [research] ' + note));
             metrics.verification = 'failed';
@@ -6863,7 +6867,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               recordSummaryCheck(metrics.summaryChecks, 'syntax check', 'failed');
               const limit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
               if (verifyAttempts >= limit) {
-                if (!cleanScreen) console.log(C.red(`\n  [verify] still failing after ${limit} fix attempts. Stopping here so you can take a look.`));
+                if (!cleanScreen) console.log(`\n  The check is still failing after ${limit} tries. I stopped so you can look.`);
                 metrics.verification = 'failed';
                 metrics.stopReason = 'verification_failed';
                 metrics.verifyBlocker = {
@@ -6957,7 +6961,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           stillWorking = true;
           continue;
         }
-        const note = `Turn incomplete: ${todoGate.open.length} todo item(s) are still open.`;
+        const note = `I stopped because ${todoGate.open.length} plan item(s) are still open.`;
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         if (!cleanScreen) console.log(C.amber('  [todos] ' + note));
         metrics.stopReason = 'todos_open';
@@ -7037,7 +7041,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           stillWorking = true;
           continue;
         }
-        const note = `Turn incomplete: ${progress.outputFile} was never saved.`;
+        const note = `I stopped because ${progress.outputFile} was never saved.`;
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
         if (!cleanScreen) console.log(C.amber('  [artifact] ' + note));
         metrics.stopReason = 'output_file_unwritten';
@@ -7122,7 +7126,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // exit-0 false success (live 2026-12-16 cd: gate fired
           // twice, source URL still unprinted, finished 0; ca rerun-m
           // budget starvation fell through to success).
-          const note = 'Turn incomplete: spec drift unresolved after two re-anchor nudges.';
+          const note = 'I stopped because the work drifted from the plan after two reminders.';
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.amber('  [spec] ' + note));
           metrics.stopReason = 'spec_drift_unresolved';
@@ -7175,7 +7179,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
-          const note = `Turn incomplete: ${sc.unmet.length} request line(s) remain unmet or unproven.\n${sc.unmetText}`;
+          const note = `I stopped because ${sc.unmet.length} parts of your request are still not done.\n${sc.unmetText}`;
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.red('  [self-check] ' + note));
           metrics.stopReason = 'request_lines_unmet'; metrics.verification = 'failed';
@@ -7248,7 +7252,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             continue;
           }
           if (metrics.moneyLane && !metrics.moneyLane.ok) metrics.moneyLane = { ...metrics.moneyLane, ok: false };
-          const note = `Turn incomplete: money check failed: ${reportIssues[0].message}`;
+          const note = `I stopped because the money check failed: ${reportIssues[0].message}`;
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.red('  [money-report] ' + note));
           metrics.stopReason = 'money_report_unverified';
@@ -7443,7 +7447,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
-          const note = 'Turn incomplete: the current-facts answer does not cite a fetched source.';
+          const note = 'I stopped because the answer does not cite a fetched source.';
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.amber('  [citations] ' + note));
           metrics.stopReason = 'answer_uncited';
@@ -7470,7 +7474,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
-          const note = 'Turn incomplete: the answer did not show the fetched excerpt it used.';
+          const note = 'I stopped because the answer did not show the fetched excerpt it used.';
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.amber('  [citations] ' + note));
           metrics.stopReason = 'answer_no_excerpt';
@@ -7529,7 +7533,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             stillWorking = true;
             continue;
           }
-          const note = `Turn incomplete: deterministic finish check failed: ${gate.issues[0].message}`;
+          const note = `I stopped because the final check failed: ${gate.issues[0].message}`;
           if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
           if (!cleanScreen) console.log(C.red(`  [finish-check] ${note}`));
           metrics.stopReason = 'finish_check_failed'; metrics.verification = 'failed';
@@ -7595,8 +7599,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             return text;
           }
           const note = progress.blocked
-            ? 'Resumed coding task was blocked. Checkpoint kept.'
-            : 'Resumed coding task is still open: no passing check confirmed the work yet. Checkpoint kept.';
+            ? 'Resumed coding task was blocked. I saved the work; type /resume to pick it up.'
+            : 'Resumed coding task is still open: no passing check confirmed it yet. I saved the work; type /resume to pick it up.';
           if (!metrics.unverified) noteUnverified(v?.command || observedCheckCommand || 'project check',
             progress.blocked ? 'the resumed task is blocked' : checkRerunBlockReason(v?.command) || 'no passing check has run against the final state yet',
             'run the check against the final state');
@@ -7667,7 +7671,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (changed.size || progress.coding) {
             noteUnverified(v?.command || observedCheckCommand || 'project check',
               'the model returned an empty final reply before the check passed',
-              'resume from the checkpoint');
+              'type /resume to pick it up');
             await reportTaskCheckpoint('empty_answer');
           }
           return null;
@@ -7734,7 +7738,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       const verifyLimit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
       if (verifyAttempts >= verifyLimit) {
-        if (!cleanScreen) console.log(C.red(`\n  [verify] still failing after ${verifyLimit} fix attempts. Stopping here so you can take a look.`));
+                        if (!cleanScreen) console.log(`\n  The check is still failing after ${verifyLimit} tries. I stopped so you can look.`);
         metrics.stopReason = 'verification_failed';
         metrics.verifyBlocker = {
           check: v.command,
@@ -7786,7 +7790,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             ? 'Verification needs interactive approval'
             : 'Verification was declined';
           if (recoveredCoding) {
-            const note = explanation + '. The resumed coding task is still open; checkpoint kept.';
+            const note = explanation + '. The coding task is still open. I saved the work; type /resume to pick it up.';
             if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
             if (!cleanScreen) console.log(C.amber('  [recovery] ' + note));
             noteUnverified(v.command, explanation.toLowerCase(),
@@ -7840,7 +7844,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (verifyRun.passed) {
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
-        console.log(cleanScreen ? C.dim('  Did: ran the tests, they passed') : toolResult(`passed (${sanitizeNarrationText(v.command, { max: 140 })})`, { ok: true }));
+        console.log(cleanScreen ? C.dim('  test passed') : toolResult(`passed (${sanitizeNarrationText(v.command, { max: 140 })})`, { ok: true }));
         if (reply.text) printAnswer(reply.text);
         return reply.text ?? '';
       }
@@ -7885,7 +7889,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const tail = log.slice(-11).join('\n').slice(-6000);
         if (cleanScreen) {
           const line = (agent._snagDeduper ||= createNarrationDeduper())
-            .note(`verify-could-not-finish|${v.command}`, '  Snag: the check could not finish. Your edits are still saved.');
+            .note(`verify-could-not-finish|${v.command}`, '  the check could not finish; your edits are still saved.');
           if (line) console.log(C.amber(line));
         }
         else { console.log(toolResult(tail ? status + '\n' + tail : status, { ok: false })); console.log(C.amber('  [verify] ' + note)); }
@@ -9626,8 +9630,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           const savedModule = await saveTaskCheckpoint('module_progress');
           const progressLine = bigBuildProgressLine(bigState());
           if (progressLine) metrics.bigBuildProgress = progressLine;
-          narration.note(`Module ${landed.path} · ${landed.lines} lines${savedModule ? ' · checkpoint saved' : ''}`);
-          if (agent.verbose) console.log(C.dim(`  [big-build] ${landed.path} · ${landed.lines} lines total · ${formatElapsed(Date.now() - turnStartedAt)} elapsed${savedModule ? ' · checkpoint saved' : ''}`));
+          narration.note(`Module ${landed.path} · ${landed.lines} lines${savedModule ? ' · work saved' : ''}`);
+          if (agent.verbose) console.log(C.dim(`  [big-build] ${landed.path} · ${landed.lines} lines total · ${formatElapsed(Date.now() - turnStartedAt)} elapsed${savedModule ? ' · work saved' : ''}`));
           if (progressLine) console.log(C.dim(`  ${progressLine}`));
         }
         if (typeof agent.onChanged === 'function') agent.onChanged(paths);
@@ -10531,7 +10535,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       recon: progress.recon,
       outputFile: progress.outputFile,
     })) {
-      const note = `Turn incomplete: ${progress.researchTurns} research calls with no file written. The deliverable was never started, so nothing is verified.`;
+      const note = `I stopped because ${progress.researchTurns} research calls ran with no file written, so nothing is verified.`;
       if (!cleanScreen) console.log(C.amber('  [research] ' + note));
       metrics.stopReason = 'research_without_writing';
       await reportTaskCheckpoint('research_without_writing');
@@ -10587,7 +10591,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ...(capFinishGate && !capFinishGate.ok ? capFinishGate.issues.slice(0, 8).map((i) => i.message) : []),
       ];
       const uncited = !check?.ok;
-      const note = `Turn incomplete: research cap reached (${progress.researchTurns} research calls) and ${progress.outputFile} is not verified${issues.length ? ` (${issues.join('; ')})` : uncited ? ' (does not cite enough independent fetched domains)' : ''}. Stopping instead of gathering forever.`;
+      const note = `I stopped because research reached its cap after ${progress.researchTurns} calls and ${progress.outputFile} is not verified${issues.length ? ` (${issues.join('; ')})` : uncited ? ' (it does not cite enough independent fetched domains)' : ''}. I did not keep searching forever.`;
       if (!cleanScreen) console.log(C.amber('  [research-gate] ' + note));
       metrics.stopReason = capFinishGate && !capFinishGate.ok ? 'finish_check_failed' : uncited && !issues.length ? 'output_file_uncited' : 'research_unverified';
       metrics.remainingDeliverables = [
@@ -10603,7 +10607,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // once, then stop with the blocker named instead of grinding.
     const failureDecision = repeatedFailureDecision({ count: failureRepeat?.count ?? 0, nudged: failureRepeatNudged });
     if (failureDecision === 'stop') {
-      const note = `Turn incomplete: the same check failed identically ${failureRepeat.count} times with no edit between runs. Stopping so the blocker can be looked at.`;
+      const note = `I stopped because the same check failed the same way ${failureRepeat.count} times with no edit between runs.`;
       if (!cleanScreen) console.log(C.red('  [verify] ' + note));
       metrics.verification = 'failed';
       metrics.stopReason = 'verification_failed';
@@ -10764,13 +10768,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         await reportTaskCheckpoint('repeated_tool_call');
         return null;
       }
-      const note = 'Turn incomplete: the model kept calling tools that do not exist, so nothing ran for those calls. Stopping instead of repeating them.';
+      const note = 'I stopped because it kept calling tools that do not exist, so nothing ran for those calls.';
       if (!cleanScreen) console.log(C.red('  [tools] ' + note));
       metrics.stopReason = 'repeated_tool_call';
       metrics.blockedReason = 'the model kept calling tools that do not exist';
       noteUnverified(observedCheckCommand || agent.verify?.command || 'project check',
         'the model repeated unknown-tool calls and the task did not finish',
-        'resume from the checkpoint');
+        'type /resume to pick it up');
       await reportTaskCheckpoint('repeated_tool_call');
       if (agent.checkpoint) await agent.checkpoint();
       return null;
@@ -10788,7 +10792,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (deliverablesPresent && changed.size && writesAfterFirstFailure >= 1 &&
         (failingCheckRuns >= 4 || (failingCheckRuns >= 3 && testsProtected(originalRequest)))) {
       const check = observedCheckCommand || agent.verify?.command || 'the project check';
-      const note = `Turn incomplete: the check kept failing after ${failingCheckRuns} runs and ${writesAfterFirstFailure} repair write(s) (${check}). Stopping honestly instead of repairing forever; the deliverables are on disk and the checkpoint is kept.`;
+      const note = `I stopped because the check kept failing after ${failingCheckRuns} runs and ${writesAfterFirstFailure} repair writes (${check}). The files are on disk; fix what it reports and run it again.`;
       if (!cleanScreen) console.log(C.red('  [verify] ' + note));
       metrics.verification = 'failed';
       metrics.stopReason = 'verification_failed';
@@ -10872,7 +10876,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         continue;
       }
       if (deficiencies.length) {
-        const note = 'Turn incomplete: spec drift unresolved after two re-anchor nudges.';
+        const note = 'I stopped because the work drifted from the plan after two reminders.';
         if (!cleanScreen) console.log(C.amber('  [spec] ' + note));
         metrics.stopReason = 'spec_drift_unresolved';
         metrics.remainingDeliverables = deficiencies;
@@ -10900,7 +10904,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.verifiedWithOpenTodos = open.length;
         return summary;
       }
-      const note = `Turn incomplete: a check passed, but ${open.length} todo item(s) are still open and the last ${postCheckStreak} steps changed nothing.`;
+      const note = `I stopped because a check passed, but ${open.length} plan items are still open and the last ${postCheckStreak} steps changed nothing.`;
       if (!cleanScreen) console.log(C.amber('  [todos] ' + note));
       metrics.stopReason = 'todos_open';
       noteUnverified(agent.verify?.command || 'project check',
@@ -11014,7 +11018,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (verified) return verified;
         const sc = await runSelfCheck('').catch(() => null);
         if (sc && !sc.skipped && !sc.ok) console.log(sc.unmetText);
-        const note = `Turn incomplete: it kept looping (${loopStep.evidence}) through ${loopStep.trips} strategy switches, so it stopped instead of burning the rest of the budget. Re-plan or ask one clear question, then resume a different way.`;
+        const note = `I stopped because it kept looping (${loopStep.evidence}) through ${loopStep.trips} strategy changes. Re-plan or ask one clear question, then resume a different way.`;
         if (!cleanScreen) console.log(C.red('  [looping] ' + note));
         metrics.stopReason = 'loop_detected';
         noteUnverified(agent.verify?.command || 'project check',
@@ -11059,7 +11063,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (noWrite === 'stop') {
       const verified = await concludeVerifiedIfDone('instead of stopping on a no-write streak');
       if (verified) return verified;
-      const note = `Turn incomplete: ${noWriteStreak} steps since the last file write, so the deliverable never landed. Stopping so the task can be resumed from the checkpoint.`;
+      const note = `I stopped because ${noWriteStreak} steps ran since the last file write, so the file never landed. I saved the work; type /resume to pick it up.`;
       if (!cleanScreen) console.log(C.amber('  [workflow] ' + note));
       metrics.stopReason = 'steps_without_writing';
       noteUnverified(agent.verify?.command || 'project check',
@@ -11192,18 +11196,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     `model-step budget reached (${spent}/${budget}) before the task finished` +
       (anchor.deliverables.filter((f) => !changed.has(f)).length
         ? `; still open: ${anchor.deliverables.filter((f) => !changed.has(f)).join(', ')}` : ''),
-    'resume from the checkpoint; the check runs before finishing');
+    'type /resume to pick it up; the check runs before finishing');
   // Say plainly when the budget died with nothing done: a coding turn
   // that ran no tools and changed no files is a failed turn, not a
   // half-finished one.
   const noWorkNote = progress.coding && !changed.size && metrics.toolResults === 0
     ? ' The model made no changes and ran no tools.'
     : '';
-  console.log('\n' + C.red(`Task incomplete: model-step budget reached (${spent}/${budget}); ${metrics.toolResults} tool results recorded. Checkpoint saved; the task continues automatically or /resume picks it up.${noWorkNote}`));
+  console.log('\n' + C.red(`I stopped before finishing because the step budget ran out (${spent}/${budget}); ${metrics.toolResults} tool results recorded. I saved the work; type /resume to pick it up.${noWorkNote}`));
   await reportTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
-    catch { if (!cleanScreen) console.log(C.amber('  [session] Checkpoint failed; recent progress may not be saved.')); }
+    catch { if (!cleanScreen) console.log(C.amber('  [session] I could not save the work; recent progress may be lost.')); }
   }
   return null;
 }
@@ -11697,13 +11701,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
               : review.missing.join('; ') || 'the remaining items in the saved report';
             if (agent.metrics) agent.metrics.autoContinuations = continuations;
             writeRunLimits({ stop: decision.reason });
-            console.log(C.amber(`Still left: ${left}. Checkpoint saved; type continue to resume the rest.`));
+            console.log(C.amber(`Still left: ${left}. I saved the work; type /resume to pick it up.`));
             break;
           }
           if (continuations > 0) {
             const doneNow = decision.reason === 'everything done and verified';
             if (cleanScreenEnabled(agent)) {
-              if (!doneNow) console.log(C.amber(`  Stopping here: ${decision.reason}. /details shows what is left.`));
+              if (!doneNow) console.log(C.amber(`  I stopped. ${decision.reason} /details shows what is left.`));
             } else console.log((doneNow ? C.dim : C.amber)(`  [auto-continue] ${doneNow ? `Complete after ${continuations} continuation(s)` : `Stopping after ${continuations} continuation(s)`} (${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices}): ${decision.reason}.`));
             if (agent.metrics) agent.metrics.autoContinuations = continuations;
           }
@@ -11735,7 +11739,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
             }
           }
           const left = review.missing.length ? review.missing.join('; ') : 'the remaining items in the saved report';
-          console.log(C.amber(`Still left: ${left}. Checkpoint saved; type continue to resume the rest.`));
+          console.log(C.amber(`Still left: ${left}. I saved the work; type /resume to pick it up.`));
           break;
         }
         // A spent time slice starts a fresh one of the same length, bounded
@@ -11755,7 +11759,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
               }
             }
             const leftSlice = review.missing.length ? review.missing.join('; ') : 'the remaining items in the saved report';
-            console.log(C.amber(`Still left: ${leftSlice}. Checkpoint saved; type continue to resume the rest.`));
+            console.log(C.amber(`Still left: ${leftSlice}. I saved the work; type /resume to pick it up.`));
             break;
           }
           freshDeadlineMs = turnNow() + sliceMs;
@@ -11854,12 +11858,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (!agent.metrics.stopReason || agent.metrics.stopReason === 'incomplete') {
           agent.metrics.stopReason = 'cancelled';
         }
-        agent.metrics.reportError ??= 'stopped before finishing (interrupt or stall cancel); checkpoint kept; resume from it when ready';
+        agent.metrics.reportError ??= 'I stopped before finishing. I saved the work; type /resume to pick it up.';
         if (!agent.metrics.unverified) {
           agent.metrics.unverified = {
             check: agent.verify?.command || 'project check',
-            reason: 'the turn was stopped by ctrl-c before finishing',
-            nextStep: 'resume from the checkpoint; the check runs before finishing',
+            reason: 'the turn was stopped before it finished',
+            nextStep: 'type /resume to pick it up; the check runs before it finishes',
           };
         }
       }
@@ -11897,7 +11901,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       agent.metrics.unverified ??= {
         check: agent.verify?.command || 'project check',
         reason: 'the turn hit an internal error before finishing',
-        nextStep: 'resume from the checkpoint',
+        nextStep: 'type /resume to pick it up',
       };
     }
     // An internal throw must not lose the task: leave a checkpoint
@@ -12248,10 +12252,10 @@ async function main(workspaceOverride = null) {
     Promise.resolve().then(() => activeCheckpointFlush?.()).catch(() => {});
     const oneShotLike = process.argv.some((a) => a === '-p' || a === '--prompt' || a.startsWith('--prompt='));
     if (tripped || oneShotLike) {
-      console.log('\n' + C.red('  [error] ') + safeLine + C.dim(' Checkpoint kept; relaunch resumes your task automatically.'));
+      console.log('\n' + C.red('  [error] ') + safeLine + C.dim(' I saved your work; relaunch picks the task back up.'));
       process.exit(1);
     }
-    console.log('\n' + C.red('  [error] ') + safeLine + C.dim(' The session is still running; checkpoint kept.'));
+    console.log('\n' + C.red('  [error] ') + safeLine + C.dim(' I saved your work; the session is still running.'));
   };
   process.on('unhandledRejection', (reason) => onCrash('unhandled', reason));
   process.on('uncaughtException', (err) => onCrash('uncaught', err));
@@ -15502,7 +15506,7 @@ async function main(workspaceOverride = null) {
       const m = signalMetrics || metrics || {};
       const cs = completionState(m);
       const durationMs = Date.now() - startedAt;
-      const signalError = m.reportError || `stopped by ${signal} before finishing; checkpoint kept; resume from it when ready`;
+      const signalError = m.reportError || 'I stopped before finishing. I saved the work; type /resume to pick it up.';
       if (headlessStream) headlessStream.phase('stopped', { signal, completion_state: cs.state });
       if (outputFormat === 'json') {
         stdoutWrite(JSON.stringify({
@@ -15666,7 +15670,7 @@ async function main(workspaceOverride = null) {
           verified: completion.state === 'verified',
           missing: completion.unmet,
           task: !metrics.plainChat && (hasDoneClaim(answer) || completion.state === 'verified'),
-          ...(metrics.plainChat ? { maxLines: 20, maxChars: 2000 } : {}),
+          ...(metrics.plainChat ? { maxLines: 40, maxChars: 4000, userPrompt: metrics.reportPrompt || '' } : {}),
         })
       : answer;
     // Autopilot is complete only on its own verified goal marker; a

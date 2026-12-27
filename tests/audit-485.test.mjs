@@ -116,10 +116,10 @@ test('485: auto-continue stops when no route is eligible or the guest turn call 
   };
   const parked = autoContinueDecision({ ...base, noEligibleRoute: true }, {});
   assert.equal(parked.action, 'stop');
-  assert.match(parked.reason, /no provider route was eligible/);
+  assert.match(parked.reason, /no free route is available right now/);
   const guestSpent = autoContinueDecision({ ...base, guestTurnSpent: true }, {});
   assert.equal(guestSpent.action, 'stop');
-  assert.match(guestSpent.reason, /guest route already spent its one call this turn/);
+  assert.match(guestSpent.reason, /the free route already answered once this turn/);
 });
 
 test('485: passed finish gate verifies only a closed plan and changed files, never open plan steps', () => {

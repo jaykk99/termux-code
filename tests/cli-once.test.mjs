@@ -228,7 +228,7 @@ it('stops at the provider wait limit after a real edit and keeps the named check
     assert.equal(result.execution.toolResults, 1);
     // Clean screen: what landed, an honest not-done ending and the
     // continue/details next step; no provider-wait dump on screen.
-    assert.match(out.stderr, /Did: wrote result\.txt/);
+    assert.match(out.stderr, /writing result\.txt/);
     assert.match(out.stderr, /Done: what landed is saved\./);
     assert.match(out.stderr, /Not done yet: it stopped before finishing\./);
     assert.match(out.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
@@ -1090,7 +1090,7 @@ describe('sub-agents and MCP tools in a real run', () => {
       // Clean screen shows the step landed, not the raw MCP result;
       // the echo itself proves dispatch in the tool result the model
       // got back and in the saved full report.
-      assert.match(out.stderr, /Did: finished a step/);
+      assert.match(out.stderr, /finished a step/);
       assert.doesNotMatch(out.stdout + out.stderr, /echo: hello-mcp/);
       assert.match(JSON.stringify(stub.seen[1].messages), /echo: hello-mcp/);
       const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
@@ -1215,8 +1215,8 @@ describe('local test evidence in the real CLI', () => {
       assert.equal(payload.outcome.toolResults, 5);
       // Clean screen: snag + honest not-done naming the missing lint
       // check, no raw check dump; exact failure stays in the report.
-      assert.match(result.stderr, /Snag: the check failed/);
-      assert.match(result.stderr, /Did: wrote math\.mjs/);
+      assert.match(result.stderr, /test failed, fixing it/);
+      assert.match(result.stderr, /writing math\.mjs/);
       assert.match(result.stderr, /Not done yet: the check failed and no passing rerun followed/);
       assert.match(result.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
       assert.doesNotMatch(result.stderr, /still failing:|Command failed|# Full task report/);
@@ -1251,8 +1251,8 @@ describe('local test evidence in the real CLI', () => {
         const result = await runCli(['--yes', '--json', '-p', 'Run the fixture checks and report their outcome.'], ctx);
         // Clean screen: snag for the failed check, Did for the pass,
         // no raw exit dumps; the exact commands stay in the report.
-        assert.match(result.stderr, /Snag: the check failed/);
-        assert.match(result.stderr, /Did: ran the tests, they passed/);
+        assert.match(result.stderr, /test failed, fixing it/);
+        assert.match(result.stderr, /test passed/);
         assert.doesNotMatch(result.stderr, /Command failed|Command succeeded|# Full task report/);
         const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
         assert.match(report, /# Full task report/);
@@ -1487,7 +1487,7 @@ describe('headless mode and scriptable runs', () => {
       await assert.rejects(fs.access(path.join(ctx.project, 'blocked.txt')));
       // Clean screen: plain snag, no raw denial dump; the denial
       // itself is in the tool result the model got back.
-      assert.match(out.stderr, /Snag: that edit did not land\. Continuing another way\./);
+      assert.match(out.stderr, /that edit did not save, trying another way\./);
       assert.doesNotMatch(out.stdout + out.stderr, /not permitted|not available/i);
       assert.match(JSON.stringify(stub.seen[1].messages), /allowed|denied|not permitted|not available/i);
     } finally {
@@ -1594,9 +1594,9 @@ describe('live narration in one-shot runs', () => {
       // Done / Not done yet / Next ending; no bracket tags, goal
       // dump, provider words or full report on screen.
       assert.match(out.stderr, /Working on it\.\.\./);
-      assert.match(out.stderr, /Did: wrote note\.txt/);
+      assert.match(out.stderr, /writing note\.txt/);
       assert.match(out.stderr, /Working on running check: sleep 2; test -f note\.txt\.\.\./);
-      assert.match(out.stderr, /Did: ran a command/); // existence check is not a real check
+      assert.match(out.stderr, /ran a command/); // existence check is not a real check
       assert.doesNotMatch(out.stderr, /last progress \d+s ago:|queued follow-ups|switches route if no progress/);
       assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);
       assert.doesNotMatch(out.stderr, /\[work\]|\[checking\]|\[waiting\]|\[step \d+\/\d+\]|Goal: Write note|# Full task report/);
