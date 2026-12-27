@@ -122,8 +122,8 @@ test('485: auto-continue stops when no route is eligible or the guest turn call 
   assert.match(guestSpent.reason, /guest route already spent its one call this turn/);
 });
 
-test('485: passed finish gate clears stale remaining/plan boxes instead of auto-continuing', () => {
-  const metrics = {
+test('485: passed finish gate verifies only a closed plan and changed files, never open plan steps', () => {
+  const base = {
     stopReason: 'verified_answer', verification: 'passed', finishCheck: { ok: true },
     deliverables: ['hello.mjs', 'hello.test.mjs'],
     summaryFiles: [
@@ -131,19 +131,28 @@ test('485: passed finish gate clears stale remaining/plan boxes instead of auto-
       { path: 'hello.test.mjs', action: 'wrote', lines: 7 },
     ],
     summaryChecks: [{ command: 'node --test hello.test.mjs', status: 'passed' }],
-    summaryPlan: [
-      { text: 'Create hello.mjs', done: false },
-      { text: 'Create hello.test.mjs', done: false },
-      { text: 'Run tests', done: false },
-    ],
     remainingDeliverables: ['hello.mjs'],
   };
-  const review = buildDoneNotDone(metrics);
-  assert.equal(review.completion.state, 'verified');
-  assert.equal(review.notDone.length, 0);
-  const decision = autoContinueDecision(metrics, {});
+  const closed = buildDoneNotDone({ ...base, summaryPlan: [
+    { text: 'Create hello.mjs', done: true },
+    { text: 'Create hello.test.mjs', done: true },
+    { text: 'Run tests', done: true },
+  ] });
+  assert.equal(closed.completion.state, 'verified');
+  assert.equal(closed.notDone.length, 0);
+  const decision = autoContinueDecision({ ...base, summaryPlan: [
+    { text: 'Create hello.mjs', done: true },
+    { text: 'Create hello.test.mjs', done: true },
+    { text: 'Run tests', done: true },
+  ] }, {});
   assert.equal(decision.action, 'stop');
   assert.match(decision.reason, /everything done and verified/);
+  const open = buildDoneNotDone({ ...base, summaryPlan: [
+    { text: 'Create hello.mjs', done: false },
+    { text: 'Run tests', done: false },
+  ] });
+  assert.equal(open.completion.state, 'partial');
+  assert.ok(open.completion.unmet.includes('Create hello.mjs'));
 });
 
 test('485: prompt parsing never turns equality operators into deliverables', () => {

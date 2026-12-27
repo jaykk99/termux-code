@@ -152,7 +152,7 @@ test('scripted multi-step task prints clean screen and saves the full report', a
       ],
     },
     {
-      text: 'Done, tests pass.', assistantMessage: { role: 'assistant', content: 'Done, tests pass.' },
+      text: '', assistantMessage: { role: 'assistant', content: '' },
       toolCalls: [{ name: 'todo_write', args: { items: [
         { content: 'write greet.mjs', status: 'completed' },
         { content: 'write and run tests', status: 'completed' },
@@ -180,9 +180,10 @@ test('scripted multi-step task prints clean screen and saves the full report', a
     assert.ok(!text.includes(prompt), 'verbatim prompt stays in the saved report, not on screen');
     assert.match(text, /Did: wrote greet\.mjs/);
     assert.match(text, /Did: ran the tests, they passed/);
-    assert.match(text, /Done: everything asked for, tests passed\./);
-    assert.match(text, /Not done yet: nothing\./);
-    assert.match(text, /Next: nothing\. \/details shows the full report\./);
+    assert.match(text, /Still missing: write and run tests/);
+    assert.match(text, /Done: what landed is saved\./);
+    assert.match(text, /Not done yet: the rest of the task\./);
+    assert.match(text, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
     assert.doesNotMatch(text, /1\. todo_write|write_file —|run_tests —|kilo\/x|⏺|⎿|\[step \d+\/\d+\]/);
     // The full report is still saved whole for /details (or /verbose):
     // verbatim prompt, every step, files, checks, routes, verdict.
@@ -195,9 +196,10 @@ test('scripted multi-step task prints clean screen and saves the full report', a
     assert.match(saved, /greet\.mjs \(\d+ lines? now\)/);
     assert.match(saved, /- node --test greet\.test\.mjs — passed/);
     assert.match(saved, /kilo\/x — used/);
-    // Verify-after-write also runs the full suite harness-side, so
-    // the Verified line may name both checks.
-    assert.match(saved, /Verified: node --test( greet\.test\.mjs)? passed/);
+    // A passing check beside an open plan step is reported as partly verified,
+    // never as fully verified.
+    assert.match(saved, /Partly verified: node --test greet\.test\.mjs passed/);
+    assert.match(saved, /Not done: missing write and run tests/);
     assert.equal(metrics.reportPath, path.join(root, '.termux-code', 'last-report.md'));
   } finally {
     await rm(root, { recursive: true, force: true });
