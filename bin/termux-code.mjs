@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { runTool, run as runCommand, TOOL_SCHEMA, taskToolScope, bigTaskToolScope } from '../lib/tools.mjs';
+import { runTool, run as runCommand, syntaxCheckText, TOOL_SCHEMA, taskToolScope, bigTaskToolScope } from '../lib/tools.mjs';
 import { compactInPlace, needsCompaction, contextChars, compactionBudget, contextBudgetFor, contextUsage, contextTokens, estimateTokens, calibrateTokenFactor, microCompact, summaryFromMessages, SUMMARY_SYSTEM, hasPinnedPromptReference } from '../lib/context.mjs';
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
@@ -142,7 +142,7 @@ import { eventPayload } from '../lib/hooks-events.mjs';
 import { loadMemoryV2, appendAutoMemory, setAutoMemoryEnabled, readMemoryTopic, listMemoryTopics, autoMemoryStatusLines, autoMemoryDir, autoMemoryFile } from '../lib/auto-memory.mjs';
 import { createPlanFile, planPinNote, parsePlanChecklist, planInput, readPlanFile, updatePlanStep, listPlanFiles } from '../lib/plan-file.mjs';
 import { needsPlanFirst, retryDifferentApproach, toolFailureGuidance, alreadyReadNote, largeWriteNote, largeWriteRefusal, readKey, POLICY_REFUSAL, PLAN_FIRST_NUDGE, VERIFY_BEFORE_FINISH_NUDGE, PARALLEL_READS_NOTE, MAX_RETRY_NUDGES } from '../lib/turn-quality.mjs';
-import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, countLines, adaptiveChunk } from '../lib/large-write.mjs';
+import { MAX_SINGLE_WRITE_CHARS, linesFromWriteResult, truncatedResumeNudge, salvageTruncatedWrite, truncatedWriteTarget, countLines, adaptiveChunk, writeCompleteness } from '../lib/large-write.mjs';
 import { writePhaseCheckpoint, readPhaseCheckpoint, phaseCheckpointPath, nextPhaseFor, verifyPhase } from '../lib/phase-checkpoint.mjs';
 import { detectBigBuild, bigBuildNote, bigBuildPlan, bigBuildScaffold, moduleCheckpointState, bigBuildProgressLine, MODULE_STEP_CEILING, moduleStepBudget, bigBuildFinishDeficiencies, checkCoversTestFiles } from '../lib/big-build.mjs';
 import { specStepEligible, initialSpecNote, layoutFromNamedFiles, buildSpecFromCompact, formatSpecProblems, SPEC_FILE_REL, SPEC_DRAFT_REL } from '../lib/app-gen/spec-step.mjs';
@@ -3714,8 +3714,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       stagedPromptContext.phaseGate = gate;
       if (phases.length) {
         const focusPhase = current && current.deliverables?.length ? current : null;
+        const focusFile = focusPhase ? String(focusPhase.deliverables[0]).replace(/^\.\//, '') : '';
         stagedPromptContext.focusPhaseId = current?.id || '';
-        stagedPromptContext.focusDeliverable = focusPhase ? String(focusPhase.deliverables[0]).replace(/^\.\//, '') : '';
+        stagedPromptContext.focusDeliverable = focusFile;
+        if (stagedPromptContext.truncatedFor !== focusFile) stagedPromptContext.truncatedFor = '';
         stagedPromptContext.workOrder = focusPhase
           ? buildFileFocusPrompt(stagedPromptContext, focusPhase, { gate })
           : buildWorkOrder(stagedPromptContext, {
@@ -5132,6 +5134,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               currentPhase: stagedPromptContext?.currentPhase || '',
               nextDeliverable,
             });
+            // Remember the route's real cap and any truncation for this file so
+            // the next focus prompt switches to planned pieces when the cap is
+            // small. Rebuild the work order now; a truncated reply has no tool
+            // result that would otherwise trigger a phase flush.
+            if (reply && stagedPromptContext?.focusPhaseId) {
+              const cap = Number(reply.maxTokensSent);
+              if (Number.isFinite(cap) && cap > 0) stagedPromptContext.routeCap = cap;
+              if (reply.truncated && stagedPromptContext.focusDeliverable) stagedPromptContext.truncatedFor = stagedPromptContext.focusDeliverable;
+              const fp = (stagedPromptContext.phases || []).find((p) => p.id === stagedPromptContext.focusPhaseId);
+              if (fp && fp.deliverables?.length) {
+                stagedPromptContext.workOrder = buildFileFocusPrompt(stagedPromptContext, fp, { gate: stagedPromptContext.phaseGate || '' });
+              }
+            }
             if (reply && process.env.TERMUX_CALL_TRACE === '1') {
               const contextChars = messages.reduce((n, m) => n + String(typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')).length, 0);
               const promptChars = Number.isFinite(reply.promptCharsSent) ? reply.promptCharsSent : contextChars;
@@ -5146,7 +5161,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 return `${c.name}${where ? `:${where}` : ''}${size}`;
               }).join('|') || `none(text=${String(reply.text || '').length}c)`;
               const completion = reply.usage?.completion_tokens ?? reply.usage?.output_tokens ?? 'unknown';
-              console.error(`  [call-trace] call=${metrics.completionCalls} model=${reply.servedModel || reply.hordeWorker || model.id} prompt_chars=${promptChars} context_chars=${contextChars} prompt_tokens~=${promptEstimate} output_limit=${reply.maxTokensSent ?? 'unknown'} output_chars=${outputChars} completion_tokens=${completion} truncated=${Boolean(reply.truncated)} action=${action}`);
+              const waitS = ((Date.now() - completionStarted) / 1000).toFixed(1);
+              console.error(`  [call-trace] call=${metrics.completionCalls} wait_s=${waitS} model=${reply.servedModel || reply.hordeWorker || model.id} prompt_chars=${promptChars} context_chars=${contextChars} prompt_tokens~=${promptEstimate} requested_cap=${reply.requestedMaxTokens ?? 'unknown'} allowed_cap=${reply.maxTokensSent ?? 'unknown'} output_chars=${outputChars} completion_tokens=${completion} truncated=${Boolean(reply.truncated)} action=${action}`);
             }
             outage.noteSuccess();
             if (agent.stream?.providerWait) {
@@ -5556,8 +5572,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (s) {
           const full = await resolveSafe(root, s.path);
           await fs.mkdir(path.dirname(full), { recursive: true });
-          if (s.name === 'append_file' && existsSync(full)) await fs.appendFile(full, s.content);
-          else await fs.writeFile(full, s.content);
+          const before = existsSync(full) ? await fs.readFile(full, 'utf8') : '';
+          // A truncated write_file must never overwrite an existing file with
+          // partial content. An append to a complete valid file must keep it
+          // valid (same rule as the normal append guard). Write atomically via
+          // a temp sibling so a crash cannot leave a half file behind.
+          const target = truncatedWriteTarget(s, before);
+          const next = target.next;
+          let reject = target.ok ? '' : target.reason;
+          if (!reject && before.trim() && /\.(?:mjs|cjs|js)$/i.test(s.path) && writeCompleteness(before, { path: s.path }).complete) {
+            const synErr = await syntaxCheckText(full, next).catch(() => '');
+            if (synErr) reject = `kept existing valid file; truncated chunk would break syntax (${String(synErr).slice(0, 80)})`;
+          }
+          if (reject) {
+            if (agent.verbose) console.log(C.dim(`  [workflow] Truncated reply not landed in ${s.path}: ${reject}.`));
+            messages.push({ role: 'user', content: `[Truncated write kept safe] ${reject}. Send a smaller COMPLETE piece now (at most ~${Math.max(250, Math.floor((adaptiveState.chunk || 2000) / 2))} chars) using ${s.name === 'append_file' ? 'append_file' : 'write_file'} so the file stays valid.` });
+            stillWorking = true;
+            continue;
+          }
+          const tmp = `${full}.${process.pid}.salvage.tmp`;
+          await fs.writeFile(tmp, next, 'utf8');
+          await fs.rename(tmp, full);
           const total = countLines(await fs.readFile(full, 'utf8'));
           metrics.fileLines = metrics.fileLines || {};
           metrics.fileLines[s.path] = { path: s.path, lines: total };
@@ -13083,14 +13118,20 @@ async function main(workspaceOverride = null) {
     };
     // Per-call wait budget: a slow queue rotates to another route after this
     // window, while --timeout / --build-budget keep bounding the whole task.
-    const perCallWaitMs = Math.min(timeouts.firstTokenMs, timeouts.callWaitMs ?? timeouts.firstTokenMs);
+    // One-file staged builds cut the per-call wait: a busy queue must not eat
+    // a whole file step; the chain rotates to the next healthy route after 60s.
+    const baseCallWaitMs = Math.min(timeouts.firstTokenMs, timeouts.callWaitMs ?? timeouts.firstTokenMs);
+    const perCallWaitMs = activeBigPrompt?.reference ? Math.min(baseCallWaitMs, 30_000) : baseCallWaitMs;
+    // Use this per-call bound inside the policy too: callHorde reads
+    // opts.timeouts.callWaitMs for its queue budget, not routeTimeoutMs.
+    const callTimeouts = { ...timeouts, callWaitMs: perCallWaitMs };
     const chainOpts = {
       verbose: state.verbose, ...effortConfig(effort), signal,
       // Failover emits a retry event for narration; printing here too
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
       onEvent: onProviderEvent || undefined,
-      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: perCallWaitMs, timeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
+      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: perCallWaitMs, timeouts: callTimeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
       onSwarmAttempt: (a) => sessionSwarmTiming.noteRouteCall({
         ok: a.ok,
         cancelled: /^cancelled|sibling won|aborted/i.test(String(a.error ?? '')),
@@ -13126,6 +13167,9 @@ async function main(workspaceOverride = null) {
     // routes join the race with fallbacks (pinSilentFallback); venice-guest
     // stays exact and picker-only. TERMUX_CODE_QUEUE_RACE=0 turns it off.
     chainOpts.bigPromptFastFallback = Boolean(activeBigPrompt?.reference);
+    // A staged file step must not walk the whole pool: three routes on a 30s
+    // per-call wait is the budget; later steps rotate to the survivors.
+    if (activeBigPrompt?.reference) chainOpts.maxAttempts = 3;
     chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
       || (chainOpts.manualModel && isGuestModel(primary)) ? undefined : {
       maxConcurrent: 3,
@@ -13220,7 +13264,7 @@ async function main(workspaceOverride = null) {
           const bigForCall = msgs === messages && !internal ? compactContext : null;
           const prepared = prepareMessages(context);
           const callToolScope = bigForCall ? bigTaskToolScope(toolScope, bigForCall.currentPhase) : toolScope;
-          const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts, onRetry: info => {
+                      const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts: chainOpts.timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
           }, pinned: chainOpts.manualModel === true && isGuestModel(m),
@@ -13284,9 +13328,12 @@ async function main(workspaceOverride = null) {
   const mainToolScope = allowedToolsRun ? inToolScope(allowedToolsRun) : undefined;
   const completeFor = async (msgs, preferredModel = null, toolScope = mainToolScope, narrationOpts = null) => {
     const effectiveToolScope = toolScope ?? activeTaskToolScope ?? undefined;
+    // A staged file step gets one bounded provider wait, not the whole task
+    // provider window: a busy queue must fail fast and let the next step retry.
+    const stepProviderWaitMs = activeBigPrompt?.reference ? Math.min(timeouts.providerWaitMs, 90_000) : timeouts.providerWaitMs;
     const waitForCall = () => waitForBuildBudget({
-      providerWaitMs: Math.min(timeouts.providerWaitMs, timeouts.callWaitMs ?? timeouts.providerWaitMs),
-      stepCeilingMs: timeouts.stepCeilingMs,
+      providerWaitMs: Math.min(stepProviderWaitMs, timeouts.callWaitMs ?? stepProviderWaitMs),
+      stepCeilingMs: Math.min(timeouts.stepCeilingMs, stepProviderWaitMs),
       deadlineMs: activeBuildDeadlineMs,
     });
     const completedFailures = [];
@@ -13319,7 +13366,7 @@ async function main(workspaceOverride = null) {
             signal,
             ...localReviewRetryOptions({
               tools: allowedToolsRun, mode: permissionMode, explicitSeconds: args.providerWait,
-              budgetMs: timeouts.providerWaitMs,
+              budgetMs: stepProviderWaitMs,
               recon: Boolean(cfg.gateway) || msgs !== messages || createTaskProgress([...msgs].reverse().find(m => m.role === 'user')?.content).recon,
             }),
             onRetry: ({ error, delayMs, retry, maxRetries }) => {

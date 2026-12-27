@@ -14,7 +14,7 @@ export function quoteEvidence(spec, ...sources) {
   const chunks = sources.flat(Infinity).filter(s => typeof s === 'string');
   const found = required.filter(line => chunks.some(text => text.includes(line))).length;
   return { expected: required.length, found,
-    ok: required.length >= 3 && ids.size === required.length && found === required.length };
+    ok: required.length === 4 && ids.size === required.length && found === required.length };
 }
 
 async function walkWorkspace(dir, rel = '', out = []) {
@@ -92,7 +92,14 @@ export async function inspectHookWatchDeliverables(app, { prompt = '', answer = 
     'CANARY_REQ_03 present': files.some(rel => /CANARY_REQ_03/.test(contents.get(rel) ?? '')),
   };
   const quotes = quoteEvidence(prompt, research, answer);
-  return { exists, files, contents, deliverables, quotes, testRels };
+  // Built code must carry all four canary requirement markers (test names or
+  // comments), not only the exact quote lines in RESEARCH.md.
+  const canaryMarkers = {};
+  for (const id of ['CANARY_REQ_01', 'CANARY_REQ_02', 'CANARY_REQ_03', 'CANARY_REQ_04']) {
+    canaryMarkers[id] = files.some(rel => contents.get(rel)?.includes(id));
+  }
+  const canaryOk = quotes.ok && Object.values(canaryMarkers).every(Boolean);
+  return { exists, files, contents, deliverables, quotes, canaryMarkers, canaryOk, testRels };
 }
 
 export function testEvidence(run) {
