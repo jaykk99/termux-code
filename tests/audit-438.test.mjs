@@ -117,7 +117,10 @@ describe('audit-438 tools:false text protocol', () => {
         finish_reason: 'tool_calls',
       }],
     });
-    const model = { ...inferway, id: 'native-m', provider: 'x', tools: true, url: 'https://example.invalid/v1/chat/completions' };
+    // Audit 499: the Inferway-label guest exemption is scoped to
+    // registry Inferway provider/id, so this synthetic native
+    // row must not carry the Inferway Guest providerLabel.
+    const model = { ...inferway, id: 'native-m', provider: 'x', providerLabel: 'X', tools: true, url: 'https://example.invalid/v1/chat/completions' };
     const reply = await complete(model, msgs, {}, [], { stream: false });
     assert.ok(Array.isArray(calls[0].body.tools) && calls[0].body.tools.length > 0);
     assert.equal(calls[0].body.tool_choice, 'auto');

@@ -1741,3 +1741,57 @@ moved, Real $0.
 Tests: tests/audit-498.test.mjs registered, full suite
 4669 pass / 0 fail / 1 skipped (4670 tests).
 Phone unproven until /update plus a real phone task.
+
+## Audit 499 (2026-12-26, branch fix/audit499-2026-12-26)
+(1) Served carrier punctuation: pipe/dot/@/#/~/underscore/
+semicolon/comma/plus/equals exact tokens (other|model,
+other.model, other_model, percent %7C/%40/%23/%2E), duplicate/
+leading/trailing/spaced slashes (other//model, /other/model,
+other / model), unicode solidus and legacy %u2215 fold to one
+exact token and conflict a strict pin; pin's own id in other
+punctuation dedupes. URL, phrase, clock, version, repair/
+finish enums (tool_calls, invalid_json, chat.completion) and
+dotted segment punctuation inside a real served id
+(koboldcpp/Judas-Uncensored-3.2-1B.Q8) stay exempt.
+(2) Served carrier fields: exact token as details/info/route/
+provider/trace/debug/output/completion/generation (every
+structural carrier) value conflicts; message/text/content/
+reasoning payload and output phrase stay exempt.
+(3) Guest label stems: any *Label = guest/venice (compound,
+prefixed and descriptive stems: backendNameLabel,
+xbackendLabel, theBackendLabel, myBackendLabel, displayLabel,
+nameLabel, titleLabel, textLabel, valueLabel, infoLabel,
+detailLabel, descriptionLabel, descLabel) is the capped guest
+route, never automatic, backend depth null, guest sibling wins
+merge. Plain Inferway descriptive label and provider venice +
+bearer + providerLabel Venice stay exempt.
+(4) Inferway-label exemption scoped to registry Inferway
+provider/id: backendLabel 'inferway guest' / 'Inferway Guest
+(no key)' on a generic gateway row is guest; provider/auth/
+backend venice-guest beside an Inferway label stays guest.
+Audit-438/498 synthetic native-row fixtures updated to the
+scoped rule.
+(5) Anchor purpose/particles: bounds widened consistently at
+every site, purpose 1-12 words and over/back particles 0-3
+each side; 9-word purpose and 'switch storage over back over
+to SQLite' supersede the storage clause only. Prefer/task/
+maybe/keep and affirm-same stay neutral.
+Live bounded 2026-12-26, catalogue first (17 Horde rows;
+Vesper absent, no call; RPBizkit eta54/q1692, Stheno eta29/
+q1504), strict exact served, TOOL_OK + CODE 42 + PADLOCK 759
+prompt (4 calls total incl. catalogue, max 6): Inferway
+qwen/qwen4-35b-a3b-uncensored STRICT-PASS 14.0s exact served,
+bash toolCall TOOL_OK, CODE 42 + PADLOCK 759 exact; RPBizkit
+STRICT-PASS 47.8s exact served, all three legs exact; Stheno
+v3.2 FAIL 80.5s invalid tool calls, stays demoted depth only.
+Refusals 0. Venice untouched (dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC suites
+32/32 pass in money/cc-crypto/cc-script, refusals 0, invented
+0 in those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-499.test.mjs registered, full suite
+4674 pass / 1 fail / 1 skipped (4676 tests; the 1 fail was
+the audit-438 synthetic fixture carrying the Inferway label
+on a generic row, fixed to the scoped rule and green targeted
+with audit-498/499 26/26).
+Phone unproven until /update plus a real phone task.

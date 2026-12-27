@@ -205,8 +205,11 @@ test('498 guest identity label: backend/route/provider/identity/auth Label never
     provider: 'inferway', auth: 'none',
     providerLabel: 'Inferway Guest (no key)',
     label: 'Qwen4 35B A3B Uncensored (Inferway guest)' }), false);
+  // Audit 499 supersedes the any-row Inferway-label exemption:
+  // scoped to registry Inferway provider/id, so the same label
+  // on a generic row states the guest claim it carries.
   assert.equal(isGuestModel({ id: 'native-m', provider: 'x', auth: 'none',
-    providerLabel: 'Inferway Guest (no key)', label: 'x uncensored' }), false);
+    providerLabel: 'Inferway Guest (no key)', label: 'x uncensored' }), true);
 });
 
 test('498 dumps: pronoun-use synonym verbs refused; defensive strip/detect/delete + legit own stays', () => {
