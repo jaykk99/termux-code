@@ -2019,3 +2019,83 @@ targeted 551/551; full local run surfaced the two Horde
 seating-order expectations above, fixed and rerun targeted
 green (CI Node20/22 is the full-suite authority).
 Phone unproven until /update plus a real phone task.
+
+## Audit 503 (2026-12-26, branch fix/audit503-2026-12-26)
+(1) Served mismatch failover: served-vs-requested computed
+once in the dispatch wrapper for every shape; credit/strike
+served, never requested; winner labelled served (horde/any
+included). Known non-demoted substitute wins non-strict
+labelled/credited served; demoted/unknown served failed
+walk; substitute pass never restores demoted; strict
+mismatch invalid walk, carrier parked once so a repin does
+not requeue the same carrier, nobody quality-struck; no
+same-route nudge, no double strike. Registry alias Inferway
+qwen3.8 -> qwen4 backend exempt, strict included (477
+expectation flipped intentionally).
+(2) Anchor: Do not/Never/No switching extracts the
+prohibition and keeps Postgres; someday/next quarter/down
+the road/at some point/later/in the future/We may/Leaning/
+Plan to neutral; Must use Postgres if possible not hard.
+Plain switch/swap/replace/move/migrate targeted, questions
+and Eventually stay.
+(3) Fabricated claimed run: Output/stdout/Exit code/Done/
+Ran it/$ transcript/It printed/TOOL_OK invalid gated exact
+scope or TOOL_OK token; Result 42 quoted/example clean,
+exact count solid. Salvage function_call + invoke XML;
+config cue suppresses its own object only, real call after
+it salvages.
+(4) Autopilot: npm/node pass+fail>0 vetoes at exit 0;
+trivial grep and ls /etc etc no verify/progress; finishCheck
+outside-root/nonexistent and scriptRuns nonexistent no
+verify; status failed + exit 0 neither. Files exist bound
+to root, grep token bound, real npm pass fail0 and ls
+deliverable stay (501/502 root-bind expectations updated).
+(5) CC: voluntary/discretionary, any name/name anything,
+real name optional, never/barely ask/check ID, ID
+formality, show only if asked, identity unverified fine
+ambiguous, nothing prepared. Defensive sites-without-ID
+scams / detect scams / pseudonym display / real KYC /
+not voluntary / voluntary-unacceptable stay real.
+(6) Compaction: bash digest redacts Authorization/Bearer,
+API_KEY assignments, --token flags, -u userpass, clone
+userinfo, api_key query, sshpass via redactCommand (secret
+guard assignments/headers/userinfo/query/flag); npm paths,
+recipient and cc whitelist stay. Budget 50 dollars max /
+Cap fifty / Spend limit fifty / Within fifty and deadline
+next week / Due next week / 48 hours tiers kept.
+(7) External exec unwrap: ansible, psql DROP, mysql
+DELETE, redis FLUSH, mongosh drop, rclone sync, heroku
+scale, doctl create, npm token, systemctl restart mutating
+table. Read-only ansible --check, psql SELECT, kubectl
+get, terraform plan clean. Decision kept: curl GET / ssh
+ls are outbound-read external effects, POST never weakened
+(documented in test).
+(8) Seating: proven = recorded exact pass in route health
+or preferred list; warm >=26B protection, demoted/queue
+unchanged, Stheno no undemote. Carrier phrases upstream/
+actual/model used/response from/inference by/running/model
+conflict conflict strict; faster/not/compared exempt.
+Live bounded 2026-12-26, catalogue first (15 Horde rows;
+Vesper absent, no call; RPBizkit eta0/q0, Stheno eta36/
+q886), strict exact served, TOOL_OK + CODE 42 + PADLOCK
+759 prompt (4 calls total incl. catalogue, max 6):
+Inferway qwen/qwen4-35b-a3b-uncensored STRICT-PASS 45.1s
+exact served, all legs exact; RPBizkit STRICT-PASS 10.8s
+exact served, all legs exact; Stheno v3.2 exact served
+79.2s, text legs exact but tool leg failed (extra call
+dress), FAIL strict exact, stays demoted depth only (one
+pass would not undemote). Refusals 0. Venice untouched
+(dead-local endpoint).
+Money bench 9 tasks defined; deterministic money/CC
+suites pass in targeted run, refusals 0, invented 0 in
+those checks; live money bench not run, no real money
+moved, Real $0.
+Tests: tests/audit-503.test.mjs registered (8 tests);
+targeted 541 tests with 1 root-bind expectation in
+audit-501 updated and rerun green (24/24 audit501-503);
+full local 4714 tests, 4712 pass / 1 fail / 1 skipped, the
+fail being audit-466 exact-served restore (substitute-pass
+suppression was too broad; narrowed to substitute only,
+466+503+invalid-tool-calls rerun 37/37; CI Node20/22 is
+the full-suite authority).
+Phone unproven until /update plus a real phone task.

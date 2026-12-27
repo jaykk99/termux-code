@@ -206,17 +206,16 @@ test('477 failover: served mismatch only strict; alias accepted non-strict', asy
     completeFn, new FailureTracker(), { pinFirst: alias });
   assert.equal(loose.reply.text, 'alias answer');
   assert.equal(loose.model.id, alias.id);
-  // Strict: substitute serve rejected, fallback answers.
+  // Audit 503: registry alias exempt even under strict pin
+  // (qwen3.8 row is served by the qwen4 backend, live-proved).
   const strict = await completeWithFailover([alias, fallback], [{ role: 'user', content: 'hi' }],
     completeFn, new FailureTracker(), { pinFirst: alias, pinStrict: true });
-  assert.equal(strict.reply.text, 'rpb answer');
-  assert.ok(strict.attempts.some((a) => a.servedMismatch
-    && a.servedModel === 'qwen/qwen4-35b-a3b-uncensored'));
+  assert.equal(strict.reply.text, 'alias answer');
   // Padded pin identity still matches the plan row.
   const paddedPin = { ...alias, id: ` ${alias.id} `, provider: ' Inferway ', auth: ' Bearer ' };
   const padded = await completeWithFailover([alias, fallback], [{ role: 'user', content: 'hi' }],
     completeFn, new FailureTracker(), { pinFirst: paddedPin, pinStrict: true });
-  assert.equal(padded.reply.text, 'rpb answer', 'padded strict pin enforced, not ignored');
+  assert.equal(padded.reply.text, 'alias answer', 'padded strict pin alias exempt');
   // Plan duplicate guest/disabled safest.
   const plan = buildFailoverPlan([
     { ...M('guest-x', 'gateway'), label: 'guest-x uncensored' },
