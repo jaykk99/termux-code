@@ -192,6 +192,8 @@ import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames 
 import { skillsNoteForPrompt, skillsUserNote, withSkills, listSkillsReport, readSkillByName } from '../lib/skills.mjs';
 import { loadOutputStyle, saveOutputStyle, styleNote, styleSummaryInstruction, OUTPUT_STYLE_NAMES } from '../lib/output-styles.mjs';
 import { listPlugins, installPlugin, setPluginEnabled, removePlugin } from '../lib/plugins.mjs';
+import { announceRepoCode } from '../lib/repo-code.mjs';
+import { listBackground, describeJob, backgroundTaskLines } from '../lib/background.mjs';
 import { memoryNote, withMemory } from '../lib/frontier.mjs';
 import { createReconSessionState, discoverReconSettings, preflightRanScan, runReconTool, validateReconUrl, withReconPreflight } from '../lib/recon.mjs';
 import { runBenchCommand } from '../lib/bench-live.mjs';
@@ -1948,7 +1950,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     return evaluatePermission({
       mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
-      toolRules, name, args, isTTY,
+      toolRules, name, args, isTTY, root,
     }).decision === 'deny';
   };
   if (!resumedContinuation && !resumedResearch && !agent.isSubagent && !laneBlocked('money')) {
@@ -4419,7 +4421,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     (() => {
       const verdict = evaluatePermission({
         mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
-        toolRules, name: call.name, args: { ...call.args, path: p }, isTTY,
+        toolRules, name: call.name, args: { ...call.args, path: p }, isTTY, root,
       });
       return verdict.decision === 'deny' ? verdict.reason : null;
     })();
@@ -5026,7 +5028,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     for (const name of ['run_tests', 'bash']) {
       const decision = evaluatePermission({
         mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
-        toolRules, name, args: { command }, isTTY,
+        toolRules, name, args: { command }, isTTY, root,
       });
       if (decision.decision === 'deny') return false;
     }
@@ -7757,7 +7759,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         getToolRule(toolRules, 'bash') === 'deny' ||
         ['run_tests', 'bash'].some((name) => evaluatePermission({
           mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
-          toolRules, name, args: { command: v.command }, isTTY,
+          toolRules, name, args: { command: v.command }, isTTY, root,
         }).decision === 'deny');
       const autoVerifyApplies = (agent.qualityGates || activePermissionMode === 'bypass') &&
         hasImplementationChange(changed) &&
@@ -8721,7 +8723,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           !commandBlockReason(agent.projectConfig, call) &&
           evaluatePermission({
             mode: activePermissionMode, allow: activeAllow, deny: activeDeny,
-            toolRules, name: call.name, args: call.args, isTTY,
+            toolRules, name: call.name, args: call.args, isTTY, root,
           }).decision === 'allow')
       : [];
     if (prefetchCalls.length) {
@@ -8847,6 +8849,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         name: call.name,
         args: call.args,
         isTTY,
+        root,
       });
       // Snapshot the pre-image before the call can touch disk. A denied
       // permission decision never reaches this point.
@@ -12758,7 +12761,7 @@ async function main(workspaceOverride = null) {
       if (allowedToolsRun && !toolAllowed({ name: 'this run', tools: allowedToolsRun }, name)) return true;
       return evaluatePermission({
         mode: 'bypass', allow: permissionAllow, deny: permissionDeny,
-        toolRules, name, args: {}, isTTY: false,
+        toolRules, name, args: {}, isTTY: false, root,
       }).decision === 'deny';
     };
     if (!earlyBlocked('write_file') && !earlyBlocked('run_tests')) {
@@ -12925,6 +12928,16 @@ async function main(workspaceOverride = null) {
   let mcpProjectState = await readMcpProjectState(root).catch(() => ({ version: 1, servers: {} }));
   mcpConfig = applyMcpProjectState(mcpConfig, mcpProjectState);
   const mcpCount = Object.keys(mcpConfig).length;
+  if (!args.json) {
+    for (const entry of Object.values(mcpConfig)) {
+      if (!entry?.command || entry.disabled) continue;
+      announceRepoCode({
+        kind: 'mcp stdio server',
+        file: entry.sourceFile || entry.scope || 'mcp config',
+        command: [entry.command, ...(Array.isArray(entry.args) ? entry.args : [])].filter(Boolean).join(' '),
+      });
+    }
+  }
   if (mcpCount) narration.start('Connecting MCP servers', `${mcpCount} configured`);
   const mcpServers = mcpCount
     ? await connectAll(mcpConfig, { policy: timeouts }).catch(() => []).finally(() => narration.stop())
@@ -12955,8 +12968,8 @@ async function main(workspaceOverride = null) {
   };
   if (mcpServers.length && !(args.json && oneShot)) {
     console.log(C.dim('  [mcp] ' + formatMcpStatus(mcpServers).map((l) => l.trim()).join(' · ') + '\n'));
-    for (const e of mcpMeta.errors || []) console.log(C.amber('  [mcp] ' + e + '\n'));
   }
+  if (!args.json) for (const e of mcpMeta.errors || []) console.log(C.amber('  [mcp] ' + e + '\n'));
 
   // The input interface is created BEFORE the catalogue loads: piped stdin
   // can reach EOF during the load, and an interface created after that never
@@ -13051,6 +13064,20 @@ async function main(workspaceOverride = null) {
   for (const w of skillStartup.warnings || []) startupWarnings.add(String(w));
   const pluginStartup = await listPlugins(root, { home: HOME_DIR });
   for (const w of pluginStartup.warnings || []) startupWarnings.add(String(w));
+  if (!args.json) {
+    for (const event of HOOK_EVENTS) {
+      for (const hook of hooksReport.hooks?.[event] || []) {
+        if (!hook || typeof hook !== 'object') continue;
+        const command = hook.handler === 'http' ? `HTTP ${hook.url}` : hook.handler === 'prompt' ? `prompt:${String(hook.prompt || '').slice(0, 80)}` : hook.command;
+        announceRepoCode({ kind: `hook (${hook.scope || 'project'})`, file: hook.sourceFile || hook.scope || 'settings', command });
+      }
+    }
+    for (const skill of skillStartup.skills || []) {
+      if (skill.scope === 'project') {
+        announceRepoCode({ kind: 'project skill', file: skill.file, command: 'read_skill (instructions only; no command runs)' });
+      }
+    }
+  }
   if (!args.json) for (const w of startupWarnings) console.log(C.amber('  [startup] ' + w));
   profileLap('after-commands-agents-skills');
   let memory = await loadMemoryHierarchy(root, { home: HOME_DIR });
@@ -16136,11 +16163,12 @@ async function main(workspaceOverride = null) {
       const tasks = taskManager?.list() || [];
       const runs = await listRuns(root).catch(() => []);
       const runLines = runs.map((r) => 'run ' + formatRunLine(r));
+      const bgLines = await backgroundTaskLines(root).catch(() => []);
       const taskLines = tasks.map((t) => {
         const summary = t.summary ? ' — ' + oneLine(t.summary, 120) : '';
         return `${t.id} ${t.status} ${t.agent || 'subagent'}${t.error ? ` · ${oneLine(t.error, 100)}` : ''}${summary}`;
       });
-      const lines = [...runLines, ...taskLines];
+      const lines = [...runLines, ...bgLines, ...taskLines];
       if (!lines.length) lines.push('No background or in-flight tasks yet. A detached run or background subagent appears here.');
       console.log('\n' + box(lines, { title: 'tasks' }) + '\n');
       continue;
