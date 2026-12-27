@@ -460,6 +460,7 @@
     "tests/full-test-fixes.test.mjs",
     "tests/tools-sandbox-fixes.test.mjs",
     "tests/state-sessions-fixes.test.mjs",
-    "tests/no-signup-routes.test.mjs"
+    "tests/no-signup-routes.test.mjs",
+    "tests/answers-audit-2026-12-27.test.mjs"
   ]
 }
