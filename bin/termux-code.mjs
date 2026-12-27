@@ -205,7 +205,9 @@ import { formatFinalReply, hasDoneClaim, isPromiseOnlyReply, plainUpdateText, st
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import { cleanScreenEnabled, didLine, noAnswerProgressLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper, isRealCheckCommand } from '../lib/clean-screen.mjs';
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
-import { runPinnedUpdate, updateResultLine } from '../lib/update-run.mjs';
+import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/update-run.mjs';
+import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
+import { modelToolsLine, modelChangeNote } from '../lib/model-info.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -3538,25 +3540,49 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? `termux-code --resume ${agent.sessionId} -p "continue"`
         : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
       : 'resume in this session, or rerun with a larger --build-budget';
-    const autoContinueHandles = agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates &&
+    const stagedBuild = Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length > 0;
+    // A staged multi-step build's budget is its whole budget: once spent,
+    // stop instead of starting fresh slices that keep rewriting the same file.
+    const autoContinueHandles = !stagedBuild && agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates &&
       !metrics.plainChat;
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
     metrics.wallBudgetReached = true;
     metrics.budgetResume = resumePath;
     metrics.budgetLimitMs = agent.buildBudgetMs || null;
+    let stagedBudgetLine = '';
+    const stagedNextAction = phaseFailed?.size
+      ? 'fix the failed steps and rerun the build, or resume from the saved checkpoint'
+      : 'rerun with a larger --build-budget, or resume from the saved checkpoint';
+    if (stagedBuild) {
+      metrics.stagedBudgetSpent = true;
+      stagedBudgetLine = stagedStopPlainLine({ budgetText: budgetText.toLowerCase() });
+      metrics.stagedBudgetLine = stagedBudgetLine;
+      if (!metrics.phaseBlocked) {
+        metrics.phaseBlocked = {
+          failed: [...phaseFailed.values()].map((f) => ({ id: f.id, phase: f.phase, reason: f.reason })),
+          nextAction: stagedNextAction,
+          line: stagedBudgetLine,
+          budgetSpent: true,
+        };
+      }
+    }
     noteUnverified(observedCheckCommand || agent.verify?.command || 'build verification',
       `${budgetText.toLowerCase()} before the build was verified; the time slice ended`,
       autoContinueHandles
         ? 'the same run checks progress and starts a fresh slice while work remains'
-        : `re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: ${resumePath}`);
+        : stagedBuild
+          ? stagedNextAction
+          : `re-run the same prompt to resume from the saved build state and checkpoint, or raise --build-budget; resume: ${resumePath}`);
     // A spent slice is a boundary for an auto-continuing run: the caller
     // checks progress and starts a fresh slice of the same length with the
     // checkpoint, files, plan and checks carried over. A non-auto call
     // still stops here with the checkpoint and resume path.
     console.log(C.amber(autoContinueHandles
       ? `  [budget] ${budgetText}; time slice ended (${metrics.toolResults} tool result(s) recorded). Checking progress for a fresh slice in the same run.`
-      : `  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
+      : stagedBuild
+        ? `  ${stagedBudgetLine}`
+        : `  [budget] ${budgetText}; stopping without asking the model for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
@@ -3798,6 +3824,35 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const currentPendingPhase = () => {
     const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
     return phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id)) || null;
+  };
+  let stagedBlockedLineShown = false;
+  const stagedFailedSteps = () => [...phaseFailed.values()].map((f) => ({ id: f.id, phase: f.phase, reason: f.reason }));
+  const stagedStopPlainLine = ({ budgetText = '' } = {}) => {
+    const failed = stagedFailedSteps();
+    const pending = currentPendingPhase();
+    const failedText = failed.length
+      ? `failed steps: ${failed.map((f) => f.phase || f.id).join(', ')}`
+      : 'no failed steps';
+    const pendingText = pending ? `; pending: ${pending.id} ${pending.title}` : '';
+    const nextAction = failed.length
+      ? 'fix the failed steps and rerun the build, or resume from the saved checkpoint'
+      : 'rerun with a larger --build-budget, or resume from the saved checkpoint';
+    return `Build stopped: ${budgetText ? `${budgetText}; ` : ''}${failedText}${pendingText}. Next: ${nextAction}.`;
+  };
+  const announceStagedBlocked = ({ budgetText = '', stopReason = 'phase_blocked', nextAction = '' } = {}) => {
+    const failed = stagedFailedSteps();
+    const action = nextAction || (failed.length
+      ? 'fix the failed steps and rerun the build, or resume from the saved checkpoint'
+      : 'rerun with a larger --build-budget, or resume from the saved checkpoint');
+    const line = stagedStopPlainLine({ budgetText });
+    metrics.phaseBlocked = { failed, nextAction: action, line, ...(budgetText ? { budgetSpent: true } : {}) };
+    if (stopReason) metrics.stopReason = stopReason;
+    if (!stagedBlockedLineShown) {
+      stagedBlockedLineShown = true;
+      metrics.phaseBlockedLine = line;
+      console.log(C.amber(`  ${line}`));
+    }
+    return { failed, nextAction: action, line };
   };
   const remainingPhaseBudgetMs = (p) => {
     if (!p) return 0;
@@ -4068,6 +4123,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       next: `fix the failed step(s) and rerun the build; exact tool results are recorded in phaseFailures`,
     };
     if (!cleanScreen) console.log(C.red(`  [step] Every remaining step failed; last: ${record.phase}: ${phaseFailureDetail(record)}`));
+    announceStagedBlocked({ stopReason });
     return { handled: true, moved: false, failed: record };
   };
   // Stop model calls when the current step hits its per-step budget, run the
@@ -4758,7 +4814,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let finishGate = null;
     // Huge-prompt deliverables may have no project test to pass: the
     // deterministic finish check is the completion gate for those prompts.
-    if (!verifiedNow && !finishGatePrompt) return null;
+    if (!verifiedNow && !finishGatePrompt && !trustHarnessVerify) return null;
     if (openTodoGate() && !allowOpenTodos && !finishGatePrompt) return null;
     // A passing check is not spec coverage: live 2026-12-16 ca-build
     // finished verified here with UUID ids and complete-instead-of-
@@ -4830,6 +4886,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     delete metrics.unverified;
     metrics.verification = 'passed';
     metrics.stopReason = 'verified_answer';
+    // A verified check outranks stale bookkeeping: the auto-generated plan
+    // steps (run the check, verify deliverables) must not keep the run in
+    // auto-continue after the real check already passed.
+    if (trustHarnessVerify) {
+      const openAtConclusion = openTodoGate();
+      if (openAtConclusion && metrics.verifiedWithOpenTodos == null) {
+        metrics.verifiedWithOpenTodos = openAtConclusion.open.length;
+      }
+      if (Array.isArray(planSteps) && planSteps.length && planSteps.some((s) => !s.done || s.blocked)) {
+        planSteps = planSteps.map((s) => ({ ...s, done: true, blocked: false }));
+        const hadOpenTodo = todoItems.some((t) => t.status !== 'completed');
+        todoItems = todoItems.map((t) => ({ ...t, status: 'completed' }));
+        agent._turnTodos = todoItems;
+        metrics.summaryPlan = planRecord(planSteps);
+        metrics.plan = planRecord(planSteps);
+        if (hadOpenTodo && typeof agent.onTodos === 'function') agent.onTodos(todoItems);
+      }
+    }
     // A hand-written big build has no generated-suite finish; record the
     // verified phase here so the saved state ends at 79/79, next verified.
     if (activeBuildState?.plan?.length || bigPlan?.order?.length) {
@@ -5268,6 +5342,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? 'after the generated app changed'
         : 'from the generated app on disk');
       if (built) return built;
+    }
+    // Every build step is done or failed: stop cleanly instead of asking
+    // the model for more writes to the same files.
+    if (Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length &&
+        !currentPendingPhase() && phaseFailed.size > 0 &&
+        stagedPromptContext.phases.every((p) => phaseFailed.has(p.id))) {
+      const blocked = announceStagedBlocked({ stopReason: 'phase_blocked' });
+      metrics.remainingDeliverables = [...new Set([
+        ...(metrics.remainingDeliverables || []),
+        ...blocked.failed.map((f) => `${f.phase || f.id} failed: ${f.reason || 'step did not verify'}`),
+      ])];
+      noteUnverified('build steps', `phase blocked: ${blocked.failed.length} step(s) failed`, blocked.nextAction);
+      await reportTaskCheckpoint('phase_blocked');
+      if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* best effort */ } }
+      return null;
     }
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
@@ -10275,7 +10364,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // open todos notwithstanding. Spec deficiencies still block
     // inside concludeVerifiedIfDone.
     if (!agent.isSubagent && !chatIntent.chat && changed.size &&
-        (metrics.harnessVerifyPassed || observedCheck === 'passed' || stepWrote || changed.size > changedBefore)) {
+        (metrics.harnessVerifyPassed || observedCheck === 'passed' || Boolean(metrics.focusedCheckPassed) || stepWrote || changed.size > changedBefore)) {
       // Edit may have landed via bash, bypassing verify-after-write
       // (multifile bench 2026-12-23: fix at ~2min, then 2min of
       // model steps). The harness runs the tests itself once.
@@ -10295,13 +10384,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       const suspect = suspectChangedFiles(changed, originalRequest);
       const decision = suspect.length ? { finish: false, reason: `suspect changed files need self-check: ${suspect.join(', ')}` } : earlyFinishDecision({
-        prompt: originalRequest, harnessVerifyPassed: Boolean(metrics.harnessVerifyPassed || observedCheck === 'passed'),
+        prompt: originalRequest, harnessVerifyPassed: Boolean(metrics.harnessVerifyPassed || observedCheck === 'passed' || metrics.focusedCheckPassed),
         changedSize: changed.size, blocked: progress.blocked,
         outputFile: progress.outputFile, pendingChecks: pendingProjectChecks.size + incompleteLocalChecks.size,
       });
       if (decision.finish) {
         const doneNow = await concludeVerifiedIfDone('the harness re-ran the tests after the edit and they pass', { allowOpenTodos: true, trustHarnessVerify: true });
-        if (doneNow) return doneNow;
+        if (doneNow) {
+          const open = openTodoGate();
+          if (open) metrics.verifiedWithOpenTodos = open.open.length;
+          return doneNow;
+        }
         metrics.harnessVerifyPassed = false; // gate said not done; do not retry every step
       }
     }
@@ -16139,9 +16232,7 @@ async function main(workspaceOverride = null) {
           payload: eventPayload({ event: 'ConfigChange', sessionId: session.meta.id ?? null, cwd: root, message: `model changed to ${model.id}` }),
         });
       }
-      const note = NO_TOOLS.has(model.provider)
-        ? C.dim(' — tools via text protocol (experimental; model may ignore calls)')
-        : '';
+      const note = modelChangeNote(model) ? C.dim(modelChangeNote(model)) : '';
       console.log(`${C.amber('⏺')} ${model.label}${note}\n`);
       continue;
     }
@@ -16187,8 +16278,9 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input.startsWith('/gateway-token')) {
-      const token = input.slice(14).trim();
+    const gatewayCmd = matchSlashCommand(input, ['/gateway-token', '/gateway']);
+    if (gatewayCmd?.command === '/gateway-token') {
+      const token = gatewayCmd.arg;
       if (!token) {
         console.log(
           C.dim('  ' + (cfg.gatewayToken ? 'A gateway token is set.' : 'No gateway token set. Mint one on the deployment\u2019s landing page after signing in.')) + '\n'
@@ -16202,8 +16294,8 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input.startsWith('/gateway')) {
-      const url = input.slice(8).trim();
+    if (gatewayCmd?.command === '/gateway') {
+      const url = gatewayCmd.arg;
       if (!url) {
         console.log(C.dim('  ' + (cfg.gateway || 'No gateway set.')) + '\n');
         continue;
@@ -16223,8 +16315,9 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input.startsWith('/bro-code')) {
-      const code = input.slice(9).trim();
+    const broCmd = matchSlashCommand(input, ['/bro-code', '/bro']);
+    if (broCmd?.command === '/bro-code') {
+      const code = broCmd.arg;
       if (!code) {
         console.log(
           C.dim('  ' + (cfg.broAccessCode || process.env.BRO_ACCESS_CODE ? 'A Bro access code is set.' : 'No Bro access code set. The gateway does not require one today.')) + '\n'
@@ -16234,12 +16327,12 @@ async function main(workspaceOverride = null) {
       cfg.broAccessCode = code;
       process.env.BRO_ACCESS_CODE = code;
       await saveConfig(cfg);
-      console.log(C.dim('  Saved. Restart to use it.\\n'));
+      console.log(C.dim('  Saved. Restart to use it.\n'));
       continue;
     }
 
-    if (input.startsWith('/bro')) {
-      const url = input.slice(4).trim();
+    if (broCmd?.command === '/bro') {
+      const url = broCmd.arg;
       if (!url) {
         console.log(C.dim('  ' + (cfg.broBaseUrl || process.env.BRO_BASE_URL || 'No Bro gateway set.')) + '\n');
         continue;
@@ -16250,18 +16343,23 @@ async function main(workspaceOverride = null) {
         delete process.env.BRO_BASE_URL;
         delete process.env.BRO_ACCESS_CODE;
         await saveConfig(cfg);
-        console.log(C.dim('  Bro cleared. Horde and the keyless direct chain are the fallback. Restart to reload the model list.\\n'));
+        console.log(C.dim('  Bro cleared. Horde and the keyless direct chain are the fallback. Restart to reload the model list.\n'));
+        continue;
+      }
+      if (!validBroUrl(url)) {
+        console.log(C.dim('  Bro URL must be an http:// or https:// URL. Nothing saved.\n'));
         continue;
       }
       cfg.broBaseUrl = url;
       process.env.BRO_BASE_URL = url;
       await saveConfig(cfg);
-      console.log(C.dim('  Saved. Bro is tried first from the next restart.\\n'));
+      console.log(C.dim('  Saved. Bro is tried first from the next restart.\n'));
       continue;
     }
 
-    if (input.startsWith('/inbox-key')) {
-      const token = input.slice(10).trim();
+    const inboxKeyCmd = matchSlashCommand(input, ['/inbox-key']);
+    if (inboxKeyCmd?.command === '/inbox-key') {
+      const token = inboxKeyCmd.arg;
       if (!token) {
         console.log(
           C.dim('  ' + (cfg.errorInboxKey ? 'A key is set.' : 'No key set. Mint one on Error Inbox → Settings.')) + '\n'
@@ -16396,9 +16494,7 @@ async function main(workspaceOverride = null) {
 
     if (input === '/model-info') {
       console.log(C.dim('  Selected: ' + model.provider + '/' + model.id + ' (' + model.source + ')\n' +
-        (NO_TOOLS.has(model.provider)
-          ? '  Tools: text protocol only, no native function calling. For reliable agent actions choose a tool-capable model.\n'
-          : '  Tools: native function calling (where supported by the selected endpoint).\n') +
+        modelToolsLine(model) + '\n' +
         '  Classification: model name/provider allowlist. This is not proof that a hosted model is unfiltered; providers can change routing and models may decline requests.\n'));
       continue;
     }
@@ -16706,25 +16802,30 @@ async function main(workspaceOverride = null) {
     if (input === '/update') {
       if (updateInFlight) { console.log(C.dim('  Update already running.')); continue; }
       updateInFlight = true;
+      let updateLog = '';
+      const beforeUpdate = runningBuildCommit || (await readBuildInfo().catch(() => ({})))?.commit || null;
+      const readAppCommit = async () => {
+        try {
+          const stamp = parseBuildStamp(await fs.readFile(
+            path.join(HOME_DIR, '.termux-code', 'app', BUILD_INFO_FILE), 'utf8'));
+          return stamp?.commit || null;
+        } catch { return null; }
+      };
       try {
       console.log(C.dim('  Updating...'));
-      const before = runningBuildCommit || (await readBuildInfo().catch(() => ({})))?.commit || null;
+      const before = beforeUpdate;
       // Pinned + async: no streaming curl|bash, no REPL freeze.
       const marker = readFailedMarker(path.join(HOME_DIR, '.termux-code'));
       const child = await runPinnedUpdate({ env: process.env, failedCommit: marker?.commit || null });
       const log = child.log || '';
+      updateLog = log;
       try {
         await fs.mkdir(path.join(root, '.termux-code'), { recursive: true });
         await fs.writeFile(path.join(root, '.termux-code', 'update.log'), log, 'utf8');
       } catch { /* log is detail only */ }
       // Stamp lives in the installed app dir, which the installer
       // just swapped; read it fresh, not the running copy's cache.
-      let after = null;
-      try {
-        const stamp = parseBuildStamp(await fs.readFile(
-          path.join(HOME_DIR, '.termux-code', 'app', BUILD_INFO_FILE), 'utf8'));
-        after = stamp?.commit || null;
-      } catch { /* unconfirmed below */ }
+      const after = await readAppCommit();
       // Compare against the pre-update running commit: reading the
       // app dir after the swap always equals `after`, which made
       // every real update report "Already on the latest build".
@@ -16732,12 +16833,20 @@ async function main(workspaceOverride = null) {
       const switchWillHappen = Boolean(after && before && !sameCommit(after, before)
         && !(markerAfter && sameCommit(after, markerAfter.commit)) && !child.alreadyFailed
         && process.env.TERMUX_CODE_NO_HOT_UPDATE !== '1' && hotUpdateAllowed(process.env));
+      const swapped = updateSwappedFromLog(log);
       const line = child.alreadyFailed
         ? `Update ${String(child.ref || '').slice(0, 7)} already failed its start smoke; waiting for a newer build.`
-        : updateResultLine({ status: child.status ?? 1, before, after, switchWillHappen });
+        : updateResultLine({ status: child.status ?? 1, before, after, switchWillHappen, swapped });
       if (line) console.log(C.dim(`  ${line}`));
       } catch (err) {
-        console.log(C.dim('  Update failed, kept the current build. /details update shows why.'));
+        // Read real disk state: a swap may have landed before the error.
+        const after = await readAppCommit();
+        const line = updateResultLine({
+          status: 1, before: beforeUpdate, after,
+          switchWillHappen: false,
+          swapped: updateSwappedFromLog(updateLog) || Boolean(after && beforeUpdate && !sameCommit(after, beforeUpdate)),
+        });
+        console.log(C.dim(`  ${line}`));
         try { await fs.mkdir(path.join(root, '.termux-code'), { recursive: true }); await fs.writeFile(path.join(root, '.termux-code', 'update.log'), String(err?.stack || err), 'utf8'); } catch { /* detail only */ }
       } finally { updateInFlight = false; }
       continue;

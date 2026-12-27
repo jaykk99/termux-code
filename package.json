@@ -456,6 +456,7 @@
     "tests/hookwatch-repeat-step.test.mjs",
     "tests/hookwatch-live-fixes.test.mjs",
     "tests/audit-hookwatch-live.test.mjs",
-    "tests/split-sessions.test.mjs"
+    "tests/split-sessions.test.mjs",
+    "tests/full-test-fixes.test.mjs"
   ]
 }
