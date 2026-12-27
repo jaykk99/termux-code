@@ -224,7 +224,7 @@ test('501 autopilot: recorded check only; inline noop/read-only/self-attested no
     summaryChecks: [{ command: 'npm test', status: 'passed' }] }).verified, true);
   assert.equal(ev({ laneEvidence: { id: 'big-task', ok: true,
     check: { command: 'npm test', status: 'passed' } } }).verified, true);
-  assert.equal(ev({ finishCheck: { ok: true, checkedFiles: ['a.mjs'] } }).verified, true);
+  assert.equal(ev({ finishCheck: { ok: true, checkedFiles: [`${process.cwd()}/package.json`] } }).verified, true); // audit502 checked files must exist
   // Inline assert bound to work is a real check.
   assert.equal(ev({ summaryChecks: [{
     command: 'node -e "require(\'node:assert\').ok(1)"', status: 'passed',
