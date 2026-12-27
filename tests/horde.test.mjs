@@ -113,10 +113,12 @@ describe('pickHordeUncensoredModels()', () => {
       { name: 'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS', count: 1, eta: 0 },
       { name: 'google/gemma-4-35b', count: 9, eta: 0 },
     ];
+    // Audit 502 warm proven large: Skyfall-31B eta48 seats
+    // ahead of idle weak 8B Lunaris rungs.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
+      'aphrodite/TheDrummer/Skyfall-31B-v4.2',
       'koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M',
       'koboldcpp/L3-8B-Lunaris-v1.i1-IQ4_XS',
-      'aphrodite/TheDrummer/Skyfall-31B-v4.2',
       'koboldcpp/Llama-3-Lumimaid-8B-v0.1',
       'koboldcpp/L3-Super-Nova-RP-8B',
     ], 'demigod removed 2026-12-26 stays out');
@@ -143,12 +145,14 @@ describe('pickHordeUncensoredModels()', () => {
     ];
     // Slice E flagship-first, audit 444 demote: Qwen/Qwen4-35B-A3B
     // (padlock partial FAIL) seats below Cydonia and the E4B depth
-    // in the idle bucket; busy Qwen3.5 still last despite its size.
+    // in the idle bucket. Audit 502 warm proven large: Qwen3.5-35B
+    // eta40 seats ahead of idle weak E4B and idle demoted Qwen4,
+    // still below idle Cydonia-24B.
     assert.deepEqual(pickHordeUncensoredModels(rows), [
       'koboldcpp/Cydonia-24B-v4zg-Q4_K_M',
+      'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
       'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic',
       'Qwen/Qwen4-35B-A3B',
-      'koboldcpp/Qwen3.5-35B-A3B-heretic-v2',
     ]);
   });
   it('prefers live generation speed/recent jobs and tries failed workers last this session', () => {
