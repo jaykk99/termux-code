@@ -191,15 +191,16 @@ describe('audit 487 finish failure is never a pass', () => {
     assert.ok(state.unmet.some((u) => /deterministic finish check failed/.test(u)), state.unmet.join('; '));
   });
 
-  it('a passed finish gate verifies a bash-written deliverable absent from summaryFiles', () => {
+  it('a passed finish gate verifies a bash-written deliverable absent from summaryFiles when it changed this run', () => {
     const state = completionState({
       stopReason: 'verified_answer',
       verification: 'passed',
       toolResults: 3,
+      changedFiles: ['payouts.json'],
       finishCheck: { ok: true, deliverables: ['payouts.json'], checkedFiles: ['payouts.json'] },
       summaryFiles: [],
       summaryChecks: [{ command: 'deterministic finish check', status: 'passed' }],
-      summaryPlan: [{ text: 'Write payouts.json', done: false }],
+      summaryPlan: [{ text: 'Write payouts.json', done: true }],
       deliverables: ['payouts.json'],
     });
     assert.equal(state.state, 'verified');

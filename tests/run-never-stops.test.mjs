@@ -122,7 +122,7 @@ describe('Job 1: a run never stops half-done waiting for continue', () => {
     assert.equal(d.action, 'continue');
   });
 
-  it('(c2) verified check outranks stale open todos: report says Done, not Not done', () => {
+  it('(c2) passing check with open todos stays Not done and keeps the run going', () => {
     const metrics = {
       stopReason: 'verified_answer', verification: 'passed',
       summaryPlan: [
@@ -134,11 +134,9 @@ describe('Job 1: a run never stops half-done waiting for continue', () => {
       deliverables: ['alpha.txt'],
     };
     const review = buildSelfReview(metrics, { originalPrompt: 'Create alpha.txt and run node --test check.test.mjs' });
-    assert.deepEqual(review.missing, []);
-    assert.match(review.line, /task complete and verified/);
-    assert.equal(review.verdict, 'Done: all items verified');
-    assert.ok(review.checklist.every((i) => i.status === 'done'));
-    assert.equal(autoContinueDecision(metrics, {}).action, 'stop');
+    assert.deepEqual(review.missing, ['Run check.test.mjs', 'Create alpha.txt']);
+    assert.match(review.verdict, /Not done/i);
+    assert.equal(autoContinueDecision(metrics, {}).action, 'continue');
   });
 
   it('ceiling/checkpoint rule has a plain remaining list in the self review', () => {

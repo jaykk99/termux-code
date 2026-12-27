@@ -16,7 +16,7 @@ import { buildDoneNotDone, autoContinueDecision } from '../lib/not-done.mjs';
 
 const temp = () => fs.mkdtemp(path.join(os.tmpdir(), 'tc-honesty-'));
 
-test('a passing deterministic finish gate concludes despite stray open errors and stale plan steps', () => {
+test('a passing deterministic finish gate is partial while errors are open or plan steps remain', () => {
   const metrics = {
     stopReason: 'verified_answer', verification: 'passed',
     finishCheck: { ok: true, deliverables: ['README.md', 'DOCS.md'] },
@@ -30,9 +30,10 @@ test('a passing deterministic finish gate concludes despite stray open errors an
     originalPrompt: 'Document lib/math.mjs and lib/text.mjs, create DOCS.md. Do not change any source file. Reply DONE when done.',
     finalReply: 'DONE',
   });
-  assert.equal(dn.outcome.status, 'verified');
-  assert.equal(dn.notDone.length, 0, JSON.stringify(dn.notDone));
-  assert.equal(autoContinueDecision(metrics).action, 'stop');
+  assert.equal(dn.completion.state, 'partial');
+  assert.ok(dn.notDone.some((e) => /Read lib\/math\.mjs/.test(e.item)), JSON.stringify(dn.notDone));
+  assert.ok(dn.notDone.some((e) => /resolve open error/.test(e.item)), JSON.stringify(dn.notDone));
+  assert.equal(autoContinueDecision(metrics).action, 'continue');
 });
 
 test('a page with decorative feature divs and only two list items cannot pass the page finish gate', async () => {
