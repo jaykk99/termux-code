@@ -72,9 +72,9 @@ What the changes proved live: P0/P1 still pass exact canaries and manifest; P2 n
 
 ## Full suite
 
-`VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test` on the final code after the last patch: exit 0, tests **4713**, pass **4713**, fail **0**, cancelled 0, skipped 0, todo 0, suites 618, duration **498,858.32 ms** (8m 18.9s).
+`VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test` on the final code merged with current main `3b17489` (audit503): exit 0, tests **4721**, pass **4721**, fail **0**, cancelled 0, skipped 0, todo 0, suites 618, duration **485,658.92 ms** (8m 5.7s). Before merging current main, the same command on the branch code passed 4713/4713 in 498,858.32 ms.
 
-Focused checks before the full run: `node --check bin/termux-code.mjs`; `node --test tests/hookwatch-repeat-step.test.mjs tests/audit-hookwatch-live.test.mjs tests/hookwatch-one-file.test.mjs tests/hookwatch-lite-phases.test.mjs tests/hookwatch-100k.test.mjs` -> 30/30 pass; repeat-guard focused run -> 16/16 pass.
+Focused checks before the full run: `node --check bin/termux-code.mjs`; `node --test tests/hookwatch-repeat-step.test.mjs tests/audit-hookwatch-live.test.mjs tests/audit-503.test.mjs` -> 14/14 pass; pre-merge focused `tests/hookwatch-repeat-step.test.mjs tests/audit-hookwatch-live.test.mjs tests/hookwatch-one-file.test.mjs tests/hookwatch-lite-phases.test.mjs tests/hookwatch-100k.test.mjs` -> 30/30 pass; repeat-guard focused run -> 16/16 pass.
 
 ## What the owner must run on the phone
 
