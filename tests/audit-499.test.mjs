@@ -206,9 +206,11 @@ test('499 Inferway label exemption scoped to registry provider/id; spoof and ven
     provider: 'inferway', auth: 'none',
     providerLabel: 'Inferway Guest (no key)',
     label: 'Qwen3.8 27B Uncensored (Inferway guest, Qwen4 backend)' }), false);
+  // Audit 500: exemption needs registry provider AND id
+  // together; a registry id on a gateway row is guest.
   assert.equal(isGuestModel({ id: 'qwen/qwen4-35b-a3b-uncensored',
     provider: 'gateway', auth: 'none',
-    providerLabel: 'Inferway Guest (no key)', label: 'x uncensored' }), false);
+    providerLabel: 'Inferway Guest (no key)', label: 'x uncensored' }), true);
   // A bare Inferway label states no guest claim; it collapses
   // to the one Inferway backend, never extra depth.
   const bare = { id: 'x', provider: 'gateway', auth: 'none',
