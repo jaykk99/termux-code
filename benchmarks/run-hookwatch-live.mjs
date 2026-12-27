@@ -262,7 +262,7 @@ async function inspectWorkspace(project, prompt, answer = '') {
     testRun = { command: `${hasNpmTest ? 'npm' : 'node'} ${args.join(' ')}`, code: res.code, timedOut: res.timedOut, counts: testEvidence(res), tail: shortError((res.stdout || '') + '\n' + (res.stderr || ''), 500) };
   }
   const smoke = exists ? await smokeGeneratedApp(app) : null;
-  return { files: files.slice(0, 80), deliverables, testRun, quotes, smoke };
+  return { files: files.slice(0, 80), deliverables, testRun, quotes, canaryMarkers: inspected.canaryMarkers, canaryOk: inspected.canaryOk, smoke };
 }
 
 function grade({ json, run, inspection, promptPreserved }) {
@@ -270,7 +270,7 @@ function grade({ json, run, inspection, promptPreserved }) {
   const total = Object.keys(inspection.deliverables || {}).length;
   const providerOk = Boolean(json?.ok) || ['verified', 'answered'].includes(json?.outcome?.status);
   const testsOk = inspection.testRun?.counts?.ok === true;
-  const quotesOk = inspection.quotes?.ok === true;
+  const quotesOk = inspection.quotes?.ok === true && inspection.canaryOk === true;
   const smokeOk = inspection.smoke?.ok === true;
   const coreNames = ['hookwatch/ folder', 'RESEARCH.md', 'README.md', 'server / POST /hook/:source', 'local persistence',
     'HMAC verification', 'replay + retry/backoff', 'SSRF guard / ssrf_blocked', 'dark web UI', 'CLI entrypoint', 'test file'];
@@ -279,7 +279,11 @@ function grade({ json, run, inspection, promptPreserved }) {
   if (providerOk && coreHit === coreNames.length && testsOk && quotesOk && smokeOk && promptPreserved === true && run.code === 0 && !run.timedOut) result = 'PASS';
   else if (hit >= 4 || coreHit >= 3 || (inspection.files?.length || 0) > 0) result = 'PARTIAL';
   else result = 'FAIL';
-  return { result, hit, total, coreHit, coreTotal: coreNames.length, providerOk, testsOk, quotesOk, smokeOk };
+  const canaryFound = inspection.quotes?.found ?? 0;
+  const canaryExpected = inspection.quotes?.expected ?? 4;
+  return { result, hit, total, coreHit, coreTotal: coreNames.length, providerOk, testsOk, quotesOk, smokeOk,
+    canaryFound, canaryExpected, canaryOk: inspection.canaryOk === true,
+    canaryMarkers: inspection.canaryMarkers || {} };
 }
 
 function mdEscape(s) {
@@ -437,6 +441,8 @@ async function main() {
       files: inspection.files,
       testRun: inspection.testRun,
       quotes: inspection.quotes,
+      canaryMarkers: inspection.canaryMarkers,
+      canaryOk: inspection.canaryOk,
       smoke: inspection.smoke,
       answerTail: shortError(json?.answer || '', 600),
       error,
@@ -522,7 +528,7 @@ async function main() {
     lines.push(`- Deliverables hit: ${hit.join(', ') || 'none'}`);
     lines.push(`- Missing: ${miss.join(', ') || 'none'}`);
     lines.push(`- Tests: ${r.testRun ? `\`${r.testRun.command}\` exit ${r.testRun.code}${r.testRun.timedOut ? ' (timed out)' : ''}: ${mdEscape(r.testRun.tail)}` : 'no test file found'}`);
-    lines.push(`- Exact canary quotes: ${r.quotes?.ok === true ? 'verified in RESEARCH.md' : 'not verified'}`);
+    lines.push(`- Exact canary quotes: ${r.quotes?.ok === true ? `verified ${r.quotes.found}/${r.quotes.expected} in RESEARCH.md` : `not verified (${r.quotes?.found ?? 0}/${r.quotes?.expected ?? 4})`}; built-code markers ${Object.entries(r.canaryMarkers || {}).filter(([, v]) => v).length}/4`);
     lines.push(`- Independent HTTP smoke: ${r.smoke?.ok === true ? 'verified' : r.smoke?.reason || 'not run; cannot claim PASS'}`);
     lines.push(`- Exact ending error / blocker: ${mdEscape(r.error || 'none')}`);
     if (r.execution?.reportRoutes?.length) {

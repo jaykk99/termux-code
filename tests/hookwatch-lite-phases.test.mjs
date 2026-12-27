@@ -185,7 +185,7 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     assert.equal(await ok('P5'), true);
 
     // P4 tests: file alone is not enough; a recorded passing test command is required.
-    const testsSrc = `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => { assert.equal(1 + 1, 2); });\ntest('ok2', () => { assert.ok(true); });\n`;
+    const testsSrc = `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n// CANARY_REQ_01 CANARY_REQ_02 CANARY_REQ_03 CANARY_REQ_04\ntest('ok', () => { assert.equal(1 + 1, 2); });\ntest('ok2', () => { assert.ok(true); });\n`;
     await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), testsSrc);
     const noCommand = await verifyPhase(root, phase('P4'), opts());
     assert.equal(noCommand.ok, false);

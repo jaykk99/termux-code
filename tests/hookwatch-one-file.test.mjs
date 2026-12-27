@@ -4,9 +4,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stageBigPrompt, buildFileFocusPrompt, buildWorkOrder } from '../lib/prompt-input.mjs';
+import { stageBigPrompt, buildFileFocusPrompt, buildWorkOrder, piecePlanFor } from '../lib/prompt-input.mjs';
 import { verifyPhase, nextPhaseFor, isStubFile } from '../lib/phase-checkpoint.mjs';
-import { bigPromptContinuationText } from '../lib/agent.mjs';
+import { bigPromptContinuationText, hordeQueueBudgetMs, pickHordeUncensoredModels } from '../lib/agent.mjs';
+import { clearHordeWorkerMemory, noteHordeWorkerNoAnswer, noteHordeWorkerCutDown } from '../lib/models.mjs';
+import { truncatedWriteTarget } from '../lib/large-write.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -126,6 +128,48 @@ test('phase gate rejects missing files, stubs and the literal /hook/:source endp
     // A single empty node:test case is a stub test file.
     await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), `import { test } from 'node:test';\ntest('ok', () => {});\n`);
     assert.equal(isStubFile(await fs.readFile(path.join(base, 'test', 'hookwatch.test.mjs'), 'utf8'), 'hookwatch/test/hookwatch.test.mjs'), true);
+    // Small output caps: planned pieces, one call per piece, appended in order
+    // and verified at the end. A big cap leaves the normal one-file prompt.
+    const p2 = ctx.phases.find((p) => p.id === 'P2');
+    const small = { ...ctx, routeCap: 713, truncatedFor: 'hookwatch/server.mjs' };
+    const smallFocus = buildFileFocusPrompt(small, p2);
+    assert.match(smallFocus, /planned pieces, ONE call per piece/i);
+    assert.match(smallFocus, /Planned pieces: .*imports.*storage.*HMAC.*SSRF.*routes/i);
+    assert.match(smallFocus, /append_file/);
+    assert.match(smallFocus, /verify the finished file/i);
+    assert.match(smallFocus, /must not leave a broken file/i);
+    assert.ok(piecePlanFor('hookwatch/bin/hookwatch.js').some((x) => /argument parser/i.test(x)));
+    assert.ok(piecePlanFor('hookwatch/test/hookwatch.test.mjs').some((x) => /canary 01-04/i.test(x)));
+    const big = { ...ctx, routeCap: 4096, truncatedFor: '' };
+    assert.ok(!/Planned pieces:/.test(buildFileFocusPrompt(big, p2)), 'a large cap keeps the plain prompt');
+
+    // A truncated write_file never overwrites an existing non-empty file; an
+    // append returns the combined text for a syntax check before atomic replace.
+    const kept = truncatedWriteTarget({ name: 'write_file', content: 'export const x =' }, 'export const ok = 1;\n');
+    assert.equal(kept.ok, false);
+    assert.equal(kept.next, 'export const ok = 1;\n');
+    const appended = truncatedWriteTarget({ name: 'append_file', content: 'export const y = 2;\n' }, 'export const ok = 1;\n');
+    assert.equal(appended.ok, true);
+    assert.match(appended.next, /export const ok = 1;[\s\S]*export const y = 2;/);
+    const fresh = truncatedWriteTarget({ name: 'write_file', content: 'export const a = 1;\n' }, '');
+    assert.equal(fresh.ok, true);
+
+    // Waiting: a callWaitMs cap bounds the Horde queue budget, and a worker
+    // that did not answer or was cut down sorts behind a healthy worker.
+    assert.equal(hordeQueueBudgetMs('deep', { firstTokenMs: 300_000, providerWaitMs: 900_000, callWaitMs: 60_000 }), 60_000);
+    clearHordeWorkerMemory();
+    const feed = [
+      { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 0, queued: 0, jobs: 1, performance: 10 },
+      { name: 'koboldcpp/RPBizkit-Gemma4-v2-26B-A4B', count: 1, eta: 0, queued: 0, jobs: 1, performance: 10 },
+      { name: 'Qwen/Qwen4-35B-A3B', count: 1, eta: 0, queued: 0, jobs: 1, performance: 10 },
+    ];
+    noteHordeWorkerNoAnswer('GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', 'queue timeout');
+    noteHordeWorkerCutDown('Qwen/Qwen4-35B-A3B', 512);
+    const ordered = pickHordeUncensoredModels(feed, { pin: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3' });
+    assert.equal(ordered[0], 'koboldcpp/RPBizkit-Gemma4-v2-26B-A4B');
+    assert.ok(ordered.indexOf('GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3') > ordered.indexOf('koboldcpp/RPBizkit-Gemma4-v2-26B-A4B'));
+    clearHordeWorkerMemory();
+
     // Shell reads of the staged prompt are held while a phase is active.
     const guard = new PromptPathGuard();
     const held = guard.check({ name: 'bash', args: { command: `cat ${ctx.path}` } }, ctx);
