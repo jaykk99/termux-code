@@ -96,8 +96,8 @@ const CORPUS = [
   // prose + JSON
   { id: 'prose-intent', cls: 'prose-json', text: `I'll read that file now: {"name":"read_file","args":{"path":"src/app.mjs"}}`, expect: 'valid', name: 'read_file', before: false },
   { id: 'prose-example', cls: 'prose-json', text: `For example, a call looks like {"name":"read_file","args":{"path":"src/app.mjs"}} in this protocol.`, expect: 'reject', before: false },
-  { id: 'prose-fenced', cls: 'prose-json', text: '```json\n{"name":"bash","args":{"command":"ls"}}\n```', expect: 'reject', before: false },
-  { id: 'prose-trailing-explanation', cls: 'prose-json', text: `I'll read it now: {"name":"read_file","args":{"path":"src/app.mjs"}} and then I will explain every line of it in detail afterwards.`, expect: 'reject', before: false },
+  { id: 'prose-fenced', cls: 'prose-json', text: '```json\n{"name":"bash","args":{"command":"ls"}}\n```', expect: 'valid', name: 'bash', before: false }, // audit501: fenced valid call salvages
+  { id: 'prose-trailing-explanation', cls: 'prose-json', text: `I'll read it now: {"name":"read_file","args":{"path":"src/app.mjs"}} and then I will explain every line of it in detail afterwards.`, expect: 'valid', name: 'read_file', before: false }, // audit501: intent-cued prose valid call salvages
   // multiple malformed
   { id: 'multi-valid-plus-badjson', cls: 'multiple-calls', text: `<tool_call>{"name":"read_file","args":{"path":"src/app.mjs"}}</tool_call><tool_call>{oops not json}</tool_call>`, expect: 'valid', name: 'read_file', before: true },
   { id: 'multi-valid-plus-unknown', cls: 'multiple-calls', text: `<tool_call>{"name":"read_file","args":{"path":"src/app.mjs"}}</tool_call><tool_call>{"name":"teleport","args":{}}</tool_call>`, expect: 'valid', name: 'read_file', before: true },

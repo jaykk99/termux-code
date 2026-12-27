@@ -446,6 +446,7 @@
     "tests/audit-498.test.mjs",
     "tests/audit-499.test.mjs",
     "tests/audit-500.test.mjs",
+    "tests/audit-501.test.mjs",
     "tests/audit-route-wait.test.mjs",
     "tests/audit-hookwatch-live.test.mjs"
   ]

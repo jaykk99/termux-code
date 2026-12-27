@@ -280,9 +280,17 @@ test('500 autopilot: known lane + recorded check only; trivial checks no progres
   assert.equal(ev({ laneEvidence: { id: 'fake-lane' }, verification: 'passed' }).verified, false);
   assert.equal(ev({ deterministicLane: 'cc-script' }).verified, false,
     'known lane without recorded check does not verify');
-  assert.equal(ev({ deterministicLane: 'cc-script', verification: 'passed' }).verified, true,
-    'known lane + recorded check verifies');
-  assert.equal(ev({ laneEvidence: { id: 'big-task', ok: true } }).verified, true);
+  // Audit 501 intentional change: verification:'passed' /
+  // ok:true alone is self-attested, no recorded check, so
+  // the audit500 assertion above flips to unverified. Known
+  // lane + RECORDED check (below) still verifies.
+  assert.equal(ev({ deterministicLane: 'cc-script', verification: 'passed' }).verified, false,
+    'known lane + verification string alone does not verify (501)');
+  assert.equal(ev({ laneEvidence: { id: 'big-task', ok: true } }).verified, false,
+    'laneEvidence ok alone does not verify (501)');
+  assert.equal(ev({ deterministicLane: 'cc-script', verification: 'passed',
+    summaryChecks: [{ command: 'npm test', status: 'passed' }] }).verified, true,
+    'known lane + recorded npm test verifies');
   for (const command of ['true', 'echo PASS', ':', 'exit 0', 'printf ok', 'true && echo PASS']) {
     const verdict = ev({ summaryChecks: [{ command, status: 'passed' }] });
     assert.equal(verdict.verified, false, command);
@@ -298,7 +306,11 @@ test('500 autopilot: known lane + recorded check only; trivial checks no progres
   assert.equal(turnOutcome({ stopReason: 'verified_answer',
     verification: 'passed', deterministicLane: 'x' }).status, 'unverified');
   assert.equal(turnOutcome({ stopReason: 'verified_answer',
-    verification: 'passed', deterministicLane: 'cc-script' }).status, 'verified');
+    verification: 'passed', deterministicLane: 'cc-script' }).status, 'unverified',
+    'lane + verification string alone unverified (501)');
+  assert.equal(turnOutcome({ stopReason: 'verified_answer',
+    verification: 'passed', deterministicLane: 'cc-script',
+    summaryChecks: [{ command: 'npm test', status: 'passed' }] }).status, 'verified');
   assert.equal(turnOutcome({ stopReason: 'verified_answer',
     verification: 'passed',
     summaryChecks: [{ command: 'echo PASS', status: 'passed' }] }).status, 'unverified');
