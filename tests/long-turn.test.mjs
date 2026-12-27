@@ -227,7 +227,9 @@ test('result labels describe observed verification rather than reply or shell su
   assert.equal(turnOutcome({stopReason:'verified_answer', observedCheck:'passed'}).status, 'unverified');
   // audit448: verified_answer + verification string alone is unverified.
   assert.equal(turnOutcome({stopReason:'verified_answer', verification:'passed', toolResults:3}).status, 'unverified');
-  assert.equal(turnOutcome({stopReason:'verified_answer', verification:'passed', deterministicLane:'cc-script'}).status, 'verified');
+  // audit501: lane + verification string alone is self-attested.
+  assert.equal(turnOutcome({stopReason:'verified_answer', verification:'passed', deterministicLane:'cc-script'}).status, 'unverified');
+  assert.equal(turnOutcome({stopReason:'verified_answer', verification:'passed', deterministicLane:'cc-script', summaryChecks:[{command:'npm test', status:'passed'}]}).status, 'verified');
   assert.equal(turnOutcome({stopReason:'unverified_changes', observedCheck:'passed'}).status, 'unverified');
   assert.equal(turnOutcome({stopReason:'verification_failed', toolResults:4}).status, 'blocked');
   const failure = turnOutcome({stopReason:'provider_error', toolResults:1});
