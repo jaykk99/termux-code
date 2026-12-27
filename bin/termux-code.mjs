@@ -127,7 +127,7 @@ import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { selectIdleFlagship, selectWorkhorseReviewer, shouldPlanWithFlagship, parseReview, reviewNote, REVIEW_SCHEMA_HINT, FLAGSHIP_PLAN_BUDGET_MS, FLAGSHIP_REVIEW_BUDGET_MS, WORKHORSE_REVIEW_BUDGET_MS } from '../lib/flagship-role.mjs';
 import { PLAN_SCHEMA_HINT, parseStructuredPlan } from '../lib/efficiency.mjs';
-import { classifyChatIntent, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION } from '../lib/chat-intent.mjs';
+import { classifyChatIntent, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION, PROMISE_ANSWER_CORRECTION } from '../lib/chat-intent.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, autopilotEvidence, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, snapshotObjectiveFiles, snapshotWorkspaceEvidence, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
@@ -194,9 +194,9 @@ import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
-import { formatFinalReply, hasDoneClaim, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
+import { formatFinalReply, hasDoneClaim, isPromiseOnlyReply, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
-import { cleanScreenEnabled, didLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper, isRealCheckCommand } from '../lib/clean-screen.mjs';
+import { cleanScreenEnabled, didLine, noAnswerProgressLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper, isRealCheckCommand } from '../lib/clean-screen.mjs';
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
 import { runPinnedUpdate, updateResultLine } from '../lib/update-run.mjs';
 import {
@@ -1505,10 +1505,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (m.localLane === true ||
               /^awaiting_(?:brand_brief|design_input)$/.test(String(m.stopReason || '')) ||
               ['awaiting_design_input', 'awaiting_brand_brief'].includes(cs.state)) return value;
+          const plainChat = Boolean(m.plainChat);
           return formatFinalReply(value, {
             verified: cs.state === 'verified',
             missing: cs.unmet,
-            task: !(agent.metrics || {}).plainChat && (hasDoneClaim(value) || cs.state === 'verified'),
+            task: !plainChat && (hasDoneClaim(value) || cs.state === 'verified'),
+            // A direct answer keeps its lines: a haiku has three, a list of
+            // five names has five. Only progress updates stay at two lines.
+            ...(plainChat ? { maxLines: 20, maxChars: 2000 } : {}),
           });
         })();
     if (holdForCaller) {
@@ -2415,6 +2419,56 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let displayPlanItems = [];
   let planSentenceShown = false;
   const currentPlanItems = () => todoItems.length ? todoItems : planSteps.length ? planSteps : displayPlanItems;
+  // Current step and file for plain progress and no-answer lines.
+  const currentWorkStepFile = () => {
+    const plan = planStepText(currentPlanItems(), { activity: workStatus.snapshot?.().activity || '' });
+    const focusPhase = stagedPromptContext?.phases?.find?.((p) => p && p.id === stagedPromptContext?.focusPhaseId);
+    const phaseTitle = stagedPromptContext?.focusPhaseId
+      ? `${stagedPromptContext.focusPhaseId}${stagedPromptContext.focusTitle || focusPhase?.title ? ` ${stagedPromptContext.focusTitle || focusPhase?.title}` : ''}`
+      : '';
+    const planFile = String(plan || '').match(/[\w./-]+\.(?:mjs|cjs|js|jsx|ts|tsx|json|md|html|css|txt|py|sh|ya?ml)\b/)?.[0] || '';
+    const step = [phaseTitle, plan && plan !== 'finishing up' ? plan : '', (!phaseTitle && !plan ? anchor.goal : '')]
+      .filter(Boolean).join(' — ') || `step ${Math.max(1, Number(metrics.completionCalls) || 0)}`;
+    const file = stagedPromptContext?.focusDeliverable || progress.outputFile || anchor.deliverables?.[0] || planFile ||
+      [...changed].at(-1) || metrics.summaryFiles?.at(-1)?.path || '';
+    return { step, file };
+  };
+  // Clean-screen no-answer line: routes tried and why each gave nothing,
+  // the step and file being worked on, and what happens next.
+  const emitNoAnswerLine = ({ err = null, routes = [], next = 'stop this pass; checkpoint saved', key = 'provider-nothing-answered' } = {}) => {
+    if (!cleanScreen) return false;
+    const rows = [];
+    const add = (route, kind, message, reason = '') => {
+      if (!route) return;
+      const label = sanitizeNarrationText(String(route), { max: 70 });
+      if (!label || rows.some((r) => r.route === label)) return;
+      rows.push({
+        route: label, kind: String(kind || ''), reason: String(reason || ''),
+        message: sanitizeSurfaceLine(String(message || ''), { max: 180, fallback: '' }),
+      });
+    };
+    for (const e of Array.isArray(routes) ? routes : []) {
+      if (!e) continue;
+      if (typeof e === 'string') add(e, '', '', '');
+      else add(e.route || e.label, e.kind, e.message, e.reason);
+    }
+    for (const e of (metrics.providerErrors || []).slice(-8)) add(e.route, e.kind, e.message, e.reason);
+    if (err) {
+      for (const a of Array.isArray(err.attempts) ? err.attempts : []) {
+        if (!a || a.ok || a.skipped) continue;
+        add(`${a.provider || 'route'}/${a.modelId || 'model'}`, providerFailureKind(a.error), a.error, '');
+      }
+    }
+    if (!rows.length) {
+      const last = metrics.lastResponseRoute || model || {};
+      add(`${last.provider || 'route'}/${last.id || 'model'}`, err ? providerFailureKind(err) : 'no reply', err ? renderError(err) : 'no answer', '');
+    }
+    const { step, file } = currentWorkStepFile();
+    const line = noAnswerProgressLine({ routes: rows.slice(0, 6), step, file, next });
+    const printed = (agent._snagDeduper ||= createNarrationDeduper()).note(key, '  ' + line);
+    if (printed) console.log(C.amber(printed));
+    return true;
+  };
   const showPlanSentence = (items) => {
     if (compactProgress || planSentenceShown) return;
     const sentence = planSentenceText(items);
@@ -4311,6 +4365,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const hookPromptRunner = typeof agent.promptRunner === 'function' ? agent.promptRunner : null;
   const hookWarn = (msg) => { if (msg && !cleanScreen) console.log(C.amber('  [hook] ' + msg)); };
   let emptyRetries = 0;
+  let promiseRetries = 0;
   let truncations = 0;
   // Adaptive write chunk per route: clean landings grow x1.3 toward 3200,
   // truncation halves toward 700, sick/slow routes stay low.
@@ -5285,6 +5340,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const stepBudget = Math.max(1, budget);
     workStatus.beginStep({ step: spent + 1, budget: stepBudget, plan: todoItems.length ? todoItems : planSteps });
     if (agent.stream?.phase) agent.stream.phase('working', { step: spent + 1, budget: stepBudget });
+    if (cleanScreen && !chatIntent.chat) {
+      const { step: cleanStep, file: cleanFile } = currentWorkStepFile();
+      const label = sanitizeNarrationText(cleanStep, { max: 100 }) || `step ${spent + 1}`;
+      const fileLabel = sanitizeNarrationText(cleanFile, { max: 80 });
+      console.log(C.dim(`  Step ${spent + 1}/${stepBudget}: ${label}${fileLabel ? ` · file ${fileLabel}` : ''}`));
+    }
     if (realTxRequired) {
       const rtx = currentRealTxState();
       if (realTxFinishIssue(rtx)) {
@@ -5295,9 +5356,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
     }
-    if (!compactProgress && step === 0 && window > 0) {
-      if (!cleanScreen) console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
-    } else if (!compactProgress && agent.showStepCounter !== false) {
+    if (!compactProgress && !cleanScreen && step === 0 && window > 0) {
+      console.log(C.dim(`  [continuing] window ${window + 1}/${maxContinuations + 1} · step ${spent + 1}/${stepBudget}`));
+    } else if (!compactProgress && !cleanScreen && agent.showStepCounter !== false) {
       console.log(C.dim(`  [step ${spent + 1}/${stepBudget}]` +
         (anchor.goal && (progress.coding || anchor.deliverables.length) ? ` ${scrubSecrets(anchor.goal).slice(0, 70)}` : '')));
     }
@@ -5401,7 +5462,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     let toolDeltaVisible = false;
     let lastToolPaint = 0;
     let lastToolPaintKey = '';
-    if (liveStreaming) {
+    if (liveStreaming && !chatIntent.chat) {
       activeStreamDelta = (chunk) => {
         workStatus.working('a free model is writing the reply');
         workStatus.progress('model reply coming in');
@@ -5862,6 +5923,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else if (agent.verbose) {
           if (!cleanScreen) console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
         }
+        emitNoAnswerLine({ err, next: 'stop this pass; checkpoint saved' });
         if (!cleanScreen) console.log(C.amber('  [provider] No answer this turn — every route was still busy or down at the limit. Ask again, or /model to switch brains.'));
         await reportTaskCheckpoint('provider_wait_limit');
         if (agent.checkpoint) {
@@ -5882,9 +5944,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (cleanScreen) {
-          const line = (agent._snagDeduper ||= createNarrationDeduper())
-            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing automatically.');
-          if (line) console.log(C.amber(line));
+          emitNoAnswerLine({ err, next: 'stop this pass; checkpoint saved' });
         } else if (!metrics.hordePause) console.log(
           '\n' +
             box(lines.map((line, i) => (i > 1 ? C.dim(line) : line)), {
@@ -5898,9 +5958,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.reportError = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
         if (cleanScreen) {
-          const line = (agent._snagDeduper ||= createNarrationDeduper())
-            .note('provider-nothing-answered', '  Snag: nothing answered this time. Continuing automatically.');
-          if (line) console.log(C.amber(line));
+          emitNoAnswerLine({ err, next: 'stop this pass; checkpoint saved' });
         }
         else {
           console.log('\n' + box(wrap(unavailable.line, width() - 6), { title: C.red('provider unavailable'), colour: C.red }));
@@ -6087,6 +6145,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       messages.push({ role: 'user', content: CHAT_TOOL_CORRECTION });
       stillWorking = true;
       continue;
+    }
+
+    // A simple ask must get the answer, never "I'll work on it": a
+    // promise-only reply is not accepted, not printed, rejected once with
+    // a plain answer-now instruction (no plan, no tools), then honest stop.
+    if (chatIntent.chat && !reply.toolCalls.length && isPromiseOnlyReply(reply.text)) {
+      metrics.promiseReplies = (metrics.promiseReplies || 0) + 1;
+      const promiseText = String(reply.text ?? '');
+      if (messages.at(-1) === reply.assistantMessage) messages.pop();
+      if (promiseRetries < 1) {
+        promiseRetries += 1;
+        metrics.promiseRetries = promiseRetries;
+        if (!cleanScreen) console.log(C.dim('  [chat] Reply only promised to work on it; asking for the answer now in text, no plan and no tools.'));
+        messages.push({ role: 'user', content: PROMISE_ANSWER_CORRECTION });
+        stillWorking = true;
+        continue;
+      }
+      metrics.stopReason = 'promise_only';
+      metrics.promiseOnlyReply = promiseText.slice(0, 200);
+      const note = 'No answer: the model only promised to work on it.';
+      messages.push({ role: 'assistant', content: note });
+      const route = reply.responseRoute
+        ? `${reply.responseRoute.provider}/${reply.responseRoute.id}`
+        : `${model.provider}/${model.id}`;
+      emitNoAnswerLine({ routes: [{ route, reason: 'promised work, no answer' }], next: 'stop; ask again', key: 'promise-only-answer' });
+      if (!cleanScreen) console.log(C.amber('  [chat] ' + note));
+      return null;
     }
 
     // "I'll write the script now." with no call is a plan, not a result. This
@@ -7015,7 +7100,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // gas figure that is not in the prompt data or a real source read this
       // turn. Derived figures must be labelled computed. Bounded repair, then
       // an honest incomplete stop; a fabricated balance never finishes done.
-      if (!progress.blocked && !progress.recon && (isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest) || hasMoneyFigure(reply.text))) {
+      if (!chatIntent.chat && !progress.blocked && !progress.recon && (isMoneyReportTask(originalRequest) || isMoneyActionTask(originalRequest) || hasMoneyFigure(reply.text))) {
         const reportTexts = [];
         if (reply.text?.trim()) reportTexts.push(reply.text);
         if (root) {
@@ -7090,7 +7175,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // evidence, delete the claim, or label it unverified. Past
       // the bound the answer ships qualified, never fake-verified,
       // and never as a refusal.
-      if ((agent.qualityGates || agent.autopilot) && !progress.blocked && reply.text?.trim() && !progress.recon) { // grounding unconditional; citation gate is additive. Autopilot cycles run this cheap local claim check even scripted (audit449), so grounding-off never silently verifies.
+      if ((agent.qualityGates || agent.autopilot) && !chatIntent.chat && !progress.blocked && reply.text?.trim() && !progress.recon) { // grounding skips plain direct answers; citation gate is additive. Autopilot cycles run this cheap local claim check even scripted (audit449), so grounding-off never silently verifies.
         workStatus.checkingClaims?.('checking claims against evidence');
         for (const f of flow.fetchedSources || []) {
           if (!evidenceLedger.entries.some((e) => e.source === f.url)) {
@@ -7247,7 +7332,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // of looping or blessing an uncited current-facts answer.
       // Plain chat without current facts, coding turns, recon, and
       // clarifying questions are never gated here.
-      if (agent.qualityGates && !progress.outputFile && !progress.coding &&
+      if (agent.qualityGates && !chatIntent.chat && !progress.outputFile && !progress.coding &&
           !changed.size && !progress.blocked && !progress.recon &&
           chatCitationsRequired(flow) && reply.text?.trim() &&
           !/\?\s*$/.test(reply.text.trim())) {
@@ -7274,7 +7359,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // or to show the excerpt, the answer must show a verbatim excerpt
       // from fetched text with its source URL and date. Never a memory
       // paraphrase. Bounded with the shared citation nudge budget.
-      if (agent.qualityGates && !progress.outputFile && !progress.coding &&
+      if (agent.qualityGates && !chatIntent.chat && !progress.outputFile && !progress.coding &&
           !changed.size && !progress.blocked && !progress.recon &&
           reply.text?.trim() && !/\?\s*$/.test(reply.text.trim()) &&
           howYouKnowRequired(flow)) {
@@ -14974,6 +15059,7 @@ async function main(workspaceOverride = null) {
           verified: completion.state === 'verified',
           missing: completion.unmet,
           task: !metrics.plainChat && (hasDoneClaim(answer) || completion.state === 'verified'),
+          ...(metrics.plainChat ? { maxLines: 20, maxChars: 2000 } : {}),
         })
       : answer;
     // Autopilot is complete only on its own verified goal marker; a

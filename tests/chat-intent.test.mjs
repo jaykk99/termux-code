@@ -13,6 +13,8 @@ import path from 'node:path';
 import { classifyChatIntent, exactReplyText } from '../lib/chat-intent.mjs';
 import { classifyTaskRoute } from '../lib/task-routing.mjs';
 import { hasTaskReport } from '../lib/task-report.mjs';
+import { isPromiseOnlyReply } from '../lib/reply-guard.mjs';
+import { FailoverError } from '../lib/failover.mjs';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
 
@@ -37,18 +39,36 @@ describe('exactReplyText / classifyChatIntent', () => {
     assert.equal(exactReplyText('Reply exactly: ' + 'x'.repeat(300)), null);
   });
 
-  it('classifies plain chat, never work', () => {
-    for (const prompt of ['hello', 'thanks!', 'what is the event loop', 'How does DNS work?', 'I am tired']) {
+  it('classifies plain chat and direct answer prompts, never work', () => {
+    for (const prompt of [
+      'hello', 'thanks!', 'what is the event loop', 'How does DNS work?', 'I am tired',
+      // Owner report 2026-12-27: simple asks are answers, not build tasks.
+      'write me a haiku about rain',
+      'give me 5 names for a cat',
+      'say something funny',
+      'translate hello to spanish',
+      'list 3 facts about cats',
+      'yo whats up',
+      "hey how's it going",
+      'what is bitcoin price',
+      'whats the weather today',
+      'what is the latest Node.js version',
+    ]) {
       assert.equal(classifyChatIntent(prompt).chat, true, prompt);
     }
     for (const prompt of [
       'Create src/slugify.mjs exporting slugify(text)',
       'run the tests',
       'fix the bug in src/store.mjs',
-      'what is the latest Node.js version',
       'how do I delete old.txt',
       'continue',
       'Research the current Node.js LTS and write research.md',
+      // A code ask, output file, workspace listing or real shell command keeps the task path.
+      'write a script that prints hello',
+      'make a website for my bakery',
+      'write a haiku and save it as poem.txt',
+      'list files in src',
+      'run npm test',
     ]) {
       assert.equal(classifyChatIntent(prompt).chat, false, prompt);
     }
@@ -119,6 +139,131 @@ describe('chat turns through turn()', () => {
       assert.equal(metrics.stopReason, 'model_answer');
       assert.deepEqual(await readdir(root), [], 'the chat write_file never ran');
       assert.ok(!lines.some((l) => /## Done/.test(l)), 'no task report for chat');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('plain chat direct answer keeps every answer line (haiku / list), not just two', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-lines-'));
+    const metrics = {};
+    const answer = 'Raindrops kiss the earth,\nWhispers of the sky embrace,\nPuddles hold the grey.';
+    try {
+      const messages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'write me a haiku about rain' },
+      ];
+      const { out } = await captureLog(() => turn(
+        model, messages, null, root,
+        async () => plain(answer), {}, {
+          metrics, qualityGates: true, verify: { enabled: true },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, answer);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('rejects a promise-only answer once, asks for the answer now, and prints the real answer', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-promise-'));
+    const metrics = {};
+    const replies = [
+      plain("I'll work on it."),
+      plain('Rain taps on the window, soft and slow.\nPuddles hold the grey sky.'),
+    ];
+    let calls = 0;
+    try {
+      const messages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'write me a haiku about rain' },
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        model, messages, null, root,
+        async () => { calls += 1; return replies.shift() ?? plain('No more replies.'); }, {}, {
+          metrics, qualityGates: true, verify: { enabled: true },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(calls, 2, 'one promise rejection, then one answer call');
+      assert.match(out, /Rain taps/);
+      assert.equal(metrics.stopReason, 'model_answer');
+      assert.equal(metrics.promiseRetries, 1);
+      assert.ok(!lines.some((l) => /I'll work on it/i.test(l)), 'the promise is never printed as the answer');
+      const correction = messages.find((m) => m.role === 'user' && /Answer now/.test(String(m.content || '')));
+      assert.ok(correction, 'sent the plain answer-now instruction');
+      assert.match(String(correction.content), /No plan, no tools/);
+      assert.deepEqual((await readdir(root)).filter((n) => n !== '.termux-code'), []);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('never accepts or prints a promise when the retry is also only a promise', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-promise2-'));
+    const metrics = {};
+    const replies = [plain("I'll work on it."), plain("Let me get started on that.")];
+    let calls = 0;
+    try {
+      const messages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'give me 5 names for a cat' },
+      ];
+      const { out, lines } = await captureLog(() => turn(
+        model, messages, null, root,
+        async () => { calls += 1; return replies.shift() ?? plain('No more replies.'); }, {}, {
+          metrics, compactProgress: true, qualityGates: true, verify: { enabled: true },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(calls, 2);
+      assert.equal(out, null);
+      assert.equal(metrics.stopReason, 'promise_only');
+      const text = lines.join('\n');
+      assert.doesNotMatch(text, /I'll work on it|Let me get started/);
+      assert.match(text, /No answer: tried .*promised work, no answer/);
+      assert.match(text, /next: stop/);
+      assert.deepEqual((await readdir(root)).filter((n) => n !== '.termux-code'), []);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('promise-only detector keeps real answers and rejects only promises', () => {
+    for (const text of ["I'll work on it", 'Let me look into that.', "I'll get started", 'Working on it...', "Sure! I'll get started."]) {
+      assert.equal(isPromiseOnlyReply(text), true, text);
+    }
+    for (const text of ["I'll work on it. Here is a haiku: rain falls softly.", 'Rain falls softly on the roof.', '']) {
+      assert.equal(isPromiseOnlyReply(text), false, text);
+    }
+  });
+
+  it('clean screen no-answer line names routes, why each gave nothing, step, file and next', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-no-answer-'));
+    const metrics = {};
+    let calls = 0;
+    try {
+      const messages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'Add a remove command to the todo CLI' },
+      ];
+      const { lines } = await captureLog(() => turn(
+        model, messages, null, root,
+        async () => {
+          calls += 1;
+          if (calls === 1) return call('write_file', { path: 'todo.js', content: 'export const remove = () => true;\n' });
+          throw new FailoverError('Provider unavailable', [
+            { provider: 'horde', modelId: 'slow-worker', ok: false, error: 'Horde queue timeout after 120s', latencyMs: 120000 },
+            { provider: 'kilo', modelId: 'empty-worker', ok: false, error: 'empty reply', latencyMs: 10 },
+          ]);
+        }, {}, {
+          metrics, compactProgress: true, maxSteps: 5, autoContinue: false,
+          verify: { enabled: false },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      const text = lines.join('\n').replaceAll(/\x1b\[[0-9;]*m/g, '');
+      assert.match(text, /Step 1\/\d+: /);
+      assert.match(text, /file todo\.js/);
+      assert.match(text, /Did: wrote todo\.js/);
+      assert.match(text, /No answer: tried /);
+      assert.match(text, /horde\/slow-worker \(timeout\)/);
+      assert.match(text, /kilo\/empty-worker \(no reply\)/);
+      assert.match(text, /· step .+ · file todo\.js · next: stop this pass/);
+      assert.doesNotMatch(text, /Snag: nothing answered this time/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

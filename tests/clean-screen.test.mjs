@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanScreenEnabled, isNoiseLine, cleanNote, didLine, snagLine, plainWaitLine } from '../lib/clean-screen.mjs';
+import { cleanScreenEnabled, isNoiseLine, cleanNote, didLine, snagLine, plainWaitLine, noAnswerProgressLine, plainRouteReason } from '../lib/clean-screen.mjs';
 import { createNarration } from '../lib/narration.mjs';
 import { compactWorkStatusLines } from '../lib/work-status.mjs';
 
@@ -34,6 +34,22 @@ describe('clean screen default', () => {
       'Snag: the check failed: AssertionError stack.... Trying a different fix.');
     assert.equal(didLine({ name: 'todo_write', args: {} }), null);
     assert.match(snagLine({ name: 'edit_file' }), /^Snag:/);
+  });
+  it('plain route reasons and no-answer line name routes, reasons, step, file and next', () => {
+    assert.equal(plainRouteReason('queue timeout'), 'timeout');
+    assert.equal(plainRouteReason('empty reply'), 'no reply');
+    assert.equal(plainRouteReason('horde-queue-too-long'), 'queue full');
+    const line = noAnswerProgressLine({
+      routes: [
+        { route: 'horde/slow', kind: 'queue timeout' },
+        { route: 'kilo/empty', kind: 'empty reply' },
+      ],
+      step: 'P4 Tests', file: 'test/hookwatch.test.mjs', next: 'trying the next route',
+    });
+    assert.match(line, /^No answer: tried /);
+    assert.match(line, /horde\/slow \(timeout\)/);
+    assert.match(line, /kilo\/empty \(no reply\)/);
+    assert.match(line, /· step P4 Tests · file test\/hookwatch\.test\.mjs · next: trying the next route$/);
   });
   it('wait line names work, never a model', () => {
     assert.equal(plainWaitLine(''), 'Working on it...');

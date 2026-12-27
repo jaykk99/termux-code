@@ -671,7 +671,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     assert.match(text, /^\s*Next:.*\/details shows the full report\./m);
     assert.doesNotMatch(text, /# Full task report|paused work|Check pending|Task list:|\[missing\]|⏺|⎿/);
     assert.doesNotMatch(text, /\[(work|wait|waiting|working|checking|workflow|provider|horde|stall|guard|switch|retrying|checkpoint|fallback|verify|progress|test|models|auto-continue|recovery|interrupt|error|tools|shell)\]/i);
-    assert.doesNotMatch(text, /\b(horde|venice-guest|gateway|provider|queue|eta|route|worker|model)\b/i);
+    // The explicit No answer line names the routes tried and why; the
+    // rest of the clean screen still drops provider plumbing words.
+    const withoutNoAnswer = text.split('\n').filter((line) => !/^\s*No answer:/.test(line)).join('\n');
+    assert.doesNotMatch(withoutNoAnswer, /\b(horde|venice-guest|gateway|provider|queue|eta|route|worker|model)\b/i);
     assert.doesNotMatch(text, /no provider answered|provider unavailable/i);
     return text;
   };
@@ -744,7 +747,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         } else {
           assert.deepEqual(metrics.providerAttemptDetails, ['1. horde: IP access block (HTTP 403)']);
           assertCleanScreen(lines);
-          assert.match(text, /^\s*Snag:.*Continuing/m, 'one plain snag/continuing line, not a provider box');
+          assert.match(text, /^\s*No answer: tried horde\/a \(access blocked\).*· step .*· file .*· next: stop/m);
           assert.doesNotMatch(text, /Horde blocked access|Task interrupted by provider failure/);
         }
       }
@@ -800,8 +803,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       assert.equal(metrics.verification, 'not_run');
       const text = assertCleanScreen(lines);
       assert.match(text, /^\s*Did: wrote todo\.js$/m);
-      assert.match(text, /^\s*Snag:.*Continuing/m, 'one plain snag/continuing line, not a provider box');
-      assert.doesNotMatch(text, /Checks: none run|HTTP 503|kilo/);
+      assert.match(text, /^\s*No answer: tried kilo\/model \(service error\).*· step .*· file todo\.js · next: stop/m);
+      assert.doesNotMatch(text, /Checks: none run|HTTP 503/);
       // Exact, never vague: check, why, next step — in the saved
       // full report, which /details reprints, not dumped on screen.
       const saved = await savedReport(root);
@@ -846,7 +849,8 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       const text = assertCleanScreen(lines);
       assert.match(text, /^\s*Snag: the check failed/m);
       assert.match(text, /^\s*Did: ran the tests, they passed$/m);
-      assert.doesNotMatch(text, /Checks: npm run lint failed|HTTP 503|kilo/);
+      assert.doesNotMatch(text, /Checks: npm run lint failed|HTTP 503/);
+      assert.match(text, /^\s*No answer: tried kilo\/model \(service error\).*· step .*· next: stop/m);
       // The outstanding check is still named exactly, in the saved
       // full report; a passing sibling check does not verify the task.
       const saved = await savedReport(root);
@@ -1650,39 +1654,13 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('chat current-facts answer must cite a fetched URL, bounded; plain chat ungated', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-citations-'));
+  it('small current-fact asks and plain chat answer directly in one call, without a citation gate', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-facts-'));
     const messagesFor = (text) => [{ role: 'system', content: 'sys' }, { role: 'user', content: text }];
     const options = (metrics = {}) => ({
       maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics, qualityGates: true,
     });
     try {
-      // Uncited from memory: two citation nudges, then incomplete, no loop.
-      let calls = 0;
-      const metrics = {};
-      const uncited = await captureLog(() => turn(
-        fakeModel, messagesFor('What is the latest Node.js version?'), null, root,
-        async () => { calls++; return plainAnswer('The latest version is 99.'); },
-        {}, options(metrics),
-      ));
-      assert.equal(uncited.out, null);
-      assert.equal(metrics.stopReason, 'answer_uncited', uncited.lines.join('\n'));
-      assert.equal(calls, 3, 'initial answer plus two bounded nudges');
-      assert.ok(uncited.lines.some(line => line.includes('[citations]')));
-
-      // Fetch (redirecting to the final URL) then cite that final URL: passes.
-      const replies = [
-        { text: '', toolCalls: [{ name: 'fetch_url', args: { url: 'https://nodejs.org/download?utm_source=x' } }], assistantMessage: { role: 'assistant', content: '' } },
-        plainAnswer('The latest version is listed at https://nodejs.org/en/download.'),
-      ];
-      const cited = await captureLog(() => turn(
-        fakeModel, messagesFor('What is the latest Node.js version?'), null, root,
-        async () => replies.shift() ?? plainAnswer('Done.'),
-        {}, { ...options(), toolRunner: async () => 'HTTP 200 https://nodejs.org/en/download\nCurrent release downloads.' },
-      ));
-      assert.match(cited.out, /nodejs\.org\/en\/download/, cited.lines.join('\n'));
-
-      // Plain chat without current facts: no citation gate at all.
       let plainCalls = 0;
       const plain = await captureLog(() => turn(
         fakeModel, messagesFor('Explain the event loop.'), null, root,
@@ -1691,6 +1669,24 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
       ));
       assert.equal(plain.out, 'It runs callbacks when the stack is empty.');
       assert.equal(plainCalls, 1);
+
+      for (const [prompt, answer] of [
+        ['What is the latest Node.js version?', 'The latest LTS version is 24.'],
+        ['what is bitcoin price', 'Bitcoin changes every minute; check a live exchange for the current price.'],
+        ['whats the weather today', 'I do not know your location; check a local weather service for today.'],
+      ]) {
+        let calls = 0;
+        const metrics = {};
+        const res = await captureLog(() => turn(
+          fakeModel, messagesFor(prompt), null, root,
+          async () => { calls++; return plainAnswer(answer); },
+          {}, options(metrics),
+        ));
+        assert.equal(res.out, answer, prompt);
+        assert.equal(calls, 1, prompt);
+        assert.equal(metrics.stopReason, 'model_answer', prompt);
+        assert.equal(metrics.plainChat, true, prompt);
+      }
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
