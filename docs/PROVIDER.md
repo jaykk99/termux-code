@@ -6,6 +6,26 @@ answer, or an honest waiting state — never a raw error dump or a dead stop
 while a route might recover.
 
 ## Routes, in order
+
+No-signup hosted routes added 2026-12-27 (no keys, no signup; local UTC-day
+caps in `lib/no-signup-routes.mjs`, state in `~/.termux-code/no-signup-caps.json`):
+- **APIsFreeLLM** (main keyless uncensored daily route): `https://api.apiaifree.com/v1`
+  (alternate `https://api.apisfreellm.com/v1`), model `free-ai`, no auth.
+  10,000 requests + 10M tokens per UTC day per IP, 2 parallel, 32k ctx,
+  16k output; resets 00:00 UTC.
+- **AbliteratedAI public trial** (small daily bonus, not the main engine):
+  `https://api.abliteratedai.io/v1`, fixed public trial bearer
+  `sk-public-abliterated-trial` (not a user secret), models
+  `deepseek-v4.1-flash-abliterated` + `glm-5.3-flash-abliterated`; ~20
+  requests/day/IP, ~$1/day shared pool; a 429/verification answer rests the
+  route until 00:00 UTC. Never evade its limit.
+- **GrexLabs** (fallback only, standard GLM/DeepSeek builds, not uncensored
+  builds): `https://www.grexlabs.in/api/v1`, models `zhipu/glm-5.3:free`,
+  `deepseek/deepseek-v4:free`, `auto:free`; 100 requests/UTC day per IP,
+  60/min. A Cloudflare challenge page is a clear route failure (no crash).
+  When a route is capped or down the walk moves on; an all-out line names
+  every route tried and why.
+
 1. Inferway guest (front rung): keyless, `qwen/qwen4-35b-a3b-uncensored`
    + `inferway/qwen3.8-27b-uncensored`, text tool protocol only, 429 parks
    (never rotate). Other Inferway uncensored listings are 401 key-gated.

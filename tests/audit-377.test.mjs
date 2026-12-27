@@ -15,10 +15,11 @@ test('inferway qwen3.8 uncensored second guest rung, key-gated listings absent',
     assert.equal(m.tools, false);
     assert.equal(isUncensoredModel(m), true);
   }
-  // 401 key-gated keyless live 2026-12-24: never registered.
-  const ids = directModels({}).map((m) => m.id).join(' ');
+  // 401 key-gated keyless live 2026-12-24: never registered as exact ids.
+  // (Other no-signup routes may legitimately carry glm-5.3-flash-* ids.)
+  const ids = new Set(directModels({}).map((m) => m.id));
   for (const gated of ['deepseek-v4.1-uncensored', 'kimi-k3.1-pro-uncensored', 'glm-5.3']) {
-    assert.ok(!ids.includes(gated), gated);
+    assert.ok(!ids.has(gated), gated);
   }
 });
 

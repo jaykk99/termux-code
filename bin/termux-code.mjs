@@ -14292,6 +14292,7 @@ async function main(workspaceOverride = null) {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
           }, pinned: chainOpts.manualModel === true && isGuestModel(m),
+            noSignupCapReserved: extra?.noSignupCapReserved === true,
             // Audit 476: manual/strict Horde pin dispatch is exact
             // inside complete() — restriction=[pin], no worker
             // switch, failure surfaces. Only the pin candidate

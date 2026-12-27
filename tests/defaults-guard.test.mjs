@@ -53,15 +53,22 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
       [
         'inferway/qwen/qwen4-35b-a3b-uncensored',
         'inferway/inferway/qwen3.8-27b-uncensored',
+        'apiaifree/free-ai',
+        'abliteratedai/deepseek-v4.1-flash-abliterated',
+        'abliteratedai/glm-5.3-flash-abliterated',
+        'grexlabs/zhipu/glm-5.3:free',
+        'grexlabs/deepseek/deepseek-v4:free',
+        'grexlabs/auto:free',
         'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
         'venice-guest/venice-uncensored-1-2',
       ],
     );
-    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['inferway', 'horde', 'venice-guest']);
+    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['inferway', 'apiaifree', 'abliteratedai', 'grexlabs', 'horde', 'venice-guest']);
     assert.deepEqual(Object.keys(PROVIDERS), [
-      'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'inferway', 'horde',
+      'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'inferway',
+      'apiaifree', 'abliteratedai', 'grexlabs', 'horde',
       'openrouter', 'deepinfra', 'venice', 'naga', 'venice-guest', 'cohere', 'anthropic', 'hf', 'gratisfy',
     ]);
   } finally {
