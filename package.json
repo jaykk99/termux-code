@@ -462,6 +462,8 @@
     "tests/state-sessions-fixes.test.mjs",
     "tests/no-signup-routes.test.mjs",
     "tests/answers-audit-2026-12-27.test.mjs",
-    "tests/reply-style-2026-12-27.test.mjs"
+    "tests/reply-style-2026-12-27.test.mjs",
+    "tests/whole-app-sweep-2026-12-27.test.mjs",
+    "tests/module-imports-2026-12-27.test.mjs"
   ]
 }

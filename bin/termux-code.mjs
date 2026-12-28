@@ -14628,6 +14628,28 @@ async function main(workspaceOverride = null) {
     return null;
   };
 
+  const showTasks = async (rest = '') => {
+    if (rest === 'wait' || rest.startsWith('wait ')) {
+      const id = rest.split(/\s+/)[1];
+      const task = id ? await taskManager?.wait(id) : null;
+      if (!task) { console.log(C.dim("  Usage: /tasks wait <id>\n")); return; }
+      console.log("\n" + box(wrap(task.summary || task.error || "(no summary)", width() - 4), { title: `task ${task.id} · ${task.status}` }) + "\n");
+      return;
+    }
+    const tasks = taskManager?.list() || [];
+    const runs = await listRuns(root).catch(() => []);
+    const runLines = runs.map((r) => "run " + formatRunLine(r));
+    const bgLines = await backgroundTaskLines(root).catch(() => []);
+    const taskLines = tasks.map((t) => {
+      const summary = t.summary ? " — " + oneLine(t.summary, 120) : "";
+      return `${t.id} ${t.status} ${t.agent || "subagent"}${t.error ? ` · ${oneLine(t.error, 100)}` : ""}${summary}`;
+    });
+    const lines = [...runLines, ...bgLines, ...taskLines];
+    if (activeTurnAbort || queueCaptureActive) lines.push("main task: running (use /stop to stop it)");
+    if (!lines.length) lines.push("No background or in-flight tasks yet. A detached run or background subagent appears here.");
+    console.log("\n" + box(lines, { title: "tasks" }) + "\n");
+  };
+
   const handleMidTaskSlash = async (raw) => {
     const input = String(raw || '').trim();
     const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(input);
@@ -14639,6 +14661,10 @@ async function main(workspaceOverride = null) {
     }
     if (name === 'stop') {
       interruptActiveTurn();
+      return;
+    }
+    if (name === 'tasks') {
+      await showTasks(input.slice('/tasks'.length).trim());
       return;
     }
     if (input === '/split' || input.startsWith('/split ')) {
@@ -15651,7 +15677,8 @@ async function main(workspaceOverride = null) {
     await persist();
     const outcome = autopilot ? null : turnOutcome(metrics);
     // A refusal-like reply is the model's answer like any other text.
-    const ok = typeof answer === 'string' && process.exitCode !== 130;
+    const rawAnswer = typeof answer === 'string' ? answer : '';
+    const ok = rawAnswer.trim().length > 0 && process.exitCode !== 130;
     // A failed ending that returned null held its explanation back from
     // the progress stream; show it once here (stderr in one-shot mode,
     // so stdout stays the answer/events only).
@@ -15673,21 +15700,36 @@ async function main(workspaceOverride = null) {
           ...(metrics.plainChat ? { maxLines: 40, maxChars: 4000, userPrompt: metrics.reportPrompt || '' } : {}),
         })
       : answer;
+    const shownAnswer = typeof finalAnswer === 'string' ? finalAnswer : rawAnswer;
+    const hasShownAnswer = shownAnswer.trim().length > 0;
+    const okForRun = ok && hasShownAnswer;
+    // A pure text answer has no artifact to verify; its partial state has
+    // zero unmet requirements. It is a real answer (exit 0), not a failed
+    // run. Task endings still need a verified state.
+    const answerOnlyAnswered = completion.state === 'partial' && completion.unmet.length === 0 &&
+      (outcome?.status === 'answered' || metrics.stopReason === 'model_answer');
     // Autopilot is complete only on its own verified goal marker; a
     // non-complete ending with a late answer (budget, stalled, blocked)
     // must still exit nonzero for scripts and unattended callers.
     const runExitCode = autopilot
-      ? ((ok && autopilot.complete) ? 0 : 1)
-      : ((ok && completion.state === 'verified' && metrics.finishCheck?.ok !== false) ? 0 : 1);
+      ? ((okForRun && autopilot.complete) ? 0 : 1)
+      : ((okForRun && (completion.state === 'verified' || answerOnlyAnswered) && metrics.finishCheck?.ok !== false) ? 0 : 1);
+    // Match the real exit path: run-tracking modes use runExitCode; plain
+    // --json/-p keeps the existing answer-present contract (exit 0).
+    const resultOk = ok && (!runTracking || runExitCode === 0);
+    const resultError = resultOk ? null
+      : !hasShownAnswer ? 'the run ended without an answer'
+      : (metrics.stopReason || 'the run did not verify');
     if (headlessStream) {
       headlessStream.phase('finalizing', { completion_state: completion.state });
     }
     if (outputFormat === 'json') {
       stdoutWrite(
         JSON.stringify({
-          ok,
+          ok: resultOk,
           input: inputMeta,
-          answer: ok ? finalAnswer : null,
+          answer: resultOk ? finalAnswer : null,
+          error: resultError,
           model: model.id,
           provider: model.provider,
           source: model.source,
@@ -15734,8 +15776,8 @@ async function main(workspaceOverride = null) {
     }
     if (outputFormat === 'stream-json') {
       headlessStream.result({
-        ok,
-        answer: typeof finalAnswer === 'string' ? finalAnswer : answer,
+        ok: resultOk,
+        answer: resultOk ? shownAnswer : null,
         costUsd,
         durationMs,
         numTurns,
@@ -15756,10 +15798,10 @@ async function main(workspaceOverride = null) {
         usage: ledger.total_tokens || ledger.prompt_tokens ? ledger : (metrics.usage || null),
           cost_usd: costUsd,
           total_cost_usd: costUsd,
-          error: ok ? null : (metrics.stopReason || 'no answer'),
+          error: resultError,
       });
     } else if (outputFormat === 'text') {
-      if (ok) stdoutWrite(finalAnswer);
+      if (okForRun) stdoutWrite(finalAnswer);
       if (outcome && !metrics.summaryPrinted) {
         const line = outcomeLine(outcome);
         if (line) console.log(C.dim(line));
@@ -15771,8 +15813,8 @@ async function main(workspaceOverride = null) {
     if (runTracking && activeRunId) {
       const finalPayload = {
         type: outputFormat === 'stream-json' ? 'result' : 'result',
-        ok,
-        answer: ok ? finalAnswer : null,
+        ok: resultOk,
+        answer: resultOk ? finalAnswer : null,
         stopReason: metrics.stopReason || autopilot?.reason || null,
         completionState: completion.state,
         completion: {
@@ -15783,7 +15825,7 @@ async function main(workspaceOverride = null) {
           verifiedBy: completion.verifiedBy || null,
         },
         session_id: session.meta.id || null,
-        error: ok ? null : (metrics.stopReason || 'no answer'),
+        error: resultError,
         writes: activeAuditTrail ? activeAuditTrail.summaryLine() : null,
         auditRunId: activeRunId,
         runId: activeRunId,
@@ -15795,11 +15837,11 @@ async function main(workspaceOverride = null) {
         completionState: completion.state,
         exitCode: runExitCode,
         finalPayload,
-        error: ok ? null : (metrics.stopReason || 'no answer'),
+        error: resultOk ? null : resultError,
         sessionId: session.meta.id || null,
       }).catch(() => null);
       if (process.exitCode !== 130) process.exitCode = runExitCode;
-    } else if ((!ok || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
+    } else if ((!okForRun || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
     await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
     await flushAsyncHooks().catch(() => {});
     await closeAllOwnedSplits(root).catch(() => {});
@@ -16177,26 +16219,13 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
+    if (input === '/stop' || input.startsWith('/stop ')) {
+      if (!interruptActiveTurn()) console.log(C.dim('  Nothing is running right now.\n'));
+      continue;
+    }
+
     if (input === '/tasks' || input.startsWith('/tasks ')) {
-      const rest = input.slice('/tasks'.length).trim();
-      if (rest === 'wait' || rest.startsWith('wait ')) {
-        const id = rest.split(/\s+/)[1];
-        const task = id ? await taskManager?.wait(id) : null;
-        if (!task) { console.log(C.dim('  Usage: /tasks wait <id>\n')); continue; }
-        console.log('\n' + box(wrap(task.summary || task.error || '(no summary)', width() - 4), { title: `task ${task.id} · ${task.status}` }) + '\n');
-        continue;
-      }
-      const tasks = taskManager?.list() || [];
-      const runs = await listRuns(root).catch(() => []);
-      const runLines = runs.map((r) => 'run ' + formatRunLine(r));
-      const bgLines = await backgroundTaskLines(root).catch(() => []);
-      const taskLines = tasks.map((t) => {
-        const summary = t.summary ? ' — ' + oneLine(t.summary, 120) : '';
-        return `${t.id} ${t.status} ${t.agent || 'subagent'}${t.error ? ` · ${oneLine(t.error, 100)}` : ''}${summary}`;
-      });
-      const lines = [...runLines, ...bgLines, ...taskLines];
-      if (!lines.length) lines.push('No background or in-flight tasks yet. A detached run or background subagent appears here.');
-      console.log('\n' + box(lines, { title: 'tasks' }) + '\n');
+      await showTasks(input.slice('/tasks'.length).trim());
       continue;
     }
 

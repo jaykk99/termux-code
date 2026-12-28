@@ -1369,6 +1369,46 @@ describe('headless mode and scriptable runs', () => {
     }
   });
 
+  it('run --headless never reports an empty answer as success', async () => {
+    const stub = await stubGateway([{ text: '' }, { text: '' }]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['run', 'Reply with the single word: ok', '--headless', '--max-turns', '1'], ctx);
+      assert.equal(out.code, 1, out.stderr);
+      const events = out.stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      const result = events.at(-1);
+      assert.equal(result.type, 'result');
+      assert.equal(result.ok, false);
+      assert.equal(result.subtype, 'error');
+      assert.equal(result.is_error, true);
+      assert.equal(result.answer, null);
+      assert.match(String(result.error), /without an answer/);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('run --headless keeps a real answer as success with exit 0', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['run', 'Reply with the single word: ok', '--headless', '--max-turns', '1'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      const events = out.stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      const result = events.at(-1);
+      assert.equal(result.type, 'result');
+      assert.equal(result.ok, true);
+      assert.equal(result.subtype, 'success');
+      assert.equal(result.is_error, false);
+      assert.equal(result.answer, FINAL.text);
+      assert.equal(result.error, null);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
   it('validates --output-format json shape', async () => {
     const stub = await stubGateway([FINAL]);
     const ctx = await sandbox(stub.url);

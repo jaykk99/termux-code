@@ -1,12 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expandSpec, generateToDisk } from '../lib/app-gen/generate.mjs';
 import { adaptiveChunk } from '../lib/large-write.mjs';
 import { moduleStepBudget } from '../lib/big-build.mjs';
 import { runTool } from '../lib/tools.mjs';
+
+function nestedTestEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key === 'NODE_TEST_CONTEXT' || key.startsWith('NODE_TEST_')) delete env[key];
+  }
+  return env;
+}
+
+function runGeneratedSuite(dir, { env = nestedTestEnv() } = {}) {
+  return new Promise((resolve) => {
+    execFile('node', ['--test'], { cwd: dir, timeout: 60000, env }, (err, stdout, stderr) => {
+      const text = stdout + stderr;
+      const count = /ℹ tests (\d+)/.exec(text);
+      resolve({ code: err?.code ?? 0, total: count ? Number(count[1]) : 0, text });
+    });
+  });
+}
+
+async function assertGeneratedSuitePasses(dir, opts = {}) {
+  const out = await runGeneratedSuite(dir, opts);
+  assert.ok(out.total > 0, `inner suite ran zero tests:\n${out.text.slice(-800)}`);
+  assert.equal(out.code, 0, out.text.slice(-800));
+  return out;
+}
 
 const spec = {
   app: { name: 'job-tracker', title: 'Workshop Job Tracker', currency: 'CAD' },
@@ -77,12 +103,36 @@ test('layout maps roles to user-named paths and rewrites imports', () => {
 test('generated app on disk passes its own suite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tc-appgen-'));
   generateToDisk(spec, dir);
-  const { execFile } = await import('node:child_process');
-  const out = await new Promise((resolve) => {
-    execFile('node', ['--test'], { cwd: dir, timeout: 60000 }, (err, stdout, stderr) =>
-      resolve({ code: err?.code ?? 0, text: stdout + stderr }));
-  });
-  assert.equal(out.code, 0, out.text.slice(-800));
+  const out = await assertGeneratedSuitePasses(dir);
+  assert.ok(out.total >= 19, `expected the full generated suite, got ${out.total} tests:\n${out.text.slice(-800)}`);
+});
+
+test('raw full spec gets export, search before :id, and reports summary', () => {
+  const { files } = expandSpec(spec);
+  const cli = files.find((f) => f.path === 'src/cli.mjs').text;
+  assert.match(cli, /export function cmdExport/);
+  assert.match(cli, /'export': \{/);
+  const router = files.find((f) => f.path === 'src/router.mjs').text;
+  const searchAt = router.indexOf("path: '/jobs/search'");
+  const idAt = router.indexOf("path: '/jobs/:id'");
+  assert.ok(searchAt >= 0, 'search route is generated');
+  assert.ok(idAt > searchAt, 'search route comes before /:id so it cannot be shadowed');
+  assert.ok(router.includes("path: '/reports/summary'"), 'summary route is generated');
+  const suite = files.find((f) => f.path === 'test/app.test.mjs').text;
+  assert.ok(suite.includes("test('cli export returns all collections'"));
+  assert.ok(suite.includes("'/jobs/search?q='"));
+  assert.ok(suite.includes("'/reports/summary'"));
+});
+
+test('nested test env is scrubbed and a zero-test inner run fails', async () => {
+  const env = nestedTestEnv();
+  assert.ok(!('NODE_TEST_CONTEXT' in env));
+  const dir = mkdtempSync(join(tmpdir(), 'tc-appgen-zero-'));
+  writeFileSync(join(dir, 'empty.test.mjs'), '// no tests here\n');
+  const leaked = { env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8' } };
+  const skipped = await runGeneratedSuite(dir, leaked);
+  assert.equal(skipped.total, 0, skipped.text);
+  await assert.rejects(() => assertGeneratedSuitePasses(dir, leaked), /zero tests/);
 });
 
 test('kebab-case collection names generate valid identifiers, quoted keys and passing tests', async () => {
@@ -101,12 +151,7 @@ test('kebab-case collection names generate valid identifiers, quoted keys and pa
   assert.match(files.find((f) => f.path === 'src/search.mjs').text, /export function searchMealPlans/);
   const dir = mkdtempSync(join(tmpdir(), 'tc-appgen-hyphen-'));
   generateToDisk(hyphen, dir);
-  const { execFile } = await import('node:child_process');
-  const out = await new Promise((resolve) => {
-    execFile('node', ['--test'], { cwd: dir, timeout: 60000 }, (err, stdout, stderr) =>
-      resolve({ code: err?.code ?? 0, text: stdout + stderr }));
-  });
-  assert.equal(out.code, 0, out.text.slice(-800));
+  await assertGeneratedSuitePasses(dir);
 });
 
 test('bad spec bounces with named errors, nothing generated', () => {
@@ -165,12 +210,7 @@ test('compact spec authoring normalizes identifiers/types and expands a passing 
   assert.equal(result.spec.collections[2].singular, 'mealPlan');
   const dir = mkdtempSync(join(tmpdir(), 'tc-compact-'));
   generateToDisk(result.spec, dir);
-  const { execFile } = await import('node:child_process');
-  const out = await new Promise((resolve) => {
-    execFile('node', ['--test'], { cwd: dir, timeout: 60000 }, (err, stdout, stderr) =>
-      resolve({ code: err?.code ?? 0, text: stdout + stderr }));
-  });
-  assert.equal(out.code, 0, out.text.slice(-800));
+  await assertGeneratedSuitePasses(dir);
 });
 
 test('invalid compact specs return exact schema errors and write nothing; wrong shapes are named', async () => {
