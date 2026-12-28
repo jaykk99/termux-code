@@ -83,26 +83,27 @@ test('static registry rule unchanged for curated rows', () => {
   assert.equal(isUncensoredModel({ provider: 'kilo', id: 'horde/any' }), false);
 });
 
-test('kilo: free means pricing actually zero, :free never overrides nonzero', () => {
+test('kilo: allowlisted free ids need zero pricing; :free never overrides nonzero', () => {
   const ids = (rows) => filterKiloFreeModels(rows).map((m) => m.id);
   assert.deepEqual(ids([
-    { id: 'lab/dolphin-a:free', name: 'Dolphin A', pricing: { prompt: '0.2', completion: '0' } },
-    { id: 'lab/dolphin-b:free', name: 'Dolphin B', pricing: { prompt: '0', completion: '0.8' } },
-    { id: 'lab/dolphin-c:free', name: 'Dolphin C', pricing: { prompt: 1, completion: 0 } },
+    { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron A', pricing: { prompt: '0.2', completion: '0' } },
+    { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', name: 'Nemotron B', pricing: { prompt: '0', completion: '0.8' } },
+    { id: 'particle-ai/particle-1:free', name: 'Particle C', pricing: { prompt: 1, completion: 0 } },
   ]), []);
   assert.deepEqual(ids([
-    { id: 'lab/dolphin-zero', name: 'Dolphin Zero', pricing: { prompt: '0.00', completion: '0.00' } },
-    { id: 'lab/dolphin-num', name: 'Dolphin Num', pricing: { prompt: 0, completion: 0 } },
-    { id: 'lab/dolphin-free:free', name: 'Dolphin Free', pricing: { prompt: '0.00', completion: '0' } },
-    { id: 'lab/dolphin-noprice:free', name: 'Dolphin NoPrice' },
-  ]).sort(), ['lab/dolphin-free:free', 'lab/dolphin-noprice:free', 'lab/dolphin-num', 'lab/dolphin-zero']);
+    { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron Zero', pricing: { prompt: '0.00', completion: '0.00' } },
+    { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', name: 'Nemotron Num', pricing: { prompt: 0, completion: 0 } },
+    { id: 'particle-ai/particle-1:free', name: 'Particle Free', pricing: { prompt: '0.00', completion: '0' } },
+    { id: 'kilo-auto/free', name: 'Kilo Auto Free' },
+  ]).sort(), ['kilo-auto/free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'nvidia/nemotron-3.5-lightning:free', 'particle-ai/particle-1:free']);
   // Aligned id with uncensored label + zero pricing still out; junk pricing out.
   assert.deepEqual(ids([
     { id: 'openai/gpt-5:free', name: 'GPT Uncensored Heretic', pricing: { prompt: '0', completion: '0' } },
-    { id: 'lab/dolphin-junk:free', name: 'Dolphin Junk', pricing: { prompt: '', completion: '0' } },
-    { id: 'lab/dolphin-neg:free', name: 'Dolphin Neg', pricing: { prompt: '-1', completion: '0' } },
+    { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Junk', pricing: { prompt: '', completion: '0' } },
+    { id: 'particle-ai/particle-1:free', name: 'Neg', pricing: { prompt: '-1', completion: '0' } },
+    { id: 'lab/dolphin-3:free', name: 'Dolphin 3', pricing: { prompt: '0', completion: '0' } },
   ]), []);
-  assert.ok(filterKiloFreeModels([{ id: 'lab/dolphin-z:free' }]).every((m) => m.live === true));
+  assert.ok(filterKiloFreeModels([{ id: 'recursive/flint-v1.1:free' }]).every((m) => m.live === true));
 });
 
 test('selectHordeRungs dedupes by id and respects cap', () => {

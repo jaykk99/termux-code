@@ -70,6 +70,10 @@ test('391 pool dead routes: HF gated, Venice unseeded, Kilo tools honest', async
   assert.equal(await resolveModel(
     { id: 'AEON-7/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-BF16', provider: 'hf', source: 'direct' }, {}), null);
   assert.equal(seedCatalogue(false).filter((m) => m.provider === 'venice-guest').length, 0);
-  const kilo = filterKiloFreeModels([{ id: 'x/uncensored-1b:free', name: 'x', pricing: { prompt: '0', completion: '0' } }]);
-  assert.equal(kilo[0]?.tools, false);
+  const kilo = filterKiloFreeModels([
+    { id: 'nvidia/nemotron-3.5-lightning:free', name: 'x', pricing: { prompt: '0', completion: '0' } },
+    { id: 'particle-ai/particle-1:free', name: 'y', supported_parameters: ['tools'], pricing: { prompt: '0', completion: '0' } },
+  ]);
+  assert.equal(kilo.find((m) => m.id === 'nvidia/nemotron-3.5-lightning:free')?.tools, false);
+  assert.equal(kilo.find((m) => m.id === 'particle-ai/particle-1:free')?.tools, true);
 });

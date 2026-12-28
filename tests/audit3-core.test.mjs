@@ -26,24 +26,32 @@ async function withServer(handler, fn) {
   }
 }
 
-test('audit3 core: keyless priority puts Abliterated/Grex/OVH early and fast APIsFree before slow Inferway and Horde', () => {
+test('audit3 core: keyless priority follows the 2026-12-28 honest route order with OVH last', () => {
   const horde = { id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', provider: 'horde', auth: 'horde', free: true, tools: true, url: 'https://aihorde.net/api/v2/generate/text/async' };
   const models = [horde, ...directModels({})];
   const plan = buildFailoverPlan(models);
   const order = plan.map((m) => m.provider);
   const first = order.findIndex((p) => p === 'abliteratedai');
   assert.ok(first >= 0);
-  assert.ok(order.indexOf('grexlabs') < order.indexOf('horde'));
-  assert.ok(order.indexOf('ovh') < order.indexOf('horde'));
-  assert.ok(order.indexOf('apiaifree') < order.indexOf('inferway'));
-  assert.ok(order.indexOf('apiaifree') < order.indexOf('horde'));
+  // Brief order: Inferway -> FLM -> APIsFreeLLM (apisfreellm, apiaifree) ->
+  // Kilo free -> BlockRun free -> Horde -> GrexLabs -> OVH last.
+  const idx = (p) => order.indexOf(p);
+  assert.ok(idx('inferway') < idx('flm'));
+  assert.ok(idx('flm') < idx('apisfreellm'));
+  assert.ok(idx('apisfreellm') < idx('apiaifree'));
+  assert.ok(idx('apiaifree') < idx('kilo'));
+  assert.ok(idx('kilo') < idx('blockrun'));
+  assert.ok(idx('blockrun') < idx('horde'));
+  assert.ok(idx('horde') < idx('grexlabs'));
+  assert.ok(idx('grexlabs') < idx('ovh'));
+  assert.ok(idx('inferway') < idx('apiaifree'));
   const fast = orderRoutes(plan, 'fast').map((m) => m.provider);
-  assert.ok(fast.indexOf('grexlabs') < fast.indexOf('horde'));
-  assert.ok(fast.indexOf('ovh') < fast.indexOf('horde'));
+  assert.ok(fast.indexOf('horde') < fast.indexOf('grexlabs'));
+  assert.ok(fast.indexOf('grexlabs') < fast.indexOf('ovh'));
   const { eligible } = preflightRoutes(plan, { tracker: null });
   assert.equal(eligible[0].provider, 'abliteratedai');
   const ep = eligible.map((m) => m.provider);
-  assert.ok(ep.indexOf('apiaifree') < ep.indexOf('inferway'));
+  assert.ok(ep.indexOf('inferway') < ep.indexOf('apiaifree'));
   assert.ok(ep.indexOf('apiaifree') < ep.indexOf('horde'));
   assert.equal(directModels({}).find((m) => m.provider === 'apiaifree')?.tools, true, 'APIsFree uses native tool calls');
 });

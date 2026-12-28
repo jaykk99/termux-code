@@ -93,8 +93,11 @@ describe('isUncensoredModel()', () => {
     assert.equal(isUncensoredModel({ id: 'codestral-latest', provider: 'llm7', label: 'Codestral (best keyless model)' }), false);
   });
 
-  it('rejects opaque routers that can silently land on an aligned model', () => {
-    assert.equal(isUncensoredModel({ id: 'kilo-auto/free', provider: 'kilo', label: 'Kilo Auto (routes to best free model)' }), false);
+  it('rejects opaque routers except the owner-brief exact Kilo free auto id', () => {
+    // Owner brief 2026-12-28 added kilo-auto/free via the exact allowlist;
+    // other Kilo auto ids (e.g. paid-gated efficient) and OmniRoute stay out.
+    assert.equal(isUncensoredModel({ id: 'kilo-auto/free', provider: 'kilo', label: 'Kilo Auto (routes to best free model)' }), true);
+    assert.equal(isUncensoredModel({ id: 'kilo-auto/efficient', provider: 'kilo', label: 'Kilo Auto Efficient' }), false);
     assert.equal(isUncensoredModel({ id: 'auto', provider: 'omniroute', label: 'Auto (OmniRoute picks the route)' }), false);
   });
 
