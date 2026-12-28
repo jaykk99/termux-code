@@ -140,7 +140,7 @@ test('engine end to end paper: deposit, match+settle+fees, AMM swap, escrow, wit
   assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: '0xabc' }).ok, false);
   const realHash = '0x' + 'a'.repeat(64);
   assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: realHash }).ok, false, 'hash alone is not verified proof');
-  const proof = { verified: true, evidence: 'live', txHash: realHash, coin: 'ETH', confirmations: 2, amount: '0.1' };
+  const proof = { verified: true, evidence: 'live', txHash: realHash, coin: 'ETH', address: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', confirmations: 2, amount: '0.1' };
   assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: realHash, landing: proof }).ok, true);
   // Mainnet withdrawal requires the owner action token bound to chain/to/amount.
   ex.deposit('j', 'ETH', '1');

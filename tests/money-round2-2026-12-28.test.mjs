@@ -43,3 +43,32 @@ test('round2 1: BTC, SOL and EVM withdrawals settle with their real hash formats
     assert.equal(ex.ledger.userBalances('j')[coin].locked, '0');
   }
 });
+
+test('round2 2: withdrawal settlement requires proof.coin and the locked destination address', () => {
+  const ex = new Exchange({ mode: 'paper' });
+  ex.deposit('j', 'BTC', '1');
+  const prep = ex.withdrawPrep('j', 'BTC', '0.5', { address: BTC_ADDR });
+  assert.equal(prep.ok, true, prep.error);
+  assert.ok(prep.withdrawalId, 'prep returns the persisted withdrawal id');
+  const hash = 'd'.repeat(64);
+  const base = { verified: true, evidence: 'live', txHash: hash, confirmations: 2, amount: '0.5' };
+  const wrongAddress = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
+  for (const [label, proof, pattern] of [
+    ['missing coin', { ...base, address: BTC_ADDR }, /must name the coin/],
+    ['wrong coin', { ...base, coin: 'ETH', address: BTC_ADDR }, /proof is for ETH, not BTC/],
+    ['missing address', { ...base, coin: 'BTC' }, /must name the destination address/],
+    ['wrong address', { ...base, coin: 'BTC', address: wrongAddress }, /does not match the locked destination/],
+  ]) {
+    const res = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: proof });
+    assert.equal(res.ok, false, `${label} must fail`);
+    assert.match(res.error, pattern, res.error);
+    assert.equal(ex.ledger.userBalances('j').BTC.locked, '0.5', `${label} moves nothing`);
+  }
+  const ok = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: { ...base, coin: 'BTC', address: BTC_ADDR } });
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(ex.ledger.userBalances('j').BTC.locked, '0');
+  // The destination and chain persist across a restart.
+  const restored = Exchange.fromJSON(JSON.parse(JSON.stringify(ex.toJSON())));
+  assert.equal(restored.withdrawals.get(prep.withdrawalId).address, BTC_ADDR);
+  assert.equal(restored.withdrawals.get(prep.withdrawalId).status, 'settled');
+});

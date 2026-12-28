@@ -109,7 +109,7 @@ test('audit 2: withdrawSettle binds the verified landing amount and never throws
   const prep = ex.withdrawPrep('j', 'ETH', '0.5', { address: addr, chain: 'sepolia', maxFeePerGasGwei: '10' });
   assert.equal(prep.ok, true, prep.error);
   const hash = '0x' + 'b'.repeat(64);
-  const baseProof = { verified: true, evidence: 'live', txHash: hash, coin: 'ETH', confirmations: 2 };
+  const baseProof = { verified: true, evidence: 'live', txHash: hash, coin: 'ETH', address: addr, confirmations: 2 };
   const missing = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: baseProof });
   assert.equal(missing.ok, false, 'proof without amount is refused');
   const wrong = ex.withdrawSettle('j', 'ETH', '0.0001', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
