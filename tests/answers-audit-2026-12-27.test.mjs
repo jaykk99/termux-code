@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Exchange } from '../lib/exchange/engine.mjs';
 import { acct } from '../lib/exchange/ledger.mjs';
-import { classifyRealTxResult, requestsRealTransactionTest } from '../lib/real-tx.mjs';
+import { classifyRealTxResult, confirmRealTxResult, requestsRealTransactionTest } from '../lib/real-tx.mjs';
 import { calculatePayouts, expectedPayoutsFromPrompt, checkPayoutsContent, roundHalfUp } from '../lib/payout-policy.mjs';
 import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
 import { classifyChatIntent } from '../lib/chat-intent.mjs';
@@ -111,12 +111,27 @@ describe('audit 2: real transaction truth', () => {
     assert.equal(out.txHash, '0x' + 'd'.repeat(64));
   });
 
-  it('structured receipt evidence still confirms', () => {
+  it('EVM text alone is never confirmed; a real receipt read from chain confirms', async () => {
     const hash = '0x' + 'a'.repeat(64);
     const out = classifyRealTxResult({ result: `exit 0\nreceipt status 1 confirmed ${hash}\n`, ok: true });
-    assert.equal(out.state, 'confirmed');
+    assert.equal(out.state, 'sent');
     const status = classifyRealTxResult({ result: `exit 0\nTx: ${hash}\nstatus: confirmed\n`, ok: true });
-    assert.equal(status.state, 'confirmed');
+    assert.equal(status.state, 'sent');
+    let called = 0;
+    const fetchImpl = async (url, opts) => {
+      called += 1;
+      const body = JSON.parse(opts.body);
+      assert.equal(body.method, 'eth_getTransactionReceipt');
+      assert.deepEqual(body.params, [hash]);
+      return { ok: true, json: async () => ({ result: { transactionHash: hash, status: '0x1', blockNumber: '0x2' } }) };
+    };
+    const onChain = await confirmRealTxResult({
+      command: 'cast send --rpc-url http://127.0.0.1:8545',
+      result: `exit 0\nTransaction confirmed\n${hash}`,
+      ok: true, fetchImpl,
+    });
+    assert.equal(called, 1);
+    assert.equal(onChain.state, 'confirmed');
   });
 
   it('detects a plain "run a real transaction test" ask', () => {

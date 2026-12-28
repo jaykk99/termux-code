@@ -166,7 +166,7 @@ import { localMoneyAnswer } from '../lib/local-money.mjs';
 import { moneyNote, redactSecrets } from '../lib/money.mjs';
 import { createToolCallGuard } from '../lib/tool-call-guard.mjs';
 import { runMoneyLane, moneyLaneExplanationPrompt, shouldRunMoneyLane } from '../lib/money-lane.mjs';
-import { requestsRealTransactionTest, isSimulationCommand, isRealTxCommand, describeRealTxCommand, realTxBeforeLine, classifyRealTxResult, deriveRealTxState, realTxReportLine, realTxFinishIssue, realTxNextLine, realTxNudge, extractTxHash, extractRealError } from '../lib/real-tx.mjs';
+import { requestsRealTransactionTest, isSimulationCommand, isRealTxCommand, describeRealTxCommand, realTxBeforeLine, classifyRealTxResult, confirmRealTxResult, deriveRealTxState, realTxReportLine, realTxFinishIssue, realTxNextLine, realTxNudge, extractTxHash, extractRealError } from '../lib/real-tx.mjs';
 import { moneyBrief, moneyInputsTable } from '../lib/money-brief.mjs';
 import { redactAllSecrets, redactDeep } from '../lib/secret-guard.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
@@ -9377,7 +9377,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               if ((call.name === 'bash' || call.name === 'run_tests') && isRealTxCommand(rawCmd)) {
                 const details = await describeRealTxCommand(rawCmd, { root });
                 const beforeLine = realTxBeforeLine(details, rawCmd);
-                realTxAttempt = { command: rawCmd, beforeLine };
+                realTxAttempt = { command: rawCmd, beforeLine, rpcUrl: details.rpcUrl };
                 persistRealTxState({ beforeLine });
                 console.log(C.amber(`  [real-tx] ${beforeLine}`));
               }
@@ -9573,7 +9573,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const txExitFailed = exitMatchTx ? Number(exitMatchTx[1]) !== 0 :
           (/^Command (?:timed out|interrupted|not started|stopped|terminated)/i.test(shownResult) || ok === false);
         if (realTxAttempt) {
-          const outcome = classifyRealTxResult({ command: realTxAttempt.command, result: shownResult, ok: ok !== false });
+          const outcome = await confirmRealTxResult({ command: realTxAttempt.command, result: shownResult, ok: ok !== false, rpcUrl: realTxAttempt.rpcUrl });
           const afterLine = outcome.afterLine;
           console.log(outcome.state === 'failed' ? C.red(`  [real-tx] ${afterLine}`) : C.green(`  [real-tx] ${afterLine}`));
           persistRealTxState({ realTx: outcome.state, txHash: outcome.txHash, error: outcome.error, afterLine });
@@ -9598,7 +9598,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           } else if (!looksSim) {
             const txHash = extractTxHash(shownResult);
             if (txHash && /\b(?:tx|transaction|transfer|send|broadcast|receipt|wallet)\b/i.test(cmdText)) {
-              const outcome = classifyRealTxResult({ command: cmdText, result: shownResult, ok: ok !== false });
+              const outcome = await confirmRealTxResult({ command: cmdText, result: shownResult, ok: ok !== false });
               console.log(outcome.state === 'failed' ? C.red(`  [real-tx] ${outcome.afterLine}`) : C.green(`  [real-tx] ${outcome.afterLine}`));
               persistRealTxState({ realTx: outcome.state, txHash: outcome.txHash, error: outcome.error, afterLine: outcome.afterLine });
             }

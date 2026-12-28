@@ -10,6 +10,7 @@ import path from 'node:path';
 import { Exchange, isValidWithdrawTxHash } from '../lib/exchange/engine.mjs';
 import { calculatePayouts, checkPayoutsContent, payoutPolicyRefusal } from '../lib/payout-policy.mjs';
 import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
+import { classifyRealTxResult, confirmRealTxResult, verifyEvmReceipt } from '../lib/real-tx.mjs';
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const SOL_ADDR = 'So11111111111111111111111111111111111111112';
@@ -143,4 +144,44 @@ test('round2 4: resting order notional reserves the daily cap and cancel release
   assert.equal(overRestored.ok, false, 'restored reserve still counts toward the cap');
   assert.equal(restored.cancelOrder('maker', 'BTC/CAD', fifth.order.id).ok, true);
   assert.equal(restored.risk.dailyUsed('maker'), 100_000000000000000000n, 'restored order cancel releases its reserve');
+});
+
+test('round2 5: EVM real-tx confirmation needs a real hash and a receipt read from chain', async () => {
+  const hash = '0x' + 'e'.repeat(64);
+  const prose = classifyRealTxResult({ command: 'cast send --rpc-url http://127.0.0.1:8545', result: `Transaction confirmed\n${hash}`, ok: true });
+  assert.equal(prose.state, 'sent', 'prose plus a well-formed hash is not confirmation');
+  const malformed = classifyRealTxResult({ command: 'cast send --rpc-url http://127.0.0.1:8545', result: 'Transaction confirmed\n0xdeadbeef', ok: true });
+  assert.equal(malformed.state, 'failed', 'a malformed hash is not a real tx hash');
+
+  const calls = [];
+  const receiptFetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push({ url, body });
+    return { ok: true, json: async () => ({ jsonrpc: '2.0', id: body.id, result: { transactionHash: hash, status: '0x1', blockNumber: '0x10' } }) };
+  };
+  const confirmed = await confirmRealTxResult({
+    command: 'cast send --rpc-url http://127.0.0.1:8545',
+    result: `Transaction confirmed\n${hash}`, ok: true, fetchImpl: receiptFetch,
+  });
+  assert.equal(calls.length, 1, 'confirmation reads the receipt from chain');
+  assert.equal(calls[0].url, 'http://127.0.0.1:8545');
+  assert.equal(calls[0].body.method, 'eth_getTransactionReceipt');
+  assert.deepEqual(calls[0].body.params, [hash]);
+  assert.equal(confirmed.state, 'confirmed');
+
+  // No receipt, reverted receipt, wrong hash, or no RPC all keep the state sent.
+  const cases = [
+    ['missing receipt', async () => ({ ok: true, json: async () => ({ result: null }) })],
+    ['reverted receipt', async () => ({ ok: true, json: async () => ({ result: { transactionHash: hash, status: '0x0', blockNumber: '0x10' } }) })],
+    ['wrong hash receipt', async () => ({ ok: true, json: async () => ({ result: { transactionHash: '0x' + 'f'.repeat(64), status: '0x1', blockNumber: '0x10' } }) })],
+  ];
+  for (const [label, fetchImpl] of cases) {
+    const out = await confirmRealTxResult({ command: 'cast send --rpc-url http://127.0.0.1:8545', result: `Transaction confirmed\n${hash}`, ok: true, fetchImpl });
+    assert.equal(out.state, 'sent', `${label} must not confirm`);
+  }
+  const noRpc = await confirmRealTxResult({ command: 'cast send', result: `Transaction confirmed\n${hash}`, ok: true, fetchImpl: receiptFetch });
+  assert.equal(noRpc.state, 'sent', 'no RPC means text alone cannot confirm');
+  const badHash = await verifyEvmReceipt({ rpcUrl: 'http://127.0.0.1:8545', txHash: '0x1234', fetchImpl: receiptFetch });
+  assert.equal(badHash.confirmed, false);
+  assert.match(badHash.error, /0x plus 64 hex/);
 });
