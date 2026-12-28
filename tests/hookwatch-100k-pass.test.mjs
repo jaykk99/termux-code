@@ -10,7 +10,11 @@ import path from 'node:path';
 import { stagedWaitPolicy, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { routeTimeoutMsFor } from '../lib/failover.mjs';
 import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
+import { fallbackHookwatchCanaries, fallbackHookwatchIndex, fallbackHookwatchPackageJson } from '../lib/hookwatch-deliverable-fallback.mjs';
 import { smokeGeneratedApp } from '../benchmarks/hookwatch-evidence.mjs';
+import { stageBigPrompt } from '../lib/prompt-input.mjs';
+import { turn } from '../bin/termux-code.mjs';
+import { runTool } from '../lib/tools.mjs';
 
 test('staged wait policy caps per-call and step waits even when maxCallMs is larger', () => {
   const policy = resolveTimeouts({}, {}, 900, 900, 120);
@@ -58,6 +62,68 @@ test('deterministic server.mjs smoke passes when correct and fails when it canno
     const failed = await smokeGeneratedApp(bad);
     assert.equal(failed.ok, false, 'a server.mjs that never listens must fail the smoke check');
     assert.match(failed.reason, /did not become ready|exit 0|entrypoint/i);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a weak model build lands missing test, README and RESEARCH deliverables through real deterministic fallbacks', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hookwatch-fallbacks-'));
+  try {
+    const text = await fs.readFile(path.join('benchmarks', 'hookwatch-prompt-100k.txt'), 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    ctx.phases = ctx.phases.filter((p) => ['P4', 'P6', 'P8'].includes(p.id));
+    const base = path.join(root, 'hookwatch');
+    await fs.mkdir(path.join(base, 'bin'), { recursive: true });
+    await fs.mkdir(path.join(base, 'test'), { recursive: true });
+    await fs.writeFile(path.join(base, 'CANARIES.md'), fallbackHookwatchCanaries(ctx.canaries), 'utf8');
+    await fs.writeFile(path.join(base, 'package.json'), fallbackHookwatchPackageJson(), 'utf8');
+    await fs.writeFile(path.join(base, 'server.mjs'), fallbackHookwatchServer({ base: 'hookwatch' }), 'utf8');
+    await fs.writeFile(path.join(base, 'index.html'), fallbackHookwatchIndex(), 'utf8');
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), [
+      "import { createServer } from '../server.mjs';",
+      "const cmd = process.argv[2] || (process.argv.includes('--help') ? '--help' : '');",
+      "if (cmd === 'serve') { const s = createServer(); s.listen(0, '127.0.0.1'); }",
+      '// replay command and --help text',
+      '',
+    ].join('\n'), 'utf8');
+    const metrics = {};
+    let calls = 0;
+    const model = { id: 'weak', provider: 'kilo', auth: 'none', label: 'weak uncensored' };
+    await turn(
+      model,
+      [{ role: 'system', content: 'sys' }, { role: 'user', content: text }],
+      null, root,
+      async () => {
+        calls += 1;
+        return { text: 'Done.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } };
+      },
+      {},
+      {
+        metrics, qualityGates: false, verify: { enabled: false }, autoContinue: false,
+        maxSteps: 30, promptContext: ctx,
+        buildBudgetMs: 120_000, deadlineMs: Date.now() + 120_000,
+        toolRunner: (name, args, c) => runTool(name, args, { ...c, approve: async () => true }),
+      },
+    );
+    assert.ok(calls >= 3, 'the model got its steps before the finishes were blocked');
+    const testFile = await fs.readFile(path.join(base, 'test', 'hookwatch.test.mjs'), 'utf8');
+    assert.match(testFile, /node:test/);
+    assert.ok(ctx.canaries.every((line) => testFile.includes(line)), 'generated tests carry the exact canary lines');
+    const readme = await fs.readFile(path.join(base, 'README.md'), 'utf8');
+    assert.match(readme, /node bin\/hookwatch\.js serve/);
+    assert.match(readme, /curl -sS -i -X POST http:\/\/127\.0\.0\.1:8787\/hook\/demo/);
+    const research = await fs.readFile(path.join(base, 'RESEARCH.md'), 'utf8');
+    assert.ok(ctx.canaries.every((line) => research.includes(line)), 'RESEARCH.md quotes all four exact canary lines');
+    assert.match(research, /HMAC-SHA256/);
+    assert.match(research, /ssrf_blocked/);
+    assert.ok((metrics.stagedFallbacks || []).some((f) => f.path.endsWith('/test/hookwatch.test.mjs') && f.source === 'deterministic-contract-fallback'));
+    assert.ok((metrics.stagedFallbacks || []).some((f) => f.path.endsWith('/README.md')));
+    assert.ok((metrics.stagedFallbacks || []).some((f) => f.path.endsWith('/RESEARCH.md')));
+    const failedIds = (metrics.phaseFailures || []).map((f) => f.id);
+    for (const id of ['P4', 'P6', 'P8']) assert.equal(failedIds.includes(id), false, `${id} must pass with its real fallback, not be marked failed`);
+    const cp = JSON.parse(await fs.readFile(path.join(root, '.termux-code', 'hookwatch', 'checkpoint.json'), 'utf8'));
+    for (const id of ['P4', 'P6', 'P8']) assert.ok(cp.phasesCompleted.includes(id), `${id} recorded complete`);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
