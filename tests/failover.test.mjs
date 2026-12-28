@@ -35,6 +35,7 @@ import {
   reorderPlanByHealth,
 } from '../lib/failover.mjs';
 import { RouteHealth } from '../lib/first-attempt.mjs';
+import { runFailoverTurn } from '../bin/termux-code.mjs';
 
 // Fixtures are uncensored-lineage by default (label marker): the plan is
 // uncensored-only now, so a neutral fixture would be filtered out before
@@ -45,6 +46,35 @@ const M = (id, provider, auth, free = false, disabled = false) => ({
 });
 const alignedM = (id, provider, auth, free = false, disabled = false) => ({
   id, provider, auth, free, disabled, source: 'direct', label: id,
+});
+
+describe('route attribution line', () => {
+  it('prints the real answering route when a pinned route fails, even with a turn narration callback', async () => {
+    const pinned = M('zhipu/glm-5.3:free', 'grexlabs', 'none', true);
+    const fallback = M('dolphin-4', 'kilo', 'none', true);
+    const reply = { text: 'answer from fallback', toolCalls: [], assistantMessage: { role: 'assistant', content: 'answer from fallback' } };
+    const logs = [];
+    const realLog = console.log;
+    console.log = (...parts) => logs.push(parts.join(' '));
+    let result;
+    try {
+      result = await runFailoverTurn(
+        pinned, [pinned, fallback], [{ role: 'user', content: 'hi' }],
+        new FailureTracker(),
+        async (m) => {
+          if (m.provider === 'grexlabs') {
+            throw Object.assign(new Error('HTTP 403 from Cloudflare'), { status: 403, retryable: false });
+          }
+          return reply;
+        },
+        null, { reportWinnerInTurn: true },
+      );
+    } finally { console.log = realLog; }
+    assert.deepEqual(result.responseRoute, { id: 'dolphin-4', provider: 'kilo', source: 'direct' });
+    const joined = logs.join('\n').replace(/\x1b\[[0-9;]*m/g, '');
+    assert.match(joined, /answered by kilo\/dolphin-4/);
+    assert.doesNotMatch(joined, /answered by grexlabs\/zhipu/);
+  });
 });
 
 describe('FailureTracker', () => {

@@ -6,7 +6,7 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, hordePrompt, hordePromptBudgetChars, hordeRequestedMaxTokens, resetHordeOutputCaps, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, hordePrompt, hordePromptBudgetChars, hordeRequestedMaxTokens, resetHordeOutputCaps, hordeQueueTimeoutError, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { salvageTruncatedWrite } from '../lib/large-write.mjs';
 import { clearHordeWorkerMemory, noteHordeWorkerFailure } from '../lib/models.mjs';
 
@@ -820,6 +820,15 @@ describe('callHorde() via complete()', () => {
     assert.equal(hordeShouldAbandon({ isPossible: false, processing: false, remainingMs: 90_000 }), true);
   });
 
+  it('queue timeout text reports the real total wait and the configured budget', () => {
+    const err = hordeQueueTimeoutError('job-long', 89_812, 55_000);
+    assert.match(err.message, /job_id=job-long/);
+    assert.match(err.message, /after 89\.8s \(queue budget 55s per job\)/);
+    assert.equal(err.elapsedMs, 89_812);
+    assert.equal(err.queueBudgetMs, 55_000);
+    assert.equal(err.queueTimeout, true);
+  });
+
   it('attaches the submitted job id to a queue timeout', async () => {
     let submits = 0;
     responder = async (url) => {
@@ -832,7 +841,7 @@ describe('callHorde() via complete()', () => {
     };
     await assert.rejects(
       () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'fast', hordeQueueBudgetMs: 10 }),
-      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false && /job_id=job-timeout-1/.test(err.message) && /after [0-9.]+s/.test(err.message) && Number.isFinite(err.elapsedSeconds),
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false && /job_id=job-timeout-1/.test(err.message) && /after [0-9.]+s/.test(err.message) && /queue budget [0-9.]+s per job/.test(err.message) && Number.isFinite(err.elapsedSeconds),
     );
     assert.equal(submits, 1, 'one submit, no resubmit on a queue timeout');
   });

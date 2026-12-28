@@ -181,6 +181,12 @@ describe('edit_file argument repair ladder', () => {
       repairWriteCall({ name: 'edit_file', args: { path: 'app.mjs', content: 'full text' } }),
       { name: 'write_file', args: { path: 'app.mjs', content: 'full text' } });
     assert.equal(repairWriteCall({ name: 'edit_file', args: { path: 'app.mjs', edits: [{}, {}] } }).name, 'multi_edit');
+    // Wrong edit argument names are not silently converted to a full-file write.
+    assert.equal(repairWriteCall({ name: 'edit_file', args: { path: 'greeting.txt', old_content: 'hi', new_content: 'bye' } }), null);
+    const wrongNames = validateToolArgs('edit_file', { path: 'greeting.txt', old_content: 'hi', new_content: 'bye' });
+    assert.equal(wrongNames.ok, false);
+    assert.match(wrongNames.instruction, /old_string is required \(string\)/);
+    assert.match(wrongNames.instruction, /new_string is required \(string\)/);
     const bad = validateToolArgs('edit_file', { path: 'app.mjs', new_string: 'b' });
     assert.equal(bad.ok, false);
     assert.match(bad.instruction, /old_string is required \(string\)/);

@@ -37,7 +37,9 @@ describe('width', () => {
       process.stdout.columns = 10;
       assert.equal(width(), 24);
       process.stdout.columns = 200;
-      assert.equal(width(), 72);
+      assert.equal(width(), 200);
+      process.stdout.columns = 300;
+      assert.equal(width(), 240);
       const out = box(['x'.repeat(80)], { w: 30 });
       for (const line of out.split('\n')) assert.equal(visible(line), 30);
     } finally {
@@ -100,6 +102,16 @@ describe('visible / pad / clip', () => {
 });
 
 describe('wrap', () => {
+  it('keeps SGR escapes intact instead of printing literal [2m codes', () => {
+    const wrapped = wrap(C.dim('keep the dim style') + ' and wrap this sentence onto another line', 20);
+    const joined = wrapped.join('\n');
+    assert.ok(joined.includes('\x1b[2m'), 'dim SGR still has its ESC byte');
+    assert.doesNotMatch(joined, /(^|[^\x1b])\[(?:[0-9;]+)m/, 'no literal SGR text is left on screen');
+    assert.ok(wrapped.every((line) => !line.includes('\n')));
+    const boxed = box([C.dim('  HF_TOKEN not set')], { title: 'doctor', w: 40 });
+    assert.ok(boxed.includes('\x1b[2m'), 'box content keeps colour');
+    assert.doesNotMatch(boxed, /(^|[^\x1b])\[(?:[0-9;]+)m/, 'box has no literal SGR codes');
+  });
   it('wraps on word boundaries', () => {
     assert.deepEqual(wrap('one two three four', 7), ['one two', 'three', 'four']);
   });
@@ -316,5 +328,47 @@ describe('compact phone UI', () => {
     const text = Array.from({ length: 20 }, (_, i) => `row ${i}`).join('\n');
     assert.equal(toolResult(text, { ok: true }).split('\n').length, 5);
     assert.equal(toolResult(text, { ok: false }).split('\n').length, 9);
+  });
+
+  it('boxes wrap long text instead of clipping it with an ellipsis', () => {
+    const sentence = 'provider unavailable because the pinned route returned HTTP 403 from the edge and the cause is at the end';
+    const out = box([sentence], { w: 40 });
+    for (const line of out.split('\n')) assert.ok(visible(line) <= 40, line);
+    const flat = strip(out).replace(/[│\s]+/g, ' ');
+    assert.match(flat, /the cause is at the end/);
+    assert.doesNotMatch(flat, /…/);
+  });
+
+  it('help never splits an argument token like <name> and keeps a gap in wide mode', () => {
+    const groups = [{ title: 'Start', items: [
+      ['/verify [on|off|status|<cmd>]', 'auto-check changes with the project tests'],
+      ['/session <n|id>', 'resume a saved session by number or id'],
+    ] }];
+    for (const cols of [40, 100]) {
+      const lines = helpLines(groups, cols).map(strip);
+      assert.ok(lines.every((l) => l.length <= cols), lines.join('\n'));
+      const joined = lines.join('\n');
+      assert.match(joined, /<cmd>/);
+      assert.match(joined, /<n\|id>/);
+      for (const line of lines) {
+        assert.equal((line.match(/</g) || []).length, (line.match(/>/g) || []).length, `split argument token: ${line}`);
+      }
+    }
+    const wide = helpLines(groups, 100).map(strip);
+    assert.ok(wide.some((l) => /\]\s{2,}auto-check changes/.test(l)), wide.join('\n'));
+  });
+
+  it('a failed tool result wraps its cause at 40 cols instead of hiding it', () => {
+    const saved = process.stdout.columns;
+    try {
+      process.stdout.columns = 40;
+      const cause = 'exit 1: Error: ENOENT no such file or directory opening src/missing/deep/file.mjs';
+      const out = toolResult(cause, { ok: false, max: 8 });
+      const lines = out.split('\n');
+      for (const line of lines) assert.ok(visible(line) <= 40, line);
+      assert.match(strip(out).replace(/\s+/g, ' '), /src\/missing\/deep\/file\.mjs/);
+    } finally {
+      process.stdout.columns = saved;
+    }
   });
 });

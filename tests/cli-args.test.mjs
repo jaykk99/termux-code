@@ -101,6 +101,13 @@ describe('parseArgs()', () => {
     assert.equal(stepBudgetFor({ maxSteps: 0 }), DEFAULT_STEPS);
   });
 
+  it('help explains the live Step x/N ceiling in per-window terms', () => {
+    assert.match(USAGE, /tool steps allowed per turn window \(default: 40\)/);
+    assert.match(USAGE, /up to 5 windows/);
+    assert.match(USAGE, /200/);
+    assert.match(USAGE, /adaptive effort can lower/);
+  });
+
   it('subagentStepBudget() stays within the delegated task window', () => {
     assert.equal(subagentStepBudget({ parent: 40 }), 24);
     assert.equal(subagentStepBudget({ parent: 120 }), 24);

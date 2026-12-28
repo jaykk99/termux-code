@@ -2055,7 +2055,7 @@ describe('runFailoverTurn()', () => {
     assert.equal(lines.filter((l) => l.includes('[chain]')).length, 0);
   });
 
-  it('walks to the next model when the chosen one fails, quietly by default', async () => {
+  it('walks to the next model when the chosen one fails and names the real winner', async () => {
     const chosen = M('a', 'kilo');
     const models = [chosen, M('b', 'llm7')];
     const failures = [];
@@ -2066,9 +2066,12 @@ describe('runFailoverTurn()', () => {
       }, new Set(), { onFailure: (a) => failures.push(a) }));
     assert.equal(out.text, 'from b');
     assert.deepEqual(out.responseRoute, { id: 'b', provider: 'llm7', source: 'direct' });
-    // Default screen shows the work, not models passing/failing: no
-    // chain/quota lines, but the failure is recorded for the report.
-    assert.equal(lines.filter((l) => /\[chain\]|\[quota\]|\[route\]/.test(l)).length, 0, lines.join('\n'));
+    // Default screen keeps the noisy failure chain out, but must honestly
+    // name the route that actually answered (finding 3).
+    const routes = lines.filter((l) => /\[chain\]|\[quota\]|\[route\]/.test(l));
+    assert.equal(routes.filter((l) => /\[chain\]|\[quota\]/.test(l)).length, 0, lines.join('\n'));
+    assert.equal(routes.filter((l) => /\[route\] answered by/.test(l)).length, 1, lines.join('\n'));
+    assert.match(routes[0], /answered by llm7\/b/);
     assert.equal(failures.length, 1);
     assert.equal(failures[0].provider, 'kilo');
   });
@@ -2089,7 +2092,7 @@ describe('runFailoverTurn()', () => {
     assert.match(chain[1], /answered by llm7\/b/);
   });
 
-  it('leaves winner announcements to the turn when requested', async () => {
+  it('still prints the answered-by line when reportWinnerInTurn is requested', async () => {
     const chosen = M('a', 'kilo');
     const other = M('b', 'llm7');
     const { out, lines } = await captureLog(() =>
@@ -2098,7 +2101,9 @@ describe('runFailoverTurn()', () => {
         return replyFor(m);
       }, new Set(), { reportWinnerInTurn: true }));
     assert.equal(out.responseRoute.id, other.id);
-    assert.ok(!lines.some(l => l.includes('answered by')));
+    const winners = lines.filter(l => l.includes('answered by'));
+    assert.equal(winners.length, 1, lines.join('\n'));
+    assert.match(winners[0], /answered by llm7\/b/);
   });
 
   it('forwards route events so narration follows the walk', async () => {

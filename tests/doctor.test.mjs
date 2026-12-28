@@ -33,7 +33,10 @@ describe('doctorChecks — local checks need no network', () => {
     assert.ok(report.rows.some((r) => r.label.includes('app folder is writable')));
     assert.ok(report.rows.some((r) => r.label.includes('home is writable')));
     assert.ok(report.rows.some((r) => r.label.includes('free on')));
-    assert.ok(report.rows.some((r) => r.level === 'skip' && r.label.includes('reachability skipped')));
+    const skipped = report.rows.find((r) => r.level === 'skip' && r.label.includes('reachability skipped'));
+    assert.ok(skipped);
+    assert.match(skipped.label, /keyed provider reachability skipped/i);
+    assert.match(skipped.label, /keyless routes still work/i);
   });
 
   it('reports a missing git with the pkg line', async (t) => {

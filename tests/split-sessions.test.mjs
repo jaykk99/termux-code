@@ -12,6 +12,7 @@
  * stub gateway (no provider, no network).
  */
 import { test } from 'node:test';
+import { wrap, visible as tuiVisible } from '../lib/tui.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
@@ -121,6 +122,23 @@ test('split records allocate numbers and list model, doing and state', async () 
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('/split list wraps on word boundaries at 40 cols without cutting a word', () => {
+  const lines = formatSplitList([{
+    id: 'x', number: 2, state: 'idle', modelLabel: 'Dolphin 4 (test)', modelProvider: 'kilo',
+    modelId: 'lab/dolphin-4-test', activity: 'waiting for a prompt', log: '.termux-code/splits/logs/split-long-name.log',
+    sessionId: '9216b458',
+  }], { number: 1, model: 'Dolphin 3 (test)', state: 'idle', activity: 'waiting for a prompt', sessionId: null });
+  const wrapped = lines.flatMap((line) => wrap(line.trim(), 38).map((part) => '  ' + part));
+  for (const line of wrapped) assert.ok(tuiVisible(line) <= 40, `overflow: ${line}`);
+  assert.ok(wrapped.length > lines.length, 'long rows actually wrapped');
+  const flat = wrapped.join(' ');
+  assert.match(flat, /Dolphin 4 \(test\)/);
+  assert.match(flat, /waiting for a prompt/);
+  assert.match(flat, /lab\/dolphin-4-test/);
+  // No mid-word break inside a plain word.
+  assert.doesNotMatch(flat, /sessio n|waitin g|prom pt/);
 });
 
 /* ---------- unit: team plan, notes, handoff, file log, finish once ---------- */
@@ -510,7 +528,7 @@ test('PTY: /split twice gives 3 sessions with different models; no leak; overlap
       { sleep: 3 },
       { send: '/split list\r' },
       { wait: '2. session 2 · model Dolphin 4 (test)', timeout: 45 },
-      { wait: 'state idle · doing: waiting for a prompt', timeout: 35 },
+      { wait: 'waiting for a prompt', timeout: 35 },
       { send: '/split\r' },
       { wait: 'opened session 3', timeout: 45 },
       { send: '/split list\r' },
@@ -520,7 +538,7 @@ test('PTY: /split twice gives 3 sessions with different models; no leak; overlap
       { wait: 'Session 2 already wrote it', timeout: 10 },
       { sleep: 2 },
       { send: '/split list\r' },
-      { wait: '1. session 1 (main) · model Dolphin 3 (test) · state idle', timeout: 25 },
+      { wait: '1. session 1 (main) · model Dolphin 3 (test)', timeout: 25 },
       { send: '/split close 2\r' },
       { wait: 'closed split session 2', timeout: 30 },
       { send: '/split list\r' },

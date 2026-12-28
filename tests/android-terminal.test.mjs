@@ -150,7 +150,11 @@ test('wrap is readable at 40 and 120 columns and strips control/escape garbage',
   }
   // Direct 40 vs 120 behavior: long URL/path tokens split, plain words stay whole.
   const pathToken = 'https://example.test/' + 'segment/'.repeat(12);
-  assert.deepEqual(wrap(pathToken, 40).map((l) => visible(l)), [40, 40, 37]);
+  const pathLines = wrap(pathToken, 40);
+  assert.ok(pathLines.every((l) => visible(l) <= 40), 'no path line overflows 40 cols');
+  assert.equal(pathLines.join(''), pathToken, 'delimiter-aware split preserves the exact path');
+  assert.equal(pathLines.length > 1, true);
+  assert.ok(pathLines[0].endsWith('/'), 'first split lands on a slash boundary');
   assert.deepEqual(wrap(pathToken, 120).map((l) => visible(l)), [117]);
   assert.deepEqual(wrap('a'.repeat(85), 40), ['a'.repeat(85)], 'plain over-long word stays whole');
 });

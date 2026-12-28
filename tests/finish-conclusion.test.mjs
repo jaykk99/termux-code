@@ -21,6 +21,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
+import { autoContinueDecision } from '../lib/not-done.mjs';
+import { completionState } from '../lib/completion-state.mjs';
 import {
   frameworkInstallBlock, nodeTestProject, pinnedContentStrings, testsProtected,
 } from '../lib/spec-files.mjs';
@@ -112,6 +114,34 @@ describe('finish conclusion from observed facts', () => {
       assert.equal(calls, 7, 'concludes at the passing check, no extra model steps');
       assert.match(out, /Done/);
       assert.ok(metrics.verifiedWithOpenTodos >= 1, 'unticked todos recorded, not blocking');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('verified readback outranks stale unticked todos, no auto-continue attempt 2', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-finish-readback-todos-'));
+    const metrics = {};
+    const prompt = 'Create greeting.txt in this folder with the single line: hello from termux-code. Then read it back.';
+    const replies = [
+      call('todo_write', { items: [
+        { content: "Create greeting.txt with the single line 'hello from termux-code'", status: 'pending' },
+        { content: 'Run test -s greeting.txt', status: 'pending' },
+        { content: 'Read greeting.txt back', status: 'pending' },
+      ] }),
+      call('write_file', { path: 'greeting.txt', content: 'hello from termux-code\n' }),
+      call('read_file', { path: 'greeting.txt' }),
+      plain('Done.'),
+    ];
+    try {
+      const { out, calls } = await runTurn(root, prompt, replies, metrics);
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(calls, 3, 'concludes at the readback even with unticked todos');
+      assert.match(out, /Done/);
+      assert.ok(metrics.summaryPlan.length >= 3);
+      assert.ok(metrics.summaryPlan.every((s) => s.done), 'stale bookkeeping rows are closed by the verified check');
+      assert.equal(completionState(metrics).state, 'verified');
+      const decision = autoContinueDecision(metrics, { originalPrompt: prompt, finalReply: out });
+      assert.equal(decision.action, 'stop');
+      assert.equal(decision.reason, 'everything done and verified');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

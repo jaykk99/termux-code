@@ -181,13 +181,15 @@ describe('line editor status block footer', () => {
     try {
       editor.startQueueCapture({ onSubmit: () => {}, prompt: 'queue ❯ ' });
       output.chunks.length = 0;
-      err.write('\r\x1b[2K  [waiting] step 1/12 · step 5s · total 5s\n\x1b[2K  now: queued for a free model\n\x1b[2K  queued follow-ups 1');
+      // Exact narration shape: every row starts with \r\x1b[2K and rows are
+      // joined by \n, so the separator is \n\r\x1b[2K.
+      err.write('\r\x1b[2K  [waiting] step 1/12 · step 5s · total 5s\n\r\x1b[2K  now: queued for a free model\n\r\x1b[2K  queued follow-ups 1');
       const printed = output.chunks.join('');
       assert.equal(err.chunks.length, 0, 'block is not written raw');
       assert.match(printed, /\[waiting\] step 1\/12[\s\S]*now: queued[\s\S]*queued follow-ups 1\r\nqueue ❯ /);
       // Redraw with move-up prefix replaces the block.
       output.chunks.length = 0;
-      err.write('\x1b[2A\r\x1b[2K  [stalled] step 1/12 · step 70s · total 70s\n\x1b[2K  now: queued for a free model\n\x1b[2K  switches route in 35s');
+      err.write('\x1b[2A\r\x1b[2K  [stalled] step 1/12 · step 70s · total 70s\n\r\x1b[2K  now: queued for a free model\n\r\x1b[2K  switches route in 35s');
       assert.match(output.chunks.join(''), /\[stalled\] step 1\/12/);
       // Clear removes every row.
       output.chunks.length = 0;
@@ -228,5 +230,8 @@ it('compact live lines are one plain Working/Continuing line, no model or provid
   ws.failed('command failed (exit 1)');
   assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Continuing on it...']);
   assert.match(ws.lines()[0], /step 3\/200/, 'explicit status retains detailed snapshot');
-  assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Still working on it...']);
+      assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Still working on it...']);
+    const longLine = compactWorkStatusLines({ state: 'working', activity: `running check: ${'x'.repeat(140)}` })[0];
+    assert.ok(longLine.length <= 100, 'compact status fits 100 columns without terminal soft-wrap');
+    assert.ok(!longLine.includes('…...'), 'truncated activity does not double the ellipsis');
 });

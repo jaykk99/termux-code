@@ -59,7 +59,7 @@ import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, Prov
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { isHordeIpBlock, providerFailureKind, providerFailureSummary, routeRejectionNote, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
-import { SessionStore, deriveTitle } from '../lib/sessions.mjs';
+import { SessionStore, deriveTitle, numberedSessions } from '../lib/sessions.mjs';
 import {
   CHAT_FILES, CHAT_FILE_LIMIT, loadChatFiles, saveChatFile, clearChatFile,
   savePendingChatFile, clearPendingChatFile, copyChatFiles,
@@ -1390,10 +1390,13 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   const reliableRoute = new Set(['abliteratedai', 'grexlabs', 'ovh']).has(String(winner.provider || '').toLowerCase());
   // Verbose keeps the compact chain line. Outside verbose, the reliable
   // free DeepSeek/GLM routes and any pinned-route fallback still print a
-  // plain route line that names the route that actually answered.
-  if (opts.verbose && moved && !opts.reportWinnerInTurn) {
+  // plain route line that names the route that actually answered. These
+  // lines must print even when a turn narration callback exists (one-shot
+  // stream/JSON and REPL): suppressing them hid that a pinned route failed
+  // and another route answered. JSON stdout is already redirected to stderr.
+  if (opts.verbose && moved) {
     console.log(C.dim(`  [chain] answered by ${winnerRoute}`));
-  } else if (!opts.reportWinnerInTurn && (reliableRoute || pinnedFailed || pinNotice)) {
+  } else if (moved || reliableRoute || pinnedFailed || pinNotice) {
     if (pinNotice) {
       const unreachable = /Pinned model (\S+) could not be reached \((.*?)\); using fallback .*?\./.exec(pinNotice);
       if (unreachable) {
@@ -1979,6 +1982,25 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   if (chatIntent.exact !== null) {
     metrics.stopReason = 'model_answer';
     metrics.verification = 'not_run';
+    // Honest attribution: no provider model ran. Record the local exact-reply
+    // route and account for the turn so /cost and --json do not show the
+    // pre-pin model or "none / 0 turns".
+    const exactRoute = { id: 'exact-reply', provider: 'local', source: 'local' };
+    metrics.lastResponseRoute = exactRoute;
+    recordReportRoute(metrics.reportRoutes, 'local/exact-reply', 'used');
+    const exactUsed = (metrics.routesUsed ||= []);
+    if (!exactUsed.some((r) => r.provider === 'local' && r.id === 'exact-reply')) {
+      exactUsed.push({ provider: 'local', id: 'exact-reply', steps: 1 });
+    }
+    if (agent.verbose) console.log(C.dim('  [route] answered by local/exact-reply (no model call needed)'));
+    if (agent.usageLedger) {
+      await agent.usageLedger.record({
+        model: { provider: 'local', id: 'exact-reply', label: 'local exact reply', free: true },
+        estimate: { prompt: estimateTokens(chatPrompt), completion: estimateTokens(chatIntent.exact) },
+        tools: [],
+        wallMs: 0,
+      }).catch(() => {});
+    }
     messages.push({ role: 'assistant', content: chatIntent.exact });
     printAnswer(chatIntent.exact);
     return chatIntent.exact;
@@ -5256,8 +5278,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     metrics.stopReason = 'verified_answer';
     // A verified check outranks stale bookkeeping: the auto-generated plan
     // steps (run the check, verify deliverables) must not keep the run in
-    // auto-continue after the real check already passed.
-    if (trustHarnessVerify) {
+    // auto-continue after the real check already passed. This applies to
+    // every verified conclusion (including pinned readback), not only the
+    // harness re-run: live 100-col greeting marked the deliverable verified
+    // but restarted on attempt 2 because three pending plan rows stayed open.
+    {
       const openAtConclusion = openTodoGate();
       if (openAtConclusion && metrics.verifiedWithOpenTodos == null) {
         metrics.verifiedWithOpenTodos = openAtConclusion.open.length;
@@ -5265,11 +5290,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (Array.isArray(planSteps) && planSteps.length && planSteps.some((s) => !s.done || s.blocked)) {
         planSteps = planSteps.map((s) => ({ ...s, done: true, blocked: false }));
         const hadOpenTodo = todoItems.some((t) => t.status !== 'completed');
-        todoItems = todoItems.map((t) => ({ ...t, status: 'completed' }));
-        agent._turnTodos = todoItems;
+        if (trustHarnessVerify) {
+          todoItems = todoItems.map((t) => ({ ...t, status: 'completed' }));
+          agent._turnTodos = todoItems;
+          if (hadOpenTodo && typeof agent.onTodos === 'function') agent.onTodos(todoItems);
+        }
         metrics.summaryPlan = planRecord(planSteps);
         metrics.plan = planRecord(planSteps);
-        if (hadOpenTodo && typeof agent.onTodos === 'function') agent.onTodos(todoItems);
       }
     }
     // A hand-written big build has no generated-suite finish; record the
@@ -6397,8 +6424,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (agent.usageLedger) {
         const completionEstimate = estimateTokens(reply?.text || '') + estimateTokens(JSON.stringify(reply?.toolCalls || []));
+        const ledgerModel = reply?.responseRoute
+          ? { ...model, id: reply.responseRoute.id ?? model.id, provider: reply.responseRoute.provider ?? model.provider, source: reply.responseRoute.source ?? model.source }
+          : model;
         await agent.usageLedger.record({
-          model,
+          model: ledgerModel,
           usage: reply?.usage || null,
           estimate: { prompt: promptEstimate, completion: completionEstimate },
           tools: turnTools.splice(0),
@@ -11975,7 +12005,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const left = metrics.unverified?.reason || metrics.reportError || '';
         console.log('');
         console.log(C.dim(doneAll ? '  Done: everything asked for, tests passed.' : '  Done: what landed is saved.'));
-        console.log(C.dim(doneAll ? '  Not done yet: nothing.' : `  Not done yet: ${plainReason(left)}`));
+        if (!doneAll) console.log(C.dim(`  Not done yet: ${plainReason(left)}`));
         console.log(C.dim(doneAll ? '  Next: nothing. /details shows the full report.' : '  Next: type continue and it picks up where it left off. /details shows the full report.'));
         // Flowchart report node, one capped evidence line: changed
         // files + check that actually ran, from recorded facts only.
@@ -12596,7 +12626,7 @@ export const HELP = [
   ['/failover', 'show provider failover status'],
   ['/routing [on|off|status]', 'task-based model routing: strongest routes for heavy tasks, fastest for small ones'],
   ['/quiet [on|off|status]', 'live narration: on hides what it is doing, off shows the work and elapsed time'],
-  ['/verify [on|off|<cmd>]', 'auto-check changes with the project\u2019s tests'],
+  ['/verify [on|off|status|<cmd>]', 'auto-check changes with the project\u2019s tests'],
   ['/compact [instructions]', 'summarize older context now, optionally saying what matters'],
   ['!<cmd>', 'run a shell command and add its output to the conversation'],
   ['@<file>', 'pull a repository file into the conversation (Tab completes paths)'],
@@ -12949,15 +12979,31 @@ async function main(workspaceOverride = null) {
   let prompt = args.prompt;
   let promptSource = prompt ? 'argv' : null;
   let promptReceivedChars = prompt ? [...prompt].length : null;
+  // Piped input made only of known slash commands (e.g. printf '/cwd\n/exit\n')
+  // is a command script for this REPL, not a model prompt. Other piped text
+  // remains a one-shot prompt (`cat spec.md | termux-code`).
+  let pipedCommandLines = null;
   if (!prompt || prompt === '-') {
     // A split child runs as a background REPL with an open stdin pipe;
     // it must not wait for stdin EOF before starting.
     const piped = readSplitEnv(process.env) ? null : await readStdin();
     if (piped) {
-      prompt = piped.text;
-      promptSource = 'stdin';
-      promptReceivedChars = [...piped.raw].length;
-      approvalMode = approvalModeFor({ ...args, prompt });
+      const lines = piped.text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const heads = new Set(HELP.map(([cmd]) => String(cmd).trim().split(/\s+/)[0].toLowerCase()));
+      const commandOnly = lines.length > 0 && lines.every((line) => {
+        const head = line.split(/\s+/)[0].toLowerCase();
+        return heads.has(head) || ['/quit', '/q'].includes(head);
+      });
+      if (commandOnly) {
+        pipedCommandLines = lines;
+        promptSource = 'stdin-commands';
+        promptReceivedChars = [...piped.raw].length;
+      } else {
+        prompt = piped.text;
+        promptSource = 'stdin';
+        promptReceivedChars = [...piped.raw].length;
+        approvalMode = approvalModeFor({ ...args, prompt });
+      }
     } else if (prompt === '-') {
       return startupFailure('missing_prompt', 'no prompt was provided on stdin.');
     }
@@ -13570,6 +13616,7 @@ async function main(workspaceOverride = null) {
   let queueInterruptRequested = false;
   let queueHintShown = false;
   const pendingTypedLines = [];
+  if (pipedCommandLines?.length) pendingTypedLines.push(...pipedCommandLines);
   const terminalEditor = !oneShot && process.stdin.isTTY === true && process.stdout.isTTY === true;
   const rl = oneShot
     ? quietIo()
@@ -15087,7 +15134,9 @@ async function main(workspaceOverride = null) {
         if (r.state === 'starting' || isSplitRecordAlive(r)) live.push(r);
         else await updateSplitRecord(root, r.id, { state: 'closed', closed: true, activity: 'exited' }).catch(() => {});
       }
-      for (const line of formatSplitList(live, splitMainInfo())) console.log(C.dim(line));
+      for (const line of formatSplitList(live, splitMainInfo())) {
+        for (const part of wrap(line.trim(), Math.max(20, width() - 2))) console.log(C.dim('  ' + part));
+      }
       return null;
     }
     if (parsed.action === 'switch') {
@@ -16375,6 +16424,13 @@ async function main(workspaceOverride = null) {
     if (headlessStream) {
       headlessStream.phase('finalizing', { completion_state: completion.state });
     }
+    // Report the route that actually answered, never the requested pin when
+    // the chain moved to another route (or the local exact-reply shortcut).
+    const route = metrics?.lastResponseRoute || null;
+    const reportedModel = route
+      ? { ...model, id: route.id ?? model.id, provider: route.provider ?? model.provider, source: route.source ?? model.source }
+      : model;
+    const answeredBy = route?.provider && route?.id ? `${route.provider}/${route.id}` : null;
     if (outputFormat === 'json') {
       stdoutWrite(
         JSON.stringify({
@@ -16382,9 +16438,12 @@ async function main(workspaceOverride = null) {
           input: inputMeta,
           answer: resultOk ? finalAnswer : null,
           error: resultError,
-          model: model.id,
-          provider: model.provider,
-          source: model.source,
+          model: reportedModel.id,
+          provider: reportedModel.provider,
+          source: reportedModel.source,
+          answeredBy,
+          requestedModel: model.id,
+          requestedProvider: model.provider,
           steps: reasoning.maxSteps, // backward-compatible configured budget
           stepBudget: reasoning.maxSteps,
           durationMs,
@@ -16435,6 +16494,7 @@ async function main(workspaceOverride = null) {
         numTurns,
         sessionId: session.meta.id || null,
         model,
+        answeredBy,
                 stopReason: metrics.stopReason || autopilot?.reason || null,
         completionState: completion.state,
         completion: {
@@ -17263,12 +17323,13 @@ async function main(workspaceOverride = null) {
         console.log(C.dim('  No saved sessions yet.\n'));
         continue;
       }
+      const numbered = numberedSessions(sessions);
       console.log(
         '\n' +
           box(
-            sessions.slice(0, 20).map(
-              (s, i) =>
-                `${s.id === session.meta.id ? C.amber('●') : C.grey('○')} ${C.amber(String(i + 1).padEnd(3))} ${s.title} ${C.dim(
+            numbered.slice(0, 20).map(
+              ({ session: s, number }) =>
+                `${s.id === session.meta.id ? C.amber('●') : C.grey('○')} ${C.amber(String(number).padEnd(3))} ${s.title} ${C.dim(
                   `(${s.turns ?? 0} turn${(s.turns ?? 0) === 1 ? '' : 's'} · ${s.messages} msgs · ${s.updated ? s.updated.slice(0, 10) : '?'})`
                 )}`
             ),
@@ -17307,12 +17368,18 @@ async function main(workspaceOverride = null) {
       }
     }
 
-    if (input.startsWith('/session')) {
-      const arg = input.slice(8).trim();
+    if (input === '/session' || input.startsWith('/session ')) {
+      const arg = input.slice('/session'.length).trim();
+      if (!arg) {
+        console.log(C.dim('  Usage: /session <n|id> · /sessions lists saved sessions.\n'));
+        continue;
+      }
       const sessions = await store.list();
-      const hit =
-        sessions.find((s) => s.id === arg) ||
-        sessions[Number(arg) - 1];
+      const number = /^\d+$/.test(arg) ? Number(arg) : null;
+      const byNumber = number !== null
+        ? numberedSessions(sessions).find((entry) => entry.number === number)?.session || null
+        : null;
+      const hit = sessions.find((s) => s.id === arg) || byNumber;
       if (!hit) {
         console.log(C.dim('  No such session. /sessions to list.\n'));
         continue;
@@ -17611,7 +17678,12 @@ async function main(workspaceOverride = null) {
         .catch((err) => ({ rows: [{ level: 'fail', label: `doctor could not run: ${explainError(err)}` }], ok: false }));
       narration.stop();
       const mark = { ok: C.green('✓'), warn: C.amber('!'), fail: C.red('✗'), skip: C.dim('○') };
-      const rows = report.rows.map((r) => `${mark[r.level] || '·'} ${r.label}${r.hint ? '\n    ' + C.dim(r.hint) : ''}`);
+      // Keep hints on their own rows instead of embedding a newline inside one
+      // box item (box wraps every row; embedded newlines used to get clipped).
+      const rows = report.rows.flatMap((r) => [
+        `${mark[r.level] || '·'} ${r.label}`,
+        ...(r.hint ? [C.dim('    ' + r.hint)] : []),
+      ]);
       rows.unshift(`${C.green('✓')} ${formatBuildLine(await readBuildInfo().catch(() => ({})))}`);
       rows.push(`${C.green('✓')} permissions: ${permissionModeLine(permissionMode, { allow: permissionAllow, deny: permissionDeny })}`);
       for (const e of permissionSources) rows.push(C.amber('    permission: ' + e));
@@ -17712,7 +17784,7 @@ async function main(workspaceOverride = null) {
 
     if (input === '/verify' || input.startsWith('/verify ')) {
       const arg = input.slice('/verify'.length).trim();
-      if (!arg) {
+      if (!arg || arg.toLowerCase() === 'status') {
         console.log(C.dim(verifyState.command
           ? `  verify ${verifyState.enabled ? 'on' : 'off'}: ${verifyState.command}`
           : '  verify: no test or build command found in this project. /verify <cmd> to set one.') + '\n');
@@ -18354,13 +18426,10 @@ async function main(workspaceOverride = null) {
       if (!status.enabled) {
         console.log(C.dim('  ReconAnything disabled. /recon on to enable.\n'));
       } else {
-        // Status is a recon call: if the full backend is not up, kick its
-        // background install from git and say so, never a bare dead end.
-        let text = status.text;
-        if (!status.running && !/installing from git in the background/.test(text)) {
-          const kicked = await ensureLocalRecon();
-          if (kicked.installing) text = (await getReconStatus(cfg, process.env)).text;
-        }
+        // Plain /recon is status only. It must not start a background git
+        // clone + venv + pip install that prints over the prompt. Explicit
+        // /recon start or /recon update owns the foreground install.
+        const text = status.text;
         console.log('\n' + box(wrap(text, width() - 6), { title: 'ReconAnything' }) + '\n');
         console.log(C.dim('  active scans: ' + (reconActiveNow() ? 'enabled (auto-approve default; /recon active off to disable)' : 'off (use /recon active on)') + '\n'));
       }
@@ -18441,7 +18510,7 @@ async function main(workspaceOverride = null) {
         console.log(C.dim('  ReconAnything access code ' + (code === 'off' ? 'cleared' : 'saved (not shown)') + '.\n'));
       } else {
         console.log(C.dim('  Usage: /recon, /recon start, /recon update, /recon config, /recon on|off, /recon url <http(s)://host:8000>, /recon code <code>|off, /recon active on|off\n'));
-        console.log(C.dim('  Recon is ready now via built-in plugins; the first recon call installs the full backend from jaykk99/recon-anything in the background, /recon start does it in the foreground at ' + LOCAL_RECON_URL + '.\n'));
+        console.log(C.dim('  Recon is ready now via built-in plugins; /recon start installs the full backend from jaykk99/recon-anything in the foreground at ' + LOCAL_RECON_URL + '.\n'));
       }
       continue;
     }

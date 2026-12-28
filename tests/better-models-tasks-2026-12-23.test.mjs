@@ -80,6 +80,10 @@ test('workflow diagram is sized to the task, work words only', () => {
   const build = workflowSteps('Build src/a.mjs src/b.mjs src/cli.mjs with tests');
   assert.ok(build.some((s) => s.includes('src/cli.mjs')));
   assert.equal(workflowDiagram('hello there'), null);
+  const simple = workflowSteps('Create greeting.txt in this folder with the single line: hello from termux-code. Then read it back.');
+  assert.ok(simple.some((s) => /Write greeting\.txt/.test(s)), simple.join('\n'));
+  assert.ok(simple.some((s) => /Read greeting\.txt/.test(s)), simple.join('\n'));
+  assert.equal(simple.some((s) => /Scaffold locally|Write the code \+ tests/i.test(s)), false, 'a single text file is not a code build');
 });
 
 test('core tool subset is tight, exact names only', () => {

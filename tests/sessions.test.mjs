@@ -8,7 +8,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { projectInstructions } from '../lib/project-context.mjs';
-import { SessionStore, compact, deriveTitle } from '../lib/sessions.mjs';
+import { SessionStore, compact, deriveTitle, numberedSessions } from '../lib/sessions.mjs';
 
 let dir;
 let store;
@@ -292,6 +292,21 @@ describe('deriveTitle()', () => {
     assert.equal(deriveTitle([MSG('system', 's')]), 'untitled');
     assert.equal(deriveTitle([]), 'untitled');
   });
+});
+
+it('numbers split sessions by their own title and resolves the same number /session uses', () => {
+  const listed = [
+    { id: 'a', title: 'split 3' },
+    { id: 'b', title: 'split 2' },
+    { id: 'c', title: 'plain chat' },
+    { id: 'd', title: 'split 1' },
+  ];
+  const numbered = numberedSessions(listed);
+  assert.deepEqual(numbered.map((e) => [e.session.id, e.number]), [['a', 3], ['b', 2], ['c', 4], ['d', 1]]);
+  const fromTwo = numberedSessions([{ id: 'x', title: 'split 1' }, { id: 'y', title: 'chat' }]);
+  assert.deepEqual(fromTwo.map((e) => [e.session.id, e.number]), [['x', 1], ['y', 2]]);
+  const byNumber = numberedSessions(listed).find((e) => e.number === 2)?.session;
+  assert.equal(byNumber.id, 'b', 'session 2 is the split session titled split 2');
 });
 
 it('related chats use scoped titles, not transcript contents or other workspaces', async t => {

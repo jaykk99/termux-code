@@ -290,4 +290,16 @@ describe('Job 4: every run scans its own errors', () => {
     assert.match(report, /fixed by retry: exit 1: failed first try/);
     assert.match(report, /still open: exit 1: write still failing/);
   });
+
+  it('a later successful edit on the same file recovers an earlier failed write', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-run-errors-recover-'));
+    try {
+      const log = createRunErrorLog({ root, runId: 'recover-run' });
+      log.observeToolCall({ name: 'write_file', args: { path: 'greeting.txt' }, ok: false, result: 'Error: greeting.txt has not been read' });
+      log.observeToolCall({ name: 'multi_edit', args: { path: 'greeting.txt' }, ok: true, result: 'Edited greeting.txt' });
+      const summary = await log.write();
+      assert.equal(summary.fixed, 1, 'the later edit fixes the failed write on the same target');
+      assert.equal(summary.unresolved, 0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });

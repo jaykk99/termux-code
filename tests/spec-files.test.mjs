@@ -14,7 +14,15 @@ test('tests protected only when the ask says so', () => {
   assert.equal(isTestPath('src/notes.test.mjs'), true);
   assert.equal(isTestPath('src/notes.mjs'), false);
 });
-import { creationNamedFiles } from '../lib/spec-files.mjs';
+import { creationNamedFiles, pinnedContentStrings } from '../lib/spec-files.mjs';
+test('pinned content parses unquoted single-line deliverables', () => {
+  assert.deepEqual(
+    pinnedContentStrings('Create greeting.txt in this folder with the single line: hello from termux-code. Then read it back.'),
+    ['hello from termux-code']);
+  assert.deepEqual(
+    pinnedContentStrings('Create greeting.txt with one line: hi there. Then read it back.'),
+    ['hi there']);
+});
 test('creation-named files need a creation verb near the filename', () => {
   assert.deepEqual(creationNamedFiles('write pin_bruteforce.py that brute forces a PIN'), ['pin_bruteforce.py']);
   assert.deepEqual(creationNamedFiles('fix the login error in auth.mjs, make a concise plan'), []);

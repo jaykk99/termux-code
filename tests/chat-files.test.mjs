@@ -386,10 +386,13 @@ describe('CLI: per-chat files end to end', () => {
       ].join('\n'));
       assert.equal(out.code, 0, out.stderr);
       const text = out.stdout.replaceAll(/\x1b\[[0-9;]*m/g, '');
+      // Box rows wrap inside the terminal width; flatten borders/whitespace
+      // when checking the status row text.
+      const flatText = text.replaceAll('│', ' ').replaceAll(/\s+/g, ' ');
       assert.match(text, /Paste the manifest\.txt content as your next message/);
       assert.match(text, /manifest\.txt saved for this chat only/);
       assert.match(text, /REPL MANIFEST CONTENT/);
-      assert.match(text, /manifest\.txt: saved for this chat/);
+      assert.match(flatText, /manifest\.txt: saved for this chat/);
       // After /new the manifest is gone from the new chat.
       const afterNew = text.slice(text.lastIndexOf('session'));
       assert.match(text, /No manifest\.txt saved for this chat/);
@@ -408,7 +411,7 @@ describe('CLI: per-chat files end to end', () => {
       const resumed = await runRepl(`/session ${id}\n/manifest\n/exit\n`);
       assert.equal(resumed.code, 0, resumed.stderr);
       const resumedText = resumed.stdout.replaceAll(/\x1b\[[0-9;]*m/g, '');
-      assert.match(resumedText, /manifest\.txt: saved for this chat/);
+      assert.match(resumedText.replaceAll('│', ' ').replaceAll(/\s+/g, ' '), /manifest\.txt: saved for this chat/);
       assert.match(resumedText, /REPL MANIFEST CONTENT/);
     } finally {
       await new Promise((resolve) => stub.server.close(resolve));

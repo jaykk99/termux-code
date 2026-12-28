@@ -210,7 +210,6 @@ function catchWorkerError(e) {
     // Warm page died; the next attempt (or next caller) launches a fresh
     // one, so this failure is worth one retry.
     return disposeWarm().then(() => {
-      if (warm) warm.lastUsed = now();
       const result = workerError(e);
       if (!result.rateLimited) result.retryable = true;
       return result;

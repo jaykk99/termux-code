@@ -495,6 +495,35 @@ describe('termux-code CLI without a REPL', () => {
     assert.deepEqual(payload.outcome, { status: 'answered', label: 'Model answered', reason: 'model_answer', toolResults: 0 });
   });
 
+  it('exact replies report the local route and record usage for /cost', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['-p', 'Reply with exactly: ping', '--json', '--session', 'exact-cost'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      const payload = JSON.parse(out.stdout);
+      assert.equal(payload.answer, 'ping');
+      assert.equal(payload.completionState, 'verified');
+      assert.equal(payload.verifiedBy, undefined);
+      assert.equal(payload.completion.verifiedBy, 'plain answer');
+      assert.equal(payload.model, 'exact-reply');
+      assert.equal(payload.provider, 'local');
+      assert.equal(payload.answeredBy, 'local/exact-reply');
+      assert.deepEqual(payload.execution.lastResponseRoute, { id: 'exact-reply', provider: 'local', source: 'local' });
+      assert.ok(payload.execution.routesUsed.some((r) => r.provider === 'local' && r.id === 'exact-reply'));
+      assert.ok(payload.execution.reportRoutes.some((r) => r.route === 'local/exact-reply' && r.status === 'used'));
+      const ledger = (await fs.readFile(path.join(ctx.home, '.termux-code', 'usage.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+      const last = ledger.at(-1);
+      assert.equal(last.model.id, 'exact-reply');
+      assert.equal(last.model.provider, 'local');
+      assert.ok(last.prompt_tokens > 0 && last.completion_tokens > 0, 'the local reply is counted for /cost');
+      assert.equal(stub.seen.length, 0, 'the exact reply did not call a model');
+    } finally {
+      await new Promise(r => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
   it('returns one parseable JSON error and a nonzero exit for startup failures', async () => {
     const seenBefore = stub.seen.length;
     for (const [flags, reason] of [
@@ -537,11 +566,10 @@ describe('termux-code CLI without a REPL', () => {
     assert.match(out.stdout, /STUB ANSWER/);
   });
 
-  it('keeps piped input as the prompt even when the model load is slow', async () => {
-    // Piped stdin is a one-shot prompt by design ("cat spec.md | termux-code"),
-    // read before the catalogue loads — it must survive a slow load, not be
-    // dropped. (Round 3 first misread this as lost REPL input: piped "/init"
-    // never runs as a command, it becomes prompt text. A PTY is the REPL.)
+  it('runs piped slash commands instead of sending them to the model', async () => {
+    // A pipe made only of known slash commands is a command script for the
+    // REPL (`printf '/cwd\\n/exit\\n' | termux-code`), not a model prompt.
+    // Plain piped text ("cat spec.md | termux-code") still goes to the model.
     const slow = await stubGateway([FINAL], { modelsDelayMs: 1500 });
     const slowCtx = await sandbox(slow.url);
     try {
@@ -563,10 +591,46 @@ describe('termux-code CLI without a REPL', () => {
         child.stdin.end('/models\n/exit\n');
       });
       assert.equal(out.code, 0, out.stderr);
-      assert.match(out.stdout, /STUB ANSWER/, 'the piped text must reach the model as its prompt');
+      assert.doesNotMatch(out.stdout, /STUB ANSWER/, 'slash commands must not be sent to the model');
+      assert.match(out.stdout, /models/i, 'the /models command ran and printed its output');
+      assert.equal(slow.seen.length, 0, 'no model call was made for slash commands');
     } finally {
       await new Promise((r) => slow.server.close(r));
       await fs.rm(slowCtx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('piped /verify status, bare /session and /recon run as commands without a model call', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [BIN], {
+          cwd: ctx.project,
+          env: { ...process.env, HOME: ctx.home, TERMUX_CODE_NO_UPDATE: '1', VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (c) => (stdout += c));
+        child.stderr.on('data', (c) => (stderr += c));
+        const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+        child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+        child.stdin.end('/verify status\n/verify\n/session\n/recon\n/exit\n');
+      });
+      assert.equal(out.code, 0, out.stderr);
+      const plain = out.stdout.replace(/\x1b\[[0-9;]*m/g, '');
+      assert.doesNotMatch(plain, /verify (?:on|off): status/, '/verify status must not set the command to "status"');
+      assert.match(plain, /verify: (?:no test or build command found|verify (?:on|off):)/);
+      assert.match(plain, /Usage: \/session <n\|id>/);
+      assert.doesNotMatch(plain, /No such session\./, 'bare /session prints usage');
+      assert.match(plain, /ReconAnything/);
+      assert.doesNotMatch(plain, /Installing.*recon|installing from git in the background/i, 'plain /recon must not start a background install');
+      assert.doesNotMatch(plain, /STUB ANSWER/);
+      assert.equal(stub.seen.length, 0, 'none of the piped commands reached the model');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
     }
   });
 });
