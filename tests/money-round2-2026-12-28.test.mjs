@@ -105,3 +105,42 @@ test('round2 3: finish gate refuses payout files for policies with fee plus tax 
     }
   }
 });
+
+test('round2 4: resting order notional reserves the daily cap and cancel releases it', () => {
+  const ex = new Exchange({ mode: 'paper', makerBps: 0, takerBps: 0, risk: { maxOrderQuote: '1000', maxDailyQuote: '150', maxPriceBandPct: 100 } });
+  ex.deposit('maker', 'BTC', '2');
+  ex.deposit('buyer', 'CAD', '1000');
+  const first = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '100' });
+  assert.equal(first.ok, true, first.error);
+  assert.equal(ex.risk.dailyUsed('maker'), 100_000000000000000000n, 'open order reserves 100');
+  const second = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '100' });
+  assert.equal(second.ok, false, 'two resting orders of 100 must not both pass a 150 cap');
+  assert.match(second.error, /daily cap: used 100 \+ 100 over 150/);
+
+  const cancelled = ex.cancelOrder('maker', 'BTC/CAD', first.order.id);
+  assert.equal(cancelled.ok, true, cancelled.error);
+  assert.equal(ex.risk.dailyUsed('maker'), 0n, 'cancel releases the open reserve');
+  const third = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '100' });
+  assert.equal(third.ok, true, third.error);
+
+  const buy = ex.placeOrder('buyer', 'BTC/CAD', { side: 'buy', type: 'limit', qty: '1', price: '100' });
+  assert.equal(buy.ok, true, buy.error);
+  assert.equal(buy.trades.length, 1);
+  assert.equal(ex.risk.dailyUsed('maker'), 100_000000000000000000n, 'fill replaces its reserve, never double-counts');
+  assert.equal(ex.risk.dailyUsed('buyer'), 100_000000000000000000n, 'buyer fill counts once');
+  const fourth = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '100' });
+  assert.equal(fourth.ok, false, 'daily cap still holds after the fill');
+  assert.match(fourth.error, /daily cap: used 100 \+ 100 over 150/);
+  assert.equal(ex.reconcile().ok, true, ex.reconcile().errors.join('; '));
+
+  // Open reserve and its cap usage survive a state round-trip.
+  const fifth = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '40' });
+  assert.equal(fifth.ok, true, fifth.error);
+  assert.equal(ex.risk.dailyUsed('maker'), 140_000000000000000000n);
+  const restored = Exchange.fromJSON(JSON.parse(JSON.stringify(ex.toJSON())));
+  assert.equal(restored.risk.dailyUsed('maker'), 140_000000000000000000n, 'open reserve persists');
+  const overRestored = restored.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '20' });
+  assert.equal(overRestored.ok, false, 'restored reserve still counts toward the cap');
+  assert.equal(restored.cancelOrder('maker', 'BTC/CAD', fifth.order.id).ok, true);
+  assert.equal(restored.risk.dailyUsed('maker'), 100_000000000000000000n, 'restored order cancel releases its reserve');
+});
