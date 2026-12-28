@@ -12,6 +12,10 @@ import {
   isNoSignupProvider,
   reserveNoSignupCall,
   markNoSignupCapped,
+  markNoSignupCooldown,
+  shouldRestNoSignupOnError,
+  isNoSignupTransientRateLimit,
+  providerRestReason,
   resetNoSignupCaps,
   noSignupCapsSnapshot,
   isCloudflareChallenge,
@@ -299,9 +303,47 @@ test('plain-language line names every route tried and why when every route is ou
     assert.match(text, /APIsFreeLLM/);
     assert.match(text, /AbliteratedAI/);
     assert.match(text, /GrexLabs/);
-    assert.match(text, /daily limit reached/);
+    assert.match(text, /rate-limited/);
     assert.match(text, /Cloudflare challenge page/);
-    assert.match(text, /00:00 UTC/);
+    assert.doesNotMatch(text, /daily limit reached/);
+    assert.doesNotMatch(text, /00:00 UTC/);
+  });
+});
+
+test('transient 429 rests a no-signup route for a short cooldown, not the UTC day', async () => {
+  await withCapsFile(async ({ env }) => {
+    const { af, ab } = routeModels();
+    assert.equal(shouldRestNoSignupOnError('apiaifree', { status: 429, message: '429 too many requests' }), false);
+    assert.equal(shouldRestNoSignupOnError('apiaifree', { status: 429, message: 'daily limit reached (HTTP 429)' }), true);
+    assert.equal(shouldRestNoSignupOnError('abliteratedai', { status: 429, message: 'verification required' }), true);
+    assert.equal(isNoSignupTransientRateLimit('apiaifree', { status: 429, message: '429 too many requests' }), true);
+    assert.equal(isNoSignupTransientRateLimit('apiaifree', { status: 429, message: 'daily limit reached' }), false);
+    assert.match(providerRestReason('apiaifree', { status: 429, message: '429 too many requests' }), /rate-limited.*try again shortly/);
+    assert.match(providerRestReason('apiaifree', { status: 429, message: 'daily limit reached' }), /daily limit reached/);
+    const calls = [];
+    const out = await completeWithFailover([af, ab], [{ role: 'user', content: 'hi' }], async (m) => {
+      calls.push(m.provider);
+      if (m.provider === 'apiaifree') {
+        const err = new Error('APIsFreeLLM 429: too many requests');
+        err.status = 429;
+        throw err;
+      }
+      return { text: 'from ab', toolCalls: [] };
+    }, null, { seatFirst: af, noSignupEnv: env });
+    assert.deepEqual(calls, ['apiaifree', 'abliteratedai']);
+    assert.equal(out.model.provider, 'abliteratedai');
+    const snap = await noSignupCapsSnapshot({ env });
+    const row = snap.find((r) => r.provider === 'apiaifree');
+    assert.equal(row.requests, 1);
+    assert.equal(row.capped, false, 'transient 429 never sets the daily cap');
+    assert.equal(row.coolingDown, true);
+    assert.doesNotMatch(String(row.reason || ''), /daily/i);
+    const parked = await reserveNoSignupCall('apiaifree', { env });
+    assert.equal(parked.ok, false);
+    assert.equal(parked.capped, false);
+    assert.equal(parked.rateLimited, true);
+    const after = await reserveNoSignupCall('apiaifree', { env, now: Date.now() + 120_000 });
+    assert.equal(after.ok, true, 'route reopens after the short cooldown');
   });
 });
 
