@@ -404,6 +404,56 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('a capped coding task keeps its landed files and test file and names what is missing', async () => {
+    const writeCall = (pathName, content) => ({
+      text: '', toolCalls: [{ name: 'write_file', args: { path: pathName, content } }],
+      assistantMessage: { role: 'assistant', content: '' },
+    });
+    const prompt = 'Create words.mjs exporting countWords(text) and test/words.test.mjs with node:test, run node --test test/words.test.mjs, fix failures, no dependencies.';
+    const model = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
+    const runCapped = async (maxTurns, replies) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'tc-capped-'));
+      const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: prompt }];
+      const metrics = {};
+      try {
+        const { out, lines } = await captureLog(() => turn(model, messages, null, root, async () => replies.shift(), {}, {
+          maxTurns, maxSteps: 8, autoContinue: false, metrics, verify: { enabled: false },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        }));
+        return { root, out, lines, metrics };
+      } catch (err) {
+        await rm(root, { recursive: true, force: true });
+        throw err;
+      }
+    };
+    const two = await runCapped(2, [
+      writeCall('words.mjs', 'export const countWords = (text) => text.trim().split(/\\s+/).filter(Boolean).length;\n'),
+      writeCall('test/words.test.mjs', "import test from 'node:test'; import assert from 'node:assert/strict'; import { countWords } from '../words.mjs'; test('counts words', () => assert.equal(countWords('a b'), 2));\n"),
+    ]);
+    try {
+      assert.equal(two.out, null);
+      assert.equal(two.metrics.stopReason, 'step_budget');
+      assert.equal(two.metrics.capped, true);
+      assert.match(await readFile(path.join(two.root, 'words.mjs'), 'utf8'), /countWords/);
+      assert.match(await readFile(path.join(two.root, 'test/words.test.mjs'), 'utf8'), /counts words/);
+      const text = two.lines.join('\n');
+      assert.match(text, /This run was capped at 2 steps\./);
+      assert.match(text, /Missing: the final check\./);
+    } finally { await rm(two.root, { recursive: true, force: true }); }
+
+    const one = await runCapped(1, [
+      writeCall('words.mjs', 'export const countWords = (text) => text.trim().split(/\\s+/).filter(Boolean).length;\n'),
+    ]);
+    try {
+      assert.equal(one.out, null);
+      assert.match(await readFile(path.join(one.root, 'words.mjs'), 'utf8'), /countWords/);
+      assert.equal(await readFile(path.join(one.root, 'test/words.test.mjs'), 'utf8').catch(() => null), null);
+      const text = one.lines.join('\n');
+      assert.match(text, /This run was capped at 1 steps\./);
+      assert.match(text, /Missing: test\/words\.test\.mjs\./);
+    } finally { await rm(one.root, { recursive: true, force: true }); }
+  });
+
   it('keeps going past eight steps when a fast turn still has tool work in flight', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-policy-'));
     let calls = 0;

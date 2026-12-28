@@ -11224,11 +11224,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // stop, not an incomplete task.
   const verifiedAtBudget = await concludeVerifiedIfDone('instead of stopping on the step budget');
   if (verifiedAtBudget) return verifiedAtBudget;
+  const openAtCap = anchor.deliverables.filter((f) => !changed.has(f) && !(root && existsSync(path.join(root, f))));
+  const missingAtCap = openAtCap.length
+    ? openAtCap
+    : (metrics.remainingDeliverables || []).filter((item) => typeof item === 'string' && item.trim());
   metrics.stopReason = 'step_budget';
+  metrics.capped = true;
+  metrics.missingAtCap = missingAtCap;
   noteUnverified(agent.verify?.command || 'project check',
     `model-step budget reached (${spent}/${budget}) before the task finished` +
-      (anchor.deliverables.filter((f) => !changed.has(f)).length
-        ? `; still open: ${anchor.deliverables.filter((f) => !changed.has(f)).join(', ')}` : ''),
+      (openAtCap.length ? `; still open: ${openAtCap.join(', ')}` : ''),
     'type /resume to pick it up; the check runs before finishing');
   // Say plainly when the budget died with nothing done: a coding turn
   // that ran no tools and changed no files is a failed turn, not a
@@ -11236,7 +11241,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const noWorkNote = progress.coding && !changed.size && metrics.toolResults === 0
     ? ' The model made no changes and ran no tools.'
     : '';
-  console.log('\n' + C.red(`I stopped before finishing because the step budget ran out (${spent}/${budget}); ${metrics.toolResults} tool results recorded. I saved the work; type /resume to pick it up.${noWorkNote}`));
+  const missingAtCapText = missingAtCap.length
+    ? ` Missing: ${missingAtCap.slice(0, 6).join(', ')}.`
+    : ' Missing: the final check.';
+  console.log('\n' + C.red(`I stopped before finishing because the step budget ran out (${spent}/${budget}); ${metrics.toolResults} tool results recorded. This run was capped at ${budget} steps.${missingAtCapText} I saved the work; type /resume to pick it up.${noWorkNote}`));
   await reportTaskCheckpoint('step_budget');
   if (agent.checkpoint) {
     try { await agent.checkpoint(); }
