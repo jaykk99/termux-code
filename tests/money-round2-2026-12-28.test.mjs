@@ -12,6 +12,7 @@ import { calculatePayouts, checkPayoutsContent, payoutPolicyRefusal } from '../l
 import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
 import { classifyRealTxResult, confirmRealTxResult, verifyEvmReceipt } from '../lib/real-tx.mjs';
 import { buildTxPreview, runMoneyTool } from '../lib/money.mjs';
+import { runBusinessMoneyLane } from '../lib/business-money-lane.mjs';
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const SOL_ADDR = 'So11111111111111111111111111111111111111112';
@@ -204,4 +205,24 @@ test('round2 6: preview_tx refuses seed/privateKey secrets plainly and never ech
   }
   const normal = await runMoneyTool({ action: 'preview_tx', to: ETH_ADDR, valueEth: '0.1', maxFeePerGasGwei: '20' });
   assert.match(normal, /Unsigned tx preview/);
+});
+
+test('round2 7: "Show my net worth" uses the same no-evidence lane as wealth', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-round2-worth-'));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-round2-worth-state-'));
+  try {
+    const wealth = runBusinessMoneyLane(root, 'Show my wealth', { stateDir });
+    const worth = runBusinessMoneyLane(root, 'Show my net worth', { stateDir });
+    for (const [label, out] of [['wealth', wealth], ['net worth', worth]]) {
+      assert.ok(out, `${label} must use the deterministic lane`);
+      assert.deepEqual(out.files, []);
+      assert.equal(out.verified, false);
+      assert.equal(out.exactCents, false);
+      assert.match(out.answer, /Not done yet: I have no evidence on file/);
+    }
+    assert.deepEqual(fs.readdirSync(root), [], 'no file written for a conversational net-worth ask');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 });
