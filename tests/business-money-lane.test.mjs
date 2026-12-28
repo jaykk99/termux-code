@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runBusinessMoneyLane, parseInvoice } from '../lib/business-money-lane.mjs';
+import { runMoneyLane } from '../lib/money-lane.mjs';
+import { classifyChatIntent } from '../lib/chat-intent.mjs';
+import { turn } from '../bin/termux-code.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tc-bmoney-'));
 const read = (root, f) => fs.readFileSync(path.join(root, f), 'utf8');
@@ -53,6 +57,42 @@ test('balance evidence: Real not verified (never unverified $0), paper separate'
   assert.ok(out);
   assert.match(read(root, 'wealth.md'), /Real: not verified/);
   assert.doesNotMatch(read(root, 'wealth.md'), /Real: \$0/);
+});
+
+test('read-only balance questions stay chat, write no file, and never print exact cents', async () => {
+  for (const prompt of ['wallet balance', 'how much ETH do I have']) {
+    assert.equal(classifyChatIntent(prompt).chat, true, prompt);
+    const root = tmp();
+    const out = runBusinessMoneyLane(root, prompt, { stateDir: tmp() });
+    assert.equal(out, null, `${prompt}: no evidence lane hijack`);
+    const lane = await runMoneyLane({ prompt, root, write: true });
+    assert.equal(lane.ok, false, `${prompt}: no computed inputs`);
+    assert.deepEqual(fs.readdirSync(root), [], `${prompt}: no wealth.md or other file`);
+  }
+  // A prompt-data wallet report is not replaced by the evidence template.
+  const reportRoot = tmp();
+  const reportPrompt = 'Write chains.md as a multi-chain wallet balance report. Use only this prompt data, read on 2026-12-27T12:00:00Z: Ethereum: ETH balance 1.234567890123456789 at price 3214.5678 USD. Base: USDC balance 2500.10000000 at price 1.0000 USD. Arbitrum: ARB balance 123.456789 at price 0.9123 USD.';
+  assert.equal(runBusinessMoneyLane(reportRoot, reportPrompt, { stateDir: tmp() }), null);
+  assert.equal(fs.existsSync(path.join(reportRoot, 'wealth.md')), false);
+  // Explicit wealth.md still writes evidence, but without a false exact-cents claim.
+  const writeRoot = tmp();
+  const written = runBusinessMoneyLane(writeRoot, 'Write wealth.md: how much real crypto money do I have? Separate paper from real.', { stateDir: tmp() });
+  assert.ok(written);
+  assert.match(read(writeRoot, 'wealth.md'), /Real: not verified/);
+  assert.doesNotMatch(written.answer, /exact cents/i);
+  assert.match(written.answer, /unverified/i);
+  // Fake-figure model stub: no exact cents or positive verified without a real read.
+  const chatRoot = tmp();
+  const model = { id: 'fake', provider: 'fake', auth: 'none', free: true, source: 'direct', label: 'fake' };
+  const plain = (text) => ({ text, toolCalls: [], assistantMessage: { role: 'assistant', content: text } });
+  const metrics = {};
+  const answer = await turn(model, [{ role: 'system', content: 'sys' }, { role: 'user', content: 'wallet balance' }], null, chatRoot,
+    async () => plain('Your wallet balance is $1,234.56, exact cents computed locally and verified.'),
+    {}, { metrics, qualityGates: true, verify: { enabled: true } });
+  assert.match(String(answer), /unverified/i);
+  assert.doesNotMatch(String(answer), /exact cents/i);
+  assert.doesNotMatch(String(answer), /\bverified\b/i);
+  assert.deepEqual((await readdir(chatRoot)).filter((n) => n !== '.termux-code'), []);
 });
 
 test('CC address guard rejects ETH address for BTC', () => {

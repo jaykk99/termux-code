@@ -109,7 +109,7 @@ import { resolveSafe } from '../lib/safe-path.mjs';
 import { createStageFlow, recordStageEvidence, advanceStage, finishStageGate, searchFirstGate, citationsRequired, citationsInText, chatCitationsRequired, chatCitationsInText, howYouKnowRequired, chatHowYouKnowCheck, researchHowYouKnowCheck, isResearchDeliverable, researchOnlyChanges, sideVerifyScriptInCommand } from '../lib/stage-flow.mjs';
 import { citationNudge, howYouKnowNudge, distinctDomains, finalUrlFromFetchResult, sourceDateFromFetchResult, fetchedAtFromFetchResult, isDocsUrl } from '../lib/citations.mjs';
 import { analyzeResearch, repairResearch, researchGateNudge } from '../lib/research-gate.mjs';
-import { EvidenceLedger, checkClaims, qualifyUnsupported, groundingNudge, codeGroundingIssues, scanDeliverableContents, stripComments } from '../lib/grounding.mjs';
+import { EvidenceLedger, checkClaims, qualifyUnsupported, qualifyCertaintyClaims, groundingNudge, codeGroundingIssues, scanDeliverableContents, stripComments } from '../lib/grounding.mjs';
 import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliverable-discovery.mjs';
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
@@ -127,7 +127,7 @@ import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { selectIdleFlagship, selectWorkhorseReviewer, shouldPlanWithFlagship, parseReview, reviewNote, REVIEW_SCHEMA_HINT, FLAGSHIP_PLAN_BUDGET_MS, FLAGSHIP_REVIEW_BUDGET_MS, WORKHORSE_REVIEW_BUDGET_MS } from '../lib/flagship-role.mjs';
 import { PLAN_SCHEMA_HINT, parseStructuredPlan } from '../lib/efficiency.mjs';
-import { classifyChatIntent, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION, PROMISE_ANSWER_CORRECTION } from '../lib/chat-intent.mjs';
+import { classifyChatIntent, isReadOnlyBalanceQuestion, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION, PROMISE_ANSWER_CORRECTION } from '../lib/chat-intent.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, autopilotEvidence, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, snapshotObjectiveFiles, snapshotWorkspaceEvidence, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
@@ -1652,7 +1652,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   // Dedicated money lane: compute the report with exact local decimals,
   // write it and run money-report-check before the model explains it.
-  if (root && !agent.isSubagent && isMoneyReportTask(originalRequest) && shouldRunMoneyLane(originalRequest)) {
+  if (root && !agent.isSubagent && isMoneyReportTask(originalRequest) && !isReadOnlyBalanceQuestion(originalRequest) && shouldRunMoneyLane(originalRequest)) {
     try {
       const lane = await runMoneyLane({ prompt: originalRequest, root });
       if (lane.ok) {
@@ -2046,12 +2046,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const out = runBusinessMoneyLane(root, originalRequest);
       if (out) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
-        metrics.stopReason = 'verified_answer';
-        metrics.verification = 'passed';
+        const exactCents = out.exactCents !== false;
+        metrics.stopReason = out.verified === false ? 'unverified_answer' : 'verified_answer';
+        metrics.verification = out.verified === false ? 'unverified' : 'passed';
         metrics.localLane = true;
         metrics.summaryFiles = out.files.map((path) => ({ path }));
         metrics.deterministicLane = 'business-money';
-        metrics.summaryChecks = [{ command: 'exact-cents re-read verify', status: 'passed' }];
+        metrics.summaryChecks = [{ command: exactCents ? 'exact-cents re-read verify' : 'file re-read check', status: out.verified === false ? 'unverified' : 'passed' }];
         metrics.deliverables = out.files;
         metrics.remainingDeliverables = [];
         metrics.finishCheck = { ok: true };
@@ -3267,6 +3268,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let citationNudges = 0;
   let groundingNudges = 0;
   const evidenceLedger = new EvidenceLedger();
+  const hadRealReadOrCheck = () => (metrics.summaryChecks || []).some((c) => c.status === 'passed') ||
+    evidenceLedger.live().some((e) => !e.authored && (
+      ['check', 'run_tests'].includes(e.kind) ||
+      /\b(?:balance|wallet|portfolio|explorer|price|rpc|eth|btc|usdc)\b/i.test(`${e.kind} ${e.source} ${String(e.text || '').slice(0, 400)}`)
+    ));
   const attemptRecords = [];
   agent.evidenceLedger = evidenceLedger;
   // Nudge for the stage gate below: same 2-per-turn cap; past that the
@@ -7759,8 +7765,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           else if (repairedProjectChecks.size) { if (!cleanScreen) console.log(C.dim('  [verify] Focused test passed after repair; broader project checks were not run.')); }
           await reportTaskCheckpoint('unverified_changes');
         }
-        printAnswer(reply.text);
-        return reply.text;
+        const finalText = qualifyCertaintyClaims(reply.text, { hadRealRead: hadRealReadOrCheck() });
+        printAnswer(finalText);
+        return finalText;
       }
       const verifyLimit = agent.reasoning?.maxVerifyAttempts ?? MAX_VERIFY_ATTEMPTS;
       if (verifyAttempts >= verifyLimit) {
@@ -12842,7 +12849,8 @@ async function main(workspaceOverride = null) {
         // guards are exact-cents local work; startup catalogue/MCP
         // must not tax a 12ms invoice with ~13s (money bench).
         const { runBusinessMoneyLane } = await import('../lib/business-money-lane.mjs');
-        earlyOut = runBusinessMoneyLane(root, prompt);
+        const earlyChatPrompt = String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
+        earlyOut = classifyChatIntent(earlyChatPrompt).chat ? null : runBusinessMoneyLane(root, prompt);
         if (!earlyOut) {
           const { parseCcIntent, runCcScript, ownerTxFromPrompt, ownerCandidateHandleFromPrompt } = await import('../lib/cc-script.mjs');
           const ccIntent = parseCcIntent(String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
