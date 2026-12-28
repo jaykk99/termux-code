@@ -11,6 +11,7 @@ import { Exchange, isValidWithdrawTxHash } from '../lib/exchange/engine.mjs';
 import { calculatePayouts, checkPayoutsContent, payoutPolicyRefusal } from '../lib/payout-policy.mjs';
 import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
 import { classifyRealTxResult, confirmRealTxResult, verifyEvmReceipt } from '../lib/real-tx.mjs';
+import { buildTxPreview, runMoneyTool } from '../lib/money.mjs';
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const SOL_ADDR = 'So11111111111111111111111111111111111111112';
@@ -184,4 +185,23 @@ test('round2 5: EVM real-tx confirmation needs a real hash and a receipt read fr
   const badHash = await verifyEvmReceipt({ rpcUrl: 'http://127.0.0.1:8545', txHash: '0x1234', fetchImpl: receiptFetch });
   assert.equal(badHash.confirmed, false);
   assert.match(badHash.error, /0x plus 64 hex/);
+});
+
+test('round2 6: preview_tx refuses seed/privateKey secrets plainly and never echoes the value', async () => {
+  const seed = Array(12).fill('abandon').join(' ');
+  const privateKey = '0x' + '1'.repeat(64);
+  for (const extra of [{ seed }, { privateKey }, { mnemonic: seed }, { seedPhrase: seed }]) {
+    const viaTool = await runMoneyTool({ action: 'preview_tx', chain: 'sepolia', to: ETH_ADDR, valueEth: '0.1', ...extra });
+    assert.match(viaTool, /secrets must never be passed to preview_tx/i);
+    assert.ok(!viaTool.includes(seed), 'seed value never echoed');
+    assert.ok(!viaTool.includes(privateKey), 'private key value never echoed');
+    assert.ok(!viaTool.includes('abandon'));
+    const direct = buildTxPreview({ chain: 'sepolia', to: ETH_ADDR, valueEth: '0.1', ...extra });
+    assert.equal(direct.ok, false);
+    assert.match(direct.error, /secrets must never be passed to preview_tx/i);
+    assert.ok(!JSON.stringify(direct).includes(seed));
+    assert.ok(!JSON.stringify(direct).includes(privateKey));
+  }
+  const normal = await runMoneyTool({ action: 'preview_tx', to: ETH_ADDR, valueEth: '0.1', maxFeePerGasGwei: '20' });
+  assert.match(normal, /Unsigned tx preview/);
 });
