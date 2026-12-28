@@ -103,8 +103,8 @@ test('no-signup routes are registered, keyless and ordered main/bonus/fallback',
   assert.ok(catalog.find((m) => m.provider === 'ovh')?.available);
 
   const { ab, af, gx, ov } = routeModels();
-  assert.deepEqual(buildFailoverPlan([gx, ab, af]).map((m) => m.provider), ['apiaifree', 'abliteratedai', 'grexlabs']);
-  assert.deepEqual(buildFailoverPlan([ov, gx, ab, af]).map((m) => m.provider), ['apiaifree', 'abliteratedai', 'grexlabs', 'ovh']);
+  assert.deepEqual(buildFailoverPlan([gx, ab, af]).map((m) => m.provider), ['abliteratedai', 'apiaifree', 'grexlabs']);
+  assert.deepEqual(buildFailoverPlan([ov, gx, ab, af]).map((m) => m.provider), ['abliteratedai', 'apiaifree', 'grexlabs', 'ovh']);
 });
 
 test('AbliteratedAI sends the fixed public trial bearer; APIsFreeLLM sends no auth', async () => {
@@ -311,7 +311,7 @@ test('plain-language line names every route tried and why when every route is ou
       });
     } catch (err) { caught = err; }
     assert.ok(caught);
-    assert.deepEqual(calls, ['apiaifree', 'abliteratedai', 'grexlabs'], 'each route tried once, no transient retry');
+    assert.deepEqual(calls, ['abliteratedai', 'apiaifree', 'grexlabs'], 'each route tried once, no transient retry');
     const text = chainFailureLines(caught).join('\n');
     assert.match(text, /All free routes are out right now/);
     assert.match(text, /APIsFreeLLM/);

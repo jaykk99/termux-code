@@ -210,7 +210,7 @@ import { cleanScreenEnabled, didLine, noAnswerProgressLine, plainReason, snagLin
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
 import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/update-run.mjs';
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
-import { modelToolsLine, modelChangeNote } from '../lib/model-info.mjs';
+import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -1297,6 +1297,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     (m) => !(m.id === model.id && m.provider === model.provider && m.source === model.source)
   );
   const failures = [];
+  let pinNotice = null;
   const routed = (opts.routeClass === 'heavy' || opts.routeClass === 'fast') && !opts.manualModel;
   if (routed && !opts.routeLineShown && opts.verbose) {
     console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}): ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
@@ -1346,6 +1347,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     guestAttempted: opts.guestAttempted,
     gatewayBadModels: opts.gatewayBadModels,
     viaGateway: opts.viaGateway,
+    onPinMismatch: opts.onPinMismatch || ((line) => { pinNotice = line; }),
     onAttempt: (a) => {
       if (!a.skipped) opts.onSwarmAttempt?.(a);
       if (a.ok || a.skipped) return;
@@ -1372,14 +1374,30 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     },
   });
   const moved = winner.id !== model.id || winner.provider !== model.provider;
-  // Verbose only: which model answered is provider plumbing. The
-  // winner is recorded as responseRoute for the end report either way.
+  const winnerRoute = sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 });
+  const pinnedFailed = Boolean(opts.manualModel && moved);
+  const reliableRoute = new Set(['abliteratedai', 'grexlabs', 'ovh']).has(String(winner.provider || '').toLowerCase());
+  // Verbose keeps the compact chain line. Outside verbose, the reliable
+  // free DeepSeek/GLM routes and any pinned-route fallback still print a
+  // plain route line that names the route that actually answered.
   if (opts.verbose && moved && !opts.reportWinnerInTurn) {
-    const bits = [];
-    if (moved) bits.push(`answered by ${sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 })}`);
-    if (bits.length) console.log(C.dim(`  [chain] ${bits.join(', ')}`));
+    console.log(C.dim(`  [chain] answered by ${winnerRoute}`));
+  } else if (!opts.reportWinnerInTurn && (reliableRoute || pinnedFailed || pinNotice)) {
+    if (pinNotice) {
+      const unreachable = /Pinned model (\S+) could not be reached \((.*?)\); using fallback .*?\./.exec(pinNotice);
+      if (unreachable) {
+        console.log(C.amber(`  [route] pinned route ${unreachable[1]} failed (${unreachable[2]}); answered by ${winnerRoute}.`));
+      } else {
+        const line = /answered|Using fallback/i.test(pinNotice) && pinNotice.includes(winnerRoute)
+          ? pinNotice
+          : `${pinNotice} Answered by ${winnerRoute}.`;
+        console.log(C.amber(`  [route] ${line}`));
+      }
+    } else if (reliableRoute || moved) {
+      console.log(C.dim(`  [route] answered by ${winnerRoute}`));
+    }
   }
-  return { ...reply, responseRoute: { id: winner.id, provider: winner.provider, source: winner.source ?? null } };
+  return { ...reply, responseRoute: { id: winner.id, provider: winner.provider, source: winner.source ?? null }, ...(reliableRoute ? { servedRouteLine: `answered by ${winnerRoute}` } : {}) };
 }
 
 /**
@@ -12419,7 +12437,7 @@ export const HELP = [
   ['/manifest [clear]', 'show this chat manifest.txt (saved for this chat only); clear removes it for this chat'],
   ['/agents [show|clear]', 'list named subagents; show/clear this chat AGENTS.md (saved for this chat only)'],
   ['/loop <time> <goal>', 'autopilot: work toward a goal for up to <time>, then commit'],
-  ['/model-info', 'show selected model provenance and verification limits'],
+  ['/model-info', `show selected model provenance and route order. ${FREE_ROUTE_ORDER_LINE}`],
   ['/keys', 'show which provider keys are set'],
   ['/vault list', 'list saved vault names (cards, keys, seeds)'],
   ['/vault show <name>', 'print a saved value full and copy-ready on this terminal'],
@@ -15106,6 +15124,7 @@ async function main(workspaceOverride = null) {
     }
     if (name === 'model-info') {
       console.log(C.dim(`  [model] ${splitModelText({ modelId: model.id, modelProvider: model.provider, modelLabel: model.label })} · session ${session.meta.id || '(new)'}`));
+      console.log(C.dim(`  [routes] ${FREE_ROUTE_ORDER_LINE}`));
       return;
     }
     if (name === 'keys') {
@@ -17031,9 +17050,7 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/model-info') {
-      console.log(C.dim('  Selected: ' + model.provider + '/' + model.id + ' (' + model.source + ')\n' +
-        modelToolsLine(model) + '\n' +
-        '  Classification: model name/provider allowlist. This is not proof that a hosted model is unfiltered; providers can change routing and models may decline requests.\n'));
+      console.log(C.dim(modelInfoLines(model).map((line) => `  ${line}`).join('\n') + '\n'));
       continue;
     }
 

@@ -47,15 +47,18 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
     assert.deepEqual((await pluginHooks(root, { home })).sources, []);
     await assert.rejects(fs.stat(path.join(root, '.termux-code', 'plugins.json')), { code: 'ENOENT' });
 
-    // Default provider order is unchanged from before parity work.
+    // Default provider order: uncensored DeepSeek/GLM first, existing keyless
+    // routes as fallback, GrexLabs standard fallback, OVH standard last,
+    // Venice Guest pin-only last resort.
     assert.deepEqual(
       directModels({}, {}).map((m) => `${m.provider}/${m.id}`),
       [
+        'abliteratedai/deepseek-v4.1-flash-abliterated',
+        'abliteratedai/glm-5.3-flash-abliterated',
         'inferway/qwen/qwen4-35b-a3b-uncensored',
         'inferway/inferway/qwen3.8-27b-uncensored',
         'apiaifree/free-ai',
-        'abliteratedai/deepseek-v4.1-flash-abliterated',
-        'abliteratedai/glm-5.3-flash-abliterated',
+        'horde/any',
         'grexlabs/zhipu/glm-5.3:free',
         'grexlabs/deepseek/deepseek-v4:free',
         'grexlabs/auto:free',
@@ -64,13 +67,12 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
         'ovh/Qwen3.5-9B',
         'ovh/gpt-oss-120b',
         'ovh/Meta-Llama-3_3-70B-Instruct',
-        'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
         'venice-guest/venice-uncensored-1-2',
       ],
     );
-    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['inferway', 'apiaifree', 'abliteratedai', 'grexlabs', 'ovh', 'horde', 'venice-guest']);
+    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['abliteratedai', 'inferway', 'apiaifree', 'horde', 'grexlabs', 'ovh', 'venice-guest']);
     assert.deepEqual(Object.keys(PROVIDERS), [
       'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'inferway',
       'apiaifree', 'abliteratedai', 'grexlabs', 'ovh', 'horde',

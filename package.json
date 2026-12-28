@@ -462,6 +462,7 @@
     "tests/tools-sandbox-fixes.test.mjs",
     "tests/state-sessions-fixes.test.mjs",
     "tests/no-signup-routes.test.mjs",
+    "tests/uncensored-routes-2026-12-28.test.mjs",
     "tests/answers-audit-2026-12-27.test.mjs",
     "tests/reply-style-2026-12-27.test.mjs",
     "tests/whole-app-sweep-2026-12-27.test.mjs",

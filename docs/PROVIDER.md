@@ -7,19 +7,30 @@ while a route might recover.
 
 ## Routes, in order
 
-No-signup hosted routes added 2026-12-27 (no keys, no signup; local UTC-day
-caps in `lib/no-signup-routes.mjs`, state in `~/.termux-code/no-signup-caps.json`):
-- **APIsFreeLLM** (main keyless uncensored daily route): `https://api.apiaifree.com/v1`
+No-signup hosted routes added 2026-12-27, priority and reliability update
+2026-12-28 (no keys, no signup; local UTC-day caps in
+`lib/no-signup-routes.mjs`, state in `~/.termux-code/no-signup-caps.json`):
+- **AbliteratedAI public trial** (high priority uncensored DeepSeek/GLM):
+  `https://api.abliteratedai.io/v1`, fixed public public-trial bearer
+  `sk-public-abliterated-trial` (not a user secret, never asked from the user),
+  models `deepseek-v4.1-flash-abliterated` (also answers as
+  `deepseek-v4.1-flash-uncensored`) + `glm-5.3-flash-abliterated`; ~20
+  requests/day/IP, ~$1/day shared pool. The website and public trial key share
+  three short requests per IP/day; long inputs or unusual traffic can require
+  Playground verification sooner, and the daily 20-request limit applies after
+  verification in the Playground (subject to shared credit). This client never
+  automates or bypasses that verification: a `trial_verification_required`
+  reply says plainly that verification is required and rests the route until
+  00:00 UTC, then fails over. A clear daily-cap/credit answer says plainly that
+  the free uncensored pool is out for now and returns at 00:00 UTC; a plain
+  transient 429 or quota reply gets a short cooldown (Retry-After respected)
+  and fails over. Never evade its limit.
+- **APIsFreeLLM** (keyless uncensored fallback): `https://api.apiaifree.com/v1`
   (alternate `https://api.apisfreellm.com/v1`), model `free-ai`, no auth.
   10,000 requests + 10M tokens per UTC day per IP, 2 parallel, 32k ctx,
   16k output; resets 00:00 UTC.
-- **AbliteratedAI public trial** (small daily bonus, not the main engine):
-  `https://api.abliteratedai.io/v1`, fixed public trial bearer
-  `sk-public-abliterated-trial` (not a user secret), models
-  `deepseek-v4.1-flash-abliterated` + `glm-5.3-flash-abliterated`; ~20
-  requests/day/IP, ~$1/day shared pool; a verification/credit answer rests
-  the route until 00:00 UTC, while a plain transient HTTP 429 rests it for a
-  short cooldown. Never evade its limit.
+- **AI Horde** (keyless uncensored fallback) and Inferway guest stay as
+  fallback routes.
 - **GrexLabs** (fallback only, standard GLM/DeepSeek builds, not uncensored
   builds): `https://www.grexlabs.in/api/v1`, models `zhipu/glm-5.3:free`,
   `deepseek/deepseek-v4:free`, `auto:free`; 100 requests/UTC day per IP,
@@ -32,8 +43,20 @@ caps in `lib/no-signup-routes.mjs`, state in `~/.termux-code/no-signup-caps.json
   `gpt-oss-120b`, `Meta-Llama-3_3-70B-Instruct`; 2 requests/minute per IP per
   model, no signup, no key, 2 MB payload. A 429 is normal: short cooldown and
   fail over, never a day rest. All no-signup routes use a short cooldown for
-  plain HTTP 429; only a real daily cap or verification answer rests until
-  00:00 UTC.
+  plain HTTP 429/quota replies; only a clear daily cap or verification answer
+  rests until 00:00 UTC.
+
+The reliable DeepSeek/GLM routes (AbliteratedAI uncensored, GrexLabs GLM, OVH
+DeepSeek) treat reasoning-only replies as real, retry one empty reply on the
+same route, use a short connect wait and longer read wait, retry one 5xx or
+network drop with short backoff, and parse tolerant text without cutting lists
+or code blocks. `/model-info` and help show this same route order: uncensored
+AbliteratedAI first, existing keyless fallbacks next, GrexLabs fallback, OVH
+standard last, Venice Guest pin-only last resort.
+
+Full no-signup chain order inside the keyless chat band: AbliteratedAI →
+Inferway guest → APIsFreeLLM → AI Horde uncensored → GrexLabs standard
+fallback → OVH AI Endpoints standard last.
 
 1. Inferway guest (front rung): keyless, `qwen/qwen4-35b-a3b-uncensored`
    + `inferway/qwen3.8-27b-uncensored`, text tool protocol only, 429 parks
