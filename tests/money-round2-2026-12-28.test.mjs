@@ -121,6 +121,22 @@ test('round2 3: finish gate refuses payout files for policies with fee plus tax 
   }
 });
 
+test('round2 3b: payout refusal states rates in plain percentages, not bps jargon', () => {
+  const prompt = (fee, tax) => [
+    'Create payouts.json for this policy.',
+    `Plans: basic fee ${fee} bps holdback 0 bps.`,
+    `Tax: US ${tax} bps.`,
+    '- C001 | gross: 100.00 | country: US | plan: basic',
+    '- C002 | gross: 200.00 | country: US | plan: basic',
+  ].join('\n');
+  const exact = payoutPolicyRefusal(prompt(7000, 3000));
+  assert.match(exact, /fee 70\.00% \+ tax 30\.00% = 100\.00% \(7000 \+ 3000 = 10000 out of 10000\), exactly 100%/);
+  assert.doesNotMatch(exact, /\bbps\b/i);
+  const over = payoutPolicyRefusal(prompt(8000, 3000));
+  assert.match(over, /fee 80\.00% \+ tax 30\.00% = 110\.00% \(8000 \+ 3000 = 11000 out of 10000\), over 100%/);
+  assert.doesNotMatch(over, /\bbps\b/i);
+});
+
 test('round2 4: resting order notional reserves the daily cap and cancel releases it', () => {
   const ex = new Exchange({ mode: 'paper', makerBps: 0, takerBps: 0, risk: { maxOrderQuote: '1000', maxDailyQuote: '150', maxPriceBandPct: 100 } });
   ex.deposit('maker', 'BTC', '2');
