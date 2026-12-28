@@ -34,7 +34,7 @@ import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
-import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget } from '../lib/build-budget.mjs';
+import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor } from '../lib/build-budget.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
 import { generatedSuitePresent, verifyGeneratedBuild, formatBuildSmokeLine, parseBuildTargets, collectBuildStats } from '../lib/build-finish.mjs';
@@ -205,7 +205,7 @@ import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
-import { formatFinalReply, hasDoneClaim, isPromiseOnlyReply, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
+import { formatFinalReply, hasDoneClaim, isPromiseOnlyReply, plainUpdateText, stripPromiseLines, replySaysStillMissing } from '../lib/reply-guard.mjs';
 import { seedWorkspaceFixture } from '../lib/workspace-fixtures.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import { cleanScreenEnabled, didLine, noAnswerProgressLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper, isRealCheckCommand } from '../lib/clean-screen.mjs';
@@ -280,6 +280,23 @@ export function registerActiveTurnReport(state) {
   activeTurnReport = state;
   return () => { if (activeTurnReport === state) activeTurnReport = null; };
 }
+async function flushProcessOutput(timeoutMs = 1500) {
+  const streams = [process.stdout, process.stderr].filter((s) => s && !s.destroyed && typeof s.write === 'function');
+  if (!streams.length) return;
+  await Promise.race([
+    Promise.all(streams.map((s) => new Promise((resolve) => {
+      try { s.write('', () => resolve()); } catch { resolve(); }
+    }))),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+function setHiddenMetric(metrics, key, value) {
+  if (!metrics || typeof metrics !== 'object') return;
+  try {
+    Object.defineProperty(metrics, key, { value, enumerable: false, configurable: true, writable: true });
+  } catch { metrics[key] = value; }
+}
+
 export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code) => process.exit(code) } = {}) {
   if (terminationInFlight) { exit(signalExitCode(signal)); return; }
   terminationInFlight = true;
@@ -314,12 +331,18 @@ export async function handleTerminationSignal(signal = 'SIGTERM', { exit = (code
       const metrics = (active.agent.metrics ||= {});
       console.error('\n  The run was interrupted. Here is where it got to.\n');
       await active.print();
+      // Refresh last-report.md from the final metrics even if an earlier
+      // slice/report already marked summaryPrinted.
+      try { await active.refreshReport?.(); } catch { /* report best effort */ }
       // One-shot JSON/stream-json callers still need the final result state
       // when a signal stops the process before the normal output path runs.
       await active.signalResult?.(metrics, { signal });
     }
   } catch { /* the exit code still stands */ }
   try { await cleanupTrackedChildren({ graceMs: 250 }); } catch { /* best effort */ }
+  // process.exit() can drop buffered pipe writes (large JSON -> 0 bytes);
+  // wait for stdout/stderr to flush before leaving.
+  await flushProcessOutput();
   exit(signalExitCode(signal));
 }
 export function installTerminationReportHandler() {
@@ -1597,6 +1620,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             ...(plainChat ? { maxLines: 40, maxChars: 4000, userPrompt: m.reportPrompt || '' } : {}),
           });
         })();
+    if (!intermediate) {
+      const m = (agent.metrics ||= {});
+      setHiddenMetric(m, 'finalReply', shown || value);
+      setHiddenMetric(m, 'lastModelReply', String(value ?? ''));
+      // Only the model's own reply counts. formatFinalReply adds a
+      // "Still missing:" progress summary for ordinary unverified edits; that
+      // summary is not the model saying the task is unfinished.
+      if (replySaysStillMissing(String(value ?? ''))) {
+        setHiddenMetric(m, 'sawUnfinishedReply', true);
+      }
+    }
     if (holdForCaller) {
       (agent.metrics ||= {}).suppressedAnswer = shown || value;
       return;
@@ -1707,8 +1741,28 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // one call, resume_unverified, outputFile null in the re-saved
   // record). A continuation prompt inherits the stored task instead;
   // a fresh substantive prompt keeps its own classification.
-  const resumedContinuation = Boolean(resumedTask?.prompt && isContinuationRequest(currentRequest));
-  let originalRequest = resumedResearch || resumedContinuation ? resumedTask.prompt : currentRequest;
+  // A "continue" after an earlier slice that lost its checkpoint still
+  // carries the original task inside the durable thinking notes (full prompt
+  // in the base64 marker, or the Goal line). Restore it so requirements,
+  // checklist gates and the saved checkpoint keep the real task, not the
+  // word "continue".
+  let recoveredTaskPrompt = resumedTask?.prompt && !isContinuationRequest(resumedTask.prompt) ? resumedTask.prompt : '';
+  if (!recoveredTaskPrompt && isContinuationRequest(currentRequest) && root) {
+    try {
+      const anyNotes = await readThinkingNotes(root, null);
+      const b64 = anyNotes?.body ? /termux-code:prompt-b64 ([A-Za-z0-9+/=]+)/.exec(anyNotes.body)?.[1] : null;
+      const fromB64 = b64 ? Buffer.from(b64, 'base64').toString('utf8') : '';
+      const goalLine = anyNotes?.body ? /## Goal\s*\n([^\n]+)/.exec(anyNotes.body)?.[1]?.trim() || '' : '';
+      const recovered = fromB64 || goalLine;
+      if (recovered && !isContinuationRequest(recovered) && !/^\(none\)$/i.test(recovered)) recoveredTaskPrompt = recovered;
+    } catch { /* fall back to the stored prompt */ }
+  }
+  if (!recoveredTaskPrompt && resumedTask?.prompt && !isContinuationRequest(resumedTask.prompt)) recoveredTaskPrompt = resumedTask.prompt;
+  const resumedTaskPrompt = recoveredTaskPrompt || resumedTask?.prompt || '';
+  const resumedContinuation = Boolean(resumedTaskPrompt && isContinuationRequest(currentRequest));
+  let originalRequest = resumedResearch || resumedContinuation ? resumedTaskPrompt : currentRequest;
+  const retainedTaskPrompt = isContinuationRequest(currentRequest) && originalRequest && !isContinuationRequest(originalRequest)
+    ? originalRequest : '';
   // Start notes (money brief, anchor, spec) belong with the task prompt, not
   // as a newer last user message that replaces the task as turnText and
   // auto-continue text.
@@ -1845,15 +1899,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // filename or a remaining URL may have been truncated out of it.
     // Evidence flags (inspected/changed/tested/outputWritten) are not
     // inherited: they are re-observed this turn before any finish.
-    progress.coding = progress.coding || resumedTask.coding === true;
-    progress.outputFile = progress.outputFile || resumedTask.outputFile || null;
-    progress.urls = [...new Set([...progress.urls, ...(resumedTask.remainingUrls ?? [])])];
+    progress.coding = progress.coding || resumedTask?.coding === true;
+    progress.outputFile = progress.outputFile || resumedTask?.outputFile || null;
+    progress.urls = [...new Set([...progress.urls, ...(resumedTask?.remainingUrls ?? [])])];
   }
   // The checkpoint's file name is a requirement, not proof of a saved file
   // or successful fetch. Observe both again before accepting completion.
   const flow = resumedResearch ? savedResearchFlow : createStageFlow(originalRequest, {
     outputFile: progress.outputFile,
-    citationRequired: resumedContinuation ? resumedTask.citationRequired === true : false,
+    citationRequired: resumedContinuation ? resumedTask?.citationRequired === true : false,
   });
   // When the deliverable is already saved and no citations are owed, a
   // model stuck on bad calls should finish instead of burning more steps:
@@ -1877,8 +1931,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // The recorded plan was only displayed on resume, never restored, so
   // open steps did not hold the finish or the provider-wait verified
   // ending. Live todos outrank the checkpoint copy when both exist.
-  else if (resumedContinuation && resumedTask.plan?.length) {
-    planSteps = resumedTask.plan.map((s) => ({ text: s.text, done: s.done === true, ...(s.blocked ? { blocked: true } : {}) }));
+  else if (resumedContinuation && resumedTask?.plan?.length) {
+    planSteps = (resumedTask?.plan || []).map((s) => ({ text: s.text, done: s.done === true, ...(s.blocked ? { blocked: true } : {}) }));
   }
   // The summary is this turn's work. An inherited list only belongs in
   // it when this turn is about that work (coding or a resumed
@@ -1958,7 +2012,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     try {
       const notesPrompt = originalRequest;
       const stagedForNotes = agent.promptContext || activeBigPrompt;
-      const savedFile = resumedTask && root ? await readThinkingNotes(root, resumedTask.prompt || notesPrompt) : null;
+      const savedTaskPrompt = resumedTask?.prompt && !isContinuationRequest(resumedTask.prompt) ? resumedTask.prompt : notesPrompt;
+      const savedFile = resumedTask && root ? await readThinkingNotes(root, savedTaskPrompt) : null;
       const resumedSummary = resumedTask?.thinkingNotes || null;
       const restored = Boolean(savedFile || resumedSummary);
       thinkingNotesRestored = restored;
@@ -2072,7 +2127,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         || outageEligibleTask({ request: originalRequest, resumed: Boolean(resumedTask) }))) {
     try {
       await writeTaskCheckpoint(root, checkpointSnapshot(progress, {
-        prompt: redactSecrets(resumedTask?.prompt || originalRequest),
+        prompt: redactSecrets(retainedTaskPrompt || resumedTask?.prompt || originalRequest),
         promptHash: resumedTask?.promptHash || null,
         promptPath: activeBigPrompt?.path ?? resumedTask?.promptPath ?? null,
         stopReason: 'lane_start',
@@ -3264,7 +3319,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // next unfinished module instead of restarting or re-authoring the spec.
   let activeBuildState = root ? await readBuildState(root) : null;
   if (!activeBuildState && resumedTask?.buildState?.plan?.length && root) {
-    activeBuildState = makeBuildState(resumedTask.buildState);
+    activeBuildState = makeBuildState(resumedTask?.buildState);
     await writeBuildState(root, activeBuildState).catch(() => null);
   }
   if (activeBuildState && !(
@@ -3515,22 +3570,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const state = resumedTask ? {
         ...progress,
         coding: Boolean(recoveredCoding) || progress.coding,
-        inspected: progress.inspected || resumedTask.inspected,
-        changed: hasImplementationChange(changed) || resumedTask.changed,
-        tested: progress.tested || resumedTask.tested,
+        inspected: progress.inspected || resumedTask?.inspected,
+        changed: hasImplementationChange(changed) || resumedTask?.changed,
+        tested: progress.tested || resumedTask?.tested,
         // A resume prompt that names no file must not erase the
         // recorded deliverable from the next checkpoint; once erased
         // no later "continue" could ever name it again. A new file
         // named this turn replaces it, with its own written state.
-        outputFile: progress.outputFile || resumedTask.outputFile || null,
+        outputFile: progress.outputFile || resumedTask?.outputFile || null,
         // Written state is not carried: it is re-observed each turn,
         // so a file deleted since the checkpoint is never reported
         // as saved on the strength of an old record.
         outputWritten: progress.outputWritten,
-        urls: [...new Set([...(progress.urls || []), ...(resumedTask.remainingUrls || [])])],
+        urls: [...new Set([...(progress.urls || []), ...(resumedTask?.remainingUrls || [])])],
       } : progress;
       const checkpoint = checkpointSnapshot(state, {
-        prompt: redactSecrets(resumedTask?.prompt || originalRequest),
+        prompt: redactSecrets(retainedTaskPrompt || resumedTask?.prompt || originalRequest),
         // Carry original hash: rehashing truncated resumed prompt
         // orphaned jobs/partial/packet after one resume.
         promptHash: resumedTask?.promptHash || null,
@@ -3689,14 +3744,46 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let attemptBuildFinish = async () => null;
   const now = agent.now ?? Date.now;
   const deadlineMs = Number.isFinite(agent.deadlineMs) ? agent.deadlineMs : null;
+  // Reserve a fixed slice of the prompt budget for independent proof: stop
+  // asking the model a little early so finish gates and the project check can
+  // run on the real files before the hard deadline.
+  const turnStartMs = now();
+  const proofBudgetMs = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
+    ? agent.buildBudgetMs
+    : (deadlineMs !== null ? Math.max(0, deadlineMs - turnStartMs) : 0);
+  const proofReserveMs = proofReserveMsFor(proofBudgetMs);
+  const proofWindowStartMs = deadlineMs !== null && proofReserveMs > 0
+    ? deadlineMs - proofReserveMs : null;
+  let proofSliceRan = false;
+  const inProofWindow = () => proofWindowStartMs !== null && now() >= proofWindowStartMs;
+  const modelDeadlineMs = proofWindowStartMs !== null ? proofWindowStartMs : deadlineMs;
   const budgetSpent = () =>
-    (deadlineMs !== null && now() >= deadlineMs) || agent.abortSignal?.aborted === true;
+    (modelDeadlineMs !== null && now() >= modelDeadlineMs) || agent.abortSignal?.aborted === true;
   const stopForBudget = async () => {
     if (agent.abortSignal?.aborted && (deadlineMs === null || now() < deadlineMs)) {
       metrics.stopReason = 'cancelled';
       if (!cleanScreen) console.log(C.dim('  [interrupt] Turn cancelled; the session is still here.'));
       await reportTaskCheckpoint('cancelled');
       return null;
+    }
+    // Reserved proof slice: model work stops here; run the independent check
+    // on the final files and conclude verified only if it really passes.
+    if (inProofWindow() && !proofSliceRan && (deadlineMs === null || now() < deadlineMs)) {
+      proofSliceRan = true;
+      metrics.proofSlice = {
+        reserveMs: proofReserveMs,
+        startedAtMs: now(),
+        elapsedMs: Math.max(0, now() - turnStartMs),
+      };
+      if (!cleanScreen) console.log(C.dim(`  [proof] Reserved proof slice (${Math.round(proofReserveMs / 1000)}s): running the independent check before the budget ends.`));
+      if (root && changed.size) {
+        const proofResult = await runFinalCheckIfRunnable();
+        metrics.proofSlice.check = proofResult;
+        if (proofResult === 'passed') {
+          const proved = await concludeVerifiedIfDone('after the reserved proof check passed');
+          if (proved) return proved;
+        }
+      }
     }
     // A staged build whose phases all passed finishes verified even at the
     // deadline; the phase gates and real self-check already proved the app.
@@ -3803,6 +3890,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let pendingStepFailureNotice = '';
   let stagedFinishNudges = 0;
   let stagedFinishPhase = '';
+  let stillMissingNudges = 0;
   let stepToolResults = [];
   let stepToolResultsPhase = '';
   const pendingProjectChecks = new Map();
@@ -5129,8 +5217,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
     const sourceFiles = [];
+    const sourceLines = {};
+    const coverageFiles = [];
+    const coverageTexts = [];
     if (root) {
-      const skipDirs = new Set(['node_modules', '.git', '.termux-code', 'test', 'tests', '__tests__', 'coverage', 'dist', 'build', '.cache']);
+      const skipDirs = new Set(['node_modules', '.git', '.termux-code', 'test', 'tests', '__tests__', 'dist', 'build', '.cache']);
       const exts = /\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|rb|php|c|cc|cpp|h)$/i;
       const walk = async (dir, rel, depth) => {
         if (depth > 3 || sourceFiles.length >= 300) return;
@@ -5141,12 +5232,42 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           if (ent.isDirectory()) {
             if (skipDirs.has(ent.name) || ent.name.startsWith('.')) continue;
             await walk(path.join(dir, ent.name), rel ? `${rel}/${ent.name}` : ent.name, depth + 1);
-          } else if (ent.isFile() && exts.test(ent.name)) {
-            sourceFiles.push(rel ? `${rel}/${ent.name}` : ent.name);
+          } else if (ent.isFile()) {
+            const relPath = rel ? `${rel}/${ent.name}` : ent.name;
+            if (exts.test(ent.name)) {
+              sourceFiles.push(relPath);
+              try {
+                const st = await fs.stat(path.join(dir, ent.name));
+                if (st.size <= 2_000_000) {
+                  const text = await fs.readFile(path.join(dir, ent.name), 'utf8');
+                  sourceLines[relPath] = text ? text.split('\n').length : 0;
+                }
+              } catch { /* skip line count */ }
+            }
+            if (/coverage/i.test(relPath) && coverageFiles.length < 12) {
+              try {
+                const st = await fs.stat(path.join(dir, ent.name));
+                if (st.size <= 1_000_000 && /\.(?:txt|json|md|csv|log|html|info)$/i.test(ent.name)) {
+                  if (!coverageFiles.includes(relPath)) coverageFiles.push(relPath);
+                  coverageTexts.push(await fs.readFile(path.join(dir, ent.name), 'utf8'));
+                }
+              } catch { /* skip coverage file */ }
+            }
           }
         }
       };
       await walk(root, '', 0);
+      for (const ent of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
+        if (ent.isFile() && /coverage/i.test(ent.name) && coverageFiles.length < 12) {
+          try {
+            const st = await fs.stat(path.join(root, ent.name));
+            if (st.size <= 1_000_000) {
+              if (!coverageFiles.includes(ent.name)) coverageFiles.push(ent.name);
+              coverageTexts.push(await fs.readFile(path.join(root, ent.name), 'utf8'));
+            }
+          } catch { /* skip */ }
+        }
+      }
     }
     return {
       changed: [...changed],
@@ -5154,6 +5275,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       checks,
       pages,
       sourceFiles,
+      sourceLines,
+      coverageFiles,
+      coverageTexts,
       auditFiles,
       readContents: Object.fromEntries(readContents),
       restoredFiles: [...restoredFiles],
@@ -5327,6 +5451,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         console.log(sc.unmetText);
         return null;
       }
+    }
+    // A reply that lists work as still missing can never close as verified,
+    // even when the checklist skipped (no new file this slice) or a finish
+    // gate/check runner passed. Live c20 exited 0 this way.
+    const latestReplyText = metrics.lastModelReply
+      || [...messages].reverse().find((m) => m?.role === 'assistant' && typeof m.content === 'string')?.content || '';
+    const lastUserText = [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+    if (metrics.sawUnfinishedReply === true || replySaysStillMissing(latestReplyText) || replySaysStillMissing(lastUserText)) {
+      if (!cleanScreen) console.log(C.amber('  [self-check] The latest reply says work is still missing; refusing a verified conclusion.'));
+      metrics.stopReason = 'request_lines_unmet';
+      metrics.verification = 'failed';
+      return null;
     }
     const summary = finishGate && !verifiedNow
       ? `Done. Deterministic finish checks passed for: ${(finishGate.deliverables || []).join(', ') || [...changed].join(', ')}.`
@@ -6882,6 +7018,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
 
     if (!reply.toolCalls.length) {
+      // A reply that says work is still missing is never a verified finish:
+      // hand the missing list back and keep working instead of exit 0.
+      if (replySaysStillMissing(reply.text) && agent.qualityGates !== false && !progress.blocked &&
+          stillMissingNudges < 2 && claimFinishNudge('still-missing')) {
+        stillMissingNudges += 1;
+        if (!cleanScreen) console.log(C.amber('  [finish-check] The reply says work is still missing; continuing instead of marking verified.'));
+        const missingLine = String(reply.text || '').split('\n').find((l) => /still\s+missing/i.test(l))?.slice(0, 300) || '';
+        messages.push({ role: 'user', content: `[Still missing] Your reply says work is still missing${missingLine ? `: ${missingLine}` : ''}. Do not stop and do not claim done. Continue the task now: fix those missing items with tools, re-run the check, then give the final answer. Do not delete or restart work that is already on disk; extend the existing files.` });
+        stillWorking = true;
+        continue;
+      }
       // Stop hooks are the user's last word on a finished answer. Exit 2
       // sends stderr back as the model's next instruction; any other
       // failure is a warning only. Bounded so a veto loop still ends.
@@ -8397,6 +8544,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : verifyRun.passed ? 'passed'
           : /^Command timed out after \d+s\./.test(output) ? 'timed_out'
           : /^Command (?:not started[ .:(]|stopped:|terminated by )/.test(output) ? 'runner_error' : 'failed');
+      if (replySaysStillMissing(reply.text || '')) {
+        if (selfCheckTries < 2 && agent.qualityGates) {
+          selfCheckTries += 1;
+          if (!cleanScreen) console.log(C.amber('  [self-check] The reply says work is still missing; refusing to verify and continuing.'));
+          messages.push({ role: 'user', content: `[Still missing] Your reply says work is still missing. The check result does not close the request while items are missing. Continue with tools now, fix the missing items, re-run the check, then give the final answer. Do not delete or restart existing work.` });
+          stillWorking = true;
+          continue;
+        }
+        metrics.stopReason = 'request_lines_unmet'; metrics.verification = 'failed';
+        noteUnverified(observedCheckCommand || v.command || 'request self-check',
+          'the final reply says work is still missing', 'fix every numbered unmet line');
+        printAnswer(reply.text || '');
+        await reportTaskCheckpoint('request_lines_unmet');
+        if (agent.checkpoint) await agent.checkpoint();
+        return null;
+      }
       if (syntaxOnlyPass) {
         observedCheck = 'syntax_only';
         observedCheckCommand = verifyCmd;
@@ -8415,6 +8578,48 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (verifyRun.passed) { workStatus.progress(`check passed: ${verifyCmd}`); planCap.noteProgress(); }
       else workStatus.failed(`check failed: ${verifyCmd}`);
       if (verifyRun.passed) {
+        // A passing check is not the whole request: run the request-line and
+        // proof checklist before concluding verified. This path used to set
+        // verified_answer directly (live c20 claimed Done with 5 modules and
+        // no coverage comparison).
+        const replyStillMissing = replySaysStillMissing(reply.text || '');
+        if (thinkingNotes && root && !chatIntent.chat && !progress.recon && !researchOnlyNow()) {
+          const sc = await runSelfCheck(reply.text || '');
+          const extraUnmet = replyStillMissing ? [{ line: 'reply', text: 'the final reply says work is still missing', reason: 'the reply contains "Still missing", so the task is not finished' }] : [];
+          if ((!sc.skipped && !sc.ok) || extraUnmet.length) {
+            const unmet = [...(sc.unmet || []), ...extraUnmet];
+            const unmetText = [...(sc.unmetText || '').split('\n').filter(Boolean), ...extraUnmet.map((u) => `- ${u.text} — ${u.reason}`)].join('\n');
+            if (selfCheckTries < 2 && agent.qualityGates) {
+              selfCheckTries += 1;
+              if (selfCheckTries >= 2) agent.escalateRoute?.();
+              if (!cleanScreen) console.log(C.amber(`  [self-check] ${unmet.length} request line(s) unmet or unproven; refusing to verify (round ${selfCheckTries}/2).`));
+              messages.push({ role: 'user', content: `[Request self-check] The check passed, but you may not finish yet. Compare the result with each line of the original request, one line at a time. Unmet or unproven lines:\n${unmetText}\nFix every numbered line with real file, command or page evidence, then finish. If a line truly cannot be met, give this numbered list of unmet lines, not a summary.` });
+              stillWorking = true;
+              continue;
+            }
+            const note = `I stopped because ${unmet.length} parts of your request are still not done.\n${unmetText}`;
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            if (!cleanScreen) console.log(C.red('  [self-check] ' + note));
+            metrics.stopReason = 'request_lines_unmet'; metrics.verification = 'failed';
+            metrics.remainingDeliverables = unmet.map((u) => `line ${u.line}: ${String(u.text).replace(/\s+/g, ' ').slice(0, 180)}`);
+            metrics.requestSelfCheck = { ...(metrics.requestSelfCheck || {}), ok: false, unmet: unmet.map((u) => ({ line: u.line, text: u.text, reason: u.reason })), tested: sc.tested || [], assumed: sc.assumed || [] };
+            noteUnverified(observedCheckCommand || v.command || 'request self-check',
+              `${unmet.length} request line(s) unmet or unproven: ${unmet.map((u) => `L${u.line} ${u.reason}`).join('; ').slice(0, 200)}`,
+              'fix every numbered unmet line');
+            printAnswer(unmetText);
+            await reportTaskCheckpoint('request_lines_unmet');
+            if (agent.checkpoint) await agent.checkpoint();
+            return null;
+          }
+        } else if (replyStillMissing) {
+          metrics.stopReason = 'request_lines_unmet'; metrics.verification = 'failed';
+          noteUnverified(observedCheckCommand || v.command || 'request self-check',
+            'the final reply says work is still missing', 'fix every numbered unmet line');
+          printAnswer(reply.text || '');
+          await reportTaskCheckpoint('request_lines_unmet');
+          if (agent.checkpoint) await agent.checkpoint();
+          return null;
+        }
         metrics.verification = 'passed';
         metrics.stopReason = 'verified_answer';
         console.log(cleanScreen ? C.dim('  test passed') : toolResult(`passed (${sanitizeNarrationText(v.command, { max: 140 })})`, { ok: true }));
@@ -12031,8 +12236,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     }
     return summary;
   };
-  const printTaskSummary = async () => {
-    clearActiveReport?.();
+  const printTaskSummary = async ({ force = false } = {}) => {
+    if (!force) clearActiveReport?.();
           const metrics = agent.metrics;
     if (metrics && !metrics.summaryPrinted) {
       const rtx = deriveRealTxState({ prompt: metrics.reportPrompt || '', metrics });
@@ -12051,9 +12256,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       try { Object.defineProperty(metrics, 'swarmTiming', { value: activeSwarmTiming.summary(), enumerable: false, configurable: true }); } catch { /* report only */ }
     }
     await flushRunErrors(metrics);
-    if (!metrics || metrics.summaryPrinted || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
+    if (!metrics || (metrics.summaryPrinted && !force) || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
     try {
-      if (!hasTaskReport(metrics)) return;
+      if (!hasTaskReport(metrics) && !force) return;
       metrics.summaryPrinted = true;
       // Final line counts from disk, so edited files report their
       // real size now, not only what a write tool claimed.
@@ -12116,6 +12321,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   };
   const clearActiveReport = registerActiveTurnReport({
     agent, print: printTaskSummary,
+    refreshReport: () => printTaskSummary({ force: true }),
     flush: async () => { await activeCheckpointFlush?.(); await agent.checkpoint?.(); },
     signalResult: typeof agent.signalResult === 'function' ? agent.signalResult : null,
   });
@@ -15113,19 +15319,25 @@ async function main(workspaceOverride = null) {
           {
             signal,
             ...(() => {
-              const retryOpts = localReviewRetryOptions({
+              let retryOpts = localReviewRetryOptions({
                 tools: allowedToolsRun, mode: permissionMode, explicitSeconds: args.providerWait,
                 budgetMs: effectiveStepWaitMs,
                 recon: Boolean(cfg.gateway) || msgs !== messages || createTaskProgress([...msgs].reverse().find(m => m.role === 'user')?.content).recon,
               });
+              // Fast-route churn: one short re-walk (45s ceiling) instead of
+              // repeating two 120s walks across the same shared-IP routes.
+              if (!retryOpts.maxRetries && narrationOpts?.fastRoutePreference !== false) {
+                retryOpts = { ...retryOpts, maxRetries: 1, maxElapsedMs: 45_000, baseDelayMs: 3_000, maxDelayMs: 15_000 };
+              }
+              const numOr = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
               // A staged step re-walks at most once: a fallback walk must not
               // eat the whole build with baseDelay/maxRetries loops.
               return stagedWait.maxRewalks !== undefined ? {
                 ...retryOpts,
-                maxRetries: Math.min(retryOpts.maxRetries, stagedWait.maxRewalks),
-                maxElapsedMs: Math.min(retryOpts.maxElapsedMs, stagedWait.maxRewalkElapsedMs),
-                baseDelayMs: Math.min(retryOpts.baseDelayMs, stagedWait.rewalkBaseDelayMs),
-                maxDelayMs: Math.min(retryOpts.maxDelayMs, stagedWait.rewalkMaxDelayMs),
+                maxRetries: Math.min(numOr(retryOpts.maxRetries, 2), stagedWait.maxRewalks),
+                maxElapsedMs: Math.min(numOr(retryOpts.maxElapsedMs, 120_000), stagedWait.maxRewalkElapsedMs),
+                baseDelayMs: Math.min(numOr(retryOpts.baseDelayMs, 5_000), stagedWait.rewalkBaseDelayMs),
+                maxDelayMs: Math.min(numOr(retryOpts.maxDelayMs, 30_000), stagedWait.rewalkMaxDelayMs),
               } : retryOpts;
             })(),
             onRetry: ({ error, delayMs, retry, maxRetries }) => {
@@ -16263,48 +16475,79 @@ async function main(workspaceOverride = null) {
     // result object whose completion state matches the report.
     const signalResult = async (signalMetrics = metrics, { signal = 'SIGTERM', answer = null } = {}) => {
       const m = signalMetrics || metrics || {};
-      const cs = completionState(m);
+      let cs;
+      try { cs = completionState(m); } catch { cs = { state: 'partial', label: 'Partial — stopped before verifying', unmet: [], verifiedBy: null }; }
       const durationMs = Date.now() - startedAt;
       const signalError = m.phaseBlocked?.line || m.phaseBlockedLine || m.stagedBudgetLine || m.reportError || 'I stopped before finishing. I saved the work; type /resume to pick it up.';
       const signalAnswer = typeof answer === 'string' && answer.trim() ? answer : null;
       if (headlessStream) headlessStream.phase('stopped', { signal, completion_state: cs.state });
       if (outputFormat === 'json') {
-        stdoutWrite(JSON.stringify({
-          ok: false,
-          input: inputMeta,
-          answer: signalAnswer,
-          model: model.id,
-          provider: model.provider,
-          source: model.source,
-          steps: metrics.maxSteps ?? reasoning?.maxSteps ?? null,
-          stepBudget: metrics.maxSteps ?? reasoning?.maxSteps ?? null,
-          durationMs,
-          turns: Number(metrics.completionCalls) || 1,
-          costUsd: null,
-          execution: (() => {
-            const seen = new WeakSet();
-            return JSON.parse(JSON.stringify({ ...metrics, reportPrompt: undefined, externalEffects: Array.isArray(metrics.externalEffects) ? metrics.externalEffects : [] }, (k, v) => {
-              if (v && typeof v === 'object') { if (seen.has(v)) return undefined; seen.add(v); }
-              return v;
-            }));
-          })(),
-          outcome: turnOutcome(metrics),
-          completionState: cs.state,
-          completion: {
-            state: cs.state,
-            label: cs.label,
-            verified: cs.state === 'verified',
-            unmet: cs.unmet,
-            verifiedBy: cs.verifiedBy || null,
-          },
-          unmetRequirements: cs.unmet,
-          reasoning: reasoning?.effort ?? null,
-          savedSession: session.meta.id || null,
-          autopilot: null,
-          commit: null,
-          interruptedBy: signal,
-          error: signalError,
-        }));
+        let payload;
+        try {
+          const seen = new WeakSet();
+          const execution = JSON.parse(JSON.stringify({ ...m, reportPrompt: undefined, externalEffects: Array.isArray(m.externalEffects) ? m.externalEffects : [] }, (k, v) => {
+            if (v && typeof v === 'object') { if (seen.has(v)) return undefined; seen.add(v); }
+            return v;
+          }));
+          payload = {
+            ok: false,
+            input: inputMeta,
+            answer: signalAnswer,
+            model: model.id,
+            provider: model.provider,
+            source: model.source,
+            steps: m.maxSteps ?? reasoning?.maxSteps ?? null,
+            stepBudget: m.maxSteps ?? reasoning?.maxSteps ?? null,
+            durationMs,
+            turns: Number(m.completionCalls) || 1,
+            costUsd: null,
+            execution,
+            outcome: turnOutcome(m),
+            completionState: cs.state,
+            completion: {
+              state: cs.state,
+              label: cs.label,
+              verified: cs.state === 'verified',
+              unmet: cs.unmet,
+              verifiedBy: cs.verifiedBy || null,
+            },
+            unmetRequirements: cs.unmet,
+            reasoning: reasoning?.effort ?? null,
+            savedSession: session.meta.id || null,
+            autopilot: null,
+            commit: null,
+            interruptedBy: signal,
+            error: signalError,
+          };
+        } catch {
+          // Never exit with zero bytes: a minimal final JSON still carries
+          // the stop reason, completion state and recorded finished work.
+          payload = {
+            ok: false,
+            input: inputMeta || null,
+            answer: signalAnswer,
+            model: model?.id ?? null,
+            provider: model?.provider ?? null,
+            source: model?.source ?? null,
+            durationMs,
+            turns: Number(m.completionCalls) || 1,
+            execution: {
+              stopReason: m.stopReason || signal,
+              summaryFiles: Array.isArray(m.summaryFiles) ? m.summaryFiles : [],
+              summaryChecks: Array.isArray(m.summaryChecks) ? m.summaryChecks : [],
+              reportError: signalError,
+            },
+            outcome: { status: 'interrupted', label: 'Turn stopped before finishing', reason: m.stopReason || signal, toolResults: m.toolResults ?? 0 },
+            completionState: cs.state,
+            completion: { state: cs.state, label: cs.label, verified: false, unmet: cs.unmet || [], verifiedBy: null },
+            unmetRequirements: cs.unmet || [],
+            savedSession: session?.meta?.id || null,
+            interruptedBy: signal,
+            error: signalError,
+          };
+        }
+        stdoutWrite(JSON.stringify(payload));
+        if (signalAnswer) console.error(C.amber('  ' + signalAnswer));
       } else if (outputFormat === 'stream-json' && headlessStream) {
         headlessStream.result({
           ok: false,
@@ -16401,6 +16644,9 @@ async function main(workspaceOverride = null) {
           Promise.resolve().then(() => activeCheckpointFlush?.('budget')).catch(() => null),
           new Promise((resolve) => setTimeout(resolve, 800)),
         ]).then(async () => {
+          // Refresh last-report.md from the final metrics on this forced exit
+          // path too, then write the final JSON summary.
+          try { await activeTurnReport?.refreshReport?.(); } catch { /* report best effort */ }
           try { await signalResult(metrics, { signal: 'budget', answer: plain }); } catch { /* JSON is best effort */ }
           oneShotOutputEmitted = true;
           finishOneShot(1);
@@ -16470,6 +16716,10 @@ async function main(workspaceOverride = null) {
     const outcome = autopilot ? null : turnOutcome(metrics);
     // A refusal-like reply is the model's answer like any other text.
     const rawAnswer = typeof answer === 'string' ? answer : '';
+    if (metrics && rawAnswer.trim()) {
+      setHiddenMetric(metrics, 'finalReply', rawAnswer);
+      if (replySaysStillMissing(rawAnswer)) setHiddenMetric(metrics, 'sawUnfinishedReply', true);
+    }
     const ok = rawAnswer.trim().length > 0 && process.exitCode !== 130;
     // A failed ending that returned null held its explanation back from
     // the progress stream; show it once here (stderr in one-shot mode,
@@ -16508,7 +16758,9 @@ async function main(workspaceOverride = null) {
       : ((okForRun && (completion.state === 'verified' || answerOnlyAnswered) && metrics.finishCheck?.ok !== false) ? 0 : 1);
     // Match the real exit path: run-tracking modes use runExitCode; plain
     // --json/-p keeps the existing answer-present contract (exit 0).
-    const resultOk = ok && (!runTracking || runExitCode === 0);
+    const stillMissingRejected = metrics?.sawUnfinishedReply === true || replySaysStillMissing(rawAnswer) ||
+      (completion.unmet || []).some((u) => /final reply says work is still missing/i.test(String(u)));
+    const resultOk = ok && (!runTracking || runExitCode === 0) && !stillMissingRejected;
     const plainStopLine = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine || '';
     const resultError = resultOk ? null
       : !hasShownAnswer ? (plainStopLine || metrics.reportError || 'the run ended without an answer')
@@ -16647,8 +16899,8 @@ async function main(workspaceOverride = null) {
         error: resultOk ? null : resultError,
         sessionId: session.meta.id || null,
       }).catch(() => null);
-      if (process.exitCode !== 130) process.exitCode = runExitCode;
-    } else if ((!okForRun || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
+      if (process.exitCode !== 130) process.exitCode = stillMissingRejected ? 1 : runExitCode;
+    } else if ((!okForRun || stillMissingRejected || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
     await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
     await flushAsyncHooks().catch(() => {});
     await closeAllOwnedSplits(root).catch(() => {});

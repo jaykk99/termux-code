@@ -478,6 +478,7 @@
     "tests/freeseek-vireonix-capacity-2026-12-28.test.mjs",
     "tests/glm-deepseek-200-fill-2026-12-28.test.mjs",
     "tests/selftest-round3-fixes-2026-12-28.test.mjs",
-    "tests/test-home-isolation.test.mjs"
+    "tests/test-home-isolation.test.mjs",
+    "tests/25-prompts-round2-fixes-2026-12-28.test.mjs"
   ]
 }
