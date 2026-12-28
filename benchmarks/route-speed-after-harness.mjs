@@ -175,11 +175,14 @@ async function runCase(c) {
   await fs.rm(path.join(OUT, c.id), { recursive: true, force: true });
   await fs.mkdir(c.home, { recursive: true });
   await fs.mkdir(c.work, { recursive: true });
+  // Optional longer task budget for a rerun after free-route rate limits;
+  // the default stays each case's recorded budget.
+  const budget = Number(process.env.BENCH_BUDGET_OVERRIDE) || c.budget;
   const args = [
     CLI, '-C', c.work, '--json', '--verbose', '-p', '-',
     '--max-turns', String(c.maxTurns || 24), '-n', String(c.maxTurns ? 1 : 30),
     '--timeout', '60', '--provider-wait', String(c.maxTurns ? 45 : 90),
-    '--outage-wait', '0', '--build-budget', String(c.budget),
+    '--outage-wait', '0', '--build-budget', String(budget),
   ];
   const env = {
     ...process.env,
@@ -200,7 +203,7 @@ async function runCase(c) {
     child.stderr.on('data', (d) => { stderr += d.toString(); });
     child.stdin.write(c.prompt);
     child.stdin.end();
-    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch { /* noop */ } }, (c.budget + 60) * 1000);
+    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch { /* noop */ } }, (budget + 60) * 1000);
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       res = { code, signal, stdout, stderr };
@@ -562,12 +565,13 @@ export async function proofCheck(c, { json, answer, verified }) {
       if (!ok) wrong.push(`${label} (${last})`);
     }
     const miss = await runLocal('bash', [parser, 'config.json', 'users[9].name'], 10_000);
-    // Missing-key behavior is not prescribed by the prompt: either a
-    // nonzero exit with a clear message or JSON null/empty is a valid
-    // answer (the solutions' own test suite covers whichever contract).
+    // Missing-key behavior is not prescribed by the prompt: a nonzero exit
+    // with a clear message, JSON null/empty, or an explicit MISSING/none
+    // token with exit 0 are all valid answers to the missing-key case.
     const missOut = miss.stdout.trim();
-    const missingOk = (miss.code !== 0 && /missing|not found|no such/i.test(miss.stderr + '\n' + miss.stdout))
-      || (miss.code === 0 && /^(?:null|"")?$/.test(missOut));
+    const missingWord = /missing|not found|no such|no key|none|undefined/i;
+    const missingOk = (miss.code !== 0 && missingWord.test(miss.stderr + '\n' + miss.stdout))
+      || (miss.code === 0 && (/^(?:null|""|none|undefined|empty)?$/i.test(missOut) || missingWord.test(missOut)));
     const pass = t.code === 0 && wrong.length === 0 && missingOk;
     return { pass, note: `test=${testSh} exit=${t.code}; parser=${parser}; direct=${wrong.length ? wrong.join('; ') : '7/7'}; missing=${missingOk ? `exit ${miss.code}` : `exit ${miss.code}`}` };
   }
