@@ -491,23 +491,23 @@ it('distinguishes caller interruption from provider wait expiration', async () =
 });
 
 describe('routeWaitMs() — per-route budget (Claude-parity audit gap 2)', () => {
-  it('defaults to the first-token wait, not the chain cap', () => {
-    assert.equal(routeWaitMs(), TIMEOUT_DEFAULTS.firstTokenMs);
-    assert.equal(routeWaitMs(), 180_000);
+  it('defaults to the 55s keyless step wait, not the chain cap', () => {
+    assert.equal(routeWaitMs(), 55_000);
+    assert.ok(routeWaitMs() < TIMEOUT_DEFAULTS.firstTokenMs);
     assert.ok(routeWaitMs() < TIMEOUT_DEFAULTS.providerWaitMs, 'one route must leave room for a fallback inside the chain cap');
   });
 
-  it('follows a resolved policy firstTokenMs, including --timeout overrides', () => {
-    assert.equal(routeWaitMs(resolveTimeouts({ TERMUX_CODE_FIRST_TOKEN_TIMEOUT_MS: '240000' })), 240_000);
+  it('follows a resolved policy up to the 55s keyless cap, including --timeout overrides', () => {
+    assert.equal(routeWaitMs(resolveTimeouts({ TERMUX_CODE_FIRST_TOKEN_TIMEOUT_MS: '240000' })), 55_000);
     assert.equal(routeWaitMs(resolveTimeouts({}, {}, 45)), 45_000);
   });
 
-  it('falls back to the default on a missing or unusable policy', () => {
-    assert.equal(routeWaitMs(undefined), 180_000);
-    assert.equal(routeWaitMs(null), 180_000);
-    assert.equal(routeWaitMs({}), 180_000);
-    assert.equal(routeWaitMs({ firstTokenMs: 0 }), 180_000);
-    assert.equal(routeWaitMs({ firstTokenMs: -5 }), 180_000);
+  it('falls back to the 55s default on a missing or unusable policy', () => {
+    assert.equal(routeWaitMs(undefined), 55_000);
+    assert.equal(routeWaitMs(null), 55_000);
+    assert.equal(routeWaitMs({}), 55_000);
+    assert.equal(routeWaitMs({ firstTokenMs: 0 }), 55_000);
+    assert.equal(routeWaitMs({ firstTokenMs: -5 }), 55_000);
   });
 
   it('is the same for every route index today', () => {

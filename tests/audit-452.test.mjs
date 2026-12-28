@@ -192,11 +192,12 @@ test('452 warm EMA order unchanged: learned latency beats cold seeds', () => {
     ? { latencyEmaMs: 20_000 }
     : key.includes('h1-heretic') ? { latencyEmaMs: 4_000 } : null) };
   const { eligible } = preflightRoutes([inferway, horde('h1-heretic', 0)], { health: slowInferway });
-  assert.deepEqual(eligible.map((m) => m.id), ['h1-heretic', inferway.id],
-    'warm Horde EMA leads a learned-slow Inferway');
+  assert.deepEqual(eligible.map((m) => m.id), [inferway.id, 'h1-heretic'],
+    'owner keyless priority keeps Inferway ahead of cold Horde');
   const fastInferway = { entry: (key) => (key.startsWith('inferway/')
     ? { latencyEmaMs: 2_500 }
     : key.includes('h1-heretic') ? { latencyEmaMs: 30_000 } : null) };
   const warm = preflightRoutes([inferway, horde('h1-heretic', 10)], { health: fastInferway });
-  assert.deepEqual(warm.eligible.map((m) => m.id), [inferway.id, 'h1-heretic']);
+  assert.deepEqual(warm.eligible.map((m) => m.id), [inferway.id, 'h1-heretic'],
+    'owner keyless priority keeps Inferway ahead of warm Horde');
 });

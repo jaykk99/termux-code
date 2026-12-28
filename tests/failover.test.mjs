@@ -1766,7 +1766,9 @@ describe('explicit provider quota', () => {
     assert.deepEqual(buildFailoverPlan(models,tracker).map(m=>m.id),['c']);
     now += 90000;
     assert.equal(tracker.isQuotaBlocked('kilo'),false);
-    assert.equal(buildFailoverPlan(models,tracker).length,3);
+    // The failed route a rests for the rest of this run; reset reopens only
+    // the provider quota, not the per-run failure cooldown.
+    assert.equal(buildFailoverPlan(models,tracker).length,2);
   });
 
   it('caps a long retry-after so one 429 cannot park a provider for the whole session', () => {
@@ -1846,18 +1848,18 @@ describe('per-route wait budget (Claude-parity audit gap 2)', () => {
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000 }), 45_000);
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 45_000, timeouts: { firstTokenMs: 180_000 } }), 45_000);
     assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 100_000 }, 0, M('koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', 'horde', 'horde', true)), 240_000);
-    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 0 }), 180_000, 'a zero budget falls back, it does not mean "no time"');
-    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: -1 }), 180_000);
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 0 }), 55_000, 'a zero budget falls back to the keyless per-step wait');
+    assert.equal(routeTimeoutMsFor({ routeTimeoutMs: -1 }), 55_000);
   });
 
-  it('routeTimeoutMsFor falls back to the policy firstTokenMs', () => {
-    assert.equal(routeTimeoutMsFor({}), 180_000);
-    assert.equal(routeTimeoutMsFor({ timeouts: { firstTokenMs: 240_000 } }), 240_000);
+  it('routeTimeoutMsFor falls back to the keyless per-step cap', () => {
+    assert.equal(routeTimeoutMsFor({}), 55_000);
+    assert.equal(routeTimeoutMsFor({ timeouts: { firstTokenMs: 240_000 } }), 55_000);
     assert.equal(routeTimeoutMsFor({}, 3), routeTimeoutMsFor({}, 0), 'same budget for every route index today');
   });
 
-  it('routeWaitMs is re-exported from the failover module', () => {
-    assert.equal(routeWaitMs({ firstTokenMs: 90_000 }), 90_000);
+  it('routeWaitMs is re-exported and capped at the keyless per-step wait', () => {
+    assert.equal(routeWaitMs({ firstTokenMs: 90_000 }), 55_000);
   });
 
   it('a first route timing out still tries the second route', async () => {

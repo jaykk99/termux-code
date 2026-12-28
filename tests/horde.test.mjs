@@ -792,22 +792,22 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits, 2);
   });
 
-  it('gives Horde a 180s queue budget separate from transport timeouts', () => {
-    assert.equal(hordeQueueBudgetMs('fast'), 180_000);
-    assert.equal(hordeQueueBudgetMs('balanced'), 180_000);
-    assert.equal(hordeQueueBudgetMs('deep'), 180_000);
+  it('gives Horde a 55s queue budget separate from transport timeouts', () => {
+    assert.equal(hordeQueueBudgetMs('fast'), 55_000);
+    assert.equal(hordeQueueBudgetMs('balanced'), 55_000);
+    assert.equal(hordeQueueBudgetMs('deep'), 55_000);
     assert.equal(hordePollDelayMs({ poll: 0 }), 2_000);
     assert.ok(hordePollDelayMs({ poll: 2 }) > hordePollDelayMs({ poll: 1 }));
     for (let i = 0; i < 40; i++) assert.ok(hordePollDelayMs({ poll: i }) <= 15_000);
   });
 
-  it('extends the Horde queue budget to a longer explicit route timeout, bounded by provider wait', () => {
-    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
-    assert.equal(hordeQueueBudgetMs('balanced', { firstTokenMs: 600_000, providerWaitMs: 300_000 }), 300_000);
-    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 180_000, providerWaitMs: 300_000 }), 180_000);
-    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 120_000 }), 120_000);
-    assert.equal(hordeResumeBudgetMs({ firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
-    assert.equal(hordeResumeBudgetMs(), 180_000);
+  it('keeps the Horde queue budget at the 55s keyless cap even for a long explicit route timeout', () => {
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('balanced', { firstTokenMs: 600_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 180_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 30_000 }), 30_000);
+    assert.equal(hordeResumeBudgetMs({ firstTokenMs: 300_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeResumeBudgetMs(), 55_000);
   });
 
   it('does not abandon a queued job whose Horde ETA still fits the remaining budget', () => {
