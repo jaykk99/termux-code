@@ -53,7 +53,7 @@ test('per-file prompt asks for one deliverable with its exact requirements and k
     // A CLI with stub subcommands is not a real CLI phase.
     await fs.mkdir(path.join(root, 'hookwatch', 'bin'), { recursive: true });
     await fs.writeFile(path.join(root, 'hookwatch', 'bin', 'hookwatch.js'),
-      `import { createServer } from '../server.mjs';\nconst serve = () => createServer().listen(0);\nserve();\nconsole.log('List events (stub)');\n`);
+      `import { createServer } from '../server.mjs';\nconst serve = () => createServer().listen(0);\nserve();\n// serve list show replay export --help\nconsole.log('List events (stub)');\n`);
     const cliGate = await verifyPhase(root, p3, { commands: [], canaries: ctx.canaries });
     assert.equal(cliGate.ok, false);
     assert.match(cliGate.reason, /stub commands/);
