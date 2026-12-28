@@ -249,6 +249,7 @@
     "tests/local-money.test.mjs",
     "tests/long-run-autocontinue.test.mjs",
     "tests/hookwatch-lite-phases.test.mjs",
+    "tests/hookwatch-100k-pass.test.mjs",
     "tests/run-never-stops.test.mjs",
     "tests/module-swarm.test.mjs",
     "tests/doc-from-source.test.mjs",

@@ -55,7 +55,7 @@ import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { autoSetupPhone } from '../lib/phone-auto-setup.mjs';
 import { readVeniceGuestState, veniceGuestStatusLine, guestSwitchLine } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
-import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError } from '../lib/timeouts.mjs';
+import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError, stagedWaitPolicy } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { isHordeIpBlock, providerFailureKind, providerFailureSummary, routeRejectionNote, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
@@ -3822,11 +3822,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // planned phase, with a little headroom, capped so one stalled step cannot
   // consume half an hour. P4 (tests) is capped tighter and also caps each
   // model call and each test run below.
-  const STEP_BUDGET_CAP_MS = 900_000;
-  const P2_STEP_BUDGET_CAP_MS = 420_000;
-  const P4_STEP_BUDGET_CAP_MS = 600_000;
-  const P4_CALL_CAP_MS = 300_000;
-  const P6_STEP_BUDGET_CAP_MS = 600_000;
+  const STEP_BUDGET_CAP_MS = 90_000;
+  const P2_STEP_BUDGET_CAP_MS = 75_000;
+  const P4_STEP_BUDGET_CAP_MS = 75_000;
+  const P4_CALL_CAP_MS = 60_000;
+  const P6_STEP_BUDGET_CAP_MS = 75_000;
   const P4_TEST_TIMEOUT_MS = 20_000;
   const phaseIsTests = (p) => p?.id === 'P4' || /^tests$/i.test(String(p?.title || ''));
   const phaseStepBudgetMs = (p) => {
@@ -3840,14 +3840,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const total = remainingGlobalMs === null ? configured : Math.min(configured, remainingGlobalMs);
     if (!(total > 0)) return 0;
     const share = Math.floor(total / Math.max(1, phases.length));
-    const general = Math.min(STEP_BUDGET_CAP_MS, Math.max(1_000, Math.floor(share * 1.8)));
+    // 0.9 of one fair share leaves headroom for fallback/self-check work so
+    // every phase still fits inside the build budget.
+    const general = Math.min(STEP_BUDGET_CAP_MS, Math.max(1_000, Math.floor(share * 0.9)));
     if (phaseIsTests(p)) return Math.min(general, P4_STEP_BUDGET_CAP_MS);
     // P2 has a verified deterministic server fallback, so a slow queue must
     // not hold the run for the full fair share before that fallback lands.
     if (p.id === 'P2' || p.title === 'Server') return Math.min(general, P2_STEP_BUDGET_CAP_MS);
     // P3 writes one long CLI file in chunks; a syntax repair needs room after
-    // the first full write, still bounded below the global cap.
-    if (p.id === 'P3' || p.title === 'CLI') return Math.min(STEP_BUDGET_CAP_MS, Math.max(general, 900_000));
+    // the first full write, still bounded by the fair share.
+    if (p.id === 'P3' || p.title === 'CLI') return Math.min(general, 75_000);
     if (p.id === 'P6' || /readme/i.test(String(p.title || ''))) return Math.min(general, P6_STEP_BUDGET_CAP_MS);
     return general;
   };
@@ -14214,11 +14216,12 @@ async function main(workspaceOverride = null) {
     // window, while --timeout / --build-budget keep bounding the whole task.
     // One-file staged builds cut the per-call wait: a busy queue must not eat
     // a whole file step; the chain rotates to the next healthy route after 60s.
-    const baseCallWaitMs = Math.min(timeouts.firstTokenMs, timeouts.callWaitMs ?? timeouts.firstTokenMs);
     const requestedCallCapMs = Number(narrationOpts?.maxCallMs);
-    const perCallWaitMs = Number.isFinite(requestedCallCapMs) && requestedCallCapMs > 0
-      ? Math.min(baseCallWaitMs, requestedCallCapMs)
-      : (activeBigPrompt?.reference ? Math.min(baseCallWaitMs, 30_000) : baseCallWaitMs);
+    const perCallWaitMs = stagedWaitPolicy({
+      timeouts,
+      callCapMs: Number.isFinite(requestedCallCapMs) && requestedCallCapMs > 0 ? requestedCallCapMs : 0,
+      hasStagedPrompt: Boolean(activeBigPrompt?.reference),
+    }).perCallWaitMs;
     // Use this per-call bound inside the policy too: callHorde reads
     // opts.timeouts.callWaitMs for its queue budget, not routeTimeoutMs.
     const callTimeouts = { ...timeouts, callWaitMs: perCallWaitMs };
@@ -14264,9 +14267,9 @@ async function main(workspaceOverride = null) {
     // routes join the race with fallbacks (pinSilentFallback); venice-guest
     // stays exact and picker-only. TERMUX_CODE_QUEUE_RACE=0 turns it off.
     chainOpts.bigPromptFastFallback = Boolean(activeBigPrompt?.reference);
-    // A staged file step must not walk the whole pool: three routes on a 30s
+    // A staged file step must not walk the whole pool: two routes on a 30s
     // per-call wait is the budget; later steps rotate to the survivors.
-    if (activeBigPrompt?.reference) chainOpts.maxAttempts = 3;
+    if (activeBigPrompt?.reference) chainOpts.maxAttempts = stagedWaitPolicy({ hasStagedPrompt: true }).maxAttempts;
     chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
       || (chainOpts.manualModel && isGuestModel(primary)) ? undefined : {
       maxConcurrent: 3,
@@ -14430,16 +14433,18 @@ async function main(workspaceOverride = null) {
     const effectiveToolScope = toolScope ?? activeTaskToolScope ?? undefined;
     // A staged file step gets one bounded provider wait, not the whole task
     // provider window: a busy queue must fail fast and let the next step retry.
-    const stepProviderWaitMs = activeBigPrompt?.reference ? Math.min(timeouts.providerWaitMs, 90_000) : timeouts.providerWaitMs;
+    // The staged cap applies even when a phase passes maxCallMs (old bug: the
+    // 150s maxCallMs skipped the 30s cap and turned every queue wait into 2m30s).
     const requestedCallCapMs = Number(narrationOpts?.maxCallMs);
     const callCapMs = Number.isFinite(requestedCallCapMs) && requestedCallCapMs > 0 ? requestedCallCapMs : 0;
-    // An explicit per-step model-call cap is the wait for that call; rotate
-    // routes at perCallWaitMs inside it, and stop at the cap itself.
-    const effectiveStepWaitMs = callCapMs > 0
-      ? Math.min(timeouts.providerWaitMs || callCapMs, callCapMs)
-      : stepProviderWaitMs;
+    const stagedWait = stagedWaitPolicy({
+      timeouts,
+      callCapMs,
+      hasStagedPrompt: Boolean(activeBigPrompt?.reference),
+    });
+    const effectiveStepWaitMs = stagedWait.stepWaitMs;
     const waitForCall = () => waitForBuildBudget({
-      providerWaitMs: Math.min(effectiveStepWaitMs, timeouts.callWaitMs ?? effectiveStepWaitMs),
+      providerWaitMs: Math.min(effectiveStepWaitMs, stagedWait.perCallWaitMs + 30_000),
       stepCeilingMs: Math.min(timeouts.stepCeilingMs, effectiveStepWaitMs),
       deadlineMs: activeBuildDeadlineMs,
     });
@@ -14471,11 +14476,22 @@ async function main(workspaceOverride = null) {
           },
           {
             signal,
-            ...localReviewRetryOptions({
-              tools: allowedToolsRun, mode: permissionMode, explicitSeconds: args.providerWait,
-              budgetMs: effectiveStepWaitMs,
-              recon: Boolean(cfg.gateway) || msgs !== messages || createTaskProgress([...msgs].reverse().find(m => m.role === 'user')?.content).recon,
-            }),
+            ...(() => {
+              const retryOpts = localReviewRetryOptions({
+                tools: allowedToolsRun, mode: permissionMode, explicitSeconds: args.providerWait,
+                budgetMs: effectiveStepWaitMs,
+                recon: Boolean(cfg.gateway) || msgs !== messages || createTaskProgress([...msgs].reverse().find(m => m.role === 'user')?.content).recon,
+              });
+              // A staged step re-walks at most once: a fallback walk must not
+              // eat the whole build with baseDelay/maxRetries loops.
+              return stagedWait.maxRewalks !== undefined ? {
+                ...retryOpts,
+                maxRetries: Math.min(retryOpts.maxRetries, stagedWait.maxRewalks),
+                maxElapsedMs: Math.min(retryOpts.maxElapsedMs, stagedWait.maxRewalkElapsedMs),
+                baseDelayMs: Math.min(retryOpts.baseDelayMs, stagedWait.rewalkBaseDelayMs),
+                maxDelayMs: Math.min(retryOpts.maxDelayMs, stagedWait.rewalkMaxDelayMs),
+              } : retryOpts;
+            })(),
             onRetry: ({ error, delayMs, retry, maxRetries }) => {
               const summary = providerFailureSummary(error.attempts);
               if (typeof narrationOpts?.onProviderEvent === 'function') {
