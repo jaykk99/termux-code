@@ -2002,9 +2002,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const out = ccIntent.ambiguous || ccIntent.needsAmount
           ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
           : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: currentRequest, verifyTx: ownerTxFromPrompt(currentRequest), candidateHandle: ownerCandidateHandleFromPrompt(currentRequest) });
+        const ccBlocked = (out.plan?.blockers?.length ?? 0) > 0;
+        const ccVerified = out.ok && !ccBlocked;
         const answer = out.ok
           ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? 'DRY RUN — say real run for live checkout prep' : 'LIVE'}`
-          : out.text && out.landing ? out.text
+          : out.text && (out.landing || ccBlocked) ? out.text
           : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
         const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(currentRequest)?.[1];
         if (ccFile && root && !ccFile.includes('..') && !laneBlocked('write_file', { path: ccFile })) {
@@ -2014,10 +2016,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             await fs.writeFile(dest, `${answer}\n`);
           } catch { /* plan still printed */ }
         }
-        metrics.stopReason = out.ok ? 'verified_answer' : 'partial_answer';
-        metrics.verification = out.ok ? 'passed' : 'failed';
+        metrics.stopReason = ccVerified ? 'verified_answer' : 'partial_answer';
+        metrics.verification = ccVerified ? 'passed' : 'failed';
         metrics.localLane = true;
-        if (out.ok) {
+        if (ccVerified) {
           metrics.deterministicLane = 'cc-script';
           metrics.summaryChecks = [{ command: 'cc script deterministic quote/landing verify', status: 'passed' }];
         }
@@ -2026,8 +2028,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (Array.isArray(out.wealthEvidence) && out.wealthEvidence.length) {
           metrics.wealthEvidence = [...(metrics.wealthEvidence || []), ...out.wealthEvidence];
         }
-        if (ccFile) { metrics.summaryFiles = [{ path: ccFile }]; metrics.deliverables = [ccFile]; metrics.remainingDeliverables = out.ok ? [] : ['live CC quote with exact received amount (deterministic retry, no guessed numbers)']; }
-        else if (!out.ok) metrics.remainingDeliverables = ['live CC quote with exact received amount (deterministic retry, no guessed numbers)'];
+        const ccRemaining = ccBlocked ? [...out.plan.blockers] : ['live CC quote with exact received amount (deterministic retry, no guessed numbers)'];
+        if (ccFile) { metrics.summaryFiles = [{ path: ccFile }]; metrics.deliverables = [ccFile]; metrics.remainingDeliverables = ccVerified ? [] : ccRemaining; }
+        else if (!ccVerified) metrics.remainingDeliverables = ccRemaining;
         messages.push({ role: 'assistant', content: answer });
         printAnswer(answer);
         return answer;
@@ -2046,16 +2049,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const out = runBusinessMoneyLane(root, originalRequest);
       if (out) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
-        const exactCents = out.exactCents !== false;
-        metrics.stopReason = out.verified === false ? 'unverified_answer' : 'verified_answer';
-        metrics.verification = out.verified === false ? 'unverified' : 'passed';
+        const files = Array.isArray(out.files) ? out.files : [];
+        const businessVerified = out.verified === true && files.length > 0;
+        const exactCents = businessVerified && out.exactCents !== false;
+        metrics.stopReason = businessVerified ? 'verified_answer' : 'unverified_answer';
+        metrics.verification = businessVerified ? 'passed' : 'unverified';
         metrics.localLane = true;
-        metrics.summaryFiles = out.files.map((path) => ({ path }));
+        metrics.summaryFiles = files.map((path) => ({ path }));
         metrics.deterministicLane = 'business-money';
-        metrics.summaryChecks = [{ command: exactCents ? 'exact-cents re-read verify' : 'file re-read check', status: out.verified === false ? 'unverified' : 'passed' }];
-        metrics.deliverables = out.files;
-        metrics.remainingDeliverables = [];
-        metrics.finishCheck = { ok: true };
+        metrics.summaryChecks = [{ command: exactCents ? 'exact-cents re-read verify' : 'file re-read check', status: businessVerified ? 'passed' : 'unverified' }];
+        metrics.deliverables = files;
+        metrics.remainingDeliverables = businessVerified ? [] : ['checked output with evidence on disk'];
+        metrics.finishCheck = businessVerified
+          ? { ok: true, checkedFiles: files }
+          : { ok: false, issues: ['no evidence file or verified result; this answer is not verified'] };
         messages.push({ role: 'assistant', content: answer });
         printAnswer(answer);
         return answer;
@@ -12886,9 +12893,11 @@ async function main(workspaceOverride = null) {
             const out = ccIntent.ambiguous || ccIntent.needsAmount
               ? { ok: false, error: ccIntent.ask || 'Ask before quoting: state one coin and one exact CAD amount (USD is not silently CAD). Nothing was quoted or guessed.' }
               : await runCcScript(ccIntent, { ownerConfirmation: process.env.TERMUX_CODE_CC_LIVE_CONFIRM ?? null, userPrompt: prompt, verifyTx: ownerTxFromPrompt(prompt), candidateHandle: ownerCandidateHandleFromPrompt(prompt) });
+            const ccBlocked = (out.plan?.blockers?.length ?? 0) > 0;
+            const ccVerified = out.ok && !ccBlocked;
             const answer = out.ok
               ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : 'DRY RUN, say real run for live checkout prep'}`
-              : out.text && out.landing ? out.text
+              : out.text && (out.landing || ccBlocked) ? out.text
           : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
             const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(prompt)?.[1];
             if (ccFile && !ccFile.includes('..')) {
@@ -12896,7 +12905,7 @@ async function main(workspaceOverride = null) {
               await fs.mkdir(path.dirname(dest), { recursive: true });
               await fs.writeFile(dest, `${answer}\n`);
             }
-            earlyOut = out.ok
+            earlyOut = ccVerified
               ? { answer: `Done: CC-to-crypto ${out.plan.mode === 'real' ? 'REAL run prepared to your tap' : 'dry-run plan'} quoted live${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: checkout, bank/KYC/confirm/signing taps are yours.\nNext: review exact received amount, then tap through official checkout.`, files: ccFile ? [ccFile] : [] }
               : { answer: `Not done yet: ${answer}\nNext: answer the ask above, then re-run. Nothing was quoted or guessed.`, files: [] };
           }

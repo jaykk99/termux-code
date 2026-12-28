@@ -286,7 +286,7 @@ test('audit440 recorded partial-leg tx resolves its checkpoint among many', asyn
 
 test('audit440 bin lanes surface verify blockers, not quote-live failure', async () => {
   const bin = await fs.readFile(new URL('../bin/termux-code.mjs', import.meta.url), 'utf8');
-  assert.equal((bin.match(/out\.text && out\.landing \? out\.text/g) || []).length, 2, 'both cc lanes');
+  assert.equal((bin.match(/out\.text && \(out\.landing \|\| ccBlocked\) \? out\.text/g) || []).length, 2, 'both cc lanes');
   assert.match(bin, /verifyTx: ownerTxFromPrompt\(currentRequest\)/);
   assert.match(bin, /verifyTx: ownerTxFromPrompt\(prompt\)/);
 });
