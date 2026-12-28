@@ -12,6 +12,7 @@ import { runCcScript, parseCcIntent } from '../lib/cc-script.mjs';
 import { runBusinessMoneyLane } from '../lib/business-money-lane.mjs';
 import { completionState } from '../lib/completion-state.mjs';
 import { turn } from '../bin/termux-code.mjs';
+import { Exchange } from '../lib/exchange/engine.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tc-money-audit-'));
 const priceFetch = async () => ({
@@ -76,4 +77,45 @@ test('audit 1: no-evidence business-lane reply is unverified with no passed fini
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+test('audit 2: maker fills count toward the daily cap and stop the next order', () => {
+  const ex = new Exchange({ mode: 'paper', risk: { maxOrderQuote: '1000', maxDailyQuote: '150' } });
+  ex.deposit('maker', 'BTC', '2');
+  ex.deposit('buyer', 'CAD', '1000');
+  const ask = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '100' });
+  assert.equal(ask.ok, true, ask.error);
+  const buy = ex.placeOrder('buyer', 'BTC/CAD', { side: 'buy', type: 'limit', qty: '1', price: '100' });
+  assert.equal(buy.ok, true, buy.error);
+  assert.equal(buy.trades.length, 1);
+  assert.equal(ex.reconcile().ok, true);
+  assert.equal(ex.risk.dailyUsed('maker'), 100_000000000000000000n);
+  assert.equal(ex.risk.dailyUsed('buyer'), 100_000000000000000000n);
+  const over = ex.placeOrder('maker', 'BTC/CAD', { side: 'sell', type: 'limit', qty: '1', price: '100' });
+  assert.equal(over.ok, false, 'maker second order over the daily cap must be refused');
+  assert.match(over.error, /daily cap: used 100 \+ 100 over 150/);
+  assert.equal(ex.reconcile().ok, true);
+});
+
+test('audit 2: withdrawSettle binds the verified landing amount and never throws', () => {
+  const ex = new Exchange({ mode: 'paper' });
+  ex.deposit('j', 'ETH', '1');
+  const addr = '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe';
+  const prep = ex.withdrawPrep('j', 'ETH', '0.5', { address: addr, chain: 'sepolia', maxFeePerGasGwei: '10' });
+  assert.equal(prep.ok, true, prep.error);
+  const hash = '0x' + 'b'.repeat(64);
+  const baseProof = { verified: true, evidence: 'live', txHash: hash, coin: 'ETH', confirmations: 2 };
+  const missing = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: baseProof });
+  assert.equal(missing.ok, false, 'proof without amount is refused');
+  const wrong = ex.withdrawSettle('j', 'ETH', '0.0001', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.error, /does not match the requested withdrawal amount/);
+  assert.equal(ex.ledger.userBalances('j').ETH.locked, '0.5', 'mismatch moves nothing');
+  assert.equal(ex.ledger.userBalances('j').ETH.available, '0.5');
+  const ok = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(ex.ledger.userBalances('j').ETH.locked, '0');
+  const again = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
+  assert.equal(again.ok, false, 'a second settle returns ok false, not an uncaught throw');
+  assert.match(again.error, /insufficient balance/);
 });
