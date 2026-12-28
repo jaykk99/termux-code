@@ -81,6 +81,18 @@ test('round2 2: withdrawal settlement requires proof.coin and the locked destina
   assert.equal(restored.withdrawals.get(prep.withdrawalId).status, 'settled');
 });
 
+test('round2 2b: unsettled withdrawal asks for on-chain proof in plain language', () => {
+  const ex = new Exchange({ mode: 'paper' });
+  ex.deposit('j', 'BTC', '1');
+  const prep = ex.withdrawPrep('j', 'BTC', '0.5', { address: BTC_ADDR });
+  assert.equal(prep.ok, true, prep.error);
+  const res = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: 'd'.repeat(64) });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /needs verified on-chain proof of the recipient, amount and confirmations/);
+  assert.doesNotMatch(res.error, /verifyLanding|token delta/i);
+  assert.equal(ex.ledger.userBalances('j').BTC.locked, '0.5', 'no balance moves without proof');
+});
+
 test('round2 3: finish gate refuses payout files for policies with fee plus tax at or over 100%', async () => {
   const policyPrompt = (fee, tax) => [
     `Plans: basic fee ${fee} bps holdback 0 bps; pro fee 190 bps holdback 300 bps.`,
