@@ -10,7 +10,7 @@ import path from 'node:path';
 import { Exchange, isValidWithdrawTxHash } from '../lib/exchange/engine.mjs';
 import { calculatePayouts, checkPayoutsContent, payoutPolicyRefusal } from '../lib/payout-policy.mjs';
 import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
-import { classifyRealTxResult, confirmRealTxResult, verifyEvmReceipt } from '../lib/real-tx.mjs';
+import { classifyRealTxResult, confirmRealTxResult, verifyEvmReceipt, verifyWithdrawalProof } from '../lib/real-tx.mjs';
 import { buildTxPreview, runMoneyTool } from '../lib/money.mjs';
 import { runBusinessMoneyLane } from '../lib/business-money-lane.mjs';
 
@@ -18,7 +18,30 @@ const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const SOL_ADDR = 'So11111111111111111111111111111111111111112';
 const ETH_ADDR = '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe';
 
-test('round2 1: BTC, SOL and EVM withdrawals settle with their real hash formats and refuse wrong formats', () => {
+const jsonResult = (result) => ({ ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) });
+const btcExplorerFetch = (txid, address, sats) => async () => ({
+  ok: true, json: async () => ({
+    txid, status: { confirmed: true, block_height: 800000, confirmations: 2 },
+    vout: [{ scriptpubkey_address: address, value: sats }],
+  }),
+});
+const solRpcFetch = (sig, address, lamports) => async (_url, opts) => {
+  const body = JSON.parse(opts.body);
+  if (body.method === 'getSignatureStatuses') return jsonResult({ value: [{ slot: 123, confirmations: 2, confirmationStatus: 'confirmed', err: null }] });
+  if (body.method === 'getTransaction') return jsonResult({
+    meta: { err: null, preBalances: [1_000_000_000, 0], postBalances: [1_000_000_000 - lamports, lamports] },
+    transaction: { signatures: [sig], message: { accountKeys: [{ pubkey: 'Payer1111111111111111111111111111111111111111' }, { pubkey: address }] } },
+  });
+  return jsonResult(null);
+};
+const evmRpcFetch = (hash, address, wei) => async (_url, opts) => {
+  const body = JSON.parse(opts.body);
+  if (body.method === 'eth_getTransactionReceipt') return jsonResult({ transactionHash: hash, status: '0x1', blockNumber: '0x10' });
+  if (body.method === 'eth_getTransactionByHash') return jsonResult({ hash, to: address, value: '0x' + wei.toString(16) });
+  return jsonResult(null);
+};
+
+test('round2 1: BTC, SOL and EVM withdrawals settle with their real hash formats and refuse wrong formats', async () => {
   const btcHash = 'a'.repeat(64);
   const solHash = '5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW';
   const evmHash = '0x' + 'b'.repeat(64);
@@ -33,16 +56,24 @@ test('round2 1: BTC, SOL and EVM withdrawals settle with their real hash formats
 
   const ex = new Exchange({ mode: 'paper' });
   const cases = [
-    ['BTC', BTC_ADDR, btcHash, 'a'.repeat(64) + 'extra'],
-    ['SOL', SOL_ADDR, solHash, '0x' + 'c'.repeat(64)],
-    ['ETH', ETH_ADDR, evmHash, 'b'.repeat(64)],
+    ['BTC', BTC_ADDR, btcHash, 'a'.repeat(64) + 'extra', btcExplorerFetch(btcHash, BTC_ADDR, 50_000_000)],
+    ['SOL', SOL_ADDR, solHash, '0x' + 'c'.repeat(64), solRpcFetch(solHash, SOL_ADDR, 500_000_000)],
+    ['ETH', ETH_ADDR, evmHash, 'b'.repeat(64), evmRpcFetch(evmHash, ETH_ADDR, 500_000_000_000_000_000n)],
   ];
-  for (const [coin, address, hash, badHash] of cases) {
+  for (const [coin, address, hash, badHash, fetchImpl] of cases) {
     ex.deposit('j', coin, '1');
     const prep = ex.withdrawPrep('j', coin, '0.5', { address, chain: 'sepolia', maxFeePerGasGwei: '10' });
     assert.equal(prep.ok, true, `${coin}: ${prep.error}`);
-    const proof = { verified: true, evidence: 'live', txHash: hash, coin, address, confirmations: 2, amount: '0.5' };
-    const bad = ex.withdrawSettle('j', coin, '0.5', { txHash: badHash, landing: { ...proof, txHash: badHash } });
+    const fake = { verified: true, evidence: 'live', txHash: hash, coin, address, confirmations: 2, amount: '0.5' };
+    const refused = ex.withdrawSettle('j', coin, '0.5', { txHash: hash, landing: fake });
+    assert.equal(refused.ok, false, `${coin}: plain proof object must be refused`);
+    assert.match(refused.error, /chain-verified|real chain read/);
+    assert.equal(ex.ledger.userBalances('j')[coin].locked, '0.5');
+    const proof = await verifyWithdrawalProof({
+      coin, txHash: hash, address, amount: '0.5', rpcUrl: 'http://127.0.0.1:8545', explorerUrl: 'http://explorer.local', fetchImpl,
+    });
+    assert.equal(proof.verified, true, `${coin}: ${proof.error}`);
+    const bad = ex.withdrawSettle('j', coin, '0.5', { txHash: badHash, landing: proof });
     assert.equal(bad.ok, false, `${coin} wrong hash format must fail`);
     assert.match(bad.error, /real broadcast hash/);
     assert.equal(ex.ledger.userBalances('j')[coin].locked, '0.5');
@@ -52,27 +83,42 @@ test('round2 1: BTC, SOL and EVM withdrawals settle with their real hash formats
   }
 });
 
-test('round2 2: withdrawal settlement requires proof.coin and the locked destination address', () => {
+test('round2 2: withdrawal settlement binds verified proof to coin, locked destination and amount', async () => {
   const ex = new Exchange({ mode: 'paper' });
   ex.deposit('j', 'BTC', '1');
   const prep = ex.withdrawPrep('j', 'BTC', '0.5', { address: BTC_ADDR });
   assert.equal(prep.ok, true, prep.error);
   assert.ok(prep.withdrawalId, 'prep returns the persisted withdrawal id');
   const hash = 'd'.repeat(64);
-  const base = { verified: true, evidence: 'live', txHash: hash, confirmations: 2, amount: '0.5' };
+  const fake = { verified: true, evidence: 'live', txHash: hash, coin: 'BTC', address: BTC_ADDR, confirmations: 2, amount: '0.5' };
+  const refused = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: fake });
+  assert.equal(refused.ok, false, 'forged proof must fail');
+  assert.match(refused.error, /chain-verified|real chain read/);
+  assert.equal(ex.ledger.userBalances('j').BTC.locked, '0.5');
+
   const wrongAddress = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
-  for (const [label, proof, pattern] of [
-    ['missing coin', { ...base, address: BTC_ADDR }, /must name the coin/],
-    ['wrong coin', { ...base, coin: 'ETH', address: BTC_ADDR }, /proof is for ETH, not BTC/],
-    ['missing address', { ...base, coin: 'BTC' }, /must name the destination address/],
-    ['wrong address', { ...base, coin: 'BTC', address: wrongAddress }, /does not match the locked destination/],
-  ]) {
-    const res = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: proof });
-    assert.equal(res.ok, false, `${label} must fail`);
-    assert.match(res.error, pattern, res.error);
-    assert.equal(ex.ledger.userBalances('j').BTC.locked, '0.5', `${label} moves nothing`);
-  }
-  const ok = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: { ...base, coin: 'BTC', address: BTC_ADDR } });
+  const wrongAddressProof = await verifyWithdrawalProof({ coin: 'BTC', txHash: hash, address: wrongAddress, amount: '0.5', explorerUrl: 'http://explorer.local', fetchImpl: btcExplorerFetch(hash, wrongAddress, 50_000_000) });
+  assert.equal(wrongAddressProof.verified, true, wrongAddressProof.error);
+  const wrongAddressRes = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: wrongAddressProof });
+  assert.equal(wrongAddressRes.ok, false);
+  assert.match(wrongAddressRes.error, /does not match the locked destination/);
+  assert.equal(ex.ledger.userBalances('j').BTC.locked, '0.5');
+
+  const wrongAmountProof = await verifyWithdrawalProof({ coin: 'BTC', txHash: hash, address: BTC_ADDR, amount: '0.4', explorerUrl: 'http://explorer.local', fetchImpl: btcExplorerFetch(hash, BTC_ADDR, 40_000_000) });
+  assert.equal(wrongAmountProof.verified, true, wrongAmountProof.error);
+  const wrongAmountRes = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: wrongAmountProof });
+  assert.equal(wrongAmountRes.ok, false);
+  assert.match(wrongAmountRes.error, /does not match the requested withdrawal amount/);
+  assert.equal(ex.ledger.userBalances('j').BTC.locked, '0.5');
+
+  const copied = { ...wrongAddressProof };
+  const copiedRes = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: copied });
+  assert.equal(copiedRes.ok, false, 'copying verified fields must not forge a proof');
+  assert.match(copiedRes.error, /chain-verified|real chain read/);
+
+  const goodProof = await verifyWithdrawalProof({ coin: 'BTC', txHash: hash, address: BTC_ADDR, amount: '0.5', explorerUrl: 'http://explorer.local', fetchImpl: btcExplorerFetch(hash, BTC_ADDR, 50_000_000) });
+  assert.equal(goodProof.verified, true, goodProof.error);
+  const ok = ex.withdrawSettle('j', 'BTC', '0.5', { txHash: hash, landing: goodProof });
   assert.equal(ok.ok, true, ok.error);
   assert.equal(ex.ledger.userBalances('j').BTC.locked, '0');
   // The destination and chain persist across a restart.

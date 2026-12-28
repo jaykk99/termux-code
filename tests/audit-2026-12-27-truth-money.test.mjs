@@ -16,7 +16,7 @@ import path from 'node:path';
 import { checkPayoutsContent, expectedPayoutsFromPrompt } from '../lib/payout-policy.mjs';
 import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
 import {
-  isRealTxCommand, deriveRealTxState, classifyRealTxResult,
+  isRealTxCommand, deriveRealTxState, classifyRealTxResult, verifyBtcTx, verifySolTx,
 } from '../lib/real-tx.mjs';
 import { completionState } from '../lib/completion-state.mjs';
 import { prepareQuietStartup } from '../lib/startup.mjs';
@@ -90,7 +90,7 @@ describe('audit 2026-12-27 real transaction truth', () => {
     assert.equal(state.txHash, null);
   });
 
-  it('BTC and SOL txids are recognised as real and checked by their own chain rules', () => {
+  it('BTC and SOL txids are recognised as real and confirmed only by explorer/RPC proof, never text', async () => {
     const btcHash = 'b'.repeat(64);
     const btcSent = classifyRealTxResult({
       command: 'bitcoin-cli sendrawtransaction',
@@ -99,21 +99,46 @@ describe('audit 2026-12-27 real transaction truth', () => {
     });
     assert.equal(btcSent.state, 'sent');
     assert.equal(btcSent.txHash, btcHash);
-    const btcConfirmed = classifyRealTxResult({
+    const btcTextConfirmed = classifyRealTxResult({
       command: 'bitcoin-cli sendrawtransaction',
       result: `exit 0\ntxid: ${btcHash}\nconfirmations: 2\n`,
       ok: true,
     });
-    assert.equal(btcConfirmed.state, 'confirmed');
+    assert.equal(btcTextConfirmed.state, 'sent', 'BTC text alone never confirms without an explorer proof');
+    const btcProof = await verifyBtcTx({
+      txid: btcHash, explorerUrl: 'http://explorer.local',
+      fetchImpl: async () => ({ ok: true, json: async () => ({ txid: btcHash, status: { confirmed: true, block_height: 1, confirmations: 2 }, vout: [] }) }),
+    });
+    assert.equal(btcProof.verified, true, btcProof.error);
+    const btcChain = classifyRealTxResult({
+      command: 'bitcoin-cli sendrawtransaction',
+      result: `exit 0\ntxid: ${btcHash}\n`,
+      ok: true, receiptProof: btcProof,
+    });
+    assert.equal(btcChain.state, 'confirmed');
 
     const solSig = '5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW';
-    const sol = classifyRealTxResult({
+    const solText = classifyRealTxResult({
       command: 'solana transfer --url http://127.0.0.1:8899',
       result: `exit 0\nsignature: ${solSig}\nconfirmed\n`,
       ok: true,
     });
-    assert.equal(sol.state, 'confirmed');
-    assert.equal(sol.txHash, solSig);
+    assert.equal(solText.state, 'sent', 'SOL text alone never confirms without an RPC proof');
+    assert.equal(solText.txHash, solSig);
+    const solProof = await verifySolTx({
+      signature: solSig, rpcUrl: 'http://sol.local',
+      fetchImpl: async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ jsonrpc: '2.0', id: body.id, result: { value: [{ slot: 1, confirmations: 2, confirmationStatus: 'confirmed', err: null }] } }) };
+      },
+    });
+    assert.equal(solProof.verified, true, solProof.error);
+    const solChain = classifyRealTxResult({
+      command: 'solana transfer --url http://127.0.0.1:8899',
+      result: `exit 0\nsignature: ${solSig}\n`,
+      ok: true, receiptProof: solProof,
+    });
+    assert.equal(solChain.state, 'confirmed');
     assert.equal(isRealTxCommand('bitcoin-cli sendrawtransaction deadbeef'), true);
     assert.equal(isRealTxCommand('solana transfer 1 --url http://127.0.0.1:8899'), true);
   });

@@ -13,6 +13,7 @@ import { runBusinessMoneyLane } from '../lib/business-money-lane.mjs';
 import { completionState } from '../lib/completion-state.mjs';
 import { turn } from '../bin/termux-code.mjs';
 import { Exchange } from '../lib/exchange/engine.mjs';
+import { verifyWithdrawalProof } from '../lib/real-tx.mjs';
 import { classifyChatIntent, isReadOnlyBalanceQuestion } from '../lib/chat-intent.mjs';
 import { isMoneyActionTask, checkMoneyActionReadiness } from '../lib/money-report-check.mjs';
 import { detectMoneyMode } from '../lib/money-lane.mjs';
@@ -102,25 +103,40 @@ test('audit 2: maker fills count toward the daily cap and stop the next order', 
   assert.equal(ex.reconcile().ok, true);
 });
 
-test('audit 2: withdrawSettle binds the verified landing amount and never throws', () => {
+test('audit 2: withdrawSettle needs chain-verified proof bound to the locked amount and never throws', async () => {
   const ex = new Exchange({ mode: 'paper' });
   ex.deposit('j', 'ETH', '1');
   const addr = '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe';
   const prep = ex.withdrawPrep('j', 'ETH', '0.5', { address: addr, chain: 'sepolia', maxFeePerGasGwei: '10' });
   assert.equal(prep.ok, true, prep.error);
   const hash = '0x' + 'b'.repeat(64);
-  const baseProof = { verified: true, evidence: 'live', txHash: hash, coin: 'ETH', address: addr, confirmations: 2 };
-  const missing = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: baseProof });
-  assert.equal(missing.ok, false, 'proof without amount is refused');
-  const wrong = ex.withdrawSettle('j', 'ETH', '0.0001', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
+  const rpcFetch = (wei) => async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    const result = body.method === 'eth_getTransactionReceipt'
+      ? { transactionHash: hash, status: '0x1', blockNumber: '0x10' }
+      : body.method === 'eth_getTransactionByHash'
+        ? { hash, to: addr, value: '0x' + wei.toString(16) }
+        : null;
+    return { ok: true, json: async () => ({ jsonrpc: '2.0', id: body.id, result }) };
+  };
+  const fakeProof = { verified: true, evidence: 'live', txHash: hash, coin: 'ETH', address: addr, confirmations: 2, amount: '0.5' };
+  const forged = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: fakeProof });
+  assert.equal(forged.ok, false, 'caller-supplied proof object is refused');
+  assert.match(forged.error, /chain-verified|real chain read/);
+  assert.equal(ex.ledger.userBalances('j').ETH.locked, '0.5');
+  const wrongProof = await verifyWithdrawalProof({ coin: 'ETH', txHash: hash, address: addr, amount: '0.4', rpcUrl: 'http://127.0.0.1:8545', fetchImpl: rpcFetch(400_000_000_000_000_000n) });
+  assert.equal(wrongProof.verified, true, wrongProof.error);
+  const wrong = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: wrongProof });
   assert.equal(wrong.ok, false);
   assert.match(wrong.error, /does not match the requested withdrawal amount/);
   assert.equal(ex.ledger.userBalances('j').ETH.locked, '0.5', 'mismatch moves nothing');
   assert.equal(ex.ledger.userBalances('j').ETH.available, '0.5');
-  const ok = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
+  const proof = await verifyWithdrawalProof({ coin: 'ETH', txHash: hash, address: addr, amount: '0.5', rpcUrl: 'http://127.0.0.1:8545', fetchImpl: rpcFetch(500_000_000_000_000_000n) });
+  assert.equal(proof.verified, true, proof.error);
+  const ok = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: proof });
   assert.equal(ok.ok, true, ok.error);
   assert.equal(ex.ledger.userBalances('j').ETH.locked, '0');
-  const again = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
+  const again = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: proof });
   assert.equal(again.ok, false, 'a second settle returns ok false, not an uncaught throw');
   assert.match(again.error, /insufficient balance/);
 });

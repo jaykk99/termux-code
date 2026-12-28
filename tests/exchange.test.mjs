@@ -9,6 +9,7 @@ import { AuditLog } from '../lib/exchange/audit.mjs';
 import { Exchange } from '../lib/exchange/engine.mjs';
 import { mainnetOwnerToken } from '../lib/money.mjs';
 import { parseUnits, formatUnits } from '../lib/exchange/decimal.mjs';
+import { verifyWithdrawalProof } from '../lib/real-tx.mjs';
 
 test('ledger double-entry: balanced only, no protected negatives, derived balances', () => {
   const l = new Ledger();
@@ -100,7 +101,7 @@ test('risk caps, price band, kill switch; audit hash chain tamper-evident', () =
   assert.equal(audit.verify().ok, false);
 });
 
-test('engine end to end paper: deposit, match+settle+fees, AMM swap, escrow, withdraw prep', () => {
+test('engine end to end paper: deposit, match+settle+fees, AMM swap, escrow, withdraw prep', async () => {
   const ex = new Exchange({ mode: 'paper' });
   ex.deposit('j', 'CAD', '10000');
   ex.deposit('maker', 'BTC', '1');
@@ -140,7 +141,19 @@ test('engine end to end paper: deposit, match+settle+fees, AMM swap, escrow, wit
   assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: '0xabc' }).ok, false);
   const realHash = '0x' + 'a'.repeat(64);
   assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: realHash }).ok, false, 'hash alone is not verified proof');
-  const proof = { verified: true, evidence: 'live', txHash: realHash, coin: 'ETH', address: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', confirmations: 2, amount: '0.1' };
+  const fakeProof = { verified: true, evidence: 'live', txHash: realHash, coin: 'ETH', address: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', confirmations: 2, amount: '0.1' };
+  assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: realHash, landing: fakeProof }).ok, false, 'a caller-supplied proof object is refused');
+  const rpcFetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    const result = body.method === 'eth_getTransactionReceipt'
+      ? { transactionHash: realHash, status: '0x1', blockNumber: '0x10' }
+      : body.method === 'eth_getTransactionByHash'
+        ? { hash: realHash, to: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', value: '0x' + (10n ** 17n).toString(16) }
+        : null;
+    return { ok: true, json: async () => ({ jsonrpc: '2.0', id: body.id, result }) };
+  };
+  const proof = await verifyWithdrawalProof({ coin: 'ETH', txHash: realHash, address: '0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe', amount: '0.1', rpcUrl: 'http://127.0.0.1:8545', fetchImpl: rpcFetch });
+  assert.equal(proof.verified, true, proof.error);
   assert.equal(ex.withdrawSettle('j', 'ETH', '0.1', { txHash: realHash, landing: proof }).ok, true);
   // Mainnet withdrawal requires the owner action token bound to chain/to/amount.
   ex.deposit('j', 'ETH', '1');
