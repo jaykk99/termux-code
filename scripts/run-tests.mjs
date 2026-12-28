@@ -51,13 +51,27 @@ const flags = [];
 if (flagSupported(`--test-concurrency=${concurrency}`)) flags.push(`--test-concurrency=${concurrency}`);
 if (flagSupported(`--test-timeout=${timeoutMs}`)) flags.push(`--test-timeout=${timeoutMs}`);
 
+// Isolate the suite from the user's real ~/.termux-code state: every test
+// child gets a fresh temp HOME. TERMUX_CODE_REAL_HOME lets the guard test
+// prove the isolation without touching the real home.
+const realHome = process.env.HOME || process.env.USERPROFILE || os.homedir();
+const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-test-home-'));
+const cleanupHome = () => { try { fs.rmSync(testHome, { recursive: true, force: true }); } catch { /* best effort */ } };
+const childEnv = {
+  ...process.env,
+  HOME: testHome,
+  TERMUX_CODE_TEST_HOME: '1',
+  TERMUX_CODE_REAL_HOME: realHome,
+};
 const child = spawn(process.execPath, ['--test', ...flags, ...files], {
-  cwd: root, stdio: 'inherit', env: process.env,
+  cwd: root, stdio: 'inherit', env: childEnv,
 });
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => child.kill(sig));
+  process.on(sig, () => { cleanupHome(); child.kill(sig); });
 }
+process.on('exit', cleanupHome);
 child.on('close', (code, signal) => {
+  cleanupHome();
   if (signal) { process.kill(process.pid, signal); return; }
   process.exit(code ?? 1);
 });

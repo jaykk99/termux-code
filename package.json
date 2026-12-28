@@ -475,6 +475,8 @@
     "tests/audit3-core.test.mjs",
     "tests/audit3-exchange-proof.test.mjs",
     "tests/audit3-lanes-fixtures.test.mjs",
-    "tests/freeseek-vireonix-capacity-2026-12-28.test.mjs"
+    "tests/freeseek-vireonix-capacity-2026-12-28.test.mjs",
+    "tests/selftest-round3-fixes-2026-12-28.test.mjs",
+    "tests/test-home-isolation.test.mjs"
   ]
 }

@@ -486,6 +486,8 @@ describe('termux-code CLI without a REPL', () => {
     assert.equal(payload.ok, true);
     assert.match(payload.answer, /STUB ANSWER/);
     assert.equal(payload.model, MODEL.id);
+    assert.equal(payload.winningRoute, `${MODEL.provider}/${MODEL.id}`);
+    assert.equal(payload.requestedModel, MODEL.id);
     assert.equal(payload.savedSession, null);
     assert.equal(payload.stepBudget, payload.steps);
     assert.equal(payload.execution.completionCalls, 1);
@@ -509,6 +511,9 @@ describe('termux-code CLI without a REPL', () => {
       assert.equal(payload.model, 'exact-reply');
       assert.equal(payload.provider, 'local');
       assert.equal(payload.answeredBy, 'local/exact-reply');
+      assert.equal(payload.winningRoute, 'local/exact-reply');
+      assert.equal(payload.requestedModel, MODEL.id);
+      assert.notEqual(payload.model, payload.requestedModel);
       assert.deepEqual(payload.execution.lastResponseRoute, { id: 'exact-reply', provider: 'local', source: 'local' });
       assert.ok(payload.execution.routesUsed.some((r) => r.provider === 'local' && r.id === 'exact-reply'));
       assert.ok(payload.execution.reportRoutes.some((r) => r.route === 'local/exact-reply' && r.status === 'used'));
@@ -516,6 +521,7 @@ describe('termux-code CLI without a REPL', () => {
       const last = ledger.at(-1);
       assert.equal(last.model.id, 'exact-reply');
       assert.equal(last.model.provider, 'local');
+      assert.equal(last.winning_route, 'local/exact-reply');
       assert.ok(last.prompt_tokens > 0 && last.completion_tokens > 0, 'the local reply is counted for /cost');
       assert.equal(stub.seen.length, 0, 'the exact reply did not call a model');
     } finally {

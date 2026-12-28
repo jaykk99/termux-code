@@ -1710,7 +1710,7 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('small current-fact asks and plain chat answer directly in one call, without a citation gate', async () => {
+  it('small current-fact asks that need no live tool and plain chat answer directly in one call, without a citation gate', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-facts-'));
     const messagesFor = (text) => [{ role: 'system', content: 'sys' }, { role: 'user', content: text }];
     const options = (metrics = {}) => ({
@@ -1728,7 +1728,6 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
 
       for (const [prompt, answer] of [
         ['What is the latest Node.js version?', 'The latest LTS version is 24.'],
-        ['what is bitcoin price', 'Bitcoin changes every minute; check a live exchange for the current price.'],
         ['whats the weather today', 'I do not know your location; check a local weather service for today.'],
       ]) {
         let calls = 0;

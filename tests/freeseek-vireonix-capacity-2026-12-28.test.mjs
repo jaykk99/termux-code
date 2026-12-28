@@ -403,3 +403,51 @@ test('daily capacity sum: per-model counters, shared sources assigned once, /rou
     assert.match(report, /GLM today: 5\/120, DeepSeek today: 3\/2910/);
   });
 });
+
+test('round 3: GLM total equals the sum of its own confirmed rows (shared pool ids both count)', async () => {
+  await withTempEnv(async ({ env }) => {
+    const now = Date.parse('2026-12-28T12:00:00Z');
+    const snap0 = await capacitySnapshot({ env, now });
+    assert.equal(snap0.models.glm.used, 0);
+    // One AbliteratedAI GLM call and one GrexLabs deepseek-id call. Both draw
+    // down the same shared GLM-assigned allowance; rows show 1 + 1.
+    assert.equal((await reserveNoSignupCall('abliteratedai', { env, now, modelId: 'glm-5.3-flash-abliterated' })).ok, true);
+    assert.equal((await reserveNoSignupCall('grexlabs', { env, now, modelId: 'deepseek/deepseek-v4:free' })).ok, true);
+    const snap = await capacitySnapshot({ env, now });
+    const rows = snap.models.glm.sources.filter((s) => s.confirmed && Number.isFinite(s.capacityPerDay));
+    const rowSum = rows.reduce((n, s) => n + s.usedToday, 0);
+    assert.equal(rowSum, 2, 'AbliteratedAI 1 + GrexLabs 1');
+    assert.equal(snap.models.glm.used, rowSum, 'total must equal the displayed confirmed rows');
+    const usage = (await routesUsageLines({ env, now })).join('\n');
+    assert.match(usage, /GLM today: 2\/120/);
+    assert.match(usage, /AbliteratedAI public trial — used 1 today/);
+    assert.match(usage, /GrexLabs free \(GLM\/DeepSeek\) — used 1 today/);
+  });
+});
+
+test('round 3: blocked GrexLabs cache shows blocked with time left, never ready', async () => {
+  await withTempEnv(async ({ env }) => {
+    const now = Date.parse('2026-12-28T12:00:00Z');
+    // One request already used today; a reachability cache entry recorded
+    // blocked must still show blocked (not ready) on that row.
+    assert.equal((await reserveNoSignupCall('grexlabs', { env, now, modelId: 'zhipu/glm-5.3:free' })).ok, true);
+    await recordGrexReachability({
+      reachable: false,
+      status: 403,
+      reason: 'blocked (Cloudflare challenge, HTTP 403; use the phone IP or retry later)',
+      env,
+      now,
+      ttlMs: 60 * 60 * 1000,
+    });
+    const snap = await capacitySnapshot({ env, now });
+    const grex = snap.models.glm.sources.find((s) => s.key === 'grexlabs');
+    assert.equal(grex.state.blocked, true);
+    assert.equal(grex.state.blockedUntil, '2026-12-28T13:00:00.000Z');
+    const usage = (await routesUsageLines({ env, now })).join('\n');
+    const line = usage.split('\n').find((l) => l.includes('GrexLabs free'));
+    assert.ok(line, usage);
+    assert.match(line, /used 1 today/);
+    assert.match(line, /status: blocked \(resumes in 1h\)/, line);
+    assert.doesNotMatch(line, /status: (?:ready|not used today)/, line);
+  });
+});

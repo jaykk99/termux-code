@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { classifyChatIntent, exactReplyText } from '../lib/chat-intent.mjs';
+import { classifyChatIntent, exactReplyText, needsLivePriceTool, livePriceNote } from '../lib/chat-intent.mjs';
 import { classifyTaskRoute } from '../lib/task-routing.mjs';
 import { hasTaskReport } from '../lib/task-report.mjs';
 import { isPromiseOnlyReply } from '../lib/reply-guard.mjs';
@@ -50,12 +50,27 @@ describe('exactReplyText / classifyChatIntent', () => {
       'list 3 facts about cats',
       'yo whats up',
       "hey how's it going",
-      'what is bitcoin price',
       'whats the weather today',
       'what is the latest Node.js version',
     ]) {
       assert.equal(classifyChatIntent(prompt).chat, true, prompt);
     }
+    for (const prompt of [
+      'what is bitcoin price',
+      'What is the price of Bitcoin right now?',
+      'What is BTC worth today?',
+      'What is the price of Ethereum?',
+    ]) {
+      const r = classifyChatIntent(prompt);
+      assert.equal(r.chat, true, `${prompt}: ${r.reason}`);
+      assert.equal(r.toolLane, 'price', prompt);
+      assert.equal(r.reason, 'live price needs a tool', prompt);
+      assert.equal(needsLivePriceTool(prompt), true, prompt);
+    }
+    assert.equal(needsLivePriceTool('what is the latest Node.js version'), false);
+    assert.equal(needsLivePriceTool('whats the weather today'), false);
+    assert.match(livePriceNote('What is the price of Bitcoin right now?'), /"action":"price","coin":"BTC"/);
+    assert.match(livePriceNote('What is BTC worth today?'), /Never state a price from memory/i);
     for (const prompt of [
       'Create src/slugify.mjs exporting slugify(text)',
       'run the tests',

@@ -128,7 +128,7 @@ import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
 import { formatRouteDecision } from '../lib/fast-routing.mjs';
 import { selectIdleFlagship, selectWorkhorseReviewer, shouldPlanWithFlagship, parseReview, reviewNote, REVIEW_SCHEMA_HINT, FLAGSHIP_PLAN_BUDGET_MS, FLAGSHIP_REVIEW_BUDGET_MS, WORKHORSE_REVIEW_BUDGET_MS } from '../lib/flagship-role.mjs';
 import { PLAN_SCHEMA_HINT, parseStructuredPlan } from '../lib/efficiency.mjs';
-import { classifyChatIntent, isReadOnlyBalanceQuestion, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION, PROMISE_ANSWER_CORRECTION } from '../lib/chat-intent.mjs';
+import { classifyChatIntent, isReadOnlyBalanceQuestion, needsLivePriceTool, livePriceCoin, livePriceNote, LIVE_PRICE_CORRECTION, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION, PROMISE_ANSWER_CORRECTION } from '../lib/chat-intent.mjs';
 import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, autopilotEvidence, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, snapshotObjectiveFiles, snapshotWorkspaceEvidence, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
@@ -2005,6 +2005,60 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     printAnswer(chatIntent.exact);
     return chatIntent.exact;
   }
+  // Live price lane: run the price tool directly for a classified live-price
+  // question and answer with its real result (or an honest could-not-fetch
+  // line). No model call, no task loop, no project check, no guessed price.
+  if (chatIntent.chat && chatIntent.toolLane === 'price' && needsLivePriceTool(chatPrompt) &&
+      !agent.isSubagent && agent.autopilot !== true && !agent.toolRunner) {
+    const coin = livePriceCoin(chatPrompt);
+    if (coin) {
+      const startedMs = Date.now();
+      let priceRes;
+      try {
+        const { fetchPrices } = await import('../lib/cc-crypto.mjs');
+        priceRes = await fetchPrices([coin], { fetchImpl: agent.priceFetchImpl || globalThis.fetch });
+      } catch (err) {
+        priceRes = { ok: false, error: err?.message || String(err) };
+      }
+      const live = priceRes?.ok === true ? priceRes.prices?.[coin] : null;
+      const ok = Boolean(live && Number.isFinite(Number(live.cad)) && Number(live.cad) > 0);
+      let priceAnswer;
+      if (ok) {
+        const fmt = (n) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+        const usd = live.usd != null && Number.isFinite(Number(live.usd)) && Number(live.usd) > 0
+          ? ` / $${fmt(live.usd)} USD` : '';
+        priceAnswer = `${coin} $${fmt(live.cad)} CAD${usd} (${priceRes.source} @ ${live.fetchedAt})`;
+      } else {
+        const why = String(priceRes?.error || 'price tool returned no usable price').split('\n')[0].slice(0, 180);
+        priceAnswer = `I could not fetch a live ${coin} price right now (${why}). No price was guessed.`;
+      }
+      metrics.stopReason = 'model_answer';
+      metrics.verification = 'not_run';
+      metrics.plainChat = true;
+      metrics.livePriceToolUsed = true;
+      metrics.livePriceChecked = ok;
+      metrics.livePriceUnavailable = !ok;
+      const priceRoute = { id: 'money-price', provider: 'local', source: 'local' };
+      metrics.lastResponseRoute = priceRoute;
+      recordReportRoute(metrics.reportRoutes, 'local/money-price', 'used');
+      const priceUsed = (metrics.routesUsed ||= []);
+      if (!priceUsed.some((r) => r.provider === 'local' && r.id === 'money-price')) {
+        priceUsed.push({ provider: 'local', id: 'money-price', steps: 1 });
+      }
+      if (agent.verbose) console.log(C.dim('  [route] answered by local/money-price (price tool; no model call needed)'));
+      if (agent.usageLedger) {
+        await agent.usageLedger.record({
+          model: { provider: 'local', id: 'money-price', label: 'local live price tool', free: true },
+          estimate: { prompt: estimateTokens(chatPrompt), completion: estimateTokens(priceAnswer) },
+          tools: [{ name: 'money', calls: 1, durationMs: Date.now() - startedMs }],
+          wallMs: Date.now() - startedMs,
+        }).catch(() => {});
+      }
+      messages.push({ role: 'assistant', content: priceAnswer });
+      printAnswer(priceAnswer);
+      return priceAnswer;
+    }
+  }
   // Checkpoint before turn-path lanes (2026-12-24): one-shot early
   // lanes checkpointed in bin (#374) but REPL turn lanes returned
   // before saveTaskCheckpoint existed, so a kill during a lane (or
@@ -3333,9 +3387,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // Money playbook (Dec 17): card-to-crypto/wallet tasks research
   // providers live and do exact fee math before any buy; offered
   // card/seed/key material is refused + redirected, never recorded.
+  const livePrice = resumedContinuation ? null : livePriceNote(originalRequest);
+  const livePriceAsk = Boolean(livePrice);
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
-  const layered = [money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
-  if (chatIntent.chat) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
+  const layered = [livePrice, money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
+  if (chatIntent.chat && !livePriceAsk) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
   else {
     const startNote = integrationNote ? (layered ? `${integrationNote}\n${layered}` : integrationNote)
       : searchFirst ? '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '')
@@ -3364,6 +3420,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // gate, then the turn stops as incomplete instead of looping.
   let citationNudges = 0;
   let groundingNudges = 0;
+  let livePriceNudges = 0;
+  let livePriceToolTried = false;
   const evidenceLedger = new EvidenceLedger();
   const hadRealReadOrCheck = () => (metrics.summaryChecks || []).some((c) => c.status === 'passed') ||
     evidenceLedger.live().some((e) => !e.authored && (
@@ -6718,7 +6776,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // nothing — no file, no command, no check. One correction, then
     // the turn concludes with whatever text it has (or a plain
     // failure line), never a task loop over a chat prompt.
-    if (chatIntent.chat && reply.toolCalls.length) {
+    if (chatIntent.chat && !livePriceAsk && reply.toolCalls.length) {
       metrics.chatToolAttempts = (metrics.chatToolAttempts || 0) + 1;
       if (metrics.chatToolAttempts >= 2) {
         const text = String(reply.text ?? '').trim();
@@ -6742,7 +6800,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // A simple ask must get the answer, never "I'll work on it": a
     // promise-only reply is not accepted, not printed, rejected once with
     // a plain answer-now instruction (no plan, no tools), then honest stop.
-    if (chatIntent.chat && !reply.toolCalls.length && isPromiseOnlyReply(reply.text)) {
+    if (chatIntent.chat && !livePriceAsk && !reply.toolCalls.length && isPromiseOnlyReply(reply.text)) {
       metrics.promiseReplies = (metrics.promiseReplies || 0) + 1;
       const promiseText = String(reply.text ?? '');
       if (messages.at(-1) === reply.assistantMessage) messages.pop();
@@ -6866,6 +6924,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         messages.push({ role: 'user', content: '[Design] Do not ask the user that question and do not pause for an answer. Pick the most likely option, state the assumption in one line, and build it now with the tools. Auto-approve is on.' });
         stillWorking = true;
         continue;
+      }
+      // A live price question must use the price/search tool first, never
+      // answer from memory. One nudge asks for the tool; if no tool runs,
+      // replace the reply with an honest could-not-fetch line.
+      if (livePriceAsk && !livePriceToolTried) {
+        if (livePriceNudges < 1) {
+          livePriceNudges += 1;
+          if (!cleanScreen) console.log(C.amber('  [live-price] No live price tool ran; asking for the price tool instead of a memory answer.'));
+          messages.push({ role: 'user', content: LIVE_PRICE_CORRECTION });
+          stillWorking = true;
+          continue;
+        }
+        const honest = 'I could not fetch a live price right now: neither the price tool nor web search returned a price.';
+        if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: honest };
+        reply.text = honest;
+        metrics.livePriceUnavailable = true;
       }
       // A final answer after an unrecovered tool error is the "first error
       // stops it" failure: hand the actual error back and ask for a
@@ -7774,7 +7848,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // evidence, delete the claim, or label it unverified. Past
       // the bound the answer ships qualified, never fake-verified,
       // and never as a refusal.
-      if ((agent.qualityGates || agent.autopilot) && !chatIntent.chat && !progress.blocked && reply.text?.trim() && !progress.recon) { // grounding skips plain direct answers; citation gate is additive. Autopilot cycles run this cheap local claim check even scripted (audit449), so grounding-off never silently verifies.
+      if ((agent.qualityGates || agent.autopilot) && (!chatIntent.chat || livePriceAsk) && !progress.blocked && reply.text?.trim() && !progress.recon) { // grounding skips plain direct answers; citation gate is additive. Autopilot cycles run this cheap local claim check even scripted (audit449), so grounding-off never silently verifies.
         workStatus.checkingClaims?.('checking claims against evidence');
         for (const f of flow.fetchedSources || []) {
           if (!evidenceLedger.entries.some((e) => e.source === f.url)) {
@@ -7890,7 +7964,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.grounding = 'failed';
           // Current-facts chat has its own bounded citation gate
           // below; grounding labels there instead of double-nudging.
-          if (!chatCitationsRequired(flow) && groundingNudges < 2 && claimFinishNudge('grounding')) {
+          if ((!chatCitationsRequired(flow) || livePriceAsk) && groundingNudges < 2 && claimFinishNudge('grounding')) {
             groundingNudges += 1;
             if (!cleanScreen) console.log(C.amber(`  [grounding] ${groundingIssues.length} claim(s) with no tool evidence; asking for evidence or an unverified label (round ${groundingNudges}/2).`));
             messages.push({ role: 'user', content: groundingNudge({ issues: groundingIssues }, { round: groundingNudges }) });
@@ -7919,6 +7993,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           // the repaired pass in autopilot evidence.
           delete metrics.groundingIssues;
           metrics.grounding = 'passed';
+          if (livePriceAsk && livePriceToolTried) metrics.livePriceChecked = true;
           recordSummaryCheck(metrics.summaryChecks, 'grounding check against tool evidence', 'passed');
         }
         metrics.evidenceSnapshot = evidenceLedger.snapshot();
@@ -7931,7 +8006,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // of looping or blessing an uncited current-facts answer.
       // Plain chat without current facts, coding turns, recon, and
       // clarifying questions are never gated here.
-      if (agent.qualityGates && !chatIntent.chat && !progress.outputFile && !progress.coding &&
+      if (agent.qualityGates && !chatIntent.chat && !livePriceAsk && !progress.outputFile && !progress.coding &&
           !changed.size && !progress.blocked && !progress.recon &&
           chatCitationsRequired(flow) && reply.text?.trim() &&
           !/\?\s*$/.test(reply.text.trim())) {
@@ -8472,6 +8547,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       for (const call of reply.toolCalls) {
         heldResults.set(call, `MONEY_LANE_DONE: ${metrics.moneyLane.file} was already written with exact decimals and money-report-check passed. Do not call tools or rewrite it; reply now with a short plain-words explanation of the checked report.`);
         if (!cleanScreen) console.log(C.amber(`  [money-lane] Held ${call.name}; report is already written and checked.`));
+      }
+    }
+    // Live price answers need only the price or search tools. Hold shell,
+    // file and other calls so a price question cannot burn its small chat
+    // window on curl/echo/read loops.
+    if (livePriceAsk && reply.toolCalls.length) {
+      for (const call of reply.toolCalls) {
+        const priceCall = call.name === 'web_search' || call.name === 'fetch_url' ||
+          (call.name === 'money' && ['price', 'cc_compare'].includes(String(call.args?.action || '')));
+        if (priceCall) continue;
+        heldResults.set(call, 'LIVE_PRICE_TOOL: only the money price tool ({"action":"price","coin":"' +
+          (livePriceCoin(originalRequest) || 'BTC') + '"}) or web_search/fetch_url may run for this live price question. Call the price tool now; if no tool returns a price, say plainly that you could not fetch one.');
+        if (!cleanScreen) console.log(C.amber(`  [live-price] Held ${call.name}; use the money price tool or web_search.`));
       }
     }
     if (reply.toolCalls.length && !metrics.moneyLane?.ok) {
@@ -9873,6 +9961,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         call.name === 'bash' || call.name === 'run_tests' ? call.args?.command : '',
         ['todo_write','task','web_search','search','fetch_url','remember','json_query','http_request','money','cc_crypto','wallet'].includes(call.name) ? JSON.stringify(call.args ?? {}) : '',
       ].filter((x) => typeof x === 'string' && x).join('\n');
+      if (livePriceAsk && (
+        call.name === 'web_search' || call.name === 'fetch_url' ||
+        (call.name === 'money' && ['price', 'cc_compare'].includes(String(call.args?.action || '')))
+      )) livePriceToolTried = true;
       if (ok && !isToolErrorResult(result) && !((call.name === 'bash' || call.name === 'run_tests') && exitCodeOf(result) !== 0)) evidenceLedger.add({
         // Money figures derived from model args (or paper/unverified
         // records) are authored, never credible evidence; only
@@ -16442,6 +16534,7 @@ async function main(workspaceOverride = null) {
           provider: reportedModel.provider,
           source: reportedModel.source,
           answeredBy,
+          winningRoute: answeredBy,
           requestedModel: model.id,
           requestedProvider: model.provider,
           steps: reasoning.maxSteps, // backward-compatible configured budget
@@ -16493,8 +16586,9 @@ async function main(workspaceOverride = null) {
         durationMs,
         numTurns,
         sessionId: session.meta.id || null,
-        model,
+        model: reportedModel,
         answeredBy,
+        winningRoute: answeredBy,
                 stopReason: metrics.stopReason || autopilot?.reason || null,
         completionState: completion.state,
         completion: {
