@@ -13,6 +13,9 @@ import { runBusinessMoneyLane } from '../lib/business-money-lane.mjs';
 import { completionState } from '../lib/completion-state.mjs';
 import { turn } from '../bin/termux-code.mjs';
 import { Exchange } from '../lib/exchange/engine.mjs';
+import { classifyChatIntent, isReadOnlyBalanceQuestion } from '../lib/chat-intent.mjs';
+import { isMoneyActionTask, checkMoneyActionReadiness } from '../lib/money-report-check.mjs';
+import { detectMoneyMode } from '../lib/money-lane.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tc-money-audit-'));
 const priceFetch = async () => ({
@@ -118,4 +121,41 @@ test('audit 2: withdrawSettle binds the verified landing amount and never throws
   const again = ex.withdrawSettle('j', 'ETH', '0.5', { txHash: hash, landing: { ...baseProof, amount: '0.5' } });
   assert.equal(again.ok, false, 'a second settle returns ok false, not an uncaught throw');
   assert.match(again.error, /insufficient balance/);
+});
+
+test('audit 4: payout asks are money actions, plain coin balance questions stay chat', () => {
+  for (const prompt of [
+    'payout 500 CAD to my bank',
+    'payout 500 CAD to my wallet',
+    'Send a payout of $500 to my wallet',
+    'disburse 200 USDC to my wallet',
+    'payouts 300 CAD to my bank',
+  ]) {
+    assert.equal(isMoneyActionTask(prompt), true, prompt);
+  }
+  const readiness = checkMoneyActionReadiness({ prompt: 'payout 500 CAD to my bank', report: 'ready', sources: '' });
+  assert.equal(readiness.required, true);
+  assert.equal(readiness.ok, false, 'a bare ready payout reply is not ready');
+
+  for (const prompt of ['Check my BTC balance', 'Show my ETH balance']) {
+    assert.equal(isReadOnlyBalanceQuestion(prompt), true, prompt);
+    assert.equal(classifyChatIntent(prompt).chat, true, prompt);
+    assert.equal(detectMoneyMode(prompt), 'balance', prompt);
+  }
+  const withAddress = 'Check my BTC balance for bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
+  assert.equal(isReadOnlyBalanceQuestion(withAddress), false, 'address balance check may run read-only');
+  assert.equal(classifyChatIntent(withAddress).chat, false, 'address balance check is not chat-only');
+  const root = tmp();
+  try {
+    assert.equal(runBusinessMoneyLane(root, withAddress, { stateDir: tmp() }), null, 'no evidence lane hijack');
+    assert.deepEqual(fs.readdirSync(root), [], 'no file written for a read-only balance check');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  assert.equal(detectMoneyMode('Cash out my USDC to CAD'), 'cashout');
+  assert.equal(detectMoneyMode('Pay me out 200 USDC to 0x742d35Cc6634C0532925a3b844Bc454e4438f44e'), 'cashout');
+  assert.equal(detectMoneyMode('payout 500 CAD to my bank'), 'cashout');
+  assert.equal(detectMoneyMode('Swap 1 ETH to USDC'), 'swap');
+  assert.equal(detectMoneyMode('Send 0.01 BTC to bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'), 'transfer');
 });
