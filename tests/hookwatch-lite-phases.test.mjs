@@ -189,7 +189,7 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     const p3Bad = await verifyPhase(root, phase('P3'), opts());
     assert.equal(p3Bad.ok, false);
     assert.match(p3Bad.reason, /serve/);
-    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), `import { server } from '../server.mjs';\nconst cmd = process.argv[2];\nif (cmd === 'serve') server.listen(0, '127.0.0.1');\n`);
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), `import { server } from '../server.mjs';\nconst cmd = process.argv[2];\n// --help text and replay command\nif (cmd === 'serve') server.listen(0, '127.0.0.1');\n`);
     assert.equal(await ok('P3'), true);
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc + 'server.listen(3000);\n');
     const p3Auto = await verifyPhase(root, phase('P3'), opts());

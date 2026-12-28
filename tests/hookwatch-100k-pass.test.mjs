@@ -10,7 +10,10 @@ import path from 'node:path';
 import { stagedWaitPolicy, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { routeTimeoutMsFor } from '../lib/failover.mjs';
 import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
-import { fallbackHookwatchCanaries, fallbackHookwatchIndex, fallbackHookwatchPackageJson } from '../lib/hookwatch-deliverable-fallback.mjs';
+import { fallbackHookwatchCanaries, fallbackHookwatchCli, fallbackHookwatchIndex, fallbackHookwatchPackageJson, fallbackHookwatchTest } from '../lib/hookwatch-deliverable-fallback.mjs';
+import { verifyPhase } from '../lib/phase-checkpoint.mjs';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { smokeGeneratedApp } from '../benchmarks/hookwatch-evidence.mjs';
 import { stageBigPrompt } from '../lib/prompt-input.mjs';
 import { turn } from '../bin/termux-code.mjs';
@@ -67,6 +70,79 @@ test('deterministic server.mjs smoke passes when correct and fails when it canno
   }
 });
 
+test('CLI has a real replay command with help text, a generated test and an SSRF refusal path', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hookwatch-cli-'));
+  const sink = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => { sink.hits.push(body); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); });
+  });
+  sink.hits = [];
+  const runCli = (app, args, env) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(app, 'bin', 'hookwatch.js'), ...args], {
+      cwd: app, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+    child.on('error', (err) => resolve({ status: 1, stdout, stderr: String(err) }));
+    child.on('close', (code) => resolve({ status: code === null ? 1 : code, stdout, stderr }));
+  });
+  try {
+    const text = await fs.readFile(path.join('benchmarks', 'hookwatch-prompt-100k.txt'), 'utf8');
+    const ctx = await stageBigPrompt(text, root);
+    const base = path.join(root, 'hookwatch');
+    await fs.mkdir(path.join(base, 'bin'), { recursive: true });
+    await fs.mkdir(path.join(base, 'test'), { recursive: true });
+    await fs.writeFile(path.join(base, 'server.mjs'), fallbackHookwatchServer({ base: 'hookwatch' }), 'utf8');
+    await fs.writeFile(path.join(base, 'CANARIES.md'), fallbackHookwatchCanaries(ctx.canaries), 'utf8');
+    await fs.writeFile(path.join(base, 'package.json'), fallbackHookwatchPackageJson(), 'utf8');
+    await fs.writeFile(path.join(base, 'index.html'), fallbackHookwatchIndex(), 'utf8');
+
+    // Old CLI without replay/--help is rejected by the P3 gate.
+    const p3 = ctx.phases.find((p) => p.id === 'P3');
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), "import { createServer } from '../server.mjs';\nif (process.argv[2] === 'serve') createServer().listen(0, '127.0.0.1');\n", 'utf8');
+    const oldGate = await verifyPhase(root, p3, { commands: [], canaries: ctx.canaries });
+    assert.equal(oldGate.ok, false);
+    assert.match(oldGate.reason, /replay|--help/i);
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), fallbackHookwatchCli(), 'utf8');
+    const newGate = await verifyPhase(root, p3, { commands: [], canaries: ctx.canaries });
+    assert.equal(newGate.ok, true, newGate.reason);
+
+    const dataDir = path.join(root, 'data');
+    await fs.mkdir(dataDir, { recursive: true });
+    const event = { id: 'evt-cli-1', source: 'demo', method: 'POST', receivedAt: new Date().toISOString(), headers: { 'content-type': 'application/json' }, bodyText: '{"cli":true}', contentType: 'application/json', payloadSha256: 'abc', signatureResult: 'absent', replayCount: 0 };
+    await fs.writeFile(path.join(dataDir, 'events.jsonl'), JSON.stringify(event) + '\n', 'utf8');
+
+    const help = await runCli(base, ['--help'], {});
+    assert.equal(help.status, 0, help.stderr);
+    for (const name of ['serve', 'list', 'show', 'replay', 'export']) assert.match(help.stdout, new RegExp(name));
+
+    await new Promise((resolve) => sink.listen(0, '127.0.0.1', resolve));
+    const sinkUrl = `http://127.0.0.1:${sink.address().port}/sink`;
+    const replayed = await runCli(base, ['replay', event.id, '--to', sinkUrl, '--json'], { HOOKWATCH_DATA_DIR: dataDir, HOOKWATCH_ALLOW_PRIVATE: '1' });
+    assert.equal(replayed.status, 0, replayed.stderr || replayed.stdout);
+    const out = JSON.parse(replayed.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.finalStatus, 200);
+    assert.equal(sink.hits.length, 1);
+    assert.match(await fs.readFile(path.join(dataDir, 'replay_log.jsonl'), 'utf8'), /evt-cli-1/);
+
+    const refused = await runCli(base, ['replay', event.id, '--to', 'http://127.0.0.1:9/hook', '--json'], { HOOKWATCH_DATA_DIR: dataDir, HOOKWATCH_ALLOW_PRIVATE: '' });
+    assert.notEqual(refused.status, 0, 'SSRF refusal must exit non-zero');
+    assert.match(refused.stdout + refused.stderr, /ssrf_blocked/);
+
+    // The generated test template exercises CLI --help and CLI replay too.
+    const generatedTest = fallbackHookwatchTest(ctx.canaries);
+    assert.match(generatedTest, /--help/);
+    assert.match(generatedTest, /\['replay', created\.body\.id, '--to'/);
+  } finally {
+    await new Promise((resolve) => sink.listening ? sink.close(resolve) : resolve());
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('a weak model build lands missing test, README and RESEARCH deliverables through real deterministic fallbacks', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hookwatch-fallbacks-'));
   try {
@@ -80,13 +156,7 @@ test('a weak model build lands missing test, README and RESEARCH deliverables th
     await fs.writeFile(path.join(base, 'package.json'), fallbackHookwatchPackageJson(), 'utf8');
     await fs.writeFile(path.join(base, 'server.mjs'), fallbackHookwatchServer({ base: 'hookwatch' }), 'utf8');
     await fs.writeFile(path.join(base, 'index.html'), fallbackHookwatchIndex(), 'utf8');
-    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), [
-      "import { createServer } from '../server.mjs';",
-      "const cmd = process.argv[2] || (process.argv.includes('--help') ? '--help' : '');",
-      "if (cmd === 'serve') { const s = createServer(); s.listen(0, '127.0.0.1'); }",
-      '// replay command and --help text',
-      '',
-    ].join('\n'), 'utf8');
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), fallbackHookwatchCli(), 'utf8');
     const metrics = {};
     let calls = 0;
     const model = { id: 'weak', provider: 'kilo', auth: 'none', label: 'weak uncensored' };
