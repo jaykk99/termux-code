@@ -181,7 +181,8 @@ test('AbliteratedAI daily cap counts 20 requests then rests and fails over; rese
     assert.equal(row.capped, true);
 
     // Next UTC day resets the counter and allows the bonus route again.
-    const tomorrow = Date.UTC(2026, 11, 28, 0, 0, 5);
+    const now = new Date();
+    const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 5);
     const nextDay = await reserveNoSignupCall('abliteratedai', { env: process.env, now: tomorrow });
     assert.equal(nextDay.ok, true);
     assert.equal(nextDay.requests, 1);

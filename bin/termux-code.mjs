@@ -5371,8 +5371,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // the model for more writes to the same files.
     if (Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length &&
         !currentPendingPhase() && phaseFailed.size > 0 &&
-        (stagedPromptContext.phases.every((p) => phaseFailed.has(p.id)) ||
-          stagedPromptContext.phases.every((p) => phaseFailed.has(p.id) || phaseDone.has(p.id)))) {
+        stagedPromptContext.phases.every((p) => phaseFailed.has(p.id))) {
       const blocked = announceStagedBlocked({ stopReason: 'phase_blocked' });
       metrics.remainingDeliverables = [...new Set([
         ...(metrics.remainingDeliverables || []),
