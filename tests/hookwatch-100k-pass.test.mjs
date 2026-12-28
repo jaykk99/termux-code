@@ -4,8 +4,13 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { stagedWaitPolicy, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { routeTimeoutMsFor } from '../lib/failover.mjs';
+import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
+import { smokeGeneratedApp } from '../benchmarks/hookwatch-evidence.mjs';
 
 test('staged wait policy caps per-call and step waits even when maxCallMs is larger', () => {
   const policy = resolveTimeouts({}, {}, 900, 900, 120);
@@ -34,4 +39,26 @@ test('staged wait policy caps per-call and step waits even when maxCallMs is lar
   assert.equal(plain.stepWaitMs, 900_000, 'non-staged provider wait is unchanged');
   assert.equal(plain.maxAttempts, undefined);
   assert.ok(TIMEOUT_DEFAULTS.firstTokenMs >= 30_000);
+});
+
+test('deterministic server.mjs smoke passes when correct and fails when it cannot serve', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hookwatch-smoke-'));
+  const good = path.join(root, 'good');
+  const bad = path.join(root, 'bad');
+  try {
+    await fs.mkdir(good, { recursive: true });
+    await fs.mkdir(bad, { recursive: true });
+    await fs.writeFile(path.join(good, 'server.mjs'), fallbackHookwatchServer(), 'utf8');
+    const passed = await smokeGeneratedApp(good);
+    assert.equal(passed.ok, true, passed.reason || 'deterministic server.mjs must answer the smoke check directly');
+    assert.ok(passed.checks.includes('HMAC valid/invalid/absent'));
+
+    // A bad build that exits without listening must still fail the same smoke.
+    await fs.writeFile(path.join(bad, 'server.mjs'), "export function createServer() { return null; }\nprocess.exit(0);\n", 'utf8');
+    const failed = await smokeGeneratedApp(bad);
+    assert.equal(failed.ok, false, 'a server.mjs that never listens must fail the smoke check');
+    assert.match(failed.reason, /did not become ready|exit 0|entrypoint/i);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
