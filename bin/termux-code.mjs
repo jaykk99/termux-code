@@ -125,6 +125,7 @@ import { destructiveShellReason } from '../lib/destructive.mjs';
 import { parseTodoBoard, countTodoBoardSteps, planKey, planTitle, planLines, planRecord, PLAN_STEPS_MAX } from '../lib/task-plan.mjs';
 import { effortConfig, effortInstruction } from '../lib/effort.mjs';
 import { classifyTaskRoute, routingEnabled } from '../lib/task-routing.mjs';
+import { formatRouteDecision } from '../lib/fast-routing.mjs';
 import { selectIdleFlagship, selectWorkhorseReviewer, shouldPlanWithFlagship, parseReview, reviewNote, REVIEW_SCHEMA_HINT, FLAGSHIP_PLAN_BUDGET_MS, FLAGSHIP_REVIEW_BUDGET_MS, WORKHORSE_REVIEW_BUDGET_MS } from '../lib/flagship-role.mjs';
 import { PLAN_SCHEMA_HINT, parseStructuredPlan } from '../lib/efficiency.mjs';
 import { classifyChatIntent, isReadOnlyBalanceQuestion, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION, PROMISE_ANSWER_CORRECTION } from '../lib/chat-intent.mjs';
@@ -1315,6 +1316,14 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     bigPromptFastFallback: Boolean(opts.bigPromptFastFallback),
     seatFirst: routed || opts.manualModel ? undefined : model,
     routeClass: routed ? opts.routeClass : undefined,
+    // Fast-route preference (owner brief 2026-12-28) must survive this
+    // option projection; dropping it here silently restored the legacy
+    // order and sent task calls to slow Inferway again.
+    fastRoutePreference: opts.fastRoutePreference,
+    requiresTools: opts.requiresTools,
+    promptChars: opts.promptChars,
+    maxOutputTokens: opts.maxOutputTokens,
+    callPurpose: opts.callPurpose,
     // Recorded first-attempt health reorders the walk within its
     // structural bands (never under the manual pin above, never
     // promoting venice-guest) and every attempt records back.
@@ -14687,7 +14696,19 @@ async function main(workspaceOverride = null) {
       // Failover emits a retry event for narration; printing here too
       // would say the same retry twice.
       onRetry: onProviderEvent ? () => {} : printRetry,
-      onEvent: onProviderEvent || undefined,
+      // Real per-call route decision (owner brief 2026-12-28): print the
+      // candidate ranking and each kept/dropped attempt with wait spent,
+      // then forward the event to the turn narration as before.
+      onEvent: (event) => {
+        try {
+          if (state.verbose && event?.type === 'route-plan') {
+            console.log(C.dim('  ' + formatRouteDecision(event)));
+          } else if (state.verbose && event?.type === 'route-decision') {
+            console.log(C.dim(`  [route-decision] call=${event.callPurpose || 'task'} ${event.decision || 'kept'} ${event.provider}/${event.modelId} wait=${((Number(event.waitMs) || 0) / 1000).toFixed(2)}s${event.reason ? ` reason=${event.reason}` : ''}`));
+          }
+        } catch { /* decision narration must not break a call */ }
+        onProviderEvent?.(event);
+      },
       onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: perCallWaitMs, timeouts: callTimeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
       onSwarmAttempt: (a) => sessionSwarmTiming.noteRouteCall({
         ok: a.ok,
@@ -14717,6 +14738,18 @@ async function main(workspaceOverride = null) {
     chainOpts.guestAttempted = narrationOpts?.guestAttempted;
     chainOpts.routeHealth = sessionRouteHealth;
     chainOpts.swarmHealth = sessionSwarmHealth;
+    // Fast-route preference for every task, subagent, repair and money
+    // call (owner brief 2026-12-28): rank healthy routes by live-measured
+    // speed that can take this prompt and these tools. Internal side
+    // prompts (summarize/compact with an empty tool scope) do not need
+    // native tool calls, so they are not dropped by the capability gate.
+    const callToolList = Array.isArray(narrationOpts?.toolScope?.toolNames) ? narrationOpts.toolScope.toolNames : null;
+    const noToolsScope = callToolList !== null && callToolList.length === 0;
+    chainOpts.fastRoutePreference = !chainOpts.manualModel;
+    chainOpts.requiresTools = !internal && !noToolsScope;
+    chainOpts.promptChars = msgs.reduce((n, m) => n + String(m?.content ?? '').length, 0);
+    chainOpts.maxOutputTokens = Number(cfg?.maxTokens) || 2048;
+    chainOpts.callPurpose = narrationOpts?.callPurpose || (internal ? 'internal' : msgs === messages ? 'task' : 'support');
     // Queue-aware phase routing: race the best few healthy uncensored
     // routes (named Horde workers including GLM-Steam-320B when usable,
     // plus the proven uncensored routes) for each model call at the same
@@ -15510,7 +15543,7 @@ async function main(workspaceOverride = null) {
       // Subagents draw from the same live swarm pool as the main agent:
       // no task type is pinned to one route.
       (opts) => completeFor(sub, null, inToolScope(allowedTools),
-        guestAttempted ? { ...(opts || {}), guestAttempted } : opts),
+        { ...(opts || {}), callPurpose: 'subagent', ...(guestAttempted ? { guestAttempted } : {}) }),
       { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken },
       // No spawn: a sub-agent must not start another one, or a misbehaving
       // model can nest tasks until the step budget is the only limit.
