@@ -13,7 +13,7 @@ import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runTool, run as runCommand, syntaxCheckText, TOOL_SCHEMA, taskToolScope, bigTaskToolScope } from '../lib/tools.mjs';
@@ -113,7 +113,7 @@ import { EvidenceLedger, checkClaims, qualifyUnsupported, qualifyCertaintyClaims
 import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliverable-discovery.mjs';
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
-import { loadRouteHealth, persistRouteHealth, attachProviderParks, attachExactToolStore } from '../lib/route-health-store.mjs';
+import { loadRouteHealth, persistRouteHealth, attachProviderParks, attachModelParks, attachExactToolStore } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
@@ -1344,6 +1344,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     // option projection; dropping it here silently restored the legacy
     // order and sent task calls to slow Inferway again.
     fastRoutePreference: opts.fastRoutePreference,
+    allowTextToolFallback: opts.allowTextToolFallback === true,
     requiresTools: opts.requiresTools,
     promptChars: opts.promptChars,
     maxOutputTokens: opts.maxOutputTokens,
@@ -14127,6 +14128,9 @@ async function main(workspaceOverride = null) {
   // a 429 earned by any instance parks the provider for all of
   // them until expiry, instead of each re-burning the front rung.
   attachProviderParks(tracker);
+  // Route/model parks persist too (round 4): 403/401 and timeout make
+  // that exact route "not this route now" for the next auto-continue slice.
+  attachModelParks(tracker);
   // No daily venice-guest park is seeded: a cap switches guest model/browser
   // session and the task continues; the next request starts fresh.
   // Models a provider rejected as unknown (BAD_MODEL) this session,
@@ -14983,7 +14987,9 @@ async function main(workspaceOverride = null) {
   // Queue race session state (2026-12-19): sticky fast routes,
   // identical-prompt cache, queue/generation timing. Session-lived
   // like route health; race itself is bounded in lib/queue-race.mjs.
-  const sessionStickyRoutes = new StickyRoutes();
+  const sessionStickyRoutes = new StickyRoutes({
+    file: path.join(root, '.termux-code', 'sticky-routes.json'),
+  });
   const sessionPromptCache = new PromptResultCache();
   const sessionTiming = new TimingLedger();
   // Live provider swarm state shared by planner, main agent, subagents,
@@ -15011,6 +15017,17 @@ async function main(workspaceOverride = null) {
       primary = pool[0];
     }
     const chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
+    // Sticky last-good route is scoped per (original prompt, current model)
+    // and persisted in the workspace, so a resumed auto-continue slice in a
+    // new process starts with the route that already answered this prompt.
+    const stickyPromptMsg = (Array.isArray(msgs) ? msgs : []).find((m) => m?.role === 'user' && typeof m.content === 'string');
+    const stickyPromptKey = stickyPromptMsg
+      ? createHash('sha256').update(stickyPromptMsg.content).digest('hex').slice(0, 16)
+      : (currentSessionId || 'session');
+    try {
+      sessionStickyRoutes.setScope(`${stickyPromptKey}:${primary?.provider || ''}/${primary?.id || ''}`);
+    } catch { /* sticky persistence is advisory */ }
+    try { tracker.refreshModelParks?.(); } catch { /* advisory */ }
     const effort = state.turnEffort;
     const onProviderEvent = typeof narrationOpts?.onProviderEvent === 'function'
       ? narrationOpts.onProviderEvent : null;
@@ -15093,6 +15110,9 @@ async function main(workspaceOverride = null) {
     const callToolList = Array.isArray(narrationOpts?.toolScope?.toolNames) ? narrationOpts.toolScope.toolNames : null;
     const noToolsScope = callToolList !== null && callToolList.length === 0;
     chainOpts.fastRoutePreference = !chainOpts.manualModel;
+    // Direct-keyless fallback only: a configured gateway (including local stub
+    // gateways in tests) must stay hermetic instead of reaching live routes.
+    chainOpts.allowTextToolFallback = !internal && !cfg.gateway;
     chainOpts.requiresTools = !internal && !noToolsScope;
     chainOpts.promptChars = msgs.reduce((n, m) => n + String(m?.content ?? '').length, 0);
     chainOpts.maxOutputTokens = Number(cfg?.maxTokens) || 2048;
@@ -15305,8 +15325,10 @@ async function main(workspaceOverride = null) {
     // Seed once per step: chain re-walks must not re-poll a seed
     // job the first walk already consumed/faulted/preserved.
     let seedSpent = false;
+    const callTimingStarted = Date.now();
+    let callOutcome = null;
     try {
-      return await withProviderWaitLimit(
+      const reply = await withProviderWaitLimit(
         (signal, outputStarted) => retryChainWalk(
           () => {
             const optsForWalk = { ...(narrationOpts || {}), guestAttempted,
@@ -15360,6 +15382,8 @@ async function main(workspaceOverride = null) {
           parentSignal: activeTurnSignal ?? activeTurnAbort?.signal,
         },
       );
+      callOutcome = { model: reply?.model ?? reply?.responseRoute ?? null };
+      return reply;
     } catch (err) {
       // The outer wait timer can fire before an in-flight attempt hands back a
       // FailoverError. Report only earlier, completed attempts and only their
@@ -15373,10 +15397,21 @@ async function main(workspaceOverride = null) {
         // The final walk still determines the outcome and retry policy.
         err.providerAttemptDetails = safeProviderAttemptLines(completedFailures);
       }
+      callOutcome = { err };
       throw err;
     } finally {
       // Provider wait is counted apart from app time for every step.
       sessionSwarmTiming.endProviderWait();
+      // Per-call wait line (owner brief round 4): every model call prints
+      // how long it waited and which route answered or why it failed.
+      if (state.verbose) {
+        const waitS = Math.max(0, Date.now() - callTimingStarted) / 1000;
+        const route = callOutcome?.model
+          ? `${callOutcome.model.provider || callOutcome.model.source || '?'}/${callOutcome.model.id || '?'}`
+          : 'none';
+        const why = callOutcome?.err ? ` reason=${providerFailureKind(callOutcome.err) || 'failed'}` : '';
+        console.log(C.dim(`  [call] call=${narrationOpts?.callPurpose || (narrationOpts?.internal ? 'internal' : 'task')} wait=${waitS.toFixed(2)}s route=${route}${why}`));
+      }
     }
   };
 

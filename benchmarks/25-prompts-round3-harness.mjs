@@ -533,20 +533,43 @@ export async function proofCheck(c, { json, answer, verified }) {
       if (rel.endsWith('.sh')) return runLocal('bash', [local, ...extra], 30_000, scriptDir);
       return runLocal(process.execPath, [local, ...extra], 30_000, scriptDir);
     };
-    if (seed) {
-      const sd = await runScript(seed);
-      if (sd.code !== 0) return { pass: false, note: `${seed} failed: ${(sd.stderr || sd.stdout).slice(0, 160)}` };
-    } else {
+    // A seed script that only INSERTs assumes the migration ran first;
+    // run the migration before seeding (the round-3 proof deleted every DB
+    // file and called seed_500.py alone, so a valid seed crashed with
+    // "no such table"). A self-contained seed that creates its own tables
+    // is still run on its own.
+    const seedBootstrapsSchema = Boolean(seed) && /create\s+table|executescript/i
+      .test(fsSync.readFileSync(path.join(c.work, seed), 'utf8'));
+    const runMigration = async () => {
       if (migrateScript) {
         const extra = needsArgs(migrateScript) ? ['--db', 'ledger.db', '--reset'] : [];
         const m = await runScript(migrateScript, extra);
         if (m.code !== 0) return { pass: false, note: `${migrateScript} failed: ${(m.stderr || m.stdout).slice(0, 160)}` };
-      } else {
-        const { DatabaseSync } = await import('node:sqlite');
-        const db = new DatabaseSync(path.join(scriptDir, 'ledger.db'));
-        db.exec(fsSync.readFileSync(path.join(c.work, migrateSql), 'utf8'));
-        db.close();
+        return { pass: true };
       }
+      if (migrateSql) {
+        try {
+          const { DatabaseSync } = await import('node:sqlite');
+          const db = new DatabaseSync(path.join(scriptDir, 'ledger.db'));
+          db.exec(fsSync.readFileSync(path.join(c.work, migrateSql), 'utf8'));
+          db.close();
+          return { pass: true };
+        } catch (err) {
+          return { pass: false, note: `${migrateSql} failed: ${String(err.message).slice(0, 160)}` };
+        }
+      }
+      return { pass: true };
+    };
+    if (seed && !seedBootstrapsSchema) {
+      const migrated = await runMigration();
+      if (!migrated.pass) return migrated;
+    }
+    if (seed) {
+      const sd = await runScript(seed);
+      if (sd.code !== 0) return { pass: false, note: `${seed} failed: ${(sd.stderr || sd.stdout).slice(0, 160)}` };
+    } else {
+      const migrated = await runMigration();
+      if (!migrated.pass) return migrated;
     }
     if (!schemaSql.length) {
       // Script-defined schema: read the tables the migration really made.
