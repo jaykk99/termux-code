@@ -579,7 +579,7 @@ Copy `.env.example` to `.env.local` for local development.
 
 Every model shown by default is an uncensored build. Stock/non-uncensored
 entries are registered but hidden unless you pass `--all-models`; `/models` and `/model` show only configured routes explicitly marked free in the loaded catalogue. A configured route is not a guarantee that a live request will succeed.
-The default seat with `ONEAI_API_KEY` set is the **free** DeepSeek V4.1 Flash Uncensored endpoint. With no keys, the CLI starts on the keyless routes: uncensored AbliteratedAI DeepSeek/GLM routes first, then the existing keyless fallbacks (Inferway guest, APIsFreeLLM, AI Horde uncensored), then GrexLabs standard fallback, OVH AI Endpoints standard last, with Venice Guest pin-only as last resort. Free route caps reset at 00:00 UTC.
+The default seat with `ONEAI_API_KEY` set is the **free** DeepSeek V4.1 Flash Uncensored endpoint. With no keys, the CLI starts on the keyless routes in honest fastest-useful order: uncensored AbliteratedAI DeepSeek/GLM first (when the IP is verified), then Inferway guest, FLM (`auto`, host-chosen and answered as NVIDIA Nemotron), APIsFreeLLM (`apisfreellm.com`, then `api.apiaifree.com`), Kilo free ids (Nemotron/Particle/Flint; paid ids never called), BlockRun free ids (Nemotron/Laguna/Step/Inkling/MiniMax; paid ids never called), AI Horde uncensored (GLM Steam low priority, long queue), then GrexLabs standard fallback, OVH AI Endpoints standard last, with Venice Guest pin-only as last resort. Limits are reported by each provider: FLM 60 requests/min and 20,000 requests or 10M tokens/day per IP (max input 65,536, max output 8,192); APIsFreeLLM (`apisfreellm.com`) 10,000 requests or 10M tokens/day, 32k context, separate from `api.apiaifree.com`; Kilo free 200 requests/hour per IP; BlockRun free about 10 requests/min and 100 requests/hour per IP. Free route caps reset at 00:00 UTC where the provider reports a UTC day.
 
 Free first (a free tier or a free key):
 
@@ -837,8 +837,9 @@ pulled from source rather than guessed. Three sources merge in
    Rocinante-X-12B, L3-8B Stheno…), biggest first, deduplicated, with the
    pooled "any uncensored worker" pick kept at the end. Horde is one of the
    keyless routes (with AbliteratedAI uncensored DeepSeek/GLM first, then
-   Inferway guest, APIsFreeLLM, Horde, GrexLabs standard fallback, OVH
-   standard last and Venice Guest), so on a phone with no keys this worker list is a large
+   Inferway guest, FLM, APIsFreeLLM, Kilo free, BlockRun free, Horde with GLM
+   Steam low priority, GrexLabs standard fallback, OVH standard last and
+   Venice Guest), so on a phone with no keys this worker list is a large
    part of the catalogue: it used to be a single nameless "any" row, and picking a worker here
    restricts the job to that worker (falling back to the rest of the
    uncensored set if it has gone offline — never to an any-worker job).
@@ -1210,8 +1211,8 @@ cooldown, later requests can try the gateway again. If every route stays
 unavailable, saved sessions keep separate checkpoints for resuming work.
 
 Free DeepSeek/GLM routes (AbliteratedAI uncensored, GrexLabs GLM and OVH
-DeepSeek standard) treat a reasoning-only reply (empty `content` with
-`reasoning_content`) as a real answer, retry one empty reply on the same route,
+DeepSeek standard) and free routes treat a reasoning-only reply (empty
+`content` with `reasoning_content` or `reasoning`) as a real answer, retry one empty reply on the same route,
 use a short connect wait with a longer read wait, retry one 5xx or network drop
 with short backoff, and trim stray outer fences, a leading model name and extra
 blank lines without cutting lists or code blocks. A 429 or quota reply gets a

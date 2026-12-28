@@ -7,9 +7,10 @@ while a route might recover.
 
 ## Routes, in order
 
-No-signup hosted routes added 2026-12-27, priority and reliability update
-2026-12-28 (no keys, no signup; local UTC-day caps in
-`lib/no-signup-routes.mjs`, state in `~/.termux-code/no-signup-caps.json`):
+No-signup hosted routes added 2026-12-27 and 2026-12-28 (no keys, no signup;
+local UTC-day caps in `lib/no-signup-routes.mjs`, state in
+`~/.termux-code/no-signup-caps.json`). Limits below are reported by each
+provider; the client does not invent quotas.
 - **AbliteratedAI public trial** (high priority uncensored DeepSeek/GLM):
   `https://api.abliteratedai.io/v1`, fixed public public-trial bearer
   `sk-public-abliterated-trial` (not a user secret, never asked from the user),
@@ -25,12 +26,44 @@ No-signup hosted routes added 2026-12-27, priority and reliability update
   the free uncensored pool is out for now and returns at 00:00 UTC; a plain
   transient 429 or quota reply gets a short cooldown (Retry-After respected)
   and fails over. Never evade its limit.
-- **APIsFreeLLM** (keyless uncensored fallback): `https://api.apiaifree.com/v1`
-  (alternate `https://api.apisfreellm.com/v1`), model `free-ai`, no auth.
-  10,000 requests + 10M tokens per UTC day per IP, 2 parallel, 32k ctx,
-  16k output; resets 00:00 UTC.
-- **AI Horde** (keyless uncensored fallback) and Inferway guest stay as
-  fallback routes.
+- **Inferway guest** (keyless front fallback): `https://api.inferway.ai/v1`,
+  models `qwen/qwen4-35b-a3b-uncensored` + `inferway/qwen3.8-27b-uncensored`,
+  text tool protocol only; 429 parks, never rotates.
+- **FLM** (keyless, model `auto` only): `https://flm.stonech.at/v1`, no auth
+  (`Authorization: Bearer flm_anonymous` is accepted by the host for SDKs).
+  Provider-reported limits: 60 requests/min, 20,000 requests and 10M tokens
+  per day per IP, resets 00:00 UTC; max input 65,536; max output 8,192.
+  `max_tokens` is always set up to 8,192 (omitted replies cap at 2,048) and
+  temperature is nonzero to avoid the host's identical-reply cache. The host
+  chooses the served model and answered as NVIDIA Nemotron; the route is
+  labelled `flm/auto`, never DeepSeek or GLM.
+- **APIsFreeLLM** (keyless uncensored fallback): two separate services and
+  allowances. `api.apiaifree.com` (`apiaifree/free-ai`) is the main route:
+  provider-reported 10,000 requests + 10M tokens per UTC day per IP, 2
+  parallel, 32k ctx, 16k output, resets 00:00 UTC. `api.apisfreellm.com`
+  (`apisfreellm/free-ai`) names itself Semalt FreeAI and is a separate
+  provider/allowance: provider-reported 10,000 requests or 10M tokens/day,
+  32k context.
+- **Kilo Gateway free ids** (keyless): `https://ai-gateway.kilo.ai/api/v1`,
+  no auth for free ids; provider-reported 200 requests/hour per IP shared
+  across free models. Registered free ids only: `kilo-auto/free`,
+  `nvidia/nemotron-3.5-lightning:free`,
+  `nvidia/nemotron-3-ultra-550b-a55b:free`, `particle-ai/particle-1:free`,
+  `recursive/flint-v1.1:free`. Paid DeepSeek/GLM ids (they return
+  `401 PAID_MODEL_AUTH_REQUIRED` keyless) are never registered or called.
+- **BlockRun free ids** (keyless): `https://blockrun.ai/api/v1`, no auth;
+  provider-reported about 10 requests/min and 100 requests/hour per IP.
+  Registered free ids only: `nvidia/nemotron-3-super-120b`,
+  `nvidia/nemotron-3.5-lightning`, `nvidia/nemotron-3-ultra-550b`,
+  `poolside/laguna-xs-2.1`, `stepfun/step-5-preview`,
+  `thinkingmachines/inkling-2-small`, `nvidia/minimax-m3.1-flash`. Paid
+  DeepSeek/GLM ids are never registered or called. Replies may put the
+  answer in `reasoning` or `reasoning_content` with empty `content`; both
+  fields count as a real reply.
+- **AI Horde** (keyless uncensored fallback): GLM Steam
+  (`GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3`) is kept as a low-priority
+  GLM rung with its real long queue; the short queue budget skips it rather
+  than stalling a step.
 - **GrexLabs** (fallback only, standard GLM/DeepSeek builds, not uncensored
   builds): `https://www.grexlabs.in/api/v1`, models `zhipu/glm-5.3:free`,
   `deepseek/deepseek-v4:free`, `auto:free`; 100 requests/UTC day per IP,
@@ -47,16 +80,19 @@ No-signup hosted routes added 2026-12-27, priority and reliability update
   rests until 00:00 UTC.
 
 The reliable DeepSeek/GLM routes (AbliteratedAI uncensored, GrexLabs GLM, OVH
-DeepSeek) treat reasoning-only replies as real, retry one empty reply on the
-same route, use a short connect wait and longer read wait, retry one 5xx or
-network drop with short backoff, and parse tolerant text without cutting lists
-or code blocks. `/model-info` and help show this same route order: uncensored
+DeepSeek) and free routes treat reasoning-only replies as real (both
+`reasoning_content` and `reasoning`), retry one empty reply on the same route,
+use a short connect wait and longer read wait, retry one 5xx or network drop
+with short backoff, and parse tolerant text without cutting lists or code
+blocks. `/model-info` and help show this same route order: uncensored
 AbliteratedAI first, existing keyless fallbacks next, GrexLabs fallback, OVH
 standard last, Venice Guest pin-only last resort.
 
-Full no-signup chain order inside the keyless chat band: AbliteratedAI →
-Inferway guest → APIsFreeLLM → AI Horde uncensored → GrexLabs standard
-fallback → OVH AI Endpoints standard last.
+Full no-signup chain order inside the keyless chat band: AbliteratedAI (when
+the IP is verified) → Inferway guest → FLM → APIsFreeLLM (`apisfreellm.com`,
+then `api.apiaifree.com`) → Kilo free ids → BlockRun free ids → AI Horde
+uncensored (GLM Steam low priority, long queue) → GrexLabs standard fallback →
+OVH AI Endpoints standard last.
 
 1. Inferway guest (front rung): keyless, `qwen/qwen4-35b-a3b-uncensored`
    + `inferway/qwen3.8-27b-uncensored`, text tool protocol only, 429 parks

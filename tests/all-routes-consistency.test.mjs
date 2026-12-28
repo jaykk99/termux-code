@@ -24,18 +24,27 @@ describe('better models first everywhere', () => {
     assert.deepEqual(plan.map((m) => m.id), guest.map((m) => m.id));
   });
 
-  it('Kilo live list puts flagship free models ahead of legacy small RP ones before capping at 12', () => {
+  it('Kilo live list admits only the owner-brief free ids and drops old/paid/uncensored-named rows', () => {
     const rows = [
       ...Array.from({ length: 14 }, (_, i) => ({ id: `lab/stheno-${i}:free`, name: `Stheno ${i}` })),
-      { id: 'lab/deepseek-v4.1-flash-uncensored:free', name: 'DeepSeek V4.1 Uncensored' },
-      { id: 'lab/qwen3.8-27b-heretic:free', name: 'Qwen3.8 27B Heretic' },
-      { id: 'venice/venice-uncensored:free', name: 'Venice Uncensored' },
+      { id: 'lab/dolphin-3:free', name: 'Dolphin 3' },
+      { id: 'deepseek/deepseek-v4.1:free', name: 'Paid DeepSeek' },
+      { id: 'zhipu/glm-5.3:free', name: 'Paid GLM' },
+      { id: 'kilo-auto/free', name: 'Auto' },
+      { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron 3.5 Lightning' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', name: 'Nemotron 3 Ultra' },
+      { id: 'particle-ai/particle-1:free', name: 'Particle 1' },
+      { id: 'recursive/flint-v1.1:free', name: 'Flint v1.1' },
     ];
     const out = filterKiloFreeModels(rows);
-    assert.equal(out.length, 12);
-    assert.equal(out[0].id, 'lab/deepseek-v4.1-flash-uncensored:free');
-    assert.ok(out.slice(0, 3).some((m) => m.id === 'lab/qwen3.8-27b-heretic:free'));
-    assert.ok(out.some((m) => m.id === 'venice/venice-uncensored:free'));
+    assert.deepEqual(out.map((m) => m.id).sort(), [
+      'kilo-auto/free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'particle-ai/particle-1:free',
+      'recursive/flint-v1.1:free',
+    ]);
+    assert.ok(!out.some((m) => /dolphin|stheno|deepseek|glm/i.test(m.id)));
   });
 
   it('the shared heavy order keeps flagships first and venice-guest last across routes', () => {

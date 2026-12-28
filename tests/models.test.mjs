@@ -33,11 +33,13 @@ describe('directModels()', () => {
     const models = directModels(EMPTY_ENV);
     const providers = new Set(models.map((m) => m.provider));
     assert.ok(providers.has('horde'));
-    // Kilo / LLM7 are keyless too, but their catalogues carry no keyless
-    // uncensored-lineage model, so they contribute nothing — keyless was
-    // never the criterion, uncensored is. Pollinations used to be here and
-    // was removed 2026-11-22: its only route served aligned GPT-OSS 20B.
-    assert.ok(!providers.has('kilo'));
+    // Owner brief 2026-12-28 added keyless free routes (FLM, APIsFreeLLM
+    // apisfreellm.com, Kilo free ids, BlockRun free ids). LLM7 still needs
+    // a key for its only uncensored entry; Pollinations stays removed.
+    assert.ok(providers.has('flm'));
+    assert.ok(providers.has('apisfreellm'));
+    assert.ok(providers.has('kilo'));
+    assert.ok(providers.has('blockrun'));
     assert.ok(!providers.has('llm7'));
     assert.ok(!providers.has('pollinations'));
   });
@@ -235,43 +237,45 @@ describe('aligned fallbacks are out of the pool (2026-11-22)', () => {
 });
 
 describe('kilo live discovery', () => {
-  it('keeps free uncensored ids only, drops aligned/paid/opaque ids, caps at 12', () => {
+  it('keeps the owner-brief free Kilo ids only, drops paid/unknown ids', () => {
     const rows = [
-      { id: 'lab/dolphin-1:free', name: 'Dolphin 1' },
-      { id: 'venice/venice-uncensored:free', name: 'Venice Uncensored' },
-      { id: 'nvidia/nemotron-3-nano:free', name: 'Nemotron (aligned, dropped)' },
-      { id: 'kilo-auto/free', name: 'Auto (opaque router, dropped)' },
-      { id: 'kilo-auto/efficient', name: 'Auto Efficient (paid-gated, dropped)' },
+      { id: 'kilo-auto/free', name: 'Auto' },
+      { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron 3.5 Lightning' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', name: 'Nemotron 3 Ultra' },
+      { id: 'particle-ai/particle-1:free', name: 'Particle 1' },
+      { id: 'recursive/flint-v1.1:free', name: 'Flint' },
+      { id: 'deepseek/deepseek-v4.1:free', name: 'Paid DeepSeek id (never keyless)' },
+      { id: 'zhipu/glm-5.3:free', name: 'Paid GLM id (never keyless)' },
+      { id: 'nvidia/nemotron-3-nano:free', name: 'Unknown free id (not on the allowlist)' },
+      { id: 'kilo-auto/efficient', name: 'Paid-gated auto' },
       { id: 'anthropic/claude-opus-5.5', name: 'Claude' },
       { id: 'openai/gpt-6.1-sol', name: 'GPT' },
-      { id: 'lab/dolphin-paid', name: 'Dolphin paid tier (not :free, dropped)' },
-      ...Array.from({ length: 15 }, (_, i) => ({ id: `lab/stheno-${i}:free`, name: `S${i}` })),
     ];
     const out = filterKiloFreeModels(rows);
-    assert.equal(out.length, 12);
+    assert.deepEqual(out.map((m) => m.id).sort(), [
+      'kilo-auto/free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'particle-ai/particle-1:free',
+      'recursive/flint-v1.1:free',
+    ]);
     assert.ok(out.every((m) => m.provider === 'kilo' && m.free && m.auth === 'none' && m.source === 'direct'));
     assert.ok(out.every((m) => isUncensoredModel(m)));
-    assert.ok(out.some((m) => m.id === 'lab/dolphin-1:free'));
-    assert.ok(out.some((m) => m.id === 'venice/venice-uncensored:free'));
-    assert.ok(!out.some((m) => m.id === 'kilo-auto/free'));
-    assert.ok(!out.some((m) => m.id === 'kilo-auto/efficient'));
-    assert.ok(!out.some((m) => m.id === 'anthropic/claude-opus-5.5'));
-    assert.ok(!out.some((m) => m.id === 'nvidia/nemotron-3-nano:free'));
-    assert.ok(!out.some((m) => m.id === 'lab/dolphin-paid'));
+    assert.ok(!out.some((m) => /deepseek|glm/i.test(m.id)));
   });
 
-  it('recognises free rows by zero pricing even without a :free suffix', () => {
+  it('recognises free rows by zero pricing only when the id is allowlisted', () => {
     const out = filterKiloFreeModels([
-      { id: 'lab/dolphin-zero', name: 'Dolphin Zero', pricing: { prompt: '0', completion: '0' } },
-      { id: 'lab/dolphin-paid', name: 'Dolphin Paid', pricing: { prompt: '0.2', completion: '0.8' } },
-      { id: 'lab/claude-free', name: 'Aligned Free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron Zero', pricing: { prompt: '0', completion: '0' } },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', name: 'Nemotron Paid', pricing: { prompt: '0.2', completion: '0.8' } },
+      { id: 'lab/dolphin-zero', name: 'Unknown free', pricing: { prompt: '0', completion: '0' } },
     ]);
-    assert.deepEqual(out.map((m) => m.id), ['lab/dolphin-zero']);
+    assert.deepEqual(out.map((m) => m.id), ['nvidia/nemotron-3.5-lightning:free']);
     assert.equal(out[0].auth, 'none');
     assert.equal(out[0].free, true);
   });
 
-  it('a live list with no uncensored free models yields nothing — stale ids never re-enter', () => {
+  it('a live list with no allowlisted free models yields nothing — stale ids never re-enter', () => {
     const rows = [
       { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', name: 'Nemotron' },
       { id: 'cohere/north-mini-code:free', name: 'North Mini Code' },
@@ -283,12 +287,18 @@ describe('kilo live discovery', () => {
 });
 
 describe('dead model refresh (verified against live lists 2026-10-25)', () => {
-  it('kilo and llm7 contribute nothing at all now — no stale id can come back', () => {
+  it('kilo contributes only the owner-brief free ids; llm7 still contributes nothing', () => {
     const models = directModels(EMPTY_ENV);
     const byProvider = (p) => models.filter((m) => m.provider === p).map((m) => m.id);
-    assert.deepEqual(byProvider('kilo'), []);
+    assert.deepEqual(byProvider('kilo'), [
+      'kilo-auto/free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'particle-ai/particle-1:free',
+      'recursive/flint-v1.1:free',
+    ]);
     assert.deepEqual(byProvider('llm7'), []);
-    assert.ok(!byProvider('kilo').includes('minimax/minimax-m2.7:free'));
+    assert.ok(!byProvider('kilo').some((id) => /deepseek|glm/i.test(id)));
     assert.ok(!byProvider('llm7').includes('gemini-3.1-flash-lite'));
   });
 });
@@ -342,16 +352,17 @@ describe('live model-list fetchers (mocked fetch)', () => {
   });
 
   describe('fetchKiloModels()', () => {
-    it('returns the free uncensored slice of the live list', async () => {
+    it('returns only the allowlisted free slice of the new gateway live list', async () => {
       seen = [];
       responder = () => jsonRes({ data: [
-        { id: 'dolphin-3.0:free', name: 'Dolphin 3' },
+        { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron 3.5 Lightning' },
+        { id: 'deepseek/deepseek-v4.1:free', name: 'Paid DeepSeek id' },
         { id: 'gpt-4o:free', name: 'GPT-4o' },
-        { id: 'heretic-8b', name: 'Heretic' },
+        { id: 'dolphin-3.0:free', name: 'Dolphin 3' },
       ] });
       const models = await fetchKiloModels();
-      assert.deepEqual(models.map((m) => m.id), ['dolphin-3.0:free']);
-      assert.equal(seen[0].url, 'https://api.kilo.ai/api/gateway/v1/models');
+      assert.deepEqual(models.map((m) => m.id), ['nvidia/nemotron-3.5-lightning:free']);
+      assert.equal(seen[0].url, 'https://ai-gateway.kilo.ai/api/v1/models');
     });
 
     it('returns [] when Kilo does not answer', async () => {

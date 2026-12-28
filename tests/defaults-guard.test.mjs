@@ -55,6 +55,24 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
       [
         'abliteratedai/deepseek-v4.1-flash-abliterated',
         'abliteratedai/glm-5.3-flash-abliterated',
+        'inferway/qwen/qwen4-35b-a3b-uncensored',
+        'inferway/inferway/qwen3.8-27b-uncensored',
+        'flm/auto',
+        'apisfreellm/free-ai',
+        'apiaifree/free-ai',
+        'kilo/kilo-auto/free',
+        'kilo/nvidia/nemotron-3.5-lightning:free',
+        'kilo/nvidia/nemotron-3-ultra-550b-a55b:free',
+        'kilo/particle-ai/particle-1:free',
+        'kilo/recursive/flint-v1.1:free',
+        'blockrun/nvidia/nemotron-3-super-120b',
+        'blockrun/nvidia/nemotron-3.5-lightning',
+        'blockrun/nvidia/nemotron-3-ultra-550b',
+        'blockrun/poolside/laguna-xs-2.1',
+        'blockrun/stepfun/step-5-preview',
+        'blockrun/thinkingmachines/inkling-2-small',
+        'blockrun/nvidia/minimax-m3.1-flash',
+        'horde/any',
         'grexlabs/zhipu/glm-5.3:free',
         'grexlabs/deepseek/deepseek-v4:free',
         'grexlabs/auto:free',
@@ -63,19 +81,15 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
         'ovh/Qwen3.5-9B',
         'ovh/gpt-oss-120b',
         'ovh/Meta-Llama-3_3-70B-Instruct',
-        'apiaifree/free-ai',
-        'inferway/qwen/qwen4-35b-a3b-uncensored',
-        'inferway/inferway/qwen3.8-27b-uncensored',
-        'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
         'venice-guest/venice-uncensored-1-2',
       ],
     );
-    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['abliteratedai', 'grexlabs', 'ovh', 'apiaifree', 'inferway', 'horde', 'venice-guest']);
+    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['abliteratedai', 'inferway', 'flm', 'apisfreellm', 'apiaifree', 'kilo', 'blockrun', 'horde', 'grexlabs', 'ovh', 'venice-guest']);
     assert.deepEqual(Object.keys(PROVIDERS), [
       'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'inferway',
-      'apiaifree', 'abliteratedai', 'grexlabs', 'ovh', 'horde',
+      'apiaifree', 'flm', 'apisfreellm', 'blockrun', 'abliteratedai', 'grexlabs', 'ovh', 'horde',
       'openrouter', 'deepinfra', 'venice', 'naga', 'venice-guest', 'cohere', 'anthropic', 'hf', 'gratisfy',
     ]);
   } finally {
