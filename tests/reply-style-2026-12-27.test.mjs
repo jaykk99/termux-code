@@ -74,14 +74,14 @@ test('a five-name list and a three-line haiku survive the final reply whole', ()
   assert.deepEqual(formatFinalReply(haiku, { task: false }).split('\n').length, 3);
 });
 
-test('plain answers strip headings, bold and fences, and keep code only when asked', () => {
+test('plain answers strip headings and bold, and never drop code fences', () => {
   const answer = '## Answer\n**Rain falls softly**\n```\nquiet on the roof\n```';
   const plain = formatFinalReply(answer, { task: false });
-  assert.equal(plain, 'Rain falls softly\nquiet on the roof');
-  assert.doesNotMatch(plain, /#|\*\*|```/);
+  assert.equal(plain, 'Rain falls softly\n```\nquiet on the roof\n```');
+  assert.doesNotMatch(plain, /#|\*\*/);
+  assert.match(plain, /```\nquiet on the roof\n```/);
   const code = 'Run this:\n```js\nconst x = 1;\n```';
-  assert.doesNotMatch(formatFinalReply(code, { task: false }), /```/);
-  assert.match(formatFinalReply(code, { task: false }), /const x = 1;/);
+  assert.match(formatFinalReply(code, { task: false }), /```js\nconst x = 1;\n```/);
   assert.match(formatFinalReply(code, { task: false, codeRequested: true }), /```js\nconst x = 1;\n```/);
 });
 

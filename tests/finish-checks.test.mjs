@@ -141,11 +141,15 @@ test('a reached huge-prompt budget stops gracefully with a clear message and res
         oneShot: true, sessionId: 'sess-huge-1',
       },
     );
-    assert.equal(out, null);
+    assert.match(String(out), /Not finished: the 30m budget ended before verification/);
+    assert.match(String(out), /Tried routes: none/);
+    assert.match(String(out), /Files written: none/);
+    assert.match(String(out), /Still missing:/);
+    assert.match(String(out), /next: termux-code --resume sess-huge-1 -p "continue"/);
     assert.equal(calls, 0, 'no model call after the budget is spent');
     assert.equal(metrics.stopReason, 'budget');
     assert.equal(metrics.budgetResume, 'termux-code --resume sess-huge-1 -p "continue"');
-    assert.ok(lines.some((l) => l.includes('[budget] Build wall-clock budget (30m) reached') && l.includes('Resume: termux-code --resume sess-huge-1 -p "continue"')), lines.join('\n'));
+    assert.ok(lines.some((l) => /Not finished: the 30m budget ended before verification/.test(l)), lines.join('\n'));
     assert.match(metrics.unverified?.nextStep || '', /resume: termux-code --resume sess-huge-1 -p "continue"/);
   } finally {
     console.log = realLog;

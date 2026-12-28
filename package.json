@@ -468,6 +468,10 @@
     "tests/whole-app-sweep-2026-12-27.test.mjs",
     "tests/module-imports-2026-12-27.test.mjs",
     "tests/money-audit-2026-12-28.test.mjs",
-    "tests/money-round2-2026-12-28.test.mjs"
+    "tests/money-round2-2026-12-28.test.mjs",
+    "tests/audit3-response.test.mjs",
+    "tests/audit3-core.test.mjs",
+    "tests/audit3-exchange-proof.test.mjs",
+    "tests/audit3-lanes-fixtures.test.mjs"
   ]
 }

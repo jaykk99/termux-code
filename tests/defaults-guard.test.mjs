@@ -55,10 +55,6 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
       [
         'abliteratedai/deepseek-v4.1-flash-abliterated',
         'abliteratedai/glm-5.3-flash-abliterated',
-        'inferway/qwen/qwen4-35b-a3b-uncensored',
-        'inferway/inferway/qwen3.8-27b-uncensored',
-        'apiaifree/free-ai',
-        'horde/any',
         'grexlabs/zhipu/glm-5.3:free',
         'grexlabs/deepseek/deepseek-v4:free',
         'grexlabs/auto:free',
@@ -67,12 +63,16 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
         'ovh/Qwen3.5-9B',
         'ovh/gpt-oss-120b',
         'ovh/Meta-Llama-3_3-70B-Instruct',
+        'apiaifree/free-ai',
+        'inferway/qwen/qwen4-35b-a3b-uncensored',
+        'inferway/inferway/qwen3.8-27b-uncensored',
+        'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
         'venice-guest/venice-uncensored-1-2',
       ],
     );
-    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['abliteratedai', 'inferway', 'apiaifree', 'horde', 'grexlabs', 'ovh', 'venice-guest']);
+    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['abliteratedai', 'grexlabs', 'ovh', 'apiaifree', 'inferway', 'horde', 'venice-guest']);
     assert.deepEqual(Object.keys(PROVIDERS), [
       'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'inferway',
       'apiaifree', 'abliteratedai', 'grexlabs', 'ovh', 'horde',

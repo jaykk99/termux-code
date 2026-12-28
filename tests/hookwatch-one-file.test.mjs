@@ -156,7 +156,8 @@ test('phase gate rejects missing files, stubs and the literal /hook/:source endp
 
     // Waiting: a callWaitMs cap bounds the Horde queue budget, and a worker
     // that did not answer or was cut down sorts behind a healthy worker.
-    assert.equal(hordeQueueBudgetMs('deep', { firstTokenMs: 300_000, providerWaitMs: 900_000, callWaitMs: 60_000 }), 60_000);
+    assert.equal(hordeQueueBudgetMs('deep', { firstTokenMs: 300_000, providerWaitMs: 900_000, callWaitMs: 60_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('deep', { firstTokenMs: 300_000, providerWaitMs: 900_000, callWaitMs: 20_000 }), 20_000);
     clearHordeWorkerMemory();
     const feed = [
       { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 0, queued: 0, jobs: 1, performance: 10 },

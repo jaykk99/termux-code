@@ -170,7 +170,7 @@ import { requestsRealTransactionTest, isSimulationCommand, isRealTxCommand, desc
 import { moneyBrief, moneyInputsTable } from '../lib/money-brief.mjs';
 import { redactAllSecrets, redactDeep } from '../lib/secret-guard.mjs';
 import { assessSimulationFlow } from '../lib/evidence.mjs';
-import { checkMoneyReport, isMoneyReportTask, isMoneyActionTask, checkMoneyActionReadiness, moneyReportNudge, hasMoneyFigure } from '../lib/money-report-check.mjs';
+import { checkMoneyReport, isMoneyReportTask, isMoneyActionTask, checkMoneyActionReadiness, moneyReportNudge, hasMoneyFigure, moneyGateMode } from '../lib/money-report-check.mjs';
 import { buildTaskNeed, researchHowNote, selfReviewNudge, MAX_SELF_REVIEW_NUDGES } from '../lib/research-how.mjs';
 import { bugFixNeed, bugFixNote, critiqueNudge, strategySwitchNote, relatedTestNote, escalatedRoute } from '../lib/smarter.mjs';
 import { MAX_FINISH_NUDGES, RESEARCH_ESCALATE_TURNS, RESEARCH_DELIVERABLE_CAP_TURNS, createFinishNudgeBudget, verifiedDone, postCheckDecision, researchHardCapReached, researchDeliverableCapReached, failureSignature, nextFailureRepeat, repeatedFailureDecision, noWriteDecision, noWriteNote } from '../lib/natural-stop.mjs';
@@ -205,6 +205,7 @@ import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/sessi
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
 import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
 import { formatFinalReply, hasDoneClaim, isPromiseOnlyReply, plainUpdateText, stripPromiseLines } from '../lib/reply-guard.mjs';
+import { seedWorkspaceFixture } from '../lib/workspace-fixtures.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import { cleanScreenEnabled, didLine, noAnswerProgressLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper, isRealCheckCommand } from '../lib/clean-screen.mjs';
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
@@ -1478,11 +1479,49 @@ async function checkOutputCitations(root, outputFile, flow) {
   }
 }
 
+/** Owner decision 5 + extras: plain early-stop line with files written,
+ * line counts, routes tried and the exact remaining gaps. */
+function budgetStopPlainLine({ metrics = {}, agent = {}, resumePath = '' } = {}) {
+  const fileByPath = new Map();
+  for (const f of (metrics.summaryFiles || [])) {
+    if (!f?.path || f.path.startsWith('(')) continue;
+    let lines = f.lines;
+    if (!Number.isFinite(Number(lines))) lines = metrics.fileLines?.[f.path]?.lines;
+    fileByPath.set(f.path, Number.isFinite(Number(lines)) ? `${f.path} (${Number(lines)} lines)` : f.path);
+  }
+  const files = [...fileByPath.values()];
+  const reportRoutes = (metrics.reportRoutes || []).map((r) => r?.route || (typeof r === 'string' ? r : '')).filter(Boolean);
+  const usedNames = (metrics.routesUsed || []).map((r) => (typeof r === 'string' ? r : (r?.route || r?.model || `${r?.provider || ''}/${r?.id || ''}`))).filter(Boolean);
+  const tried = [...new Set([...usedNames, ...reportRoutes])].slice(0, 8);
+  const usedOnly = [...new Set((metrics.reportRoutes || []).filter((r) => r?.status === 'used').map((r) => r.route).filter(Boolean))];
+  const answered = usedOnly.at(-1) || usedNames.at(-1) || '';
+  const openPlan = (metrics.summaryPlan || []).filter((p) => !p?.done)
+    .map((p) => String(p?.text || p?.step || '').trim()).filter(Boolean);
+  const unverified = metrics.unverified
+    ? [`${metrics.unverified.check || 'check'}: ${metrics.unverified.reason || 'not verified'}`]
+    : [];
+  const gaps = [...new Set([...(metrics.remainingDeliverables || []), ...openPlan, ...unverified]
+    .map((s) => String(s ?? '').trim()).filter(Boolean))];
+  const label = agent.buildBudgetMs ? buildBudgetLabel(agent.buildBudgetMs) : 'time';
+  return `Not finished: the ${label} budget ended before verification. Tried routes: ${tried.length ? tried.join(', ') : 'none'}${answered ? `; answered by ${answered}` : ''}. Files written: ${files.length ? files.join(', ') : 'none'}. Still missing: ${gaps.length ? gaps.slice(0, 6).join('; ') : 'the independent check did not pass'}. I saved the work; next: ${resumePath}.`;
+}
+
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   // Clean screen by default (J, 2026-12-23), defined first: early
   // money/task lines gate on it too.
   const cleanScreen = cleanScreenEnabled(agent);
   const changed = new Set();
+  // Owner extra: seed starting workspace fixtures when the prompt assumes an
+  // existing file, local fixture site or test suite. Only on an empty
+  // workspace, before the baseline, and never on resumed slices.
+  if (root && !agent.isSubagent && !resumedTask && !agent.resumedCheckpoint) {
+    try {
+      const seedPrompt = [...messages].reverse()
+        .find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+      const seeded = seedWorkspaceFixture(root, seedPrompt);
+      if (seeded.seeded.length && !cleanScreen) console.log(C.dim(`  [fixture] Seeded ${seeded.seeded.join(', ')}`));
+    } catch { /* seeding is best-effort; the model path continues */ }
+  }
   // Dirty set at turn start: deliverable diff-discovery at the
   // grounding gate subtracts this, so bash-written reports scan
   // but pre-existing dirty files are not this turn's hallucination.
@@ -1539,7 +1578,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           return formatFinalReply(value, {
             verified: cs.state === 'verified',
             missing: cs.unmet,
-            task: !plainChat && (hasDoneClaim(value) || cs.state === 'verified'),
+            task: !plainChat,
             // A direct answer keeps its lines: a haiku has three, a list of
             // five names has five. Only progress updates stay at two lines.
             ...(plainChat ? { maxLines: 40, maxChars: 4000, userPrompt: m.reportPrompt || '' } : {}),
@@ -3532,7 +3571,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     // When the same run will auto-continue, say that instead of asking the
     // owner to type continue; only a real ending names the resume path.
-    const autoContinues = agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates &&
+    const autoContinues = agent.autoContinue !== false && !agent.isSubagent && !agent.buildBudgetMs && agent.qualityGates &&
       !agent.metrics?.plainChat && autoContinueDecision(metrics, {}).action === 'continue';
     if (!cleanScreen) if (autoContinues) console.log(C.dim('  [recovery] I saved the work; continuing the task automatically.'));
     // A one-shot process exits, so it cannot continue in the same session.
@@ -3591,10 +3630,23 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? `termux-code --resume ${agent.sessionId} -p "continue"`
         : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
       : 'resume in this session, or rerun with a larger --build-budget';
+    const carried = agent.carriedFacts || {};
+    const budgetFacts = {
+      ...metrics,
+      summaryFiles: [...(carried.summaryFiles || []), ...(metrics.summaryFiles || [])],
+      summaryChecks: [...(carried.summaryChecks || []), ...(metrics.summaryChecks || [])],
+      summaryPlan: (metrics.summaryPlan || []).length ? metrics.summaryPlan : (carried.summaryPlan || []),
+      reportRoutes: [...(carried.reportRoutes || []), ...(metrics.reportRoutes || [])],
+      routesUsed: [...(carried.routesUsed || []), ...(metrics.routesUsed || [])],
+    };
+    const budgetLine = budgetStopPlainLine({ metrics: budgetFacts, agent, resumePath });
     const stagedBuild = Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length > 0;
     // A staged multi-step build's budget is its whole budget: once spent,
     // stop instead of starting fresh slices that keep rewriting the same file.
-    const autoContinueHandles = !stagedBuild && agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates &&
+    // Owner decision 5: a build wall-clock budget is the whole-run early stop
+    // (plain not-finished line, files/lines/gaps, JSON result), never a new
+    // slice that can run past the outer timeout.
+    const autoContinueHandles = !stagedBuild && !agent.buildBudgetMs && agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates &&
       !metrics.plainChat;
     metrics.stopReason = 'budget';
     metrics.budgetSpent = true;
@@ -3629,17 +3681,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // checks progress and starts a fresh slice of the same length with the
     // checkpoint, files, plan and checks carried over. A non-auto call
     // still stops here with the checkpoint and resume path.
+    const stopLine = stagedBuild ? stagedBudgetLine : budgetLine;
+    metrics.phaseBlockedLine = stopLine;
+    metrics.reportError = stopLine;
     console.log(C.amber(autoContinueHandles
       ? `  [budget] ${budgetText}; time slice ended (${metrics.toolResults} tool result(s) recorded). Checking progress for a fresh slice in the same run.`
-      : stagedBuild
-        ? `  ${stagedBudgetLine}`
-        : `  [budget] ${budgetText}; I stopped before asking for more work (${metrics.toolResults} tool result(s) recorded). Resume: ${resumePath}`));
+      : `  ${stopLine}`));
     await reportTaskCheckpoint('budget');
     if (agent.checkpoint) {
       try { await agent.checkpoint(); }
       catch { if (!cleanScreen) console.log(C.amber('  [session] I could not save the work; recent progress may be lost.')); }
     }
-    return null;
+    return stagedBuild ? null : stopLine;
   };
   // Effort sizes a window, not the whole turn. A capped number of extra
   // windows is available when work is still in flight.
@@ -4781,6 +4834,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let noWriteStreak = 0;
   let noWriteNudged = false;
   let noWriteEscalated = false;
+  // Owner extra: progress guard for two steps with no new file content.
+  let stuckNoContentSteps = 0;
+  let stuckPrevShape = null;
+  const contentStateNow = () => [...changed].sort().join(',')
+    + '|' + Object.entries(metrics.fileLines || {})
+      .map(([p, v]) => `${p}:${Number(v?.lines) || 0}`).sort().join(',');
   // One finish-nudge budget across every finish gate: each gate is
   // bounded alone, but stacked they chained into ~17 extra provider
   // calls on a single finish. When the budget is spent, the gate
@@ -5797,6 +5856,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Visible budget: the ceiling is real and finite, so a long job shows
     // where it is instead of looking stuck. A new window says so explicitly.
     const stepBudget = Math.max(1, budget);
+    const stepContentBefore = contentStateNow();
     workStatus.beginStep({ step: spent + 1, budget: stepBudget, plan: todoItems.length ? todoItems : planSteps });
     if (agent.stream?.phase) agent.stream.phase('working', { step: spent + 1, budget: stepBudget });
     if (cleanScreen && !chatIntent.chat) {
@@ -7632,7 +7692,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           ? checkMoneyActionReadiness({ prompt: originalRequest, reports: reportTexts, sources: sourceParts })
           : { ok: true, issues: [], required: false };
         const reportIssues = [...reportCheck.issues, ...actionCheck.issues];
-        if (reportIssues.length) {
+        const gateMode = moneyGateMode({ prompt: originalRequest, replyText: reply.text || '' });
+        if (reportIssues.length && gateMode === 'advisory') {
+          // Owner decision 2: plan, quote and balance answers get advisory
+          // hints only; the checked answer is never replaced or stopped.
+          metrics.moneyReportCheck = { ok: true, advisory: true, issues: reportIssues.map((i) => i.message).slice(0, 8) };
+          if (!cleanScreen) console.log(C.amber(`  [money-report] advisory (${reportIssues.length} note(s)): ${reportIssues[0].message}`));
+        } else if (reportIssues.length) {
           metrics.moneyReportCheck = { ok: false, issues: reportIssues.map((i) => i.message).slice(0, 8) };
           const nudgeGate = reportCheck.ok ? 'money-action' : 'money-report';
           if (moneyReportNudges < 2 && agent.qualityGates && claimFinishNudge(nudgeGate)) {
@@ -11434,6 +11500,51 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       continue;
     }
 
+    // Owner extra progress guard: two steps in a row that add no new file
+    // content stop plainly with the cause and the routes tried.
+    const stepContentAfter = contentStateNow();
+    const addedNewContent = stepWrote || stepRelevantWrite || changed.size > changedBefore
+      || stepContentAfter !== stepContentBefore
+      || (checkNowPassed && !checkPassedBeforeStep);
+    const guardCalls = reply?.toolCalls?.length || 0;
+    // A successful read or a new command is real progress even when no file
+    // changed (tool-recovery / read-then-fix flows). A successful shell check
+    // (bash/run_tests) is verification work, not a stuck loop; failed calls or
+    // a repeated identical tool shape count toward the stuck guard. A plain
+    // answer with no tool call is handled by the finish gates, not here.
+    const guardOnlyShell = guardCalls > 0
+      && (reply?.toolCalls || []).every((c) => c?.name === 'bash' || c?.name === 'run_tests');
+    const hasGuardShape = guardCalls > 0 && Boolean(loopShape) && !(guardOnlyShell && !stepAllNoWork);
+    const guardArgs = JSON.stringify((reply?.toolCalls || []).map((c) => [c?.name, c?.args ?? {}])).slice(0, 800);
+    const guardShape = hasGuardShape ? `${loopShape}|${guardArgs}` : null;
+    // A failed/repair step did no work but taught the model something new
+    // (argument repair, repeat warning, spec validation); it is not stuck.
+    if (addedNewContent || !hasGuardShape || stepAllNoWork) stuckNoContentSteps = 0;
+    else if (guardShape === stuckPrevShape) stuckNoContentSteps += 1;
+    else stuckNoContentSteps = 1;
+    stuckPrevShape = guardShape;
+    const hasActivePlan = todoItems.length > 0 || planSteps.length > 0;
+    if (stuckNoContentSteps >= 2 && spent + 1 < budget && !hasActivePlan && !specPhase.active
+        && !chatIntent.chat && !agent.isSubagent && metrics.verification !== 'passed') {
+      const doneNow = await concludeVerifiedIfDone('instead of stopping on a stuck progress guard').catch(() => null);
+      if (doneNow) return doneNow;
+      const calls = (reply.toolCalls || []).map((c) => c?.name).filter(Boolean);
+      const cause = `two steps added no new file content (${calls.length ? `last tools: ${calls.join(', ')}` : 'last reply had no tool call'})`;
+      const routes = [...new Set((metrics.reportRoutes || []).map((r) => r?.route).filter(Boolean))].slice(0, 6).join(', ') || 'none';
+      const filesNow = (metrics.summaryFiles || []).map((f) => `${f.path}${Number.isFinite(Number(f.lines)) ? ` (${Number(f.lines)} lines)` : ''}`).join(', ') || 'none';
+      const gaps = [...new Set([...(metrics.remainingDeliverables || []),
+        ...(metrics.summaryPlan || []).filter((p) => !p?.done).map((p) => String(p?.text || '').trim())])]
+        .filter(Boolean).slice(0, 4).join('; ') || 'the independent check did not pass';
+      const line = `I am stuck: ${cause}. Routes tried: ${routes}. Files written: ${filesNow}. Still missing: ${gaps}.`;
+      metrics.stopReason = 'stuck_no_new_content';
+      metrics.phaseBlockedLine = line;
+      metrics.reportError = line;
+      if (!cleanScreen) console.log(C.amber(`  [progress] ${line}`));
+      noteUnverified(agent.verify?.command || 'project check', cause, 'try a different route or prompt, or resume with a narrower step');
+      await reportTaskCheckpoint('stuck_no_new_content');
+      if (agent.checkpoint) await agent.checkpoint();
+      return line;
+    }
     // No-write thrash: many tool steps, no file written. A write (tool
     // or shell, seen via the changed set growing) resets the streak;
     // nudge once, escalate the route once, then conclude incomplete
@@ -11892,6 +12003,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // concluded checkpoint during this turn's lanes or after it.
   if (!agent.isSubagent) { activeCheckpointFlush = null; activePendingToolSink = null; }
   try {
+    agent.carriedFacts = null;
     // Keep checkpoint storage improvements separate from recon execution.
     const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
       ? resumedCheckpoint : null;
@@ -12058,6 +12170,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (!cleanScreenEnabled(agent)) console.log(C.dim(review.line));
         if (agent.metrics) agent.metrics.selfReview = review.line;
         const budgetBoundary = agent.metrics?.stopReason === 'budget' || agent.metrics?.budgetSpent === true;
+        // Owner decision 5: a build wall-clock budget ends the whole run here,
+        // with the plain stop line and files/gaps already printed. Never start
+        // a fresh slice that could run past the outer timeout.
+        if (agent.buildBudgetMs && budgetBoundary) {
+          if (agent.metrics) agent.metrics.autoContinuations = continuations;
+          writeRunLimits({ stop: 'build wall-clock budget reached' });
+          break;
+        }
         const didRollback = rollbackIfRegressed();
         if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
         const decision = autoContinueDecision(agent.metrics || {}, {
@@ -12225,6 +12345,13 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           promptHash: decision.packet?.promptHash || resumedCheckpoint?.promptHash || null,
         };
         messages.push({ role: 'user', content: autoContinueMessage(decision, originalPrompt) });
+        agent.carriedFacts = {
+          summaryFiles: prior.summaryFiles,
+          summaryChecks: prior.summaryChecks,
+          summaryPlan: prior.summaryPlan,
+          reportRoutes: prior.reportRoutes,
+          routesUsed: [...(agent.metrics?.routesUsed || [])],
+        };
         answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
           carryTask);
         const m = agent.metrics;
@@ -14325,7 +14452,7 @@ async function main(workspaceOverride = null) {
   // its cycles share the scope. Internal calls filter guest out
   // before dispatch and never spend it.
   let turnGuestAttempted = { attempted: false };
-  const beginGuestTurn = () => { turnGuestAttempted = { attempted: false }; };
+  const beginGuestTurn = () => { turnGuestAttempted = { attempted: false }; tracker.resetRunFailures?.(); };
   // Wall-clock deadline of the active one-shot build; every provider wait and
   // step ceiling is clamped to the remaining budget so no call or next route
   // can outlive it.
@@ -14606,7 +14733,8 @@ async function main(workspaceOverride = null) {
     // sequentially and prints a plain pin-unreachable notice.
     chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
       || chainOpts.manualModel ? undefined : {
-      maxConcurrent: 3,
+      // Owner decision 3: race at most two keyless routes on the first step.
+      maxConcurrent: 2,
       // Start all selected routes together; no hedge wait on a slow lead.
       hedgeDelayMs: 0,
       // Drop any route whose live eta exceeds the per-call wait cap.
@@ -15950,17 +16078,18 @@ async function main(workspaceOverride = null) {
     // On SIGTERM the signal handler flushes checkpoints, prints the report,
     // then calls this so --output-format json/stream-json still gets a final
     // result object whose completion state matches the report.
-    const signalResult = async (signalMetrics = metrics, { signal = 'SIGTERM' } = {}) => {
+    const signalResult = async (signalMetrics = metrics, { signal = 'SIGTERM', answer = null } = {}) => {
       const m = signalMetrics || metrics || {};
       const cs = completionState(m);
       const durationMs = Date.now() - startedAt;
       const signalError = m.phaseBlocked?.line || m.phaseBlockedLine || m.stagedBudgetLine || m.reportError || 'I stopped before finishing. I saved the work; type /resume to pick it up.';
+      const signalAnswer = typeof answer === 'string' && answer.trim() ? answer : null;
       if (headlessStream) headlessStream.phase('stopped', { signal, completion_state: cs.state });
       if (outputFormat === 'json') {
         stdoutWrite(JSON.stringify({
           ok: false,
           input: inputMeta,
-          answer: null,
+          answer: signalAnswer,
           model: model.id,
           provider: model.provider,
           source: model.source,
@@ -15969,7 +16098,13 @@ async function main(workspaceOverride = null) {
           durationMs,
           turns: Number(metrics.completionCalls) || 1,
           costUsd: null,
-          execution: { ...metrics, reportPrompt: undefined, externalEffects: Array.isArray(metrics.externalEffects) ? metrics.externalEffects : [] },
+          execution: (() => {
+            const seen = new WeakSet();
+            return JSON.parse(JSON.stringify({ ...metrics, reportPrompt: undefined, externalEffects: Array.isArray(metrics.externalEffects) ? metrics.externalEffects : [] }, (k, v) => {
+              if (v && typeof v === 'object') { if (seen.has(v)) return undefined; seen.add(v); }
+              return v;
+            }));
+          })(),
           outcome: turnOutcome(metrics),
           completionState: cs.state,
           completion: {
@@ -15990,7 +16125,7 @@ async function main(workspaceOverride = null) {
       } else if (outputFormat === 'stream-json' && headlessStream) {
         headlessStream.result({
           ok: false,
-          answer: null,
+          answer: signalAnswer,
           costUsd: null,
           durationMs,
           numTurns: Number(metrics.completionCalls) || 1,
@@ -16021,7 +16156,7 @@ async function main(workspaceOverride = null) {
           completionState: cs.state,
           exitCode: signalExitCode(signal),
           finalPayload: {
-            type: 'result', subtype: 'error', is_error: true, ok: false, answer: null,
+            type: 'result', subtype: 'error', is_error: true, ok: false, answer: signalAnswer,
             completionState: cs.state,
             completion: {
               state: cs.state, label: cs.label, verified: cs.state === 'verified',
@@ -16058,9 +16193,14 @@ async function main(workspaceOverride = null) {
       budgetExitTimer = setTimeout(() => {
         if (oneShotFinished) return;
         if (oneShotOutputEmitted) { finishOneShot(process.exitCode || 0); return; }
+        const resumeLine = agent.oneShot
+          ? (agent.sessionId
+            ? `termux-code --resume ${agent.sessionId} -p "continue"`
+            : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
+          : 'resume in this session, or rerun with a larger --build-budget';
         const plain = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine ||
           metrics.reportError ||
-          `I stopped the build: the run used its ${buildBudgetLabel(buildBudgetMs)} time budget. I saved the work; next: run it again with a larger --build-budget, or type /resume to pick it up.`;
+          budgetStopPlainLine({ metrics, agent, resumePath: resumeLine });
         metrics.stopReason = metrics.stopReason || 'budget';
         metrics.budgetSpent = true;
         metrics.stagedBudgetSpent = true;
@@ -16078,7 +16218,7 @@ async function main(workspaceOverride = null) {
           Promise.resolve().then(() => activeCheckpointFlush?.('budget')).catch(() => null),
           new Promise((resolve) => setTimeout(resolve, 800)),
         ]).then(async () => {
-          try { await signalResult(metrics, { signal: 'budget' }); } catch { /* JSON is best effort */ }
+          try { await signalResult(metrics, { signal: 'budget', answer: plain }); } catch { /* JSON is best effort */ }
           oneShotOutputEmitted = true;
           finishOneShot(1);
         });
@@ -16165,7 +16305,7 @@ async function main(workspaceOverride = null) {
       ? formatFinalReply(answer, {
           verified: completion.state === 'verified',
           missing: completion.unmet,
-          task: !metrics.plainChat && (hasDoneClaim(answer) || completion.state === 'verified'),
+          task: !metrics.plainChat,
           ...(metrics.plainChat ? { maxLines: 40, maxChars: 4000, userPrompt: metrics.reportPrompt || '' } : {}),
         })
       : answer;

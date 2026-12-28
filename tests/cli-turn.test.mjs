@@ -271,6 +271,12 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     assistantMessage: { role: 'assistant', content: '' },
   });
 
+  const progressToolReply = () => ({
+    text: '',
+    toolCalls: [{ name: 'write_file', args: { path: `step-${seq++}.txt`, content: `step ${seq}\n` } }],
+    assistantMessage: { role: 'assistant', content: '' },
+  });
+
   it('answers a scan request the CLI pre-flighted without forcing a second scan', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-preflight-'));
     let calls = 0;
@@ -392,7 +398,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     const metrics = {};
     try {
       const { out, lines } = await captureLog(() =>
-        turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
+        turn(fakeModel, system(), null, root, async () => { calls++; return progressToolReply(); }, {},
           { maxSteps: 2, autoContinue: true, verbose: true, verify: { enabled: false }, metrics,
             checkpoint: async () => { checkpoints++; } }));
       assert.equal(out, null); // still unfinished at the hard ceiling
@@ -459,7 +465,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     let calls = 0;
     try {
       const { out, lines } = await captureLog(() =>
-        turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
+        turn(fakeModel, system(), null, root, async () => { calls++; return progressToolReply(); }, {},
           // What reasoningPolicy() hands a "fast" turn: eight steps a window.
           { reasoning: { maxSteps: 8 }, verbose: true, verify: { enabled: false } }));
       assert.equal(out, null);
@@ -474,7 +480,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     let calls = 0;
     try {
       await captureLog(() =>
-        turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
+        turn(fakeModel, system(), null, root, async () => { calls++; return progressToolReply(); }, {},
           { reasoning: { maxSteps: 8 }, autoContinue: false, verify: { enabled: false } }));
       assert.equal(calls, 8);
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -512,7 +518,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     let calls = 0;
     try {
       const { out, lines } = await captureLog(() =>
-        turn(fakeModel, system(), null, root, async () => { calls++; return toolReply(); }, {},
+        turn(fakeModel, system(), null, root, async () => { calls++; return progressToolReply(); }, {},
           { maxSteps: 2, autoContinue: false, verify: { enabled: false } }));
       assert.equal(out, null);
       assert.equal(calls, 2);
@@ -1386,10 +1392,10 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
         {}, { maxSteps: 8, autoContinue: false, verify: { enabled: false }, metrics, deadlineMs: 0, now: () => 1000 },
       ));
       assert.equal(calls, 0, 'no model call starts after the deadline');
-      assert.equal(out, null);
+      assert.match(out, /^Not finished: the time budget ended before verification\./);
       assert.equal(metrics.stopReason, 'budget');
       assert.equal(metrics.budgetSpent, true);
-      assert.ok(lines.some((l) => l.includes('Time budget reached')));
+      assert.ok(lines.some((l) => /Not finished: the time budget ended/.test(l)));
       const saved = await readTaskCheckpoint(root);
       assert.equal(saved?.stopReason, 'budget');
     } finally { await rm(root, { recursive: true, force: true }); }
