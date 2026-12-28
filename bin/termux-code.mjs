@@ -3551,6 +3551,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await reportTaskCheckpoint('cancelled');
       return null;
     }
+    // A staged build whose phases all passed finishes verified even at the
+    // deadline; the phase gates and real self-check already proved the app.
+    const stagedBuilt = await finishVerifiedStagedBuild();
+    if (stagedBuilt) return stagedBuilt;
     // A build already on disk that passes tests + smoke finishes verified even
     // at the wall-clock deadline; no model reply is needed for that.
     if (root && generatedSuitePresent(root)) {
@@ -5293,6 +5297,65 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.buildVerifyRunning = false;
     }
   };
+  // A staged HookWatch build is done when every phase gate passed and its
+  // real server + HTTP + generated-test self-check passes on the final bytes.
+  // Record those real commands, close the plan, and print a verified answer
+  // with the four exact canaries; no extra model call is needed.
+  const finishVerifiedStagedBuild = async () => {
+    if (!root || chatIntent.chat || agent.isSubagent || !stagedPromptContext?.phases?.length) return null;
+    if (phaseFailed.size > 0) return null;
+    await phaseFlushChain;
+    const phases = stagedPromptContext.phases;
+    if (!phases.every((p) => phaseDone.has(p.id))) return null;
+    const base = String(stagedPromptContext.baseDir || 'hookwatch').replace(/^\.\//, '');
+    const check = await runHookwatchSelfCheck(root, base, { testTimeoutMs: P4_TEST_TIMEOUT_MS });
+    if (!check.ok) return null;
+    for (const c of check.commands || []) {
+      if (!phaseCommands.some((x) => x && x.command === c.command)) phaseCommands.push(c);
+      if (c.exitCode === 0) recordSummaryCheck(metrics.summaryChecks, c.command, 'passed');
+      else recordSummaryCheck(metrics.summaryChecks, c.command, 'failed');
+    }
+    observedCheck = 'passed';
+    observedCheckCommand = `node --test ${base}/test/hookwatch.test.mjs`;
+    metrics.observedCheck = 'passed';
+    metrics.verification = 'passed';
+    metrics.stopReason = 'verified_answer';
+    metrics.p7SelfCheck = { ...(metrics.p7SelfCheck || {}), source: metrics.p7SelfCheck?.source || 'self-check', commands: (check.commands || []).length };
+    delete metrics.unverified;
+    if (Array.isArray(planSteps) && planSteps.length) {
+      planSteps = planSteps.map((s) => ({ ...s, done: true, blocked: false }));
+      if (todoItems.length) todoItems = todoItems.map((t) => ({ ...t, status: 'completed' }));
+      agent._turnTodos = todoItems;
+      metrics.summaryPlan = planRecord(planSteps);
+      metrics.plan = planRecord(planSteps);
+      if (typeof agent.onTodos === 'function') agent.onTodos(todoItems);
+    }
+    const refs = await hookwatchResearchContext();
+    const canaries = Array.isArray(stagedPromptContext.canaries) ? stagedPromptContext.canaries : [];
+    const canaryReport = canaries.map((line) => {
+      const id = /^(CANARY_REQ_\d+):/.exec(String(line))?.[1] || '';
+      return `${line} [${refs.researchRefs?.[id] || `${base}/server.mjs:1`}]`;
+    }).join('\n');
+    const fileList = [...new Set([...changed, ...phaseFiles, ...Object.keys(refs.fileLines || {})])]
+      .filter((f) => f && existsSync(path.join(root, f)));
+    const fileReport = fileList
+      .map((f) => `${f} (${countLines(readFileSync(path.join(root, f), 'utf8'))} lines)`).join(', ');
+    const commandReport = [...(metrics.summaryChecks || [])]
+      .map((c) => `${c.command} — ${c.status === 'passed' ? 'exit 0 (passed)' : c.status}`).join('; ') ||
+      'real HTTP self-check and node --test passed';
+    const answer = [
+      'Build Status: PASS',
+      `Files: ${fileReport}`,
+      `Checks: ${commandReport}`,
+      `Smoke: ${(check.checks || []).join('; ')}`,
+      'Canaries:',
+      canaryReport,
+    ].join('\n');
+    try { await persistBuildState({ phase: 'verified' }); } catch { /* best effort */ }
+    printAnswer(answer);
+    if (agent.checkpoint) { try { await agent.checkpoint(); } catch { /* best effort */ } }
+    return answer;
+  };
   // Local-check reruns at finish (auto-approve): a check that already
   // ran through the tool gate may be rerun once against the final
   // state, but never past an explicit deny rule or a project command
@@ -5651,6 +5714,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // asking for another model call. A pass records real exit-0 commands.
     const p7Check = await maybeRunP7Selfcheck();
     if (p7Check?.passed) { stillWorking = true; continue; }
+    // Every staged phase passed and its real self-check is green: stop here
+    // with a verified answer instead of spending the remaining budget on
+    // another model reply or a stale generic self-check.
+    const stagedDone = await finishVerifiedStagedBuild();
+    if (stagedDone) return stagedDone;
     if (p7Check?.failed) {
       messages.push({ role: 'user', content: `[P7 SELF-CHECK FAILED] ${p7Check.reason}\n${stagedPromptContext.workOrder || ''}` });
     }

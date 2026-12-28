@@ -260,7 +260,7 @@ test('a weak model build lands missing test, README and RESEARCH deliverables th
     const metrics = {};
     let calls = 0;
     const model = { id: 'weak', provider: 'kilo', auth: 'none', label: 'weak uncensored' };
-    await turn(
+    const finalAnswer = await turn(
       model,
       [{ role: 'system', content: 'sys' }, { role: 'user', content: text }],
       null, root,
@@ -294,6 +294,12 @@ test('a weak model build lands missing test, README and RESEARCH deliverables th
     for (const id of ['P4', 'P6', 'P8']) assert.equal(failedIds.includes(id), false, `${id} must pass with its real fallback, not be marked failed`);
     const cp = JSON.parse(await fs.readFile(path.join(root, '.termux-code', 'hookwatch', 'checkpoint.json'), 'utf8'));
     for (const id of ['P4', 'P6', 'P8']) assert.ok(cp.phasesCompleted.includes(id), `${id} recorded complete`);
+    assert.equal(metrics.verification, 'passed', 'a phase-complete build finishes verified');
+    const answerText = typeof finalAnswer === 'string' ? finalAnswer : JSON.stringify(finalAnswer || '');
+    assert.match(answerText, /Build Status: PASS/);
+    for (const line of ctx.canaries) assert.ok(answerText.includes(line), 'the verified answer quotes the exact canary line');
+    assert.ok((metrics.summaryChecks || []).some((c) => c.status === 'passed' && /node --test/.test(c.command)), 'the real self-check command is recorded');
+    assert.ok((metrics.summaryPlan || []).every((s) => s.done), 'the plan closes when every phase passed');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
