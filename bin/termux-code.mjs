@@ -14514,8 +14514,12 @@ async function main(workspaceOverride = null) {
     // A staged file step must not walk the whole pool: two routes on a 30s
     // per-call wait is the budget; later steps rotate to the survivors.
     if (activeBigPrompt?.reference) chainOpts.maxAttempts = stagedWaitPolicy({ hasStagedPrompt: true }).maxAttempts;
+    // A manual --model / /model pin is never raced: the pinned route must be
+    // called first, not dropped by race preflight or beaten by a fallback
+    // submitted at the same moment. Pinned failure walks the fallback plan
+    // sequentially and prints a plain pin-unreachable notice.
     chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
-      || (chainOpts.manualModel && isGuestModel(primary)) ? undefined : {
+      || chainOpts.manualModel ? undefined : {
       maxConcurrent: 3,
       // Start all selected routes together; no hedge wait on a slow lead.
       hedgeDelayMs: 0,

@@ -8,7 +8,8 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { stagedWaitPolicy, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
-import { routeTimeoutMsFor } from '../lib/failover.mjs';
+import { routeTimeoutMsFor, completeWithFailover, FailureTracker } from '../lib/failover.mjs';
+import { RaceLimiter, RaceBudget } from '../lib/queue-race.mjs';
 import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
 import { fallbackHookwatchCanaries, fallbackHookwatchCli, fallbackHookwatchIndex, fallbackHookwatchPackageJson, fallbackHookwatchResearch, fallbackHookwatchTest } from '../lib/hookwatch-deliverable-fallback.mjs';
 import { gradeCanaryEvidence, inspectHookWatchDeliverables } from '../benchmarks/hookwatch-evidence.mjs';
@@ -186,6 +187,60 @@ test('canaries in CANARIES.md or the answer do not pass without all four exact l
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('manual pin calls the pinned route first even with a long queue and prints a plain notice on failure', async () => {
+  const pin = { id: 'busy-heretic-72B', provider: 'horde', auth: 'horde', free: true, source: 'direct', label: 'busy-heretic-72B uncensored', eta: 3600, queued: 30_000, jobs: 0, workers: 4, params: 72 };
+  const fallback = { id: 'idle-heretic-72B', provider: 'horde', auth: 'horde', free: true, source: 'direct', label: 'idle-heretic-72B uncensored', eta: 0, queued: 0, jobs: 0, workers: 4, params: 72 };
+  const calls = [];
+  const notices = [];
+  const out = await completeWithFailover([fallback, pin], [{ role: 'user', content: 'build' }], async (model) => {
+    calls.push(`${model.provider}/${model.id}`);
+    if (model.id === pin.id) {
+      const err = new Error('worker status unavailable: no eligible workers');
+      err.status = 503;
+      throw err;
+    }
+    return { text: 'fallback answered', toolCalls: [], assistantMessage: { role: 'assistant', content: 'fallback answered' } };
+  }, new FailureTracker(), {
+    pinFirst: { id: pin.id, provider: 'horde' },
+    pinStrict: true,
+    pinSilentFallback: true,
+    bigPromptFastFallback: true,
+    routeTimeoutMs: 500,
+    retryBaseMs: 0,
+    onPinMismatch: (line) => notices.push(line),
+  });
+  assert.equal(out.reply.text, 'fallback answered');
+  assert.equal(calls[0], `horde/${pin.id}`, 'the long-queue pinned route must be called first, not skipped');
+  assert.equal(calls.find((call) => call !== `horde/${pin.id}`), 'horde/idle-heretic-72B', 'the fallback is tried only after the pin failed');
+  assert.ok(notices.some((line) => line.includes(`Pinned model horde/${pin.id}`) && /could not be reached/.test(line) && line.includes('using fallback horde/idle-heretic-72B')), notices.join(' | '));
+});
+
+test('race preflight keeps a busy pinned route as the lead racer instead of calling a fallback first', async () => {
+  const pin = { id: 'busy-pinned-72B', provider: 'horde', auth: 'horde', free: true, source: 'direct', label: 'busy-pinned-72B uncensored', eta: 240, queued: 400, jobs: 0, workers: 4, params: 72 };
+  const fallback = { id: 'any', provider: 'horde', auth: 'horde', free: true, source: 'direct', label: 'Any uncensored worker', eta: 0 };
+  const calls = [];
+  const out = await completeWithFailover([pin, fallback], [{ role: 'user', content: 'build' }], (model, _msgs, extra) => {
+    calls.push(`${model.provider}/${model.id}`);
+    if (model.id === pin.id) {
+      return Promise.resolve({
+        text: 'pin answered', toolCalls: [], assistantMessage: { role: 'assistant', content: 'pin answered' },
+        servedModel: pin.id, hordeWorker: pin.id,
+      });
+    }
+    return new Promise((_resolve, reject) => extra.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+  }, new FailureTracker(), {
+    pinFirst: { id: pin.id, provider: 'horde' },
+    pinStrict: true,
+    pinSilentFallback: true,
+    bigPromptFastFallback: true,
+    routeTimeoutMs: 1000,
+    queueRace: { maxConcurrent: 3, hedgeDelayMs: 0, busyEtaSeconds: 30, limiter: new RaceLimiter(), budget: new RaceBudget() },
+  });
+  assert.equal(out.model.id, pin.id);
+  assert.equal(out.reply.text, 'pin answered');
+  assert.equal(calls[0], `horde/${pin.id}`, 'the pinned route is submitted first even when preflight sees a busy eta');
 });
 
 test('a weak model build lands missing test, README and RESEARCH deliverables through real deterministic fallbacks', async () => {
