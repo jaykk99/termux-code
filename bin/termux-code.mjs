@@ -213,6 +213,7 @@ import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '
 import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/update-run.mjs';
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
+import { capacityTodayLine, routesUsageLines } from '../lib/model-capacity.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -12574,6 +12575,7 @@ export const HELP = [
   ['/agents [show|clear]', 'list named subagents; show/clear this chat AGENTS.md (saved for this chat only)'],
   ['/loop <time> <goal>', 'autopilot: work toward a goal for up to <time>, then commit'],
   ['/model-info', `show selected model provenance and route order. ${FREE_ROUTE_ORDER_LINE}`],
+  ['/routes [usage]', 'per-source daily capacity sum for GLM 5.3 Flash and DeepSeek V4.1 Flash (limits, today counts, honest shortfall)'],
   ['/keys', 'show which provider keys are set'],
   ['/vault list', 'list saved vault names (cards, keys, seeds)'],
   ['/vault show <name>', 'print a saved value full and copy-ready on this terminal'],
@@ -12649,7 +12651,7 @@ export const HELP = [
 /** /help groups: every HELP entry lands in exactly one group (tested). */
 export const HELP_GROUPS = [
   ['Start', ['/plan', '/queue', '/split', '/stop', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
-  ['Model', ['/model', '/models', '/model-info', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
+  ['Model', ['/model', '/models', '/model-info', '/routes', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
   ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
   ['Safety', ['/audit', '/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor', '/vault']],
@@ -15286,6 +15288,12 @@ async function main(workspaceOverride = null) {
     if (name === 'model-info') {
       console.log(C.dim(`  [model] ${splitModelText({ modelId: model.id, modelProvider: model.provider, modelLabel: model.label })} · session ${session.meta.id || '(new)'}`));
       console.log(C.dim(`  [routes] ${FREE_ROUTE_ORDER_LINE}`));
+      console.log(C.dim(`  [capacity] ${capacityTodayLine()}`));
+      return;
+    }
+    if (name === 'routes') {
+      const lines = await routesUsageLines({ env: process.env });
+      for (const line of lines) console.log(C.dim(`  [routes] ${line}`));
       return;
     }
     if (name === 'keys') {
@@ -15307,6 +15315,7 @@ async function main(workspaceOverride = null) {
     if (name === 'models') {
       const rows = models.filter((m) => m && !m.disabled).slice(0, 12).map((m) => `${m.label || m.id} (${m.provider}/${m.id})`);
       for (const row of rows.length ? rows : ['No models loaded.']) console.log(C.dim('  [models] ' + row));
+      console.log(C.dim(`  [capacity] ${capacityTodayLine()}`));
       return;
     }
     if (name === 'model') {
@@ -16983,7 +16992,14 @@ async function main(workspaceOverride = null) {
         return `${C.green('free')}  ${m.label} ${C.dim(`· ${m.provider} · ${caps.join(' · ')} · configured`)}`;
       });
       const configNote = formatRouteConfigured(`${rows.length} free route${rows.length === 1 ? '' : 's'} in the catalogue`);
-      console.log('\n' + box([configNote.line, ...(lines.length ? lines : ['No configured free models.'])], { title: 'configured free models' }) + '\n');
+      const capacityLine = `Keyless daily capacity · ${capacityTodayLine()}`;
+      console.log('\n' + box([configNote.line, ...(lines.length ? lines : ['No configured free models.']), C.dim(capacityLine)], { title: 'configured free models' }) + '\n');
+      continue;
+    }
+
+    if (input === '/routes' || /^\/routes\s/.test(input)) {
+      const lines = await routesUsageLines({ env: process.env });
+      console.log('\n' + box(lines.flatMap((line) => wrap(line, width() - 4)), { title: 'keyless routes usage' }) + '\n');
       continue;
     }
 
@@ -17224,6 +17240,12 @@ async function main(workspaceOverride = null) {
 
     if (input === '/model-info') {
       console.log(C.dim(modelInfoLines(model).map((line) => `  ${line}`).join('\n') + '\n'));
+      continue;
+    }
+
+    if (input === '/routes' || /^\/routes\s/.test(input)) {
+      const lines = await routesUsageLines({ env: process.env });
+      console.log('\n' + box(lines.flatMap((line) => wrap(line, width() - 4)), { title: 'keyless routes usage' }) + '\n');
       continue;
     }
 

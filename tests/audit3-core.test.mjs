@@ -33,21 +33,26 @@ test('audit3 core: keyless priority follows the 2026-12-28 honest route order wi
   const order = plan.map((m) => m.provider);
   const first = order.findIndex((p) => p === 'abliteratedai');
   assert.ok(first >= 0);
-  // Brief order: Inferway -> FLM -> APIsFreeLLM (apisfreellm, apiaifree) ->
-  // Kilo free -> BlockRun free -> Horde -> GrexLabs -> OVH last.
+  // Brief order (owner brief 2026-12-28): AbliteratedAI -> GrexLabs ->
+  // vireonix/auto -> OVH DeepSeek -> freeseek DeepSeek -> Inferway -> FLM
+  // -> APIsFreeLLM (apisfreellm, apiaifree) -> Kilo free -> BlockRun free
+  // -> Horde (GLM Steam low priority) -> venice-guest last resort.
   const idx = (p) => order.indexOf(p);
+  assert.ok(idx('grexlabs') < idx('vireonix'));
+  assert.ok(idx('vireonix') < idx('ovh'));
+  assert.ok(idx('ovh') < idx('freeseek'));
+  assert.ok(idx('freeseek') < idx('inferway'));
   assert.ok(idx('inferway') < idx('flm'));
   assert.ok(idx('flm') < idx('apisfreellm'));
   assert.ok(idx('apisfreellm') < idx('apiaifree'));
   assert.ok(idx('apiaifree') < idx('kilo'));
   assert.ok(idx('kilo') < idx('blockrun'));
   assert.ok(idx('blockrun') < idx('horde'));
-  assert.ok(idx('horde') < idx('grexlabs'));
-  assert.ok(idx('grexlabs') < idx('ovh'));
   assert.ok(idx('inferway') < idx('apiaifree'));
   const fast = orderRoutes(plan, 'fast').map((m) => m.provider);
-  assert.ok(fast.indexOf('horde') < fast.indexOf('grexlabs'));
-  assert.ok(fast.indexOf('grexlabs') < fast.indexOf('ovh'));
+  assert.ok(fast.indexOf('grexlabs') < fast.indexOf('horde'));
+  assert.ok(fast.indexOf('vireonix') < fast.indexOf('ovh'));
+  assert.ok(fast.indexOf('ovh') < fast.indexOf('freeseek'));
   const { eligible } = preflightRoutes(plan, { tracker: null });
   assert.equal(eligible[0].provider, 'abliteratedai');
   const ep = eligible.map((m) => m.provider);

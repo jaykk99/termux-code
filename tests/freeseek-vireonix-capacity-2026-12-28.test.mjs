@@ -1,0 +1,405 @@
+/**
+ * Owner brief 2026-12-28: freeseek PoW enrolment, vireonix/auto honest label
+ * + Retry-After cooldown, GrexLabs reachability skip, per-source daily
+ * capacity sum for GLM 5.3 Flash and DeepSeek V4.1 Flash, /routes usage
+ * lines, /model-info and task report line.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PROVIDERS, directModels } from '../lib/models.mjs';
+import { complete } from '../lib/agent.mjs';
+import { completeWithFailover } from '../lib/failover.mjs';
+import {
+  ensureFreeseekToken,
+  hasLeadingZeroBits,
+  solveFreeseekPow,
+  freeseekTokenFile,
+} from '../lib/freeseek.mjs';
+import {
+  probeGrexReachability,
+  recordGrexReachability,
+  grexReachabilityFile,
+} from '../lib/grex-reachability.mjs';
+import {
+  reserveNoSignupCall,
+  noSignupCapsSnapshot,
+  resetNoSignupCaps,
+} from '../lib/no-signup-routes.mjs';
+import {
+  CAPACITY_SOURCES,
+  capacitySnapshot,
+  capacityTodayLine,
+  routesUsageLines,
+} from '../lib/model-capacity.mjs';
+import { FREE_ROUTE_ORDER_LINE, modelInfoLines } from '../lib/model-info.mjs';
+import { taskReportText } from '../lib/task-report.mjs';
+
+async function withTempEnv(fn) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-freeseek-cap-'));
+  const caps = path.join(dir, 'caps.json');
+  const token = path.join(dir, 'freeseek-token.json');
+  const env = {
+    ...process.env,
+    TERMUX_CODE_NO_SIGNUP_CAPS_FILE: caps,
+    TERMUX_CODE_FREESEEK_TOKEN_FILE: token,
+  };
+  const prevCaps = process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE;
+  const prevToken = process.env.TERMUX_CODE_FREESEEK_TOKEN_FILE;
+  const prevReach = process.env.TERMUX_CODE_GREX_REACHABILITY;
+  process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE = caps;
+  process.env.TERMUX_CODE_FREESEEK_TOKEN_FILE = token;
+  delete process.env.TERMUX_CODE_GREX_REACHABILITY;
+  try {
+    await resetNoSignupCaps({ env });
+    return await fn({ dir, env, caps, token });
+  } finally {
+    if (prevCaps === undefined) delete process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE;
+    else process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE = prevCaps;
+    if (prevToken === undefined) delete process.env.TERMUX_CODE_FREESEEK_TOKEN_FILE;
+    else process.env.TERMUX_CODE_FREESEEK_TOKEN_FILE = prevToken;
+    if (prevReach === undefined) delete process.env.TERMUX_CODE_GREX_REACHABILITY;
+    else process.env.TERMUX_CODE_GREX_REACHABILITY = prevReach;
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function routeModel(provider, id) {
+  const model = directModels({}).find((m) => m.provider === provider && m.id === id);
+  assert.ok(model, `${provider}/${id} is registered`);
+  return model;
+}
+
+async function withServer(handler, fn) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    return await fn(`http://127.0.0.1:${port}/v1/chat/completions`);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+const okJson = (content = 'ok') => JSON.stringify({
+  choices: [{ message: { content }, finish_reason: 'stop' }],
+  usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+});
+
+test('freeseek PoW: solves sha256 leading zero bits, enrols once, reuses token and auto-renews after expiry', async () => {
+  const challenge = 'tc-freeseek-challenge';
+  const nonce = solveFreeseekPow(challenge, 8);
+  assert.match(nonce, /^\d+$/);
+  const digest = crypto.createHash('sha256').update(`${challenge}:${nonce}`).digest();
+  assert.equal(hasLeadingZeroBits(digest, 8), true);
+
+  await withTempEnv(async ({ env, token }) => {
+    let calls = [];
+    const fetchImpl = async (url, init = {}) => {
+      calls.push({ url: String(url), body: init.body || null, headers: init.headers || {} });
+      if (String(url).endsWith('/v1/anon/challenge')) {
+        return new Response(JSON.stringify({
+          challenge: 'unit-challenge', difficulty: 4, algorithm: 'sha256-leading-zero-bits',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).endsWith('/v1/anon/token')) {
+        return new Response(JSON.stringify({
+          token: 'dsf_unit_token', subject: 'unit-subject', tier: 'anon',
+          quota: { requests: 30, input_tokens: 60000, output_tokens: 20000 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    };
+    const now = Date.now();
+    const first = await ensureFreeseekToken({ env, now, fetchImpl });
+    assert.equal(first.token, 'dsf_unit_token');
+    assert.equal(first.reused, false);
+    assert.equal(freeseekTokenFile(env), token);
+    assert.equal(calls.length, 2, 'one challenge + one token request');
+    assert.equal(calls[0].headers.Authorization, undefined);
+    const tokenBody = JSON.parse(calls[1].body);
+    assert.equal(typeof tokenBody.nonce, 'string', 'nonce is a decimal string');
+    assert.match(tokenBody.nonce, /^\d+$/);
+    const d = crypto.createHash('sha256').update(`${tokenBody.challenge}:${tokenBody.nonce}`).digest();
+    assert.equal(hasLeadingZeroBits(d, 4), true, 'token request nonce solves the challenge');
+
+    const mode1 = (await fs.stat(token)).mode & 0o777;
+    assert.equal(mode1, 0o600, 'token file is owner-only');
+    const reused = await ensureFreeseekToken({ env, now: now + 60_000, fetchImpl });
+    assert.equal(reused.token, 'dsf_unit_token');
+    assert.equal(reused.reused, true);
+    assert.equal(calls.length, 2, 'valid token is reused; no extra tokens minted');
+
+    const renewed = await ensureFreeseekToken({ env, now: now + 8 * 24 * 60 * 60 * 1000, fetchImpl });
+    assert.equal(renewed.reused, false, 'expired token auto-renews');
+    assert.equal(calls.length, 4, 'exactly one fresh enrolment after expiry');
+  });
+});
+
+test('freeseek route: token bearer auth, deepseek-flash, 4096 max output, 402 pool out of credit parks briefly (not a day cap)', async () => {
+  const model = routeModel('freeseek', 'deepseek-flash');
+  assert.equal(PROVIDERS.freeseek.auth, 'none');
+  assert.equal(PROVIDERS.freeseek.envKey, null);
+  assert.equal(model.maxOutput, 4096);
+  assert.match(model.label, /freeseek|deepseek/i);
+
+  await withTempEnv(async ({ env, token }) => {
+    await fs.writeFile(token, JSON.stringify({
+      version: 1, token: 'dsf_test_valid_token', subject: 'unit',
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    }), { mode: 0o600 });
+    const seen = [];
+    let mode = 'ok';
+    await withServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}');
+        seen.push({ auth: req.headers.authorization || null, body: parsed });
+        if (mode === '402') {
+          res.writeHead(402, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'the free tier has run out of credit', type: 'free_tier_exhausted' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(okJson('freeseek answered'));
+      });
+    }, async (url) => {
+      const out = await complete({ ...model, url }, [{ role: 'user', content: 'hi' }], env, [], { stream: false, maxTokens: 9000 });
+      assert.equal(out.text, 'freeseek answered');
+      assert.equal(seen[0].auth, 'Bearer dsf_test_valid_token');
+      assert.equal(seen[0].body.model, 'deepseek-flash');
+      assert.ok(seen[0].body.max_tokens <= 4096, `max_tokens capped at 4096, got ${seen[0].body.max_tokens}`);
+
+      let snap = await noSignupCapsSnapshot({ env });
+      let row = snap.find((r) => r.provider === 'freeseek');
+      assert.equal(row.models['deepseek-flash'].requests, 1);
+      assert.equal(row.poolEmpty, false);
+
+      mode = '402';
+      const err = await complete({ ...model, url }, [{ role: 'user', content: 'hi again' }], env, [], { stream: false })
+        .then(() => null, (e) => e);
+      assert.ok(err instanceof Error);
+      assert.equal(err.poolEmpty, true);
+      assert.equal(err.code, 'NO_SIGNUP_POOL_EMPTY');
+      assert.match(err.message, /pool out of credit/i);
+
+      snap = await noSignupCapsSnapshot({ env });
+      row = snap.find((r) => r.provider === 'freeseek');
+      assert.equal(row.poolEmpty, true, 'pool empty is parked');
+      assert.equal(row.capped, false, 'pool out of credit is never a day cap');
+      assert.match(String(row.reason), /pool out of credit/i);
+      const parked = await reserveNoSignupCall('freeseek', { env, modelId: 'deepseek-flash' });
+      assert.equal(parked.ok, false);
+      assert.equal(parked.poolEmpty, true);
+      assert.notEqual(parked.capped, true);
+      const again = await complete({ ...model, url }, [{ role: 'user', content: 'hi third' }], env, [], { stream: false })
+        .then(() => null, (e) => e);
+      assert.ok(again instanceof Error);
+      assert.equal(again.code, 'NO_SIGNUP_POOL_EMPTY');
+      assert.equal(seen.length, 2, 'parked request is not sent to provider');
+    });
+  });
+});
+
+test('vireonix/auto: keyless honest label, no GLM guarantee, 429 Retry-After short cooldown and failover', async () => {
+  const vx = routeModel('vireonix', 'auto');
+  assert.equal(PROVIDERS.vireonix.auth, 'none');
+  assert.equal(PROVIDERS.vireonix.url, 'https://vireonix.ai/v1/chat/completions');
+  assert.match(vx.label, /vireonix\/auto/);
+  assert.match(vx.label, /not always GLM/i);
+  assert.match(vx.label, /MiniMax/i);
+  assert.match(String(vx.quota), /reported by provider/i);
+  assert.match(String(vx.quota), /20,000,000 input/);
+  assert.match(String(vx.quota), /200,000 output/);
+  assert.match(String(vx.quota), /Retry-After/);
+  assert.ok(FREE_ROUTE_ORDER_LINE.includes('Vireonix auto (vireonix/auto; pool includes GLM per owner brief'));
+  assert.ok(FREE_ROUTE_ORDER_LINE.includes('not always GLM'));
+
+  await withTempEnv(async ({ env }) => {
+    const fallback = routeModel('apiaifree', 'free-ai');
+    const calls = [];
+    await withServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}');
+        calls.push({ model: parsed.model, auth: req.headers.authorization || null });
+        if (parsed.model === 'auto') {
+          res.writeHead(429, {
+            'content-type': 'application/json',
+            'retry-after': '7',
+            'x-ratelimit-reset': '9',
+          });
+          res.end(JSON.stringify({ error: { message: 'rate limited' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(okJson('vireonix answered'));
+      });
+    }, async (vxUrl) => {
+      await withServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}');
+          calls.push({ model: parsed.model, auth: req.headers.authorization || null });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(okJson('fallback answered'));
+        });
+      }, async (fbUrl) => {
+        const out = await completeWithFailover(
+          [{ ...vx, url: vxUrl }, { ...fallback, url: fbUrl }],
+          [{ role: 'user', content: 'hi' }],
+          (m, msgs, extra) => complete(m, msgs, env, [], { stream: false, noSignupCapReserved: extra?.noSignupCapReserved === true }),
+          null,
+          { seatFirst: vx, noSignupEnv: env },
+        );
+        assert.equal(out.model.provider, 'apiaifree');
+        assert.equal(out.reply.text, 'fallback answered');
+        assert.equal(calls.length, 2, 'vireonix 429 is not retried on the same free route');
+        assert.equal(calls[0].model, 'auto');
+        assert.equal(calls[0].auth, null, 'vireonix is keyless, no Authorization header');
+        const before = Date.now();
+        const snap = await noSignupCapsSnapshot({ env });
+        const row = snap.find((r) => r.provider === 'vireonix');
+        assert.equal(row.capped, false, '429 never sets a day cap');
+        assert.equal(row.coolingDown, true);
+        const until = Date.parse(row.cooldownUntil);
+        assert.ok(until >= before + 5000 && until <= before + 12_000, 'cooldown follows Retry-After (7s)');
+        assert.match(String(row.reason), /rate-limited/i);
+        assert.match(String(row.reason), /Retry-After/i);
+        assert.equal(row.models.auto.requests, 1);
+      });
+    });
+
+    // A successful keyless Vireonix call works with no auth header and no GLM claim.
+    await resetNoSignupCaps({ env });
+    await withServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        assert.equal(req.headers.authorization, undefined);
+        assert.equal(JSON.parse(body).model, 'auto');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(okJson('auto answered'));
+      });
+    }, async (url) => {
+      const out = await complete({ ...vx, url }, [{ role: 'user', content: 'hi' }], env, [], { stream: false });
+      assert.equal(out.text, 'auto answered');
+    });
+  });
+});
+
+test('GrexLabs reachability: blocked cache skips fast without provider call, snapshot shows blocked, never a day cap', async () => {
+  await withTempEnv(async ({ env }) => {
+    const gx = routeModel('grexlabs', 'zhipu/glm-5.3:free');
+    await recordGrexReachability({
+      reachable: false,
+      status: 403,
+      reason: 'blocked (Cloudflare challenge, HTTP 403; use the phone IP or retry later)',
+      env,
+    });
+    assert.equal(grexReachabilityFile(env), `${env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE}.grex-reachability.json`);
+    const probed = await probeGrexReachability({
+      env,
+      fetchImpl: async () => { throw new Error('cached probe result must not refetch'); },
+    });
+    assert.equal(probed.reachable, false);
+    assert.equal(probed.source, 'cache');
+
+    const reserved = await reserveNoSignupCall('grexlabs', { env, modelId: 'zhipu/glm-5.3:free' });
+    assert.equal(reserved.ok, false);
+    assert.equal(reserved.blocked, true);
+    assert.notEqual(reserved.capped, true);
+    assert.equal(reserved.requests, undefined);
+
+    const snap = await noSignupCapsSnapshot({ env });
+    const row = snap.find((r) => r.provider === 'grexlabs');
+    assert.equal(row.blocked, true);
+    assert.equal(row.capped, false);
+    assert.equal(row.requests, 0, 'no request count spent on a blocked skip');
+    assert.match(String(row.reason), /blocked/i);
+
+    let calls = 0;
+    const err = await completeWithFailover(
+      [{ ...gx, url: 'https://www.grexlabs.in/api/v1/chat/completions' }],
+      [{ role: 'user', content: 'hi' }],
+      async () => { calls += 1; return { text: 'must not run', toolCalls: [] }; },
+      null,
+      { seatFirst: gx, noSignupEnv: env },
+    ).then(() => null, (e) => e);
+    assert.ok(err instanceof Error);
+    assert.equal(calls, 0, 'blocked GrexLabs route is skipped before any provider call');
+    assert.match(err.message, /blocked/i);
+  });
+});
+
+test('daily capacity sum: per-model counters, shared sources assigned once, /routes usage, /model-info and report lines', async () => {
+  await withTempEnv(async ({ env }) => {
+    const start = Date.now();
+    const abGlm = routeModel('abliteratedai', 'glm-5.3-flash-abliterated');
+    const gxGlm = routeModel('grexlabs', 'zhipu/glm-5.3:free');
+    const fsModel = routeModel('freeseek', 'deepseek-flash');
+    const ovhModel = routeModel('ovh', 'DeepSeek-V4.1-Flash-1017');
+    const vx = routeModel('vireonix', 'auto');
+    const hordeGlm = { id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', provider: 'horde' };
+    assert.ok(CAPACITY_SOURCES.find((s) => s.key === 'horde').modelIds.includes(hordeGlm.id), 'Horde GLM Steam is listed in the capacity table');
+
+    assert.equal((await reserveNoSignupCall('abliteratedai', { env, now: start, modelId: abGlm.id })).ok, true);
+    assert.equal((await reserveNoSignupCall('abliteratedai', { env, now: start + 1000, modelId: abGlm.id })).ok, true);
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal((await reserveNoSignupCall('grexlabs', { env, now: start + i * 2000, modelId: gxGlm.id })).ok, true);
+    }
+    assert.equal((await reserveNoSignupCall('freeseek', { env, now: start, modelId: fsModel.id })).ok, true);
+    assert.equal((await reserveNoSignupCall('freeseek', { env, now: start + 1000, modelId: fsModel.id })).ok, true);
+    assert.equal((await reserveNoSignupCall('ovh', { env, now: start, modelId: ovhModel.id })).ok, true);
+    assert.equal((await reserveNoSignupCall('vireonix', { env, now: start, modelId: vx.id })).ok, true);
+    assert.equal((await reserveNoSignupCall('horde', { env, now: start, modelId: hordeGlm.id })).ok, true);
+    assert.equal(hordeGlm.id, 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', 'Horde GLM Steam model is registered');
+
+    const snap = await capacitySnapshot({ env, now: start });
+    assert.equal(snap.models.glm.dailyTotal, 120);
+    assert.equal(snap.models.glm.used, 5, 'AbliteratedAI 2 + GrexLabs 3 assigned once to GLM');
+    assert.equal(snap.models.glm.shortfall, 80);
+    assert.equal(snap.models.glm.targetMetOnPaper, false);
+    assert.equal(snap.models.deepseek.dailyTotal, 2910, 'freeseek 30 + OVH 2,880 by rate');
+    assert.equal(snap.models.deepseek.used, 3, 'freeseek 2 + OVH 1');
+    assert.equal(snap.models.deepseek.targetMetOnPaper, true);
+    const glmSources = snap.models.glm.sources.map((s) => s.key);
+    const dsSources = snap.models.deepseek.sources.map((s) => s.key);
+    assert.ok(glmSources.includes('abliteratedai') && glmSources.includes('grexlabs'));
+    assert.ok(!dsSources.includes('abliteratedai') && !dsSources.includes('grexlabs'), 'shared allowance is never split across both models');
+    assert.ok(glmSources.includes('vireonix') && glmSources.includes('horde'));
+    const vxRow = snap.models.glm.sources.find((s) => s.key === 'vireonix');
+    assert.equal(vxRow.confirmed, false);
+    assert.equal(vxRow.capacityPerDay, null, 'vireonix/auto is uncounted, never counted as confirmed GLM');
+    const hordeRow = snap.models.glm.sources.find((s) => s.key === 'horde');
+    assert.equal(hordeRow.confirmed, false);
+
+    const today = capacityTodayLine({ env, now: start });
+    assert.match(today, /GLM today: 5\/120, DeepSeek today: 3\/2910/);
+    assert.match(today, /GLM short 80 of 200/);
+    assert.match(today, /vireonix\/auto and Horde GLM Steam are uncounted\/uncertain/);
+    assert.match(today, /shared pools assigned once to GLM; never split/);
+
+    const usage = (await routesUsageLines({ env, now: start })).join('\n');
+    assert.match(usage, /GLM today: 5\/120, DeepSeek today: 3\/2910/);
+    assert.match(usage, /AbliteratedAI public trial — used 2 today · limit 20\/day/);
+    assert.match(usage, /GrexLabs free \(GLM\/DeepSeek\) — used 3 today · limit 100\/day/);
+    assert.match(usage, /Vireonix vireonix\/auto \(auto router\) — used 1 today · limit uncertain \/ uncounted/);
+    assert.match(usage, /AI Horde GLM Steam 320B — used 0 today · limit uncertain \/ uncounted/);
+    assert.match(usage, /freeseek deepseek-flash — used 2 today · limit 30\/day/);
+    assert.match(usage, /OVH AI Endpoints DeepSeek — used 1 today · limit 2,880\/day by rate/);
+    assert.match(usage, /No provider cap is bypassed and no key or signup is used/);
+
+    const info = modelInfoLines(fsModel).join('\n');
+    assert.match(info, /GLM today: 5\/120, DeepSeek today: 3\/2910/);
+    const report = taskReportText({}, { verifyCommand: 'node --test' });
+    assert.match(report, /GLM today: 5\/120, DeepSeek today: 3\/2910/);
+  });
+});

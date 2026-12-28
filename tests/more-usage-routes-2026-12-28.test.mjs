@@ -243,11 +243,15 @@ test('BlockRun free ids: keyless only, paid DeepSeek/GLM never registered, limit
   assert.equal(NO_SIGNUP_ROUTES.blockrun.freeIdsOnly, true);
 });
 
-test('honest route order keeps OVH last and Horde GLM Steam low priority', () => {
+test('honest route order keeps Horde GLM Steam low priority after Grex/Vireonix/OVH/freeseek', () => {
   const all = directModels({});
   const pos = (provider, id) => all.findIndex((m) => m.provider === provider && (id ? m.id === id : true));
   const order = [
     pos('abliteratedai', 'deepseek-v4.1-flash-abliterated'),
+    pos('grexlabs'),
+    pos('vireonix'),
+    pos('ovh'),
+    pos('freeseek'),
     pos('inferway'),
     pos('flm'),
     pos('apisfreellm'),
@@ -255,13 +259,15 @@ test('honest route order keeps OVH last and Horde GLM Steam low priority', () =>
     pos('kilo'),
     pos('blockrun'),
     pos('horde', 'any'),
-    pos('grexlabs'),
-    pos('ovh'),
   ];
   assert.deepEqual(order, [...order].sort((a, b) => a - b), 'route order matches the brief');
-  const ovhPositions = all.map((m, i) => (m.provider === 'ovh' ? i : -1)).filter((i) => i >= 0);
-  assert.ok(ovhPositions.every((i) => i > pos('grexlabs', 'zhipu/glm-5.3:free')), 'every OVH model is after GrexLabs');
-  assert.ok(ovhPositions.every((i) => i > pos('horde', 'any')));
+  assert.ok(pos('grexlabs', 'zhipu/glm-5.3:free') < pos('vireonix', 'auto'));
+  assert.ok(pos('vireonix', 'auto') < pos('ovh', 'DeepSeek-V4.1-Flash-1017'));
+  assert.ok(pos('ovh', 'DeepSeek-V4.1-Flash-1017') < pos('freeseek', 'deepseek-flash'));
+  assert.ok(pos('freeseek', 'deepseek-flash') < pos('inferway'));
+  assert.ok(pos('blockrun') < pos('horde', 'any'));
   assert.ok(FREE_ROUTE_ORDER_LINE.includes('FLM') && FREE_ROUTE_ORDER_LINE.includes('Kilo free ids'));
   assert.ok(FREE_ROUTE_ORDER_LINE.includes('BlockRun free ids') && FREE_ROUTE_ORDER_LINE.includes('GLM Steam low priority'));
+  assert.ok(FREE_ROUTE_ORDER_LINE.includes('GrexLabs standard') && FREE_ROUTE_ORDER_LINE.includes('OVH AI Endpoints standard (last fallback)'));
+  assert.ok(FREE_ROUTE_ORDER_LINE.includes('AI Horde uncensored'));
 });
