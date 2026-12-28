@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listModels, fetchKiloModels } from '../lib/models.mjs';
 import { isUncensoredModel } from '../lib/uncensored.mjs';
-import { quoteEvidence, testEvidence, smokeGeneratedApp, inspectHookWatchDeliverables } from './hookwatch-evidence.mjs';
+import { quoteEvidence, testEvidence, smokeGeneratedApp, inspectHookWatchDeliverables, gradeCanaryEvidence } from './hookwatch-evidence.mjs';
 import { acquireLiveRunLock } from '../lib/live-run-lock.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -303,7 +303,7 @@ function grade({ json, run, inspection, promptPreserved }) {
   const total = Object.keys(inspection.deliverables || {}).length;
   const providerOk = Boolean(json?.ok) || ['verified', 'answered'].includes(json?.outcome?.status);
   const testsOk = inspection.testRun?.counts?.ok === true;
-  const quotesOk = inspection.quotes?.ok === true && inspection.canaryOk === true;
+  const quotesOk = gradeCanaryEvidence(inspection.quotes, inspection.canaryOk);
   const smokeOk = inspection.smoke?.ok === true;
   const coreNames = ['hookwatch/ folder', 'RESEARCH.md', 'README.md', 'server / POST /hook/:source', 'local persistence',
     'HMAC verification', 'replay + retry/backoff', 'SSRF guard / ssrf_blocked', 'dark web UI', 'CLI entrypoint', 'test file'];

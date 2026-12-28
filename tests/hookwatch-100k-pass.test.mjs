@@ -10,7 +10,8 @@ import path from 'node:path';
 import { stagedWaitPolicy, resolveTimeouts, TIMEOUT_DEFAULTS } from '../lib/timeouts.mjs';
 import { routeTimeoutMsFor } from '../lib/failover.mjs';
 import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
-import { fallbackHookwatchCanaries, fallbackHookwatchCli, fallbackHookwatchIndex, fallbackHookwatchPackageJson, fallbackHookwatchTest } from '../lib/hookwatch-deliverable-fallback.mjs';
+import { fallbackHookwatchCanaries, fallbackHookwatchCli, fallbackHookwatchIndex, fallbackHookwatchPackageJson, fallbackHookwatchResearch, fallbackHookwatchTest } from '../lib/hookwatch-deliverable-fallback.mjs';
+import { gradeCanaryEvidence, inspectHookWatchDeliverables } from '../benchmarks/hookwatch-evidence.mjs';
 import { verifyPhase } from '../lib/phase-checkpoint.mjs';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
@@ -139,6 +140,50 @@ test('CLI has a real replay command with help text, a generated test and an SSRF
     assert.match(generatedTest, /\['replay', created\.body\.id, '--to'/);
   } finally {
     await new Promise((resolve) => sink.listening ? sink.close(resolve) : resolve());
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('canaries in CANARIES.md or the answer do not pass without all four exact lines in RESEARCH.md', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-hookwatch-canaries-'));
+  try {
+    const prompt = await fs.readFile(path.join('benchmarks', 'hookwatch-prompt-100k.txt'), 'utf8');
+    const ctx = await stageBigPrompt(prompt, root);
+    const base = path.join(root, 'hookwatch');
+    await fs.mkdir(path.join(base, 'bin'), { recursive: true });
+    await fs.mkdir(path.join(base, 'test'), { recursive: true });
+    await fs.writeFile(path.join(base, 'server.mjs'), fallbackHookwatchServer({ base: 'hookwatch' }), 'utf8');
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), fallbackHookwatchCli(), 'utf8');
+    await fs.writeFile(path.join(base, 'package.json'), fallbackHookwatchPackageJson(), 'utf8');
+    await fs.writeFile(path.join(base, 'index.html'), fallbackHookwatchIndex(), 'utf8');
+    await fs.writeFile(path.join(base, 'README.md'), '# HookWatch\nPOST /hook/demo and npm test.\n', 'utf8');
+    await fs.writeFile(path.join(base, 'CANARIES.md'), ctx.canaries.join('\n') + '\n', 'utf8');
+    // A test file with markers but no exact quote lines, and RESEARCH.md that
+    // describes the app without the four canary lines.
+    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\n// CANARY_REQ_01 CANARY_REQ_02 CANARY_REQ_03 CANARY_REQ_04\ntest('ok', () => assert.ok(true));\n", 'utf8');
+    await fs.writeFile(path.join(base, 'RESEARCH.md'), '# HookWatch research\nHMAC-SHA256 with timingSafeEqual and SSRF ssrf_blocked guard over JSONL.\n', 'utf8');
+    const answer = ctx.canaries.join('\n');
+    const incomplete = await inspectHookWatchDeliverables(base, { prompt, answer });
+    assert.equal(incomplete.quotes.ok, true, 'generic quote check sees CANARIES.md/answer');
+    assert.equal(incomplete.quotes.researchFound, 0);
+    assert.equal(incomplete.quotes.researchOk, false);
+    assert.equal(gradeCanaryEvidence(incomplete.quotes, incomplete.canaryOk), false, 'PASS must require RESEARCH.md exact lines');
+
+    // Exact fallback RESEARCH.md carries all four lines and passes the runner rule.
+    await fs.writeFile(path.join(base, 'RESEARCH.md'), fallbackHookwatchResearch(ctx.canaries, { fileLines: { 'hookwatch/server.mjs': 10 }, researchRefs: {}, commands: [] }), 'utf8');
+    const complete = await inspectHookWatchDeliverables(base, { prompt, answer: '' });
+    assert.equal(complete.quotes.researchFound, 4);
+    assert.equal(complete.quotes.researchOk, true);
+    assert.equal(complete.canaryOk, true);
+    assert.equal(gradeCanaryEvidence(complete.quotes, complete.canaryOk), true);
+
+    // Canary markers in docs alone never count as built-code markers.
+    await fs.writeFile(path.join(base, 'test', 'hookwatch.test.mjs'), "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => assert.ok(true));\n", 'utf8');
+    const docsOnlyMarkers = await inspectHookWatchDeliverables(base, { prompt, answer: '' });
+    assert.equal(docsOnlyMarkers.canaryMarkers.CANARY_REQ_01, false);
+    assert.equal(docsOnlyMarkers.canaryOk, false);
+  } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
