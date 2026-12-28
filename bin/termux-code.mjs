@@ -3825,9 +3825,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const phaseStepBudgetMs = (p) => {
     if (!p) return 0;
     const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
-    const total = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
+    const remainingGlobalMs = Number.isFinite(agent.deadlineMs) ? Math.max(0, agent.deadlineMs - Date.now()) : null;
+    const configured = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
       ? agent.buildBudgetMs
-      : (Number.isFinite(agent.deadlineMs) ? Math.max(0, agent.deadlineMs - Date.now()) : 0);
+      : (remainingGlobalMs ?? 0);
+    // A step budget must never allocate more time than the run has left.
+    const total = remainingGlobalMs === null ? configured : Math.min(configured, remainingGlobalMs);
     if (!(total > 0)) return 0;
     const share = Math.floor(total / Math.max(1, phases.length));
     const general = Math.min(STEP_BUDGET_CAP_MS, Math.max(1_000, Math.floor(share * 1.8)));
@@ -5368,7 +5371,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // the model for more writes to the same files.
     if (Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length &&
         !currentPendingPhase() && phaseFailed.size > 0 &&
-        stagedPromptContext.phases.every((p) => phaseFailed.has(p.id))) {
+        (stagedPromptContext.phases.every((p) => phaseFailed.has(p.id)) ||
+          stagedPromptContext.phases.every((p) => phaseFailed.has(p.id) || phaseDone.has(p.id)))) {
       const blocked = announceStagedBlocked({ stopReason: 'phase_blocked' });
       metrics.remainingDeliverables = [...new Set([
         ...(metrics.remainingDeliverables || []),
@@ -5673,12 +5677,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             if (budgetNow?.expired) {
               throw Object.assign(new Error('staged step budget moved to next phase'), { code: 'TC_STEP_BUDGET_MOVED' });
             }
+            if (budgetSpent()) return stopForBudget();
             const budgetPhase = currentPendingPhase();
             const remainingMs = budgetPhase ? remainingPhaseBudgetMs(budgetPhase) : Number.POSITIVE_INFINITY;
             const testsPhase = phaseIsTests(budgetPhase);
-            const callCapMs = testsPhase
+            const phaseCapMs = testsPhase
               ? (Number.isFinite(remainingMs) ? Math.max(1, Math.min(P4_CALL_CAP_MS, remainingMs)) : P4_CALL_CAP_MS)
               : (budgetPhase && Number.isFinite(remainingMs) && remainingMs > 0 ? Math.max(1, Math.min(150_000, remainingMs)) : 0);
+            const globalLeftMs = deadlineMs !== null ? Math.max(0, deadlineMs - Date.now()) : Number.POSITIVE_INFINITY;
+            const callCapMs = phaseCapMs > 0
+              ? Math.max(1, Math.min(phaseCapMs, globalLeftMs))
+              : (Number.isFinite(globalLeftMs) ? Math.max(1, globalLeftMs) : 0);
             if (pendingBatchCalls.length) {
               const queued = pendingBatchCalls.splice(0, 16);
               if (!cleanScreen) console.log(C.dim(`  [workflow] Running ${queued.length} queued call(s) from the split batch, in order.`));
@@ -5702,8 +5711,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             });
             if (callCapMs > 0) {
               let capTimer = null;
+              let globalTimer = null;
               try {
-                reply = await Promise.race([
+                const races = [
                   callPromise,
                   new Promise((_, reject) => {
                     capTimer = setTimeout(() => {
@@ -5713,9 +5723,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                     }, Math.max(50, callCapMs + 150));
                     capTimer.unref?.();
                   }),
-                ]);
+                ];
+                if (deadlineMs !== null) {
+                  races.push(new Promise((_, reject) => {
+                    globalTimer = setTimeout(() => {
+                      const e = new Error('build wall-clock budget reached');
+                      e.code = 'BUILD_BUDGET';
+                      reject(e);
+                    }, Math.max(1, deadlineMs - Date.now() + 10));
+                  }));
+                }
+                reply = await Promise.race(races);
               } finally {
                 if (capTimer) clearTimeout(capTimer);
+                if (globalTimer) clearTimeout(globalTimer);
               }
             } else {
               reply = await callPromise;
@@ -15574,7 +15595,7 @@ async function main(workspaceOverride = null) {
       const m = signalMetrics || metrics || {};
       const cs = completionState(m);
       const durationMs = Date.now() - startedAt;
-      const signalError = m.reportError || 'I stopped before finishing. I saved the work; type /resume to pick it up.';
+      const signalError = m.phaseBlocked?.line || m.phaseBlockedLine || m.stagedBudgetLine || m.reportError || 'I stopped before finishing. I saved the work; type /resume to pick it up.';
       if (headlessStream) headlessStream.phase('stopped', { signal, completion_state: cs.state });
       if (outputFormat === 'json') {
         stdoutWrite(JSON.stringify({
@@ -15658,6 +15679,53 @@ async function main(workspaceOverride = null) {
         }).catch(() => null);
       }
     };
+    let oneShotOutputEmitted = false;
+    let oneShotFinished = false;
+    let budgetExitTimer = null;
+    let cleanupGuard = null;
+    const finishOneShot = (code) => {
+      if (oneShotFinished) return;
+      oneShotFinished = true;
+      if (budgetExitTimer) clearTimeout(budgetExitTimer);
+      if (cleanupGuard) clearTimeout(cleanupGuard);
+      const exitNow = () => process.exit(code);
+      try { process.stdout.write('', exitNow); } catch { exitNow(); }
+      setTimeout(exitNow, 400).unref?.();
+    };
+    // A stuck in-flight call or unwind must not keep a budgeted one-shot
+    // alive past its wall-clock budget: emit the plain stop line + JSON and
+    // exit by itself. The normal budget path still stops first.
+    if (buildDeadlineMs !== null) {
+      budgetExitTimer = setTimeout(() => {
+        if (oneShotFinished) return;
+        if (oneShotOutputEmitted) { finishOneShot(process.exitCode || 0); return; }
+        const plain = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine ||
+          metrics.reportError ||
+          `I stopped the build: the run used its ${buildBudgetLabel(buildBudgetMs)} time budget. I saved the work; next: run it again with a larger --build-budget, or type /resume to pick it up.`;
+        metrics.stopReason = metrics.stopReason || 'budget';
+        metrics.budgetSpent = true;
+        metrics.stagedBudgetSpent = true;
+        metrics.reportError = plain;
+        if (!metrics.phaseBlocked) {
+          metrics.phaseBlocked = {
+            failed: (metrics.phaseFailures || []).map((f) => ({ id: f.id, phase: f.phase, reason: f.reason })),
+            nextAction: 'run it again with a larger --build-budget, or type /resume to pick it up',
+            line: plain, budgetSpent: true,
+          };
+        }
+        metrics.phaseBlockedLine = plain;
+        console.error(C.amber('  ' + plain));
+        Promise.race([
+          Promise.resolve().then(() => activeCheckpointFlush?.('budget')).catch(() => null),
+          new Promise((resolve) => setTimeout(resolve, 800)),
+        ]).then(async () => {
+          try { await signalResult(metrics, { signal: 'budget' }); } catch { /* JSON is best effort */ }
+          oneShotOutputEmitted = true;
+          finishOneShot(1);
+        });
+      }, Math.max(0, buildDeadlineMs - Date.now() + 3000));
+      budgetExitTimer.unref?.();
+    }
     try {
       if (chatFileAnswer) {
         answer = chatFileAnswer;
@@ -15759,8 +15827,9 @@ async function main(workspaceOverride = null) {
     // Match the real exit path: run-tracking modes use runExitCode; plain
     // --json/-p keeps the existing answer-present contract (exit 0).
     const resultOk = ok && (!runTracking || runExitCode === 0);
+    const plainStopLine = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine || '';
     const resultError = resultOk ? null
-      : !hasShownAnswer ? 'the run ended without an answer'
+      : !hasShownAnswer ? (plainStopLine || metrics.reportError || 'the run ended without an answer')
       : (metrics.stopReason || 'the run did not verify');
     if (headlessStream) {
       headlessStream.phase('finalizing', { completion_state: completion.state });
@@ -15852,6 +15921,7 @@ async function main(workspaceOverride = null) {
         console.log(C.dim('  ' + completionLine(metrics)));
       }
     }
+    oneShotOutputEmitted = true;
     if (runTracking && activeRunId) {
       const finalPayload = {
         type: outputFormat === 'stream-json' ? 'result' : 'result',
@@ -15890,8 +15960,11 @@ async function main(workspaceOverride = null) {
     await stopAllSessionChildren().catch(() => {});
     // Reap every shell/gate process group this run spawned so the caller
     // (and the live runner reading stdio) sees EOF immediately.
+    cleanupGuard = setTimeout(() => finishOneShot(process.exitCode || 0), 2000);
+    cleanupGuard.unref?.();
     await cleanupTrackedChildren({ graceMs: 250 }).catch(() => {});
     if (rl.close) rl.close();
+    finishOneShot(process.exitCode || 0);
     return;
   }
 

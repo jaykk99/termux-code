@@ -46,7 +46,7 @@ function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0, models = [MO
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ models }));
         };
-        if (modelsDelayMs > 0) setTimeout(send, modelsDelayMs);
+        if (modelsDelayMs > 0) setTimeout(send, modelsDelayMs).unref?.();
         else send();
         return;
       }
@@ -65,7 +65,7 @@ function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0, models = [MO
           res.end(JSON.stringify({ ...reply, servedModel: body.model?.id }));
         };
         const delay = typeof chatDelayMs === 'function' ? chatDelayMs(index) : chatDelayMs;
-        if (delay > 0) setTimeout(send, delay);
+        if (delay > 0) setTimeout(send, delay).unref?.();
         else send();
         return;
       }
@@ -591,6 +591,27 @@ describe('big 102,550-character stdin prompts', () => {
       child.stdin.end(input);
     });
   }
+
+  it('a blocked HookWatch build exits by itself at its build budget with a clear final line and JSON', async () => {
+    const prompt = await fs.readFile(path.join(ROOT, 'benchmarks', 'hookwatch-prompt-100k.txt'), 'utf8');
+    const stub = await stubGateway([FINAL], { chatDelayMs: 60_000 });
+    const ctx = await sandbox(stub.url);
+    try {
+      const t0 = Date.now();
+      const out = await runCliStdin(['--json', '--build-budget', '5', '--timeout', '30', '--provider-wait', '5', '--outage-wait', '0', '--max-turns', '6'], ctx, prompt);
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed < 15_000, `exited by itself at its budget (${elapsed}ms)`);
+      const payload = JSON.parse(out.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop());
+      assert.equal(payload.ok, false);
+      assert.match(payload.error, /I stopped the build: build wall-clock budget \(5s\) reached/i);
+      assert.match(payload.error, /\/resume/);
+      assert.match(out.stderr, /I stopped the build: build wall-clock budget \(5s\) reached/i);
+    } finally {
+      stub.server.closeAllConnections?.();
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
 
   it('keeps the exact 102,550-char stdin text on disk and sends a compact pinned work order on the first model request', async () => {
     const stub = await stubGateway([FINAL]);

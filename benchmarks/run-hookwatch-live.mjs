@@ -30,7 +30,11 @@ const REPORT_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-model-report.md'
 const RESULTS_100K_FILE = path.join(BENCH, 'hookwatch-live-results.json');
 const RESULTS_COMPACT_FILE = path.join(BENCH, 'hookwatch-compact-live-results.json');
 const RUN_ROOT = path.join(os.tmpdir(), `hookwatch-live-${Date.now()}`);
-const CHILD_TIMEOUT_MS = Number(process.env.HOOKWATCH_CHILD_TIMEOUT_MS || 0) || 1_800_000;
+// Short proof runs can set HOOKWATCH_CHILD_TIMEOUT_MS (or seconds via
+// HOOKWATCH_CHILD_TIMEOUT_SEC); the child still exits by itself at its own
+// --build-budget, and this outer timeout is only the hard stop.
+const CHILD_TIMEOUT_MS = Number(process.env.HOOKWATCH_CHILD_TIMEOUT_MS || 0)
+  || (Number(process.env.HOOKWATCH_CHILD_TIMEOUT_SEC || 0) * 1000) || 1_800_000;
 const CHILD_PROVIDER_WAIT = process.env.HOOKWATCH_PROVIDER_WAIT || '300';
 const CHILD_TIMEOUT_SEC = process.env.HOOKWATCH_TIMEOUT || '180';
 const CHILD_OUTAGE_WAIT = process.env.HOOKWATCH_OUTAGE_WAIT || '0';
@@ -253,6 +257,10 @@ function shortError(text, max = 260) {
 }
 
 function routeErrorSummary(stderr, json) {
+  // A clear self-stop line from the child is the exact ending, not a route error.
+  if (typeof json?.error === 'string' && /I stopped the build|I stopped before finishing|build wall-clock budget/i.test(json.error)) {
+    return shortError(json.error, 600);
+  }
   // Never scan the prompt echo appended to the end report: cut at the
   // verbatim prompt marker and ignore long prose lines.
   const report = String(stderr || '').split('## Your prompt (verbatim)')[0];
@@ -451,7 +459,7 @@ async function main() {
     const promptPreserved = json?.input?.originalPromptPreserved ?? null;
     const inspection = await inspectWorkspace(project, prompt, json?.answer || '');
     const summary = routeErrorSummary(childRun.stderr, json) || '';
-    const stopLine = String(childRun.stderr || '').split('\n').map((l) => l.trim()).filter((l) => /\[interrupt\]|Stopped:|Task checkpoint saved/.test(l)).slice(-2).join(' | ');
+    const stopLine = String(childRun.stderr || '').split('\n').map((l) => l.trim()).filter((l) => /I stopped the build|I stopped before finishing|\[interrupt\]|Stopped:|Task checkpoint saved/.test(l)).slice(-2).join(' | ');
     const error = childRun.timedOut
       ? `runner timeout after ${CHILD_TIMEOUT_MS}ms; SIGTERM sent; partial stop line: ${stopLine || summary || (json ? 'final JSON present' : 'no stop line captured')}${summary ? ` — last route: ${summary}` : ''}`
       : summary;
