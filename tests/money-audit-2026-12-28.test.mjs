@@ -16,6 +16,8 @@ import { Exchange } from '../lib/exchange/engine.mjs';
 import { classifyChatIntent, isReadOnlyBalanceQuestion } from '../lib/chat-intent.mjs';
 import { isMoneyActionTask, checkMoneyActionReadiness } from '../lib/money-report-check.mjs';
 import { detectMoneyMode } from '../lib/money-lane.mjs';
+import { parsePayoutPolicy, payoutPolicyRefusal, checkPayoutsContent, expectedPayoutsFromPrompt } from '../lib/payout-policy.mjs';
+import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tc-money-audit-'));
 const priceFetch = async () => ({
@@ -158,4 +160,39 @@ test('audit 4: payout asks are money actions, plain coin balance questions stay 
   assert.equal(detectMoneyMode('payout 500 CAD to my bank'), 'cashout');
   assert.equal(detectMoneyMode('Swap 1 ETH to USDC'), 'swap');
   assert.equal(detectMoneyMode('Send 0.01 BTC to bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'), 'transfer');
+});
+
+test('audit 6: duplicate payout case ids are rejected so a dropped row cannot pass', async () => {
+  const dupPrompt = [
+    'Plans:',
+    '- basic: fee 250 bps, holdback 500 bps',
+    '- pro: fee 300 bps, holdback 500 bps',
+    'Taxes:',
+    '- US: 825 bps',
+    '- DE: 1900 bps',
+    'Rows C001 through C002:',
+    '- C001 | gross=10.00 | country=US | plan=basic',
+    '- C001 | gross=1000.00 | country=US | plan=basic',
+    '- C002 | gross=20.00 | country=DE | plan=pro',
+  ].join('\n');
+  const parsed = parsePayoutPolicy(dupPrompt);
+  assert.deepEqual(parsed.duplicateRows.map((r) => r.id), ['C001']);
+  assert.equal(expectedPayoutsFromPrompt(dupPrompt), null, 'no expected payouts from a duplicate policy');
+  assert.match(payoutPolicyRefusal(dupPrompt), /duplicate case id C001/i);
+  const check = checkPayoutsContent(dupPrompt, '{}');
+  assert.equal(check.ok, false);
+  assert.equal(check.expected, null);
+  assert.equal(check.issues.some((i) => i.code === 'payouts-duplicate-case'), true, JSON.stringify(check.issues));
+  assert.match(check.issues[0].message, /C001/);
+
+  // The finish gate also rejects the duplicate prompt even with a matching file.
+  const root = tmp();
+  try {
+    fs.writeFileSync(path.join(root, 'payouts.json'), JSON.stringify({ payouts: { C001: '8.73', C002: '17.12' }, total_payout: '25.85' }));
+    const done = await checkFinishDeliverables(root, dupPrompt, { changed: ['payouts.json'] });
+    assert.equal(done.ok, false);
+    assert.equal(done.issues.some((i) => i.code === 'payouts-duplicate-case'), true, JSON.stringify(done.issues));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
