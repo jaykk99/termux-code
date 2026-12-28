@@ -40,8 +40,9 @@ function routeModels() {
   const ab = all.find((m) => m.provider === 'abliteratedai' && m.id === 'deepseek-v4.1-flash-abliterated');
   const af = all.find((m) => m.provider === 'apiaifree');
   const gx = all.find((m) => m.provider === 'grexlabs' && m.id === 'zhipu/glm-5.3:free');
-  assert.ok(ab && af && gx, 'all three no-signup routes are in directModels');
-  return { ab, af, gx };
+  const ov = all.find((m) => m.provider === 'ovh' && m.id === 'DeepSeek-V4.1-Flash-1017');
+  assert.ok(ab && af && gx && ov, 'all four no-signup routes are in directModels');
+  return { ab, af, gx, ov };
 }
 
 async function withServer(handler, fn) {
@@ -56,7 +57,7 @@ async function withServer(handler, fn) {
 }
 
 test('no-signup routes are registered, keyless and ordered main/bonus/fallback', () => {
-  for (const provider of ['abliteratedai', 'apiaifree', 'grexlabs']) {
+  for (const provider of ['abliteratedai', 'apiaifree', 'grexlabs', 'ovh']) {
     assert.ok(PROVIDERS[provider], `${provider} provider exists`);
     assert.ok(isNoSignupProvider(provider));
   }
@@ -67,6 +68,14 @@ test('no-signup routes are registered, keyless and ordered main/bonus/fallback',
   assert.equal(PROVIDERS.apiaifree.envKey, null);
   assert.equal(PROVIDERS.grexlabs.fallbackOnly, true);
   assert.equal(PROVIDERS.grexlabs.envKey, null);
+  assert.equal(PROVIDERS.ovh.baseUrl, 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1');
+  assert.equal(PROVIDERS.ovh.url, 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions');
+  assert.equal(PROVIDERS.ovh.auth, 'none');
+  assert.equal(PROVIDERS.ovh.envKey, null);
+  assert.equal(PROVIDERS.ovh.fallbackOnly, true);
+  assert.deepEqual(PROVIDERS.ovh.models.map((m) => m.id), [
+    'DeepSeek-V4.1-Flash-1017', 'Qwen3.5-397B-A17B', 'Qwen3.5-9B', 'gpt-oss-120b', 'Meta-Llama-3_3-70B-Instruct',
+  ]);
   assert.deepEqual(PROVIDERS.abliteratedai.models.map((m) => m.id), [
     'deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterated',
   ]);
@@ -79,18 +88,23 @@ test('no-signup routes are registered, keyless and ordered main/bonus/fallback',
   assert.equal(NO_SIGNUP_ROUTES.apiaifree.dailyTokens, 10_000_000);
   assert.equal(NO_SIGNUP_ROUTES.grexlabs.dailyRequests, 100);
   assert.equal(NO_SIGNUP_ROUTES.grexlabs.perMinute, 60);
+  assert.equal(NO_SIGNUP_ROUTES.ovh.dailyRequests, null);
+  assert.equal(NO_SIGNUP_ROUTES.ovh.perMinute, 2);
+  assert.equal(NO_SIGNUP_ROUTES.ovh.maxPayloadBytes, 2 * 1024 * 1024);
 
   const models = directModels({});
-  for (const id of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterated', 'free-ai', 'zhipu/glm-5.3:free', 'deepseek/deepseek-v4:free', 'auto:free']) {
+  for (const id of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterated', 'free-ai', 'zhipu/glm-5.3:free', 'deepseek/deepseek-v4:free', 'auto:free', 'DeepSeek-V4.1-Flash-1017', 'Qwen3.5-397B-A17B', 'Qwen3.5-9B', 'gpt-oss-120b', 'Meta-Llama-3_3-70B-Instruct']) {
     assert.ok(models.some((m) => m.id === id), `directModels has ${id}`);
   }
   const catalog = catalogueModels({});
   assert.ok(catalog.find((m) => m.provider === 'abliteratedai')?.available);
   assert.ok(catalog.find((m) => m.provider === 'apiaifree')?.available);
   assert.ok(catalog.find((m) => m.provider === 'grexlabs')?.available);
+  assert.ok(catalog.find((m) => m.provider === 'ovh')?.available);
 
-  const { ab, af, gx } = routeModels();
+  const { ab, af, gx, ov } = routeModels();
   assert.deepEqual(buildFailoverPlan([gx, ab, af]).map((m) => m.provider), ['apiaifree', 'abliteratedai', 'grexlabs']);
+  assert.deepEqual(buildFailoverPlan([ov, gx, ab, af]).map((m) => m.provider), ['apiaifree', 'abliteratedai', 'grexlabs', 'ovh']);
 });
 
 test('AbliteratedAI sends the fixed public trial bearer; APIsFreeLLM sends no auth', async () => {
@@ -344,6 +358,73 @@ test('transient 429 rests a no-signup route for a short cooldown, not the UTC da
     assert.equal(parked.rateLimited, true);
     const after = await reserveNoSignupCall('apiaifree', { env, now: Date.now() + 120_000 });
     assert.equal(after.ok, true, 'route reopens after the short cooldown');
+  });
+});
+
+test('OVH AI Endpoints is keyless, last fallback, 2/min with 2 MB payload and short 429 cooldown', async () => {
+  await withCapsFile(async ({ env }) => {
+    const { ab, ov } = routeModels();
+    // No auth header even when a stray env key exists; plain chat works.
+    const seen = [];
+    await withServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        seen.push({ auth: req.headers.authorization || null, body: JSON.parse(body || '{}') });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { total_tokens: 3 } }));
+      });
+    }, async (url) => {
+      const inline = await complete({ ...ov, url }, [{ role: 'user', content: 'hi' }],
+        { ...env, OVH_API_KEY: 'user-should-not-be-used' }, [], { stream: false });
+      assert.equal(inline.text, 'ok');
+    });
+    assert.equal(seen[0].auth, null, 'no auth header on OVH');
+    assert.equal(seen[0].body.model, 'DeepSeek-V4.1-Flash-1017');
+
+    // 2 requests/minute per IP; the third is a short rate limit, not a day cap.
+    await withCapsFile(async () => {
+      const t = Date.UTC(2026, 11, 28, 12, 0, 0);
+      assert.equal((await reserveNoSignupCall('ovh', { env: process.env, now: t })).ok, true);
+      assert.equal((await reserveNoSignupCall('ovh', { env: process.env, now: t + 1000 })).ok, true);
+      const third = await reserveNoSignupCall('ovh', { env: process.env, now: t + 2000 });
+      assert.equal(third.ok, false);
+      assert.equal(third.rateLimited, true);
+      assert.equal(third.capped, false);
+      assert.equal((await reserveNoSignupCall('ovh', { env: process.env, now: t + 60_500 })).ok, true);
+      // 2 MB payload limit throws before any request leaves.
+      let hits = 0;
+      await withServer((req, res) => {
+        hits += 1;
+        req.resume();
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }));
+      }, async (url) => {
+        await assert.rejects(
+          () => complete({ ...ov, url }, [{ role: 'user', content: 'x'.repeat(2.2 * 1024 * 1024) }], process.env, [], { stream: false }),
+          /2 MB payload limit/,
+        );
+      });
+      assert.equal(hits, 0, 'oversize OVH payload never sent');
+    });
+
+    // A 429 puts OVH in a short cooldown and failover moves on, not a day cap.
+    const calls = [];
+    const out = await completeWithFailover([ov, ab], [{ role: 'user', content: 'hi' }], async (m) => {
+      calls.push(m.provider);
+      if (m.provider === 'ovh') {
+        const err = new Error('OVH AI Endpoints 429: Too Many Requests');
+        err.status = 429;
+        throw err;
+      }
+      return { text: 'from ab', toolCalls: [] };
+    }, null, { seatFirst: ov, noSignupEnv: env });
+    assert.deepEqual(calls, ['ovh', 'abliteratedai']);
+    assert.equal(out.model.provider, 'abliteratedai');
+    const row = (await noSignupCapsSnapshot({ env })).find((r) => r.provider === 'ovh');
+    assert.equal(row.capped, false, 'OVH 429 never sets a daily cap');
+    assert.equal(row.coolingDown, true);
+    assert.doesNotMatch(String(row.reason || ''), /daily/i);
   });
 });
 

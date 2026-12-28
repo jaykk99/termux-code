@@ -17,14 +17,23 @@ caps in `lib/no-signup-routes.mjs`, state in `~/.termux-code/no-signup-caps.json
   `https://api.abliteratedai.io/v1`, fixed public trial bearer
   `sk-public-abliterated-trial` (not a user secret), models
   `deepseek-v4.1-flash-abliterated` + `glm-5.3-flash-abliterated`; ~20
-  requests/day/IP, ~$1/day shared pool; a 429/verification answer rests the
-  route until 00:00 UTC. Never evade its limit.
+  requests/day/IP, ~$1/day shared pool; a verification/credit answer rests
+  the route until 00:00 UTC, while a plain transient HTTP 429 rests it for a
+  short cooldown. Never evade its limit.
 - **GrexLabs** (fallback only, standard GLM/DeepSeek builds, not uncensored
   builds): `https://www.grexlabs.in/api/v1`, models `zhipu/glm-5.3:free`,
   `deepseek/deepseek-v4:free`, `auto:free`; 100 requests/UTC day per IP,
   60/min. A Cloudflare challenge page is a clear route failure (no crash).
   When a route is capped or down the walk moves on; an all-out line names
   every route tried and why.
+- **OVH AI Endpoints** (last fallback, standard models, not uncensored
+  builds): base `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1`, no auth
+  header, models `DeepSeek-V4.1-Flash-1017`, `Qwen3.5-397B-A17B`, `Qwen3.5-9B`,
+  `gpt-oss-120b`, `Meta-Llama-3_3-70B-Instruct`; 2 requests/minute per IP per
+  model, no signup, no key, 2 MB payload. A 429 is normal: short cooldown and
+  fail over, never a day rest. All no-signup routes use a short cooldown for
+  plain HTTP 429; only a real daily cap or verification answer rests until
+  00:00 UTC.
 
 1. Inferway guest (front rung): keyless, `qwen/qwen4-35b-a3b-uncensored`
    + `inferway/qwen3.8-27b-uncensored`, text tool protocol only, 429 parks
