@@ -4,7 +4,12 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Exchange, isValidWithdrawTxHash } from '../lib/exchange/engine.mjs';
+import { calculatePayouts, checkPayoutsContent, payoutPolicyRefusal } from '../lib/payout-policy.mjs';
+import { checkFinishDeliverables } from '../lib/finish-checks.mjs';
 
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
 const SOL_ADDR = 'So11111111111111111111111111111111111111112';
@@ -71,4 +76,32 @@ test('round2 2: withdrawal settlement requires proof.coin and the locked destina
   const restored = Exchange.fromJSON(JSON.parse(JSON.stringify(ex.toJSON())));
   assert.equal(restored.withdrawals.get(prep.withdrawalId).address, BTC_ADDR);
   assert.equal(restored.withdrawals.get(prep.withdrawalId).status, 'settled');
+});
+
+test('round2 3: finish gate refuses payout files for policies with fee plus tax at or over 100%', async () => {
+  const policyPrompt = (fee, tax) => [
+    `Plans: basic fee ${fee} bps holdback 0 bps; pro fee 190 bps holdback 300 bps.`,
+    `Tax: US ${tax} bps.`,
+    '- C001 | gross: 10.00 | country: US | plan: basic',
+    '- C002 | gross: 20.00 | country: US | plan: basic',
+  ].join('\n');
+  for (const [label, fee, tax] of [['over 100%', 8000, 3000], ['exactly 100%', 7000, 3000]]) {
+    const prompt = policyPrompt(fee, tax);
+    const policy = {
+      plans: { basic: { fee: BigInt(fee), hb: 0n } }, taxes: { US: BigInt(tax) },
+      rows: [{ id: 'C001', gross: '10.00', country: 'US', plan: 'basic' }],
+    };
+    assert.throws(() => calculatePayouts(policy), label === 'exactly 100%' ? /exactly 100%/ : /over 100%/);
+    assert.match(payoutPolicyRefusal(prompt), /Payout policy refused/);
+    assert.equal(checkPayoutsContent(prompt, JSON.stringify({ payouts: { C001: '1.00', C002: '2.00' }, total_payout: '3.00' })).ok, false);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tc-round2-payout-'));
+    try {
+      fs.writeFileSync(path.join(root, 'payouts.json'), JSON.stringify({ payouts: { C001: '1.00', C002: '2.00' }, total_payout: '3.00' }));
+      const done = await checkFinishDeliverables(root, prompt, { changed: ['payouts.json'] });
+      assert.equal(done.ok, false, `${label}: finish gate must refuse`);
+      assert.ok(done.issues.some((i) => i.code === 'payout-policy-refused'), JSON.stringify(done.issues));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
 });
