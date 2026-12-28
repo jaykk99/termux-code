@@ -267,6 +267,65 @@ describe('chat turns through turn()', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('Spanish greetings and long answer-only questions stay chat with no files', async () => {
+    const cases = [
+      ['Dame un saludo corto en espanol y nada mas.', 'Hola.'],
+      ['Hola, espero que tengas un buen dia. Gracias por tu ayuda.', 'Que tengas un buen dia tambien.'],
+      [
+        'I am testing a phone coding assistant. Please answer this one question in one short sentence, no code, no list: If a project has a README, a LICENSE file, a package.json file, and a folder of tests, what is the first file a new contributor should read to learn how to run the tests and why? Keep the answer under sixty words, be concrete, do not mention any command unless it is in that file, and do not write or create any files or folders.',
+        'Start with the README because it explains how to run the tests.',
+      ],
+    ];
+    for (const [prompt, answer] of cases) {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-es-'));
+      const metrics = {};
+      try {
+        assert.equal(classifyChatIntent(prompt).chat, true, prompt);
+        const messages = [
+          { role: 'system', content: 'sys' },
+          { role: 'user', content: prompt },
+        ];
+        const { out, lines } = await captureLog(() => turn(
+          model, messages, null, root,
+          async () => plain(answer), {}, {
+            metrics, qualityGates: true, verify: { enabled: true },
+            toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+          },
+        ));
+        assert.equal(out, answer, prompt);
+        assert.equal(metrics.plainChat, true, prompt);
+        assert.equal(metrics.stopReason, 'model_answer', prompt);
+        assert.deepEqual((await readdir(root)).filter((n) => n !== '.termux-code'), [], 'no task files for plain chat');
+        assert.deepEqual(await readdir(path.join(root, '.termux-code')).catch(() => []), [], 'no files in metadata dir');
+        assert.ok(!lines.some((l) => /## Done|Done: project checks/.test(l)), 'no task report for chat');
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
+
+  it('detects chat again when the first slice has no tool call', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-retry-'));
+    const metrics = {};
+    const prompt = 'Please answer this question about package.json: what is a lockfile?';
+    try {
+      assert.equal(classifyChatIntent(prompt).chat, false, 'first pass sees the file reference');
+      const messages = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: prompt },
+      ];
+      const { out } = await captureLog(() => turn(
+        model, messages, null, root,
+        async () => plain('A lockfile records exact dependency versions.'), {}, {
+          metrics, qualityGates: true, verify: { enabled: true },
+          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+        },
+      ));
+      assert.equal(out, 'A lockfile records exact dependency versions.');
+      assert.equal(metrics.plainChat, true);
+      assert.ok(metrics.chatReclassified, 'chat intent detected after first slice');
+      assert.deepEqual((await readdir(root)).filter((n) => n !== '.termux-code'), []);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('a chat model that only calls tools concludes plainly, bounded', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-chat-loop-'));
     const metrics = {};

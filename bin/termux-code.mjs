@@ -1854,13 +1854,24 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // report. An exact-reply prompt needs no model at all — the
   // asked-for text is the answer, verbatim, in no time. Sub-agents
   // and autopilot cycles always carry a task, never chat.
-  const chatIntent = (!resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true)
-    ? classifyChatIntent(String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0], {
-        coding: progress.coding, outputFile: progress.outputFile,
-        recon: progress.recon, urls: progress.urls,
-      })
+  const chatPrompt = String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
+  const chatTaskInfo = {
+    coding: progress.coding, outputFile: progress.outputFile,
+    recon: progress.recon, urls: progress.urls,
+  };
+  let chatIntent = (!resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true)
+    ? classifyChatIntent(chatPrompt, chatTaskInfo)
     : { chat: false, exact: null, reason: 'task turn' };
   metrics.plainChat = chatIntent.chat;
+  // Chat answers in text only: task progress flags from a prompt that
+  // merely mentions project files must not drive plan/check/finish gates.
+  if (chatIntent.chat) {
+    progress.coding = false;
+    progress.outputFile = null;
+    progress.urls = [];
+    progress.recon = false;
+    progress.nudges = 0;
+  }
   // Durable plan notes (thinking system): written before the first model
   // call for every task, kept at .termux-code/thinking-notes.md so a resume
   // keeps the goal, exact files, checks, risks and request-line checklist.
@@ -6101,6 +6112,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (stagedPromptContext) stagedPromptContext.lastReply = String(reply.text || '').slice(0, 600);
     if (budgetSpent()) return stopForBudget();
 
+    // Detect plain chat intent again when the first slice produced no tool
+    // call and no work landed: a conversational prompt that slipped past
+    // the first classifier gets a chat answer, not a task loop.
+    if (!chatIntent.chat && spent === 0 && !reply.toolCalls.length && !reply.truncated &&
+        String(reply.text ?? '').trim() && !changed.size && metrics.toolResults === 0 &&
+        !resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true) {
+      const secondChat = classifyChatIntent(chatPrompt, chatTaskInfo, { afterNoToolReply: true });
+      if (secondChat.chat) {
+        chatIntent = secondChat;
+        metrics.plainChat = true;
+        metrics.chatReclassified = secondChat.reason;
+      }
+    }
+
     if (reply.toolCalls.length) {
       if (streamedThisReply) process.stdout.write('\n');
       if (agent.verbose) {
@@ -6283,6 +6308,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const promisedAction = !reply.toolCalls.length && !chatIntent.chat && !progress.blocked && promisesAction(reply.text);
     if (
       !reply.toolCalls.length &&
+      !chatIntent.chat &&
       stallNudges < 2 &&
       !progress.blocked &&
       (spent > 0 || progress.coding || promisedAction) &&
