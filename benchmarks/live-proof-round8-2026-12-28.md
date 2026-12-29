@@ -272,7 +272,7 @@ errors, not idle sleeps between slices (no idle sleep exists between slices).
 
 ## Main commit
 
-Main commit: round-8 code/tests commit on top of `9fcf0641fe2b6373c45d67c6de2828d1a854b5ba`; see the final hash in the push report below (report-only hash update follows the code commit).
+Main commit: `3a05838` (round-8 code/tests/report commit on top of `9fcf0641fe2b6373c45d67c6de2828d1a854b5ba`); a report-only follow-up commit records this hash line and is the final `main` tip before push.
 
 ## Filler
 
