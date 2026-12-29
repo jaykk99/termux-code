@@ -1,0 +1,24 @@
+name: one-shot GLM Steam live smoke
+
+on:
+  push:
+    branches:
+      - smoke/glm-steam-live-2026-12-29
+
+permissions:
+  contents: read
+
+jobs:
+  glm-steam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Test exact keyless GLM Steam route
+        run: node scripts/smoke-glm-steam.mjs
