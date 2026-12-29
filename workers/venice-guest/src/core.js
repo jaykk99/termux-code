@@ -125,10 +125,11 @@ export function createVeniceGuestCore({
         service: "venice-guest",
         model: DEFAULT_MODEL_ID,
         models: modelList(),
-        capStrategy: "park-15m-no-rotation",
+        capStrategy: "park-on-cap",
         capParkMs: Math.max(0, Number(timing.capParkMs) || 0),
         parked: parkUntil > now(),
         retryAfterMs: Math.max(0, parkUntil - now()),
+        cappedUntil: parkUntil || null,
         callCount,
       }), { headers: { "content-type": "application/json" } });
     }
@@ -137,8 +138,11 @@ export function createVeniceGuestCore({
     }
     if (parkUntil > now()) {
       return new Response(JSON.stringify({
-        ok: false, capped: true, parked: true, error: "daily limit reached",
+        ok: false, capped: true, parked: true,
+        error: "daily limit reached; parked 15 min (no rotation)",
         retryAfterMs: Math.max(0, parkUntil - now()),
+        cappedUntil: parkUntil || null,
+        ...(body?.pinned === true ? { pinned: true } : {}),
       }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (parkUntil) parkUntil = 0;
@@ -172,8 +176,11 @@ export function createVeniceGuestCore({
         parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
         await disposeBrowser();
         return new Response(JSON.stringify({
-          ok: false, capped: true, parked: parkUntil > now(), error: result.error,
+          ok: false, capped: true, parked: parkUntil > now(),
+          error: `${result.error}; parked 15 min (no rotation)`,
           retryAfterMs: Math.max(0, parkUntil - now()),
+          cappedUntil: parkUntil || null,
+          ...(body?.pinned === true ? { pinned: true } : {}),
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
       return new Response(JSON.stringify({ ok: true, text: result.text, model: modelId, callCount }), { headers: { "content-type": "application/json" } });
@@ -183,5 +190,14 @@ export function createVeniceGuestCore({
     }
   }
 
-  return { fetch: handleFetch };
+  function health() {
+    return {
+      capped: parkUntil > now(),
+      capStrategy: "park-on-cap",
+      cappedUntil: parkUntil || null,
+      callCount,
+    };
+  }
+
+  return { fetch: handleFetch, health };
 }
