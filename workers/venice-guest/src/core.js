@@ -120,7 +120,7 @@ export function createVeniceGuestCore({
     await page.keyboard.press("Enter");
   }
 
-  async function waitForReply(page) {
+  async function waitForReply(page, prompt, model) {
     const start = now();
     let reply = "";
     let stable = 0;
@@ -140,7 +140,7 @@ export function createVeniceGuestCore({
       }
       await sleepImpl(POLL_MS);
     }
-    return { ok: true, text: cleanReply(reply) };
+    return { ok: true, text: cleanReply(reply, prompt, { classic: model.flow === "classic", modelLabel: model.label }) };
   }
 
   async function handleFetch(request, env) {
@@ -182,7 +182,7 @@ export function createVeniceGuestCore({
         return new Response(JSON.stringify({ ok: false, error: "model not selectable" }), { status: 502, headers: { "content-type": "application/json" } });
       }
       await sendPrompt(page, prompt);
-      const result = await waitForReply(page);
+      const result = await waitForReply(page, prompt, model);
       if (result.capped) {
         await disposeBrowser();
         return new Response(JSON.stringify({ ok: false, capped: true, error: result.error, rotated: true }), { status: 200, headers: { "content-type": "application/json" } });
