@@ -225,6 +225,7 @@ import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
+import { onlyTwoModelRows, onlyTwoRowLine } from '../lib/only-two-models.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -675,6 +676,27 @@ export function visibleFreePickerModels(models) {
     m.available !== false && m.disabled !== true && !m.missingKey);
 }
 
+// Default model surface: exactly two uncensored rows (DeepSeek then GLM)
+// with honest today counts. `all` keeps every visible route reachable for
+// listing and picking; hidden normal routes stay in the internal pool as
+// failover and are never shown as these two models.
+export function modelsListRows(models, { all = false, env = process.env } = {}) {
+  const visible = visibleFreePickerModels(models);
+  return all ? visible : onlyTwoModelRows(visible, { env });
+}
+
+// Complete JSON view for `/models --json` and `--list-models --json`:
+// every internal route plus the honest uncensored capacity counters.
+export async function modelsListJson(models, { env = process.env } = {}) {
+  return {
+    ok: true,
+    scope: 'complete',
+    count: Array.isArray(models) ? models.length : 0,
+    models: Array.isArray(models) ? models : [],
+    capacity: await routesUsageJson({ env }),
+  };
+}
+
 async function loadCatalogue(cfg, freeOnly, allModels = false) {
   // Uncensored-only, enforced on the phone too (lib/uncensored.mjs): the
   // gateway's /api/models applies the same filter server-side, but the
@@ -695,7 +717,13 @@ async function loadCatalogue(cfg, freeOnly, allModels = false) {
       });
       if (res.ok) {
         const data = await res.json();
-        const models = onlyUncensored(data.models);
+        // Default /api/models returns two display rows plus the hidden
+        // internal failover pool. Keep the pool in the loaded catalogue so
+        // normal routes still fail over; display helpers show two rows.
+        const shown = onlyUncensored(data.models);
+        const hidden = Array.isArray(data.failover) ? onlyUncensored(data.failover) : [];
+        const seen = new Set(shown.map((m) => `${m.provider}/${m.id}`));
+        const models = [...shown, ...hidden.filter((m) => !seen.has(`${m.provider}/${m.id}`))];
         if (models.length) return models;
       }
     } catch {
@@ -13603,7 +13631,7 @@ async function main(workspaceOverride = null) {
       hint: 'termux-code --for 45m "fix the failing tests"',
     });
   }
-  if (outputFormat !== 'text' && !oneShot) {
+  if (outputFormat !== 'text' && !oneShot && !args.listModels) {
     return startupFailure('missing_prompt', '--output-format requires -p or a prompt on stdin.', {
       hint: 'echo "summarize this repo" | termux-code -p --output-format stream-json',
     });
@@ -13777,6 +13805,34 @@ async function main(workspaceOverride = null) {
   });
   setProxyRuntime(proxyRuntime);
   setDefaultFetch(proxyFetch);
+  if (args.listModels) {
+    const includeStock = args.allModels === true || process.env.TERMUX_CODE_ALL_MODELS === '1';
+    const full = await loadCatalogue(cfg, false, includeStock);
+    if (args.json) {
+      console.log(JSON.stringify(await modelsListJson(full, { env: process.env }), null, 2));
+      return;
+    }
+    const wantsAll = args.listModelsAll === true || args.allModels === true;
+    const rows = modelsListRows(full, { all: wantsAll, env: process.env });
+    if (!rows.length) {
+      console.log('No configured free models.');
+      console.log(`Keyless daily capacity · ${capacityTodayLine()}`);
+      return;
+    }
+    for (const m of rows) {
+      if (wantsAll) {
+        const caps = [m.tools === false ? 'no tools' : 'tools'];
+        if (m.reasoning?.length) caps.push('reasoning');
+        if (m.images) caps.push('images');
+        if (m.ctx) caps.push(`${Math.round(m.ctx / 1000)}k ctx`);
+        console.log(`${C.green('free')}  ${m.label} ${C.dim(`· ${m.provider} · ${caps.join(' · ')} · ${m.usage ? m.usage : 'configured'}`)}`);
+      } else {
+        console.log(`${C.green('free')}  ${onlyTwoRowLine(m)}`);
+      }
+    }
+    console.log(`Keyless daily capacity · ${capacityTodayLine()}`);
+    return;
+  }
   // Untrackable mode: --untrackable > TERMUX_CODE_UNTRACKABLE > config.
   // Identifier stripping is always on regardless; this mode adds
   // fail-closed routing, no cookies, and a random device identity.
@@ -16101,7 +16157,10 @@ async function main(workspaceOverride = null) {
       return;
     }
     if (name === 'models') {
-      const rows = models.filter((m) => m && !m.disabled).slice(0, 12).map((m) => `${m.label || m.id} (${m.provider}/${m.id})`);
+      const wantsAll = /\ball\b/i.test(input.slice('/models'.length));
+      const pickerRows = modelsListRows(models.filter((m) => m && !m.disabled), { all: wantsAll, env: process.env });
+      const rows = (wantsAll ? pickerRows.slice(0, 12) : pickerRows)
+        .map((m) => wantsAll ? `${m.label || m.id} (${m.provider}/${m.id})` : onlyTwoRowLine(m));
       for (const row of rows.length ? rows : ['No models loaded.']) console.log(C.dim('  [models] ' + row));
       console.log(C.dim(`  [capacity] ${capacityTodayLine()}`));
       return;
@@ -17782,8 +17841,11 @@ async function main(workspaceOverride = null) {
         narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
         await refreshCatalogueIfStale().finally(() => narration.stop());
       }
-      const query = input.slice('/model'.length).trim();
-      const visible = visibleFreePickerModels(models);
+      let query = input.slice('/model'.length).trim();
+      const pickerAll = /^all(?:\s|$)/i.test(query);
+      if (pickerAll) query = query.replace(/^all(?:\s+|$)/i, '').trim();
+      const visibleAll = visibleFreePickerModels(models);
+      const visible = pickerAll ? visibleAll : onlyTwoModelRows(visibleAll, { env: process.env });
       const matches = filterModelPicker(visible, query);
       if (!matches.length) {
         const near = modelPinSuggestions(visible, query);
@@ -17828,10 +17890,19 @@ async function main(workspaceOverride = null) {
         narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
         await refreshCatalogueIfStale().finally(() => narration.stop());
       }
+      const rawArg = input.slice('/models'.length).trim();
+      // `--json` stays complete (every internal route plus capacity);
+      // default shows exactly two uncensored rows; `all` lists everything.
+      if (/--json\b/i.test(rawArg)) {
+        console.log(JSON.stringify(await modelsListJson(models, { env: process.env })));
+        continue;
+      }
+      const wantsAll = /\ball\b/i.test(rawArg);
       // Use the session catalogue, not the static catalogue that includes
       // unavailable entries. Readiness reflects configuration, not live inference.
-      const rows = visibleFreePickerModels(models);
+      const rows = modelsListRows(models, { all: wantsAll, env: process.env });
       const lines = rows.map((m) => {
+        if (!wantsAll) return `${C.green('free')}  ${onlyTwoRowLine(m)}`;
         const caps = [m.tools === false ? 'no tools' : 'tools'];
         if (m.reasoning?.length) caps.push('reasoning');
         if (m.images) caps.push('images');
@@ -17840,7 +17911,7 @@ async function main(workspaceOverride = null) {
       });
       const configNote = formatRouteConfigured(`${rows.length} free route${rows.length === 1 ? '' : 's'} in the catalogue`);
       const capacityLine = `Keyless daily capacity · ${capacityTodayLine()}`;
-      console.log('\n' + box([configNote.line, ...(lines.length ? lines : ['No configured free models.']), C.dim(capacityLine)], { title: 'configured free models' }) + '\n');
+      console.log('\n' + box([configNote.line, ...(lines.length ? lines : ['No configured free models.']), C.dim(capacityLine)], { title: wantsAll ? 'all configured free models' : 'configured free models' }) + '\n');
       continue;
     }
 

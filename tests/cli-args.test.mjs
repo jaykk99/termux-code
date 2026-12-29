@@ -35,6 +35,8 @@ describe('parseArgs()', () => {
         freeOnly: false,
         uncensoredOnly: false,
         allModels: false,
+        listModels: false,
+        listModelsAll: false,
         debugTools: false,
         yes: false,
         approveCommands: false,
