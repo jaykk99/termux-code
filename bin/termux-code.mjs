@@ -21,7 +21,7 @@ import { compactInPlace, needsCompaction, contextChars, compactionBudget, contex
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
-import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
+import { recordReportStep, recordReportRoute, recordReportSideWork, routeSkipReportReason, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs } from '../lib/agent.mjs';
@@ -2738,6 +2738,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   // Clean-screen no-answer line: routes tried and why each gave nothing,
   // the step and file being worked on, and what happens next.
+  const reportRouteRows = () => (metrics.reportRoutes || [])
+    .filter((r) => r && r.route && r.status !== 'used')
+    .slice(-6)
+    .map((r) => ({ route: r.route, kind: r.reason || r.status }));
   const emitNoAnswerLine = ({ err = null, routes = [], next = 'I will stop here and save the work', key = 'provider-nothing-answered' } = {}) => {
     if (!cleanScreen) return false;
     const rows = [];
@@ -2827,6 +2831,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // skips, retries and Horde queue facts through onProviderEvent.
   let providerWaitStartedAt = 0;
   let providerSkipsNoted = new Set();
+  const capCooldownNoted = new Set();
   const providerBadNoted = new Set();
   let providerProcessingNoted = new Set();
   let providerSubmittedNoted = new Set();
@@ -2942,12 +2947,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // queued is waiting, processing is working, a failure is
     // retrying with the plain reason. Model names stay verbose-only.
     if (event.type === 'route-start') {
+      metrics.lastRouteAttempted = routeLabel(event);
       workStatus.waiting(event.phase === 'resume'
         ? 'checking the queued job for this step'
         : 'asking a free model for this step', { attempt: event.attempt || 1 });
     } else if (event.type === 'route-failed') {
       const failedRoute = routeLabel(event);
-      const failedKind = providerFailureKind(event.error);
+      const failedCapped = event.error?.capped === true || event.error?.code === 'NO_SIGNUP_DAILY_CAP'
+        || /^capped:|trial_verification_required|trial verification required/i.test(String(event.error?.message || event.error || ''));
+      const failedKind = failedCapped ? 'quota/rate limit' : providerFailureKind(event.error);
       const rawFailedMessage = oneLine(event.error?.plainLine || renderError(event.error), 300) || String(event.error ?? 'unknown error');
       const failedStatus = Number.isInteger(Number(event.status)) && Number(event.status) >= 100
         ? Number(event.status)
@@ -3032,19 +3040,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } else if (event.type === 'chain-retry' || event.type === 'gateway-reconnect') {
       workStatus.failed('every route failed that pass, trying again');
-    } else if (event.type === 'route-skipped' && event.reason === 'horde-queue-too-long') {
-      // Plain work wording when a model is left out because its queue is
-      // too long (queued > 100 or eta > 60s): skipped before submit.
-      workStatus.waiting(cleanScreen ? 'working on this step' : `skipping ${routeLabel(event)} because its queue is too long`);
     } else if (event.type === 'route-skipped') {
+      // Record every skip route once, at every verbosity, so the report and
+      // JSON show why each route gave nothing (cap, 403, queue, quota).
+      const skippedRoute = routeLabel(event);
+      const skipReason = routeSkipReportReason(event);
+      recordReportRoute(metrics.reportRoutes, skippedRoute, 'parked', skipReason);
+      const capSkip = event.reason === 'daily-cap' || event.reason === 'capped'
+        || /trial[_ ]verification|verification required/i.test(String(event.reasonText || event.reason || ''));
+      if (capSkip) {
+        const cooldown = formatRouteCooldown(skippedRoute, { reason: event.reasonText || skipReason });
+        metrics.capCooldownLine = cooldown.line;
+        metrics.capCooldownPlain = cooldown.plain;
+        metrics.providerFailureLine = cooldown.line;
+        metrics.providerFailureCategory = cooldown.category;
+        if (!capCooldownNoted.has(cooldown.plain)) {
+          capCooldownNoted.add(cooldown.plain);
+          console.log(C.amber('  ' + cooldown.plain));
+        }
+      }
       // Same plain skip status on every route family: parked, quota and
       // guest-model skips all say why in one short line.
-      const why = event.reason === 'parked'
-        ? 'that route failed earlier, skipping it for now'
-        : event.reason === 'quota'
-          ? 'that route is parked or rate-limited, skipping it for now'
-          : 'that route cannot run right now, skipping it';
-      workStatus.waiting(cleanScreen ? 'working on this step' : `skipping ${routeLabel(event)}: ${why}`);
+      workStatus.waiting(cleanScreen ? 'working on this step' : event.reason === 'horde-queue-too-long'
+        ? `skipping ${skippedRoute} because its queue is too long`
+        : `skipping ${skippedRoute}: ${skipReason}`);
     } else if (event.type === 'catalogue-refresh') {
       workStatus.waiting('refreshing the free model list');
     }
@@ -3121,12 +3140,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     if (event.type === 'route-skipped') {
       const reason = event.reason || 'skipped';
-      recordReportRoute(metrics.reportRoutes, route, 'parked',
-        reason === 'quota' ? 'quota/rate limit — parked for this walk'
-          : reason === 'horde-network' ? 'Horde API route unreachable this turn — parked'
-            : reason === 'horde-queue-too-long'
-              ? `queue too long — skipped before submit${event.reasonText ? ` (${event.reasonText})` : ''}`
-              : 'Horde queue congested — parked for this walk');
       if (!providerSkipsNoted.has(reason)) {
         providerSkipsNoted.add(reason);
         narration.note(reason === 'quota'
@@ -3135,7 +3148,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             ? 'Skipping the rest of the Horde routes; the shared API route is unreachable this turn'
             : reason === 'horde-queue-too-long'
               ? `Skipping ${route} because its queue is too long`
-              : 'Skipping busy Horde routes in this walk; the shared queue is congested');
+              : reason === 'horde-queue'
+                ? 'Skipping busy Horde routes in this walk; the shared queue is congested'
+                : `Skipping ${route}: ${routeSkipReportReason(event)}`);
       }
       narration.setDetail(`skipped ${route}`);
       return;
@@ -7009,13 +7024,33 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // is a completion signal only when the plan has no remaining
         // work and independently failed checks are not still open.
         metrics.stopReason = 'provider_wait_limit';
-        metrics.reportError = explainError(err);
+        if (metrics.lastRouteAttempted && !(metrics.reportRoutes || []).some((r) => r && r.route === metrics.lastRouteAttempted && (r.status === 'failed' || r.status === 'parked'))) {
+          recordReportRoute(metrics.reportRoutes, metrics.lastRouteAttempted, 'failed', 'no answer before the provider wait limit');
+        }
+        const cappedRow = [...(metrics.reportRoutes || [])].reverse().find((r) => r && r.route
+          && (/^capped\b|trial[_ ]verification|verification required|daily cap reached/i.test(String(r.reason || ''))));
+        const cappedCooldown = cappedRow ? formatRouteCooldown(cappedRow.route, { reason: cappedRow.reason }) : null;
+        if (cappedCooldown) {
+          metrics.capCooldownLine = cappedCooldown.line;
+          metrics.providerFailureLine = cappedCooldown.line;
+          metrics.providerFailureCategory = cappedCooldown.category;
+          metrics.reportError = cappedCooldown.plain;
+        } else {
+          metrics.reportError = explainError(err);
+        }
         noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
           err.emptyRepliesOnly
             ? 'every completed provider attempt returned no usable reply before the wait limit'
-            : 'every provider route was still busy or down at the wait limit',
+            : cappedCooldown
+              ? 'the model route is capped and no other route answered before the wait limit'
+              : 'every provider route was still busy or down at the wait limit',
           'type /resume to pick it up');
-        if (!cleanScreen) console.log(C.amber('  [provider] ' + formatProviderBusy(failedRoute, { waitedMs: providerElapsedMs, detail: 'wait limit reached' }).line));
+        if (cappedCooldown) {
+          if (!capCooldownNoted.has(cappedCooldown.plain)) {
+            capCooldownNoted.add(cappedCooldown.plain);
+            console.log(C.amber('  ' + cappedCooldown.plain));
+          }
+        } else if (!cleanScreen) console.log(C.amber('  [provider] ' + formatProviderBusy(failedRoute, { waitedMs: providerElapsedMs, detail: 'wait limit reached' }).line));
         if (err.providerFailures?.length) {
           metrics.providerFailures = err.providerFailures;
           metrics.providerAttemptDetails = err.providerAttemptDetails;
@@ -7023,11 +7058,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             if (!cleanScreen) console.log(C.dim('  [provider] Before the wait limit: ' + err.providerFailures.join('; ')));
             if (!cleanScreen) if (err.emptyRepliesOnly) console.log(C.dim('  [provider] Completed attempts returned no usable reply. More wait time does not fix an empty reply.'));
           }
-        } else if (agent.verbose) {
+        } else if (agent.verbose && !cappedCooldown) {
           if (!cleanScreen) console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
         }
-        emitNoAnswerLine({ err, next: 'I will stop here and save the work' });
-        if (!cleanScreen) console.log(C.amber('  [provider] No answer this turn — every route was still busy or down at the limit. Ask again, or /model to switch brains.'));
+        emitNoAnswerLine({ err, routes: reportRouteRows(), next: 'I will stop here and save the work' });
+        if (!cleanScreen) console.log(C.amber(cappedCooldown
+          ? '  [provider] No answer this turn — the pinned model is capped; retry after 00:00 UTC or /model to switch brains.'
+          : '  [provider] No answer this turn — every route was still busy or down at the limit. Ask again, or /model to switch brains.'));
         await reportTaskCheckpoint('provider_wait_limit');
         if (agent.checkpoint) {
           try { await agent.checkpoint(); }
@@ -7053,7 +7090,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (cleanScreen) {
-          emitNoAnswerLine({ err, next: 'I will stop here and save the work' });
+          emitNoAnswerLine({ err, routes: reportRouteRows(), next: 'I will stop here and save the work' });
         } else if (!metrics.hordePause) console.log(
           '\n' +
             box(lines.map((line, i) => (i > 1 ? C.dim(line) : line)), {
@@ -7071,7 +7108,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         metrics.reportError = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
         if (cleanScreen) {
-          emitNoAnswerLine({ err, next: 'I will stop here and save the work' });
+          emitNoAnswerLine({ err, routes: reportRouteRows(), next: 'I will stop here and save the work' });
         }
         else {
           console.log('\n' + box(wrap(unavailable.line, width() - 6), { title: C.red('provider unavailable'), colour: C.red }));
@@ -13732,9 +13769,11 @@ async function main(workspaceOverride = null) {
     if (piped) {
       const lines = piped.text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
       const heads = new Set(HELP.map(([cmd]) => String(cmd).trim().split(/\s+/)[0].toLowerCase()));
+      // REPL commands that are handled but not listed as separate HELP rows.
+      for (const head of ['/quit', '/q', '/help', '/hooks', '/secret']) heads.add(head);
       const commandOnly = lines.length > 0 && lines.every((line) => {
         const head = line.split(/\s+/)[0].toLowerCase();
-        return heads.has(head) || ['/quit', '/q'].includes(head);
+        return heads.has(head);
       });
       if (commandOnly) {
         pipedCommandLines = lines;
@@ -16315,7 +16354,12 @@ async function main(workspaceOverride = null) {
       console.log('\n' + helpLines(groups, width()).join('\n') + '\n');
       return;
     }
-    if (name === 'cwd') { console.log(C.dim('  ' + root)); return; }
+    if (name === 'cwd') {
+      const requested = input.slice('/cwd'.length).trim();
+      console.log(C.dim('  ' + root));
+      if (requested) console.log(C.dim(`  /cwd only shows the workspace root (${root}); start termux-code in another folder to change it.`));
+      return;
+    }
     if (name === 'todos') {
       const text = renderTodos(todos);
       console.log('\n' + box(String(text).split('\n').flatMap((l) => wrap(l, width() - 4)), { title: 'todos' }) + '\n');
@@ -17480,6 +17524,9 @@ async function main(workspaceOverride = null) {
       ? { ...model, id: route.id ?? model.id, provider: route.provider ?? model.provider, source: route.source ?? model.source }
       : model;
     const answeredBy = route?.provider && route?.id ? `${route.provider}/${route.id}` : null;
+    const providerRoutes = Array.isArray(metrics?.reportRoutes) ? metrics.reportRoutes : [];
+    const providerFailures = Array.isArray(metrics?.providerFailures) ? metrics.providerFailures : [];
+    const providerAttemptDetails = Array.isArray(metrics?.providerAttemptDetails) ? metrics.providerAttemptDetails : [];
     if (outputFormat === 'json') {
       stdoutWrite(
         JSON.stringify({
@@ -17487,6 +17534,9 @@ async function main(workspaceOverride = null) {
           input: inputMeta,
           answer: resultOk ? finalAnswer : null,
           error: resultError,
+          providerRoutes,
+          providerFailures,
+          providerAttemptDetails,
           model: reportedModel.id,
           provider: reportedModel.provider,
           source: reportedModel.source,
@@ -17546,7 +17596,10 @@ async function main(workspaceOverride = null) {
         model: reportedModel,
         answeredBy,
         winningRoute: answeredBy,
-                stopReason: metrics.stopReason || autopilot?.reason || null,
+        providerRoutes,
+        providerFailures,
+        providerAttemptDetails,
+        stopReason: metrics.stopReason || autopilot?.reason || null,
         completionState: completion.state,
         completion: {
           state: completion.state,
@@ -18695,7 +18748,22 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/update') {
+    if (input === '/update' || input.startsWith('/update ')) {
+      const updateArgs = input.slice('/update'.length).trim();
+      if (updateArgs) {
+        if (updateArgs !== '--check') {
+          console.log(C.dim('  Usage: /update · /update --check\n'));
+          continue;
+        }
+        const buildInfo = await readBuildInfo().catch(() => ({}));
+        const update = await checkForUpdate({
+          disabled: false,
+          fetchImpl: (url, opts = {}) => proxyFetch(url, { ...opts, signal: AbortSignal.timeout(2_000) }),
+        }).catch(() => null);
+        const line = update ? (staleInstallLine(buildInfo, update) || formatUpdateLine(update)) : '';
+        console.log(C.dim(`  ${line || 'termux-code is up to date.'}\n`));
+        continue;
+      }
       if (updateInFlight) { console.log(C.dim('  Update already running.')); continue; }
       updateInFlight = true;
       let updateLog = '';
@@ -19804,8 +19872,9 @@ async function main(workspaceOverride = null) {
       continue;
     }
 
-    if (input === '/cwd') {
-      console.log(C.dim('  ' + root) + '\n');
+    if (input === '/cwd' || input.startsWith('/cwd ')) {
+      const requested = input.slice('/cwd'.length).trim();
+      console.log(C.dim('  ' + root) + (requested ? C.dim(`\n  /cwd only shows the workspace root (${root}); start termux-code in another folder to change it.`) : '') + '\n');
       continue;
     }
 
