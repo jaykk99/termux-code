@@ -225,7 +225,9 @@ import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
-import { onlyTwoModelRows, onlyTwoRowLine } from '../lib/only-two-models.mjs';
+import { onlyTwoModelRows, onlyTwoRowLine, defaultModelRows, allModelRows, autoUncensoredRow, isAutoUncensoredModel, isAutoUncensoredPin } from '../lib/only-two-models.mjs';
+import { autoUncensoredPlan, autoUncensoredAllOutLines, autoUncensoredAllOutText } from '../lib/auto-uncensored.mjs';
+import { recordHordeGlmAnswer } from '../lib/model-daily-plan.mjs';
 import { cloudflareStatus } from '../lib/cloudflare-keys.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
@@ -674,16 +676,16 @@ export function freeInferenceModels(models, freeOnly = false) {
 // catalogue metadata, not a successful live generation or a billing promise.
 export function visibleFreePickerModels(models) {
   return freeInferenceModels(models, true).filter(m =>
-    m.available !== false && m.disabled !== true && !m.missingKey);
+    !isAutoUncensoredModel(m) && m.available !== false && m.disabled !== true && !m.missingKey);
 }
 
-// Default model surface: exactly two uncensored rows (DeepSeek then GLM)
-// with honest today counts. `all` keeps every visible route reachable for
-// listing and picking; hidden normal routes stay in the internal pool as
-// failover and are never shown as these two models.
+// Default model surface: the two uncensored rows (DeepSeek then GLM) with
+// honest today counts, then the auto row (uncensored routes only). `all`
+// keeps every visible route reachable for listing and picking, plus auto;
+// hidden normal routes stay in the internal pool as failover.
 export function modelsListRows(models, { all = false, env = process.env } = {}) {
   const visible = visibleFreePickerModels(models);
-  return all ? visible : onlyTwoModelRows(visible, { env });
+  return all ? allModelRows(visible, { env }) : defaultModelRows(visible, { env });
 }
 
 // Complete JSON view for `/models --json` and `--list-models --json`:
@@ -707,6 +709,7 @@ async function loadCatalogue(cfg, freeOnly, allModels = false) {
   // the extra pass costs nothing.
   const onlyUncensored = (list) => freeInferenceModels(list, freeOnly)
     .filter((m) => allModels || m.stock !== true)
+    .filter((m) => !isAutoUncensoredModel(m))
     .filter(isUncensoredModel);
   // Remote gateways can bill or select their own upstream routes.
   if (cfg.gateway && !freeOnly) {
@@ -1429,6 +1432,8 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     accessBlocks: opts.accessBlocks,
     guestAttempted: opts.guestAttempted,
     gatewayBadModels: opts.gatewayBadModels,
+    autoUncensored: opts.autoUncensored === true,
+    autoOrder: opts.autoOrder,
     viaGateway: opts.viaGateway,
     onPinMismatch: opts.onPinMismatch || ((line) => { pinNotice = line; }),
     onAttempt: (a) => {
@@ -1458,6 +1463,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   });
   const moved = winner.id !== model.id || winner.provider !== model.provider;
   const winnerRoute = sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 });
+  const autoRouteLine = opts.autoUncensored === true;
   const pinnedFailed = Boolean(opts.manualModel && moved);
   const reliableRoute = new Set(['abliteratedai', 'grexlabs', 'ovh']).has(String(winner.provider || '').toLowerCase());
   // Verbose keeps the compact chain line. Outside verbose, the reliable
@@ -1466,7 +1472,9 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   // lines must print even when a turn narration callback exists (one-shot
   // stream/JSON and REPL): suppressing them hid that a pinned route failed
   // and another route answered. JSON stdout is already redirected to stderr.
-  if (opts.verbose && moved) {
+  if (autoRouteLine) {
+    console.log(C.dim(`  [route] auto (uncensored only) ${moved ? 'failed over to' : 'answered by'} ${winnerRoute}`));
+  } else if (opts.verbose && moved) {
     console.log(C.dim(`  [chain] answered by ${winnerRoute}`));
   } else if (moved || reliableRoute || pinnedFailed || pinNotice) {
     if (pinNotice) {
@@ -2742,6 +2750,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     .filter((r) => r && r.route && r.status !== 'used')
     .slice(-6)
     .map((r) => ({ route: r.route, kind: r.reason || r.status }));
+  const printAutoAllOutBlock = (lines) => {
+    if (!Array.isArray(lines) || !lines.length) return;
+    console.log('\n' + lines.map((line, i) => (i === 0 ? C.amber('  ' + line) : C.dim('  ' + line))).join('\n') + '\n');
+  };
   const emitNoAnswerLine = ({ err = null, routes = [], next = 'I will stop here and save the work', key = 'provider-nothing-answered' } = {}) => {
     if (!cleanScreen) return false;
     const rows = [];
@@ -7027,10 +7039,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (metrics.lastRouteAttempted && !(metrics.reportRoutes || []).some((r) => r && r.route === metrics.lastRouteAttempted && (r.status === 'failed' || r.status === 'parked'))) {
           recordReportRoute(metrics.reportRoutes, metrics.lastRouteAttempted, 'failed', 'no answer before the provider wait limit');
         }
+        const autoWaitLines = err.autoUncensored === true
+          ? autoUncensoredAllOutLines({ attempts: err.attempts, preFailures: err.autoPreFailures })
+          : null;
         const cappedRow = [...(metrics.reportRoutes || [])].reverse().find((r) => r && r.route
           && (/^capped\b|trial[_ ]verification|verification required|daily cap reached/i.test(String(r.reason || ''))));
         const cappedCooldown = cappedRow ? formatRouteCooldown(cappedRow.route, { reason: cappedRow.reason }) : null;
-        if (cappedCooldown) {
+        if (autoWaitLines) {
+          metrics.reportError = autoWaitLines.join(' ');
+        } else if (cappedCooldown) {
           metrics.capCooldownLine = cappedCooldown.line;
           metrics.providerFailureLine = cappedCooldown.line;
           metrics.providerFailureCategory = cappedCooldown.category;
@@ -7045,7 +7062,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               ? 'the model route is capped and no other route answered before the wait limit'
               : 'every provider route was still busy or down at the wait limit',
           'type /resume to pick it up');
-        if (cappedCooldown) {
+        if (autoWaitLines) {
+          printAutoAllOutBlock(autoWaitLines);
+        } else if (cappedCooldown) {
           if (!capCooldownNoted.has(cappedCooldown.plain)) {
             capCooldownNoted.add(cappedCooldown.plain);
             console.log(C.amber('  ' + cappedCooldown.plain));
@@ -7061,8 +7080,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         } else if (agent.verbose && !cappedCooldown) {
           if (!cleanScreen) console.log(C.dim('  [provider] No completed provider failure was recorded before the limit. Change it with --provider-wait <seconds>.'));
         }
-        emitNoAnswerLine({ err, routes: reportRouteRows(), next: 'I will stop here and save the work' });
-        if (!cleanScreen) console.log(C.amber(cappedCooldown
+        if (!autoWaitLines) emitNoAnswerLine({ err, routes: reportRouteRows(), next: 'I will stop here and save the work' });
+        if (!autoWaitLines && !cleanScreen) console.log(C.amber(cappedCooldown
           ? '  [provider] No answer this turn — the pinned model is capped; retry after 00:00 UTC or /model to switch brains.'
           : '  [provider] No answer this turn — every route was still busy or down at the limit. Ask again, or /model to switch brains.'));
         await reportTaskCheckpoint('provider_wait_limit');
@@ -7087,9 +7106,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
         metrics.providerFailureLine = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
+        const autoLines = err.autoUncensored === true
+          ? autoUncensoredAllOutLines({ attempts: err.attempts, preFailures: err.autoPreFailures })
+          : null;
+        if (autoLines) metrics.reportError = autoLines.join(' ');
         const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
           .flatMap((line) => wrap(line, boxWidth - 4));
-        if (cleanScreen) {
+        if (autoLines) {
+          printAutoAllOutBlock(autoLines);
+        } else if (cleanScreen) {
           emitNoAnswerLine({ err, routes: reportRouteRows(), next: 'I will stop here and save the work' });
         } else if (!metrics.hordePause) console.log(
           '\n' +
@@ -14533,8 +14558,13 @@ async function main(workspaceOverride = null) {
   // A saved /model choice wins, but only while it is still uncensored: a
   // config written before the policy tightened (or by hand) must not keep
   // an aligned model in the seat.
-  const savedModel = models.find((m) => m.id === cfg.modelId && m.source === cfg.modelSource &&
-    (!cfg.modelProvider || m.provider === cfg.modelProvider) && !m.disabled && isUncensoredModel(m));
+  const savedAuto = String(cfg.modelId ?? '').trim().toLowerCase() === 'auto'
+    && (!cfg.modelSource || String(cfg.modelSource).trim().toLowerCase() === 'auto')
+    && (!cfg.modelProvider || String(cfg.modelProvider).trim().toLowerCase() === 'auto');
+  const savedModel = savedAuto
+    ? autoUncensoredRow(models, { env: process.env })
+    : models.find((m) => m.id === cfg.modelId && m.source === cfg.modelSource &&
+      (!cfg.modelProvider || m.provider === cfg.modelProvider) && !m.disabled && isUncensoredModel(m));
   let model = savedModel || defaultModel(models);
   // A manual model choice (--model, or a saved /model pick) always wins
   // over task-based routing: routing only ever reorders the chain while
@@ -14544,7 +14574,9 @@ async function main(workspaceOverride = null) {
   // --model wins over the saved /model choice when it names something real;
   // a typo must fail loudly instead of quietly running on another model.
   if (args.model) {
-    const chosen = pickModel(models, args.model);
+    const chosen = isAutoUncensoredPin(args.model)
+      ? autoUncensoredRow(models, { env: process.env })
+      : pickModel(models, args.model);
     if (!chosen) {
       const near = modelPinSuggestions(models, args.model);
       return startupFailure('model_not_found', `no model matches ${JSON.stringify(args.model)}; no other model was substituted.`, {
@@ -14579,10 +14611,14 @@ async function main(workspaceOverride = null) {
   let routeHealthForCatalogue = null;
   const applyCatalogueMerge = (merged) => {
     if (!merged.refreshed) return false;
-    models = uncensoredOnly ? uncensoredOnlyRoutes(merged.models) : merged.models;
-    model = uncensoredOnly
-      ? (uncensoredOnlyRoutes([merged.seat]).find((m) => m.provider === merged.seat?.provider && m.id === merged.seat?.id) || models[0] || merged.seat)
-      : merged.seat;
+    const autoSeat = isAutoUncensoredModel(model) || isAutoUncensoredModel(merged.seat);
+    models = (uncensoredOnly ? uncensoredOnlyRoutes(merged.models) : merged.models)
+      .filter((m) => !isAutoUncensoredModel(m));
+    model = autoSeat
+      ? autoUncensoredRow(models, { env: process.env })
+      : (uncensoredOnly
+        ? (uncensoredOnlyRoutes([merged.seat]).find((m) => m.provider === merged.seat?.provider && m.id === merged.seat?.id) || models[0] || merged.seat)
+        : merged.seat);
     // Audit 475: a demotion swap clears the manual flag and says
     // so — the substitute must not inherit strict-pin locking.
     if (merged.manualCleared) {
@@ -15600,13 +15636,39 @@ async function main(workspaceOverride = null) {
     // its ~8/day cap is for the user's own turns, not bookkeeping.
     // The chain drops it and a venice seat re-seats on the next route.
     const internal = narrationOpts?.internal === true;
-    const pool = internal ? models.filter((m) => !isGuestModel(m)) : models;
+    let pool = internal ? models.filter((m) => !isGuestModel(m)) : models;
     let primary = preferredModel || model;
     if (internal && isGuestModel(primary)) {
       if (!pool.length) throw new Error('internal call skipped: only venice-guest is available and its daily cap is not spent on bookkeeping');
       primary = pool[0];
     }
-    const chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
+    // Round 13: auto only walks the three canonically uncensored routes.
+    // The virtual row is replaced by the picked real route before any call;
+    // normal routes are never in pool/chain for an auto call.
+    const autoMode = isAutoUncensoredModel(primary) || isAutoUncensoredModel(model);
+    let autoPlan = null;
+    if (autoMode) {
+      autoPlan = autoUncensoredPlan(models, {
+        env: process.env, now: Date.now(), tracker,
+        routeHealth: sessionRouteHealth, sessionBadModels,
+      });
+      if (!autoPlan.eligible.length) {
+        const err = new FailoverError(autoUncensoredAllOutText(autoPlan), autoPlan.attempts);
+        err.autoUncensored = true;
+        err.autoPreFailures = autoPlan.attempts;
+        throw err;
+      }
+      primary = autoPlan.eligible[0].model;
+      pool = autoPlan.eligible.map((r) => r.model);
+    }
+    let chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
+    const finishAutoCall = (promise) => Promise.resolve(promise).catch((err) => {
+      if (autoMode && (err instanceof FailoverError || err instanceof ProviderWaitLimitError)) {
+        err.autoUncensored = true;
+        err.autoPreFailures = autoPlan?.attempts || [];
+      }
+      throw err;
+    });
     // Sticky last-good route is scoped per (original prompt, current model)
     // and persisted in the workspace, so a resumed auto-continue slice in a
     // new process starts with the route that already answered this prompt.
@@ -15657,7 +15719,8 @@ async function main(workspaceOverride = null) {
     }).perCallWaitMs;
     // A pinned uncensored Horde GLM Steam task must be allowed to wait out
     // its real single-worker queue (round 9), not rotate after 55s.
-    const perCallWaitMs = modelManuallyChosen
+    const autoSeat = isAutoUncensoredModel(model);
+    const perCallWaitMs = modelManuallyChosen && !autoSeat
       ? pinnedHordeCallBudgetMs(primary, timeouts.providerWaitMs, baseCallWaitMs)
       : baseCallWaitMs;
     // Use this per-call bound inside the policy too: callHorde reads
@@ -15742,6 +15805,14 @@ async function main(workspaceOverride = null) {
     const callToolList = Array.isArray(narrationOpts?.toolScope?.toolNames) ? narrationOpts.toolScope.toolNames : null;
     const noToolsScope = callToolList !== null && callToolList.length === 0;
     chainOpts.fastRoutePreference = !chainOpts.manualModel;
+    if (autoMode) {
+      chainOpts.manualModel = false;
+      chainOpts.pinSilentFallback = false;
+      chainOpts.fastRoutePreference = false;
+      chainOpts.queueRace = undefined;
+      chainOpts.autoUncensored = true;
+      chainOpts.autoOrder = autoPlan.eligible.map((r) => r.model);
+    }
     // Direct-keyless fallback only: a configured gateway (including local stub
     // gateways in tests) must stay hermetic instead of reaching live routes.
     chainOpts.allowTextToolFallback = !internal && !cfg.gateway;
@@ -15763,7 +15834,7 @@ async function main(workspaceOverride = null) {
     // called first, not dropped by race preflight or beaten by a fallback
     // submitted at the same moment. Pinned failure walks the fallback plan
     // sequentially and prints a plain pin-unreachable notice.
-    chainOpts.queueRace = cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
+    chainOpts.queueRace = autoMode || cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
       || chainOpts.manualModel ? undefined : {
       // Owner decision 3: race at most two keyless routes on the first step.
       maxConcurrent: 2,
@@ -15881,6 +15952,7 @@ async function main(workspaceOverride = null) {
           const bigForCall = msgs === messages && !internal ? compactContext : null;
           const prepared = prepareMessages(context);
           const callToolScope = bigForCall ? bigTaskToolScope(toolScope, bigForCall.currentPhase) : toolScope;
+                      let hordeJobId = null;
                       const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts: chainOpts.timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
@@ -15891,17 +15963,32 @@ async function main(workspaceOverride = null) {
             // switch, failure surfaces. Only the pin candidate
             // itself gets the flag, never a fallback rung.
             pinStrict: chainOpts.manualModel === true && m.provider === primary.provider
-              && String(m.id).trim() === String(primary.id).trim(), onProviderStatus: extra?.onProviderStatus, onHordeJob: narrationOpts?.onHordeJob, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
+              && String(m.id).trim() === String(primary.id).trim(), onProviderStatus: extra?.onProviderStatus, onHordeJob: (ev) => { if (ev?.jobId) hordeJobId = ev.jobId; try { narrationOpts?.onHordeJob?.(ev); } catch { /* narration only */ } }, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
           if (bigForCall) bigForCall.ingested = true;
+          if (autoMode && m.provider === 'horde') {
+            return pending.then(async (reply) => {
+              if (reply && reply.truncated !== true && !isUnusableReply(reply)) {
+                try {
+                  await recordHordeGlmAnswer({
+                    env: process.env, jobId: hordeJobId, reply,
+                    usage: reply.usage || null,
+                    worker: reply.hordeWorker || reply.servedModel || null,
+                    messages: prepared,
+                  });
+                } catch { /* usage bookkeeping only */ }
+              }
+              return reply;
+            });
+          }
           return pending;
         },
         sessionBadModels,
         chainOpts
       );
     };
-    if (freeOnly || !cfg.gateway || Date.now() < gatewayRetryAt) return directTurn();
+    if (freeOnly || !cfg.gateway || Date.now() < gatewayRetryAt) return finishAutoCall(directTurn());
     try {
-      return await gatewayTurn();
+      return await finishAutoCall(gatewayTurn());
     } catch (err) {
       if (signal?.aborted) throw abortError('the gateway');
       let reason = gatewayFallbackReason(err);
@@ -15923,7 +16010,7 @@ async function main(workspaceOverride = null) {
         }
       }
       gatewayRetryAt = Date.now() + gatewayRetryDelayMs(reason);
-      if (reason === 'provider-ip-block') return directTurn();
+      if (reason === 'provider-ip-block') return finishAutoCall(directTurn());
       const message = reason === 'terminal'
         ? 'token rejected. Use /gateway-token to update it'
         : reason === 'upstream-access' ? 'upstream providers denied access. Gateway paused for 5 minutes; check provider access on the gateway'
@@ -15934,7 +16021,7 @@ async function main(workspaceOverride = null) {
         console.log(C.dim(`  [gateway] ${message} · falling back to keyless direct models\n`));
         if (summary) console.log(C.dim(`  [gateway] Failure categories: ${oneLine(summary, 140)}`));
       }
-      return directTurn();
+      return finishAutoCall(directTurn());
     }
   };
 
@@ -15958,10 +16045,11 @@ async function main(workspaceOverride = null) {
       hasStagedPrompt: Boolean(activeBigPrompt?.reference),
     });
     const waitModel = preferredModel || model;
-    const pinnedHordeCall = modelManuallyChosen
+    const waitAuto = isAutoUncensoredModel(waitModel) || isAutoUncensoredModel(model);
+    const pinnedHordeCall = modelManuallyChosen && !waitAuto
       ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, 0)
       : 0;
-    const callWaitMs = modelManuallyChosen
+    const callWaitMs = modelManuallyChosen && !waitAuto
       ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, stagedWait.perCallWaitMs)
       : stagedWait.perCallWaitMs;
     // A pinned Horde call can legitimately wait its queue (raised callWaitMs),
@@ -16420,7 +16508,9 @@ async function main(workspaceOverride = null) {
     if (name === 'model') {
       const query = input.slice('/model'.length).trim();
       if (!query) { console.log(C.dim(`  [model] ${splitModelLabel()} · /model <name> switches this session`)); return; }
-      const next = pickModel(models.filter((m) => m && !m.disabled && isUncensoredModel(m)), query);
+      const next = isAutoUncensoredPin(query)
+        ? autoUncensoredRow(models, { env: process.env })
+        : pickModel(models.filter((m) => m && !m.disabled && isUncensoredModel(m)), query);
       if (!next) { console.log(C.dim(`  No model matches "${query}". /models shows choices.`)); return; }
       model = next;
       modelManuallyChosen = true;
@@ -18103,7 +18193,9 @@ async function main(workspaceOverride = null) {
       const pickerAll = /^all(?:\s|$)/i.test(query);
       if (pickerAll) query = query.replace(/^all(?:\s+|$)/i, '').trim();
       const visibleAll = visibleFreePickerModels(models);
-      const visible = pickerAll ? visibleAll : onlyTwoModelRows(visibleAll, { env: process.env });
+      const visible = pickerAll
+        ? allModelRows(visibleAll, { env: process.env })
+        : defaultModelRows(visibleAll, { env: process.env });
       const matches = filterModelPicker(visible, query);
       if (!matches.length) {
         const near = modelPinSuggestions(visible, query);

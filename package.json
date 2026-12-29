@@ -494,6 +494,7 @@
     "tests/capability-round11-2026-12-29.test.mjs",
     "tests/provider-timeout-failover-2026-12-29.test.mjs",
     "tests/only-two-models-2026-12-29.test.mjs",
-    "tests/whole-app-round12-2026-12-29.test.mjs"
+    "tests/whole-app-round12-2026-12-29.test.mjs",
+    "tests/auto-uncensored-round13-2026-12-29.test.mjs"
   ]
 }

@@ -196,11 +196,12 @@ describe('GET /api/models', () => {
     const data = await bodyOf(res);
     assert.equal(data.ok, true);
     assert.equal(data.all, false);
-    assert.equal(data.count, 2);
-    assert.equal(data.models.length, 2);
+    assert.equal(data.count, 3);
+    assert.equal(data.models.length, 3);
     assert.deepEqual(data.models.map((m) => m.label), [
       'DeepSeek V4.1 Flash (uncensored)',
       'GLM 5.3 Flash (uncensored)',
+      'Auto (uncensored only)',
     ]);
     assert.ok(Array.isArray(data.failover) && data.failover.length > 0);
     for (const m of data.models) {
