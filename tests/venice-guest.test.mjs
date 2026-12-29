@@ -60,15 +60,16 @@ describe('venice-guest state', () => {
   it('status line reports per-model usage, caps and last errors without a probe', () => {
     const now = Date.UTC(2026, 11, 17, 12, 0, 0);
     const today = '2026-12-17';
-    const state = { models: {
-      [guestModel.id]: { date: today, count: 1, capped: false },
-      'olafangensan-glm-4.7-flash-heretic': { date: today, count: 200, capped: true },
-      'broken-model': { date: today, count: 1, capped: false, reason: 'HTTP 403' },
+    const state = { date: today, count: 3, capped: false, models: {
+      [guestModel.id]: { date: today, count: 2 },
+      'olafangensan-glm-4.7-flash-heretic': { date: today, count: 1 },
+      'broken-model': { date: today, count: 1, reason: 'HTTP 403' },
     }};
     const line = veniceGuestStatusLine(state, now);
-    assert.match(line, /deepseek-v4-1-flash-uncensored: 199\/200/);
-    assert.match(line, /olafangensan-glm-4\.7-flash-heretic: 0\/200 \(capped\)/);
-    assert.match(line, /broken-model: 199\/200 \(last error: HTTP 403\)/);
+    assert.match(line, /5\/8 remaining/);
+    assert.match(line, /deepseek-v4-1-flash-uncensored: 2 used/);
+    assert.match(line, /olafangensan-glm-4\.7-flash-heretic: 1 used/);
+    assert.match(line, /broken-model: 1 used \(last error: HTTP 403\)/);
     assert.match(veniceGuestStatusLine(null, now), /not probed yet/);
   });
 
@@ -149,6 +150,8 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.equal(isQuotaError(err), true);
     assert.equal(isTransientError(err), false);
     const saved = JSON.parse(await readFile(env.VENICE_GUEST_STATE_FILE, 'utf8'));
+    assert.equal(saved.capped, true);
+    assert.equal(saved.count, 1);
     assert.equal(saved.models[guestModel.id].capped, true);
     assert.equal(saved.models[guestModel.id].count, 1);
     assert.match(saved.models[guestModel.id].reason, /Daily limit reached/);
@@ -169,6 +172,7 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     responder = () => jsonRes({ ok: false, error: "You've used all your credits. Upgrade to Pro." });
     const err = await complete(guestModel, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
     assert.equal(err.capped, true);
+    assert.equal(readVeniceGuestState({ env }).capped, true);
     assert.equal(readVeniceGuestState({ env }).models[guestModel.id].capped, true);
   });
 
@@ -300,17 +304,17 @@ describe('doctor — venice-guest state without a probe', () => {
     };
     recordVeniceGuestState({ model: guestModel.id, capped: true, reason: 'Venice guest: daily cap reached' }, { env });
     let report = await doctorChecks({ ...base, veniceGuestState: readVeniceGuestState({ env }) });
-    assert.ok(report.rows.some((r) => /deepseek-v4-1-flash-uncensored: 0\/200 \(capped\)/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
+    assert.ok(report.rows.some((r) => /0\/8 \(capped; resets/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
     report = await doctorChecks({
       ...base,
-      veniceGuestState: { models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false, reason: 'Venice guest: HTTP 403' } } },
+      veniceGuestState: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false, reason: 'Venice guest: HTTP 403', models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1, reason: 'Venice guest: HTTP 403' } } },
     });
-    assert.ok(report.rows.some((r) => /deepseek-v4-1-flash-uncensored: 199\/200 \(last error: Venice guest: HTTP 403\)/.test(r.label)));
+    assert.ok(report.rows.some((r) => /1\/8 remaining.*Venice guest: HTTP 403/.test(r.label)));
     report = await doctorChecks({
       ...base,
-      veniceGuestState: { models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false } } },
+      veniceGuestState: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false, models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1 } } },
     });
-    assert.ok(report.rows.some((r) => r.level === 'ok' && /deepseek-v4-1-flash-uncensored: 199\/200/.test(r.label)));
+    assert.ok(report.rows.some((r) => r.level === 'ok' && /7\/8 remaining/.test(r.label)));
     assert.equal(fetched, 0, 'no probe spent');
   });
 });
