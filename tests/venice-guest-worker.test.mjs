@@ -91,13 +91,13 @@ describe('venice-guest Worker reply cleaning', () => {
     });
   });
 
-  it('uses bounded waits and leaves cap rotation to a fresh browser', () => {
+  it('uses bounded waits and parks on the shared daily cap', () => {
     assert.equal(WORKER_TIMING.bootWaitMs, 10000);
     assert.equal(WORKER_TIMING.replyWaitMs, 75000);
     assert.equal(WORKER_TIMING.pollMs, 700);
     assert.equal(WORKER_TIMING.stablePolls, 2);
     assert.ok(WORKER_TIMING.keepAliveMs >= 600000);
-    assert.equal(WORKER_TIMING.capParkMs, 0);
+    assert.equal(WORKER_TIMING.capParkMs, 900000);
     const now = Date.UTC(2026, 11, 21, 17, 30, 0);
     assert.equal(nextUtcMidnight(now), Date.UTC(2026, 11, 22, 0, 0, 0));
   });
