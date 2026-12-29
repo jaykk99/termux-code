@@ -35,7 +35,7 @@ test('the shared daily cap applies to both Venice guest model ids', () => {
   assert.equal(isVeniceGuestModelCapped('olafangensan-glm-4.7-flash-heretic', state, Date.UTC(2026, 11, 29, 12)), true);
 });
 
-test('direct route discovery hides all Venice guest models after the shared cap', async () => {
+test('the catalogue stays visible after the shared guest cap; state reports no budget', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'tc-venice-shared-cap-'));
   const env = { VENICE_GUEST_STATE_FILE: path.join(home, 'state.json') };
   const now = Date.UTC(2026, 11, 29, 12);
@@ -43,8 +43,9 @@ test('direct route discovery hides all Venice guest models after the shared cap'
     for (let i = 0; i < 8; i += 1) {
       recordVeniceGuestState({ model: i % 2 ? 'deepseek-v4-1-flash-uncensored' : 'olafangensan-glm-4.7-flash-heretic' }, { env, now: now + i });
     }
-    assert.equal(veniceGuestRemaining(null, readVeniceGuestState({ env }), now), 0);
-    assert.equal(directModels(env).some((m) => m.provider === 'venice-guest'), false);
+    const state = readVeniceGuestState({ env });
+    assert.equal(veniceGuestRemaining(null, state, now), 0);
+    assert.equal(directModels(env).filter((m) => m.provider === 'venice-guest').length, 2);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
