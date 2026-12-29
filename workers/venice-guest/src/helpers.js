@@ -31,8 +31,8 @@ export const WORKER_TIMING = Object.freeze({
   rateLimitCooldownMs: 60000,
   replyRetries: 1,
   retryDelayMs: 1200,
-  // Cap no longer parks. Fresh browser + new fingerprint on next call.
-  capParkMs: 0,
+  // Respect the guest page's shared cap; stop launching browsers for 15 minutes.
+  capParkMs: 900000,
 });
 
 /** True when a failed Worker result is worth one retry. */
