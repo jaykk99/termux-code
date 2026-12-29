@@ -184,26 +184,28 @@ test('round5 rule1: a slow route answering text with no tool call in a build tas
 test('round5 rule2: first deliverable lands before a second read; at 25% budget the next call must be a write', async () => {
   const prompt = 'Build a script scraper.py that reads a local page and prints a summary. Use write_file.';
   const model = { id: 'x', provider: 'kilo', auth: 'none', label: 'x uncensored' };
-  const runCase = async ({ budgetMs, replies, delayMs = 0 }) => {
+  const runCase = async ({ budgetMs, replies, toolDelayMs = 0 }) => {
     const root = await temp('tc-round5-walk-');
     await fs.writeFile(path.join(root, 'existing.txt'), 'fixture\n');
     const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: prompt }];
     const requests = [];
     const metrics = {};
-    let idx = 0;
     try {
       const realLog = console.log;
       console.log = () => {};
       try {
         await turn(model, messages, null, root, async () => {
           requests.push(JSON.stringify(messages));
-          idx += 1;
-          if (idx === 1 && delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
           return replies.length ? replies.shift() : finalReply;
         }, {}, {
           maxSteps: 5, maxTurns: 5, autoContinue: false, verify: { enabled: false },
           buildBudgetMs: budgetMs, metrics,
-          toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
+          toolRunner: async (name, args, ctx) => {
+            // Active tool work (not provider think/queue latency) advances the
+            // write-order clock in this regression.
+            if (toolDelayMs > 0 && name === 'read_file') await new Promise((r) => setTimeout(r, toolDelayMs));
+            return runTool(name, args, { ...ctx, approve: async () => true });
+          },
         });
       } finally { console.log = realLog; }
       const fileWritten = await fs.readFile(path.join(root, 'scraper.py'), 'utf8').catch(() => '');
@@ -241,8 +243,9 @@ test('round5 rule2: first deliverable lands before a second read; at 25% budget 
   // rejected; the next accepted call must be a write.
   const second = await runCase({
     budgetMs: 80,
-    delayMs: 30,
+    toolDelayMs: 30,
     replies: [
+      readReply('existing.txt'),
       { text: 'I will start by reading existing.txt.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'I will start.' } },
       readReply('existing.txt'),
       writeReply(),

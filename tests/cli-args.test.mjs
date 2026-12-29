@@ -16,6 +16,12 @@ describe('parseArgs()', () => {
     assert.equal(opts.prompt, 'check my receipts');
   });
 
+  it('accepts --uncensored-only to disable normal failover routes for the run', () => {
+    assert.equal(parseArgs([]).uncensoredOnly, false);
+    assert.equal(parseArgs(['--uncensored-only']).uncensoredOnly, true);
+    assert.match(USAGE, /--uncensored-only/);
+  });
+
   it('leaves the interactive default alone when there are no arguments', () => {
     const opts = parseArgs([]);
     assert.deepEqual(
@@ -27,6 +33,7 @@ describe('parseArgs()', () => {
         model: null,
         cwd: null,
         freeOnly: false,
+        uncensoredOnly: false,
         allModels: false,
         debugTools: false,
         yes: false,

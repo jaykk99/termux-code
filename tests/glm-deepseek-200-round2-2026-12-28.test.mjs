@@ -278,7 +278,7 @@ test('task 3: Horde filler re-admits after transient provider_error and keeps sl
     assert.equal(snap.models.glm.used, 200);
     assert.equal(snap.models.glm.fillerUsed, 200);
     const usage = (await routesUsageLines({ env, now })).join('\n');
-    assert.match(usage, /GLM today: 200 used, 0 left to 200/);
+    assert.match(usage, /GLM uncensored today: 200\/200 \(0 left to 200/);
     assert.match(usage, /Horde GLM Steam .*used 200 today/);
   });
 
@@ -302,8 +302,8 @@ test('task 3: Horde filler re-admits after transient provider_error and keeps sl
     assert.match(String(loop.stoppedReason), /slice limit/);
   });
 
-  // A faster source whose short cooldown expires mid-filler must be tried;
-  // the batch must not exit while the GLM count is still short of 200.
+  // GrexLabs (normal fallback) becoming reachable mid-filler must never be
+  // called for the uncensored 200 fill; Horde keeps slicing until 200/200.
   await withTempEnv(async ({ env }) => {
     const base = Date.parse('2026-12-29T12:00:00Z');
     let clock = base;
@@ -336,8 +336,8 @@ test('task 3: Horde filler re-admits after transient provider_error and keeps sl
         return { text: `real Horde GLM answer ${hordeCalls}`, servedModel: model.id, hordeWorker: model.id };
       },
     });
-    assert.equal(hordeCalls, 1, 'one real Horde answer before the faster cooldown expires');
-    assert.ok(grexCalls >= 1, 'outer batch tries the faster source after its cooldown');
+    assert.equal(hordeCalls, 5, 'Horde keeps slicing from 195 to 200');
+    assert.equal(grexCalls, 0, 'normal fallback GrexLabs is never called for the uncensored 200 fill');
     assert.equal(resumed.completed, 5, 'batch keeps filling instead of exiting short at 196/200');
     assert.equal(resumed.usedAfter, DAILY_TARGET);
     assert.equal(resumed.leftAfter, 0);
@@ -424,22 +424,27 @@ test('task 4: /routes usage and --json count real answers only and print left-to
       env, now, modelId: GLM_STEAM_MODEL_ID, count: 1,
     });
     snap = await capacitySnapshot({ env, now });
-    assert.equal(snap.models.glm.used, 2, '1 real GLM answer + 1 real Horde answer; the partial AB DeepSeek reply is not GLM');
+    assert.equal(snap.models.glm.used, 2, '1 real uncensored GLM answer + 1 real Horde answer; the partial AB DeepSeek reply is not GLM');
     assert.equal(snap.models.glm.leftToTarget, 198);
-    assert.equal(snap.models.deepseek.used, 1, 'only the real OVH answer counts; AB partial answer does not');
-    assert.equal(snap.models.deepseek.leftToTarget, 199);
+    assert.equal(snap.models.deepseek.used, 0, 'OVH is normal fallback and never counted toward uncensored 200; AB partial answer does not count');
+    assert.equal(snap.models.deepseek.normalUsed, 1, 'OVH real answer shown separately as normal fallback');
+    assert.equal(snap.models.deepseek.leftToTarget, 200);
     json = await routesUsageJson({ env, now });
     assert.equal(json.models.glm.used, 2);
     assert.equal(json.models.glm.leftTo200, 198);
-    assert.equal(json.models.deepseek.used, 1);
-    assert.equal(json.models.deepseek.leftTo200, 199);
+    assert.equal(json.models.glm.uncensoredToday, 2);
+    assert.equal(json.models.deepseek.used, 0);
+    assert.equal(json.models.deepseek.leftTo200, 200);
+    assert.equal(json.models.deepseek.uncensoredToday, 0);
+    assert.equal(json.models.deepseek.normalToday, 1);
     assert.equal(json.models.glm.sources.find((s) => s.key === 'horde-glm-steam').usedToday, 1);
     assert.equal(json.models.deepseek.sources.find((s) => s.key === 'ovh').usedToday, 1);
+    assert.equal(json.models.deepseek.sources.find((s) => s.key === 'ovh').countedToward200, false);
     assert.deepEqual(Object.keys(json.models).sort(), ['deepseek', 'glm']);
     assert.equal('configuredModels' in json, false);
     const usage = (await routesUsageLines({ env, now })).join('\n');
-    assert.match(usage, /GLM today: 2 used, 198 left to 200/);
-    assert.match(usage, /DeepSeek today: 1 used, 199 left to 200/);
+    assert.match(usage, /GLM uncensored today: 2\/200 \(198 left to 200/);
+    assert.match(usage, /DeepSeek uncensored today: 0\/200 \(200 left to 200/);
     assert.equal(fsSync.existsSync(path.join(dir, 'caps.json')), true);
 
     // The real CLI `/routes usage --json` path prints the same honest JSON.
@@ -458,8 +463,9 @@ test('task 4: /routes usage and --json count real answers only and print left-to
     assert.equal(cliJson.day, '2026-12-29');
     assert.equal(cliJson.models.glm.used, 2);
     assert.equal(cliJson.models.glm.leftTo200, 198);
-    assert.equal(cliJson.models.deepseek.used, 1);
-    assert.equal(cliJson.models.deepseek.leftTo200, 199);
+    assert.equal(cliJson.models.deepseek.used, 0);
+    assert.equal(cliJson.models.deepseek.leftTo200, 200);
+    assert.equal(cliJson.models.deepseek.normalToday, 1);
   });
 });
 

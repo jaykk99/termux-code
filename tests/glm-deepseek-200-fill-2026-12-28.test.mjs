@@ -33,6 +33,7 @@ import {
   ovhPaceInfo,
   recordHordeGlmAnswer,
   reserveOvhPaced,
+  executeDirectPlanStep,
   runDailyFillBatch,
   runHordeGlmFillerBatch,
 } from '../lib/model-daily-plan.mjs';
@@ -67,7 +68,7 @@ async function parkFasterGlm(env, now) {
   });
 }
 
-test('GLM plan: faster sources first; Horde GLM Steam filler only when both are used up/parked and GLM used < 200', async () => {
+test('GLM plan: uncensored AbliteratedAI first; Horde GLM Steam filler when uncensored AbliteratedAI is used up/parked and uncensored GLM used < 200 (GrexLabs normal fallback never blocks filler)', async () => {
   await withTempEnv(async ({ env }) => {
     const now = Date.parse('2026-12-28T12:00:00Z');
     const off = await dailyPlan({ family: 'glm', env, now });
@@ -75,12 +76,13 @@ test('GLM plan: faster sources first; Horde GLM Steam filler only when both are 
     const fillerOff = off.steps.find((s) => s.filler);
     assert.equal(fillerOff.key, HORDE_GLM_PROVIDER_KEY);
     assert.equal(fillerOff.available, false, 'faster GLM sources still available -> filler not used');
-    assert.match(fillerOff.reason, /faster GLM sources still available/);
+    assert.match(fillerOff.reason, /faster GLM source.*still available/);
     assert.equal((await hordeFillerEligible({ env, now })).eligible, false);
 
-    // Only one faster source parked: filler still not used.
+    // Uncensored AbliteratedAI capped while GrexLabs (normal fallback) is still
+    // available: filler IS eligible because GrexLabs never counts toward 200.
     await markNoSignupCapped('abliteratedai', { env, now });
-    assert.equal((await hordeFillerEligible({ env, now })).eligible, false);
+    assert.equal((await hordeFillerEligible({ env, now })).eligible, true);
 
     await parkFasterGlm(env, now);
     const elig = await hordeFillerEligible({ env, now });
@@ -222,15 +224,21 @@ test('DeepSeek plan: shared + freeseek cover first 150, OVH last and paced 2/min
     const plan = await dailyPlan({ family: 'deepseek', env, now });
     assert.deepEqual(plan.steps.map((s) => s.key), ['abliteratedai', 'grexlabs', 'freeseek', 'ovh']);
     assert.equal(plan.steps[0].modelId, 'deepseek-v4.1-flash-abliterated');
+    assert.equal(plan.steps[0].role, 'direct');
+    assert.equal(plan.steps[0].uncensored, true);
+    assert.equal(plan.steps[0].countedToward200, true);
     assert.equal(plan.steps[1].modelId, 'deepseek/deepseek-v4:free');
     assert.equal(plan.steps[2].modelId, 'deepseek-flash');
     assert.equal(plan.steps[3].modelId, OVH_DEEPSEEK_MODEL_ID);
-    assert.equal(plan.steps[3].role, 'paced-bonus');
+    for (const step of plan.steps.slice(1)) {
+      assert.equal(step.role, 'normal-fallback', `${step.key} is normal failover only`);
+      assert.equal(step.uncensored, false);
+      assert.equal(step.countedToward200, false);
+      assert.equal(step.available, false, `${step.key} normal fallback never fills the uncensored 200 target`);
+      assert.match(step.reason, /normal fallback only \(not uncensored\)/);
+    }
     assert.equal(plan.steps[3].paceMs, 31_000);
-    assert.equal(plan.steps[3].available, false, 'OVH is held while the other DeepSeek sources (first 150) are available');
-    assert.match(plan.steps[3].reason, /first 150/);
-    assert.equal(plan.steps[0].cap + plan.steps[1].cap + plan.steps[2].cap, 150, 'other DeepSeek sources cover the first 150');
-    assert.equal(plan.confirmedCaps, 3030);
+    assert.equal(plan.confirmedCaps, 20, 'uncensored-only confirmed caps: AbliteratedAI 20/day');
 
     // Virtual clock: 4 OVH calls must wait 31s between calls (2/min) instead of bursting.
     let clock = Date.parse('2026-12-28T12:05:00Z');
@@ -250,27 +258,29 @@ test('DeepSeek plan: shared + freeseek cover first 150, OVH last and paced 2/min
     }
     const snap = await capacitySnapshot({ env, now: clock });
     const ds = snap.models.deepseek;
-    assert.equal(ds.used, 4);
-    assert.equal(ds.leftToTarget, 196);
+    assert.equal(ds.used, 0, 'OVH is normal fallback: real answers shown but never counted toward uncensored 200');
+    assert.equal(ds.normalUsed, 4);
+    assert.equal(ds.leftToTarget, 200);
     const ovh = ds.sources.find((s) => s.key === 'ovh');
     assert.equal(ovh.usedToday, 4);
+    assert.equal(ovh.counted, false);
+    assert.equal(ovh.uncensored, false);
     assert.equal(ovh.state.models[OVH_DEEPSEEK_MODEL_ID].requests, 4);
-    assert.match(capacityTodayLine({ env, now: clock }), /DeepSeek today: 4 used, 196 left to 200/);
+    assert.match(capacityTodayLine({ env, now: clock }), /DeepSeek uncensored today: 0\/200 \(200 left to 200/);
+    assert.match(capacityTodayLine({ env, now: clock }), /normal fallback routes used 4 today, NOT counted/);
   });
 });
 
-test('DeepSeek daily fill: fast sources parked/skipped -> OVH paced live batch answers counted, first 150 priority preserved', async () => {
+test('DeepSeek daily fill: uncensored only (AbliteratedAI); normal fallback Grex/freeseek/OVH never fill or count toward 200', async () => {
   await withTempEnv(async ({ env }) => {
     const now = Date.parse('2026-12-28T12:00:00Z');
     await markNoSignupCapped('abliteratedai', { env, now, reason: 'trial verification required' });
     await recordGrexReachability({ reachable: false, status: 403, reason: 'blocked Cloudflare', env, now });
     await markNoSignupPoolEmpty('freeseek', { env, now, reason: 'pool out of credit' });
     const calls = [];
-    const clockBase = now;
     let clock = now;
     const fakeComplete = async (model) => {
-      calls.push({ provider: model.provider, modelId: model.id, hasNoSignupReserved: true });
-      await recordNoSignupUsage(model.provider, { env, now: clock, modelId: model.id, reply: { text: 'OK' }, answer: true });
+      calls.push({ provider: model.provider, modelId: model.id });
       return { text: 'OK', servedModel: model.id, usage: { total_tokens: 2 } };
     };
     env.TERMUX_CODE_OVH_PACE_MS = '31000';
@@ -282,15 +292,16 @@ test('DeepSeek daily fill: fast sources parked/skipped -> OVH paced live batch a
       sleep: async (ms) => { clock += ms; },
       completeImpl: fakeComplete,
     });
-    assert.equal(batch.completed, 2);
-    assert.deepEqual(calls.map((c) => c.provider), ['ovh', 'ovh']);
+    assert.equal(batch.completed, 0, 'no uncensored DeepSeek source available -> no normal fallback fill');
+    assert.deepEqual(calls, [], 'normal fallback OVH/Grex/freeseek never called to build the uncensored 200 target');
     const snap = await capacitySnapshot({ env, now: clock });
-    assert.equal(snap.models.deepseek.used, 2);
-    assert.equal(snap.models.deepseek.leftToTarget, 198);
-    assert.ok(clock - clockBase >= 31_000, 'second OVH call paced at least 31s after the first');
+    assert.equal(snap.models.deepseek.used, 0);
+    assert.equal(snap.models.deepseek.leftToTarget, 200);
+    assert.equal(snap.models.deepseek.dailyTotal, 20);
     const usage = (await routesUsageLines({ env, now: clock })).join('\n');
-    assert.match(usage, /DeepSeek V4\.1 Flash: 2 used today · 198 left to 200/);
-    assert.match(usage, /OVH AI Endpoints DeepSeek — used 2 today · cap 2,880\/day by rate \(paced 31s between calls\)/);
+    assert.match(usage, /DeepSeek V4\.1 Flash: uncensored today: 0\/200 · 200 left to 200/);
+    assert.match(usage, /DeepSeek 200 -> AbliteratedAI DeepSeek uncensored \(20\/day\) only/);
+    assert.match(usage, /Normal fallback routes \(NOT uncensored, never counted toward 200\): GrexLabs/);
   });
 });
 
@@ -308,14 +319,19 @@ test('OVH long Retry-After (yearly limit) is respected: one 429 parks it until r
       err.retryAfterSeconds = 275943; // x-ratelimit-remaining-year: 0, resets 2027-01-01
       throw err;
     };
+    const plan0 = await dailyPlan({ family: 'deepseek', env, now });
+    const direct = await executeDirectPlanStep({
+      step: plan0.steps.find((s) => s.key === 'ovh'), env, now, completeImpl: fakeComplete,
+    });
+    assert.equal(direct.ok, false);
+    assert.equal(direct.status, 429);
+    assert.equal(direct.retryAfterSeconds, 275943);
+    assert.equal(calls, 1, 'one 429 parks OVH for the full reset window');
     const batch = await runDailyFillBatch({
       family: 'deepseek', count: 4, env, now, completeImpl: fakeComplete,
     });
     assert.equal(batch.completed, 0);
-    assert.equal(calls, 1, 'after a multi-day Retry-After the plan parks OVH instead of bursting 4 calls');
-    assert.equal(batch.results[0].provider, 'ovh');
-    assert.equal(batch.results[0].status, 429);
-    assert.equal(batch.results[0].retryAfterSeconds, 275943);
+    assert.equal(calls, 1, 'after a multi-day Retry-After neither direct nor fill bursts remaining calls');
     const snap = await capacitySnapshot({ env, now });
     const ovh = snap.models.deepseek.sources.find((s) => s.key === 'ovh');
     assert.equal(ovh.state.coolingDown, true);
@@ -329,6 +345,7 @@ test('OVH long Retry-After (yearly limit) is respected: one 429 parks it until r
     // A second plan call must not send another OVH request while cooling down.
     const plan = await dailyPlan({ family: 'deepseek', env, now });
     assert.equal(plan.steps.find((s) => s.key === 'ovh').available, false);
+    assert.match(plan.steps.find((s) => s.key === 'ovh').reason, /normal fallback only/);
     const reserved = await reserveOvhPaced({ env, now, sleep: async () => {} });
     assert.equal(reserved.ok, false);
     assert.equal(calls, 1, 'no OVH burst while the long cooldown is active');
@@ -356,19 +373,21 @@ test('/routes usage: per-model used, every real source with cap, left to 200, Vi
     await recordHordeGlmAnswer({ env, now, jobId: 'usage-horde-2', reply: { text: 'second Horde GLM answer' } });
 
     const snap = await capacitySnapshot({ env, now });
-    // GLM: shared GLM ids (AB 1 + Grex 1) + 2 real Horde answers = 4.
-    // DeepSeek: shared DeepSeek ids (AB 1 + Grex 1) + freeseek 1 + OVH 1 = 4.
-    assert.equal(snap.models.glm.used, 4);
-    assert.equal(snap.models.glm.leftToTarget, 196);
-    assert.equal(snap.models.glm.dailyTotal, 120);
-    assert.equal(snap.models.glm.shortfall, 80);
-    assert.equal(snap.models.deepseek.used, 4);
-    assert.equal(snap.models.deepseek.leftToTarget, 196);
-    assert.equal(snap.models.deepseek.dailyTotal, 3030);
-    assert.equal(snap.models.deepseek.shortfall, 0);
+    // GLM uncensored: AB 1 + 2 real Horde answers = 3; Grex 1 is normal, not counted.
+    // DeepSeek uncensored: AB 1 only; Grex 1 + freeseek 1 + OVH 1 are normal fallback, not counted.
+    assert.equal(snap.models.glm.used, 3);
+    assert.equal(snap.models.glm.leftToTarget, 197);
+    assert.equal(snap.models.glm.normalUsed, 1);
+    assert.equal(snap.models.glm.dailyTotal, 20);
+    assert.equal(snap.models.glm.shortfall, 180);
+    assert.equal(snap.models.deepseek.used, 1);
+    assert.equal(snap.models.deepseek.leftToTarget, 199);
+    assert.equal(snap.models.deepseek.normalUsed, 3);
+    assert.equal(snap.models.deepseek.dailyTotal, 20);
+    assert.equal(snap.models.deepseek.shortfall, 180);
     for (const key of ['glm', 'deepseek']) {
-      const counted = snap.models[key].sources.filter((s) => s.counted !== false);
-      assert.equal(counted.reduce((n, s) => n + s.usedToday, 0), snap.models[key].used, `${key} total equals sum of counted rows`);
+      const counted = snap.models[key].sources.filter((s) => s.counted === true);
+      assert.equal(counted.reduce((n, s) => n + s.usedToday, 0), snap.models[key].used, `${key} total equals sum of uncensored counted rows`);
     }
     const vx = snap.models.glm.sources.find((s) => s.key === 'vireonix');
     assert.equal(vx.counted, false);
@@ -383,28 +402,29 @@ test('/routes usage: per-model used, every real source with cap, left to 200, Vi
     assert.equal(CAPACITY_SOURCES.find((s) => s.key === HORDE_GLM_PROVIDER_KEY).filler, true);
 
     const usage = (await routesUsageLines({ env, now })).join('\n');
-    assert.match(usage, /GLM today: 4 used, 196 left to 200/);
-    assert.match(usage, /Horde GLM Steam real answers counted 2, no fixed daily cap/);
-    assert.match(usage, /DeepSeek today: 4 used, 196 left to 200/);
-    assert.match(usage, /confirmed caps 3,030\/day by provider/);
+    assert.match(usage, /GLM uncensored today: 3\/200 \(197 left to 200/);
+    assert.match(usage, /Horde GLM Steam filler real answers counted 2, no fixed daily cap/);
+    assert.match(usage, /DeepSeek uncensored today: 1\/200 \(199 left to 200/);
+    assert.match(usage, /uncensored confirmed caps 20\/day/);
     assert.match(usage, /vireonix\/auto never counted \(MiniMax M3\.1 Flash\)/);
-    assert.match(usage, /GLM 5\.3 Flash: 4 used today · 196 left to 200/);
-    assert.match(usage, /DeepSeek V4\.1 Flash: 4 used today · 196 left to 200/);
-    assert.match(usage, /\[glm\] AbliteratedAI public trial — used 1 today for glm · shared pool total 2\/20 across both models · cap 20\/day/);
+    assert.match(usage, /GLM 5\.3 Flash: uncensored today: 3\/200 · 197 left to 200/);
+    assert.match(usage, /DeepSeek V4\.1 Flash: uncensored today: 1\/200 · 199 left to 200/);
+    assert.match(usage, /\[glm\] AbliteratedAI public trial \(uncensored\) — used 1 today for glm · shared pool total 2\/20 across both models · cap 20\/day/);
     assert.match(usage, /\[glm\] GrexLabs free \(GLM\/DeepSeek\) — used 1 today for glm · shared pool total 2\/100 across both models · cap 100\/day/);
-    assert.match(usage, /\[glm\] AI Horde GLM Steam 320B \(horde-glm-steam\) — used 2 today · cap no fixed daily cap \(filler; counted real answers only\)/);
+    assert.match(usage, /\[glm\] AI Horde GLM Steam 320B \(horde-glm-steam, uncensored\) — used 2 today · cap no fixed daily cap \(filler; counted real answers only\)/);
     assert.match(usage, /\[glm\] Vireonix vireonix\/auto .* — used 1 today \(not counted\) · cap uncounted/);
-    assert.match(usage, /\[deepseek\] AbliteratedAI public trial — used 1 today for deepseek · shared pool total 2\/20 across both models · cap 20\/day/);
+    assert.match(usage, /\[deepseek\] AbliteratedAI public trial \(uncensored\) — used 1 today for deepseek · shared pool total 2\/20 across both models · cap 20\/day/);
     assert.match(usage, /\[deepseek\] GrexLabs free \(GLM\/DeepSeek\) — used 1 today for deepseek · shared pool total 2\/100 across both models · cap 100\/day/);
     assert.match(usage, /\[deepseek\] freeseek deepseek-flash — used 1 today · cap 30\/day/);
     assert.match(usage, /\[deepseek\] OVH AI Endpoints DeepSeek — used 1 today · cap 2,880\/day by rate \(paced 31s between calls\)/);
-    assert.match(usage, /DeepSeek -> AbliteratedAI DS \+ GrexLabs DS \+ freeseek cover the first 150, then OVH 2\/min paced at least 31s apart/);
-    assert.match(usage, /every non-GLM\/non-DeepSeek route are never counted/);
+    assert.match(usage, /Fill plan \(uncensored only\): GLM 200 -> AbliteratedAI GLM uncensored \(20\/day\) -> AI Horde GLM Steam uncensored filler/);
+    assert.match(usage, /DeepSeek 200 -> AbliteratedAI DeepSeek uncensored \(20\/day\) only/);
+    assert.match(usage, /Normal fallback routes \(NOT uncensored, never counted toward 200\): GrexLabs/);
     assert.match(usage, /No provider cap is bypassed and no key or signup is used/);
 
     const plan = await dailyPlan({ family: 'glm', env, now });
-    assert.equal(plan.used, 4);
-    assert.equal(plan.leftToTarget, 196);
+    assert.equal(plan.used, 3);
+    assert.equal(plan.leftToTarget, 197);
     assert.ok(plan.steps.some((s) => s.filler && s.key === HORDE_GLM_PROVIDER_KEY));
   });
 });

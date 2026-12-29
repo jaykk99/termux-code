@@ -24,8 +24,8 @@ import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../li
 import { recordReportStep, recordReportRoute, recordReportSideWork, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox } from '../lib/agent.mjs';
-import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities } from '../lib/models.mjs';
+import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs } from '../lib/agent.mjs';
+import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities, uncensoredOnlyRoutes } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
@@ -57,7 +57,7 @@ import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { autoSetupPhone } from '../lib/phone-auto-setup.mjs';
 import { readVeniceGuestState, veniceGuestStatusLine, guestSwitchLine } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
-import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError, stagedWaitPolicy } from '../lib/timeouts.mjs';
+import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError, stagedWaitPolicy, pinnedCallStepWaitMs } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { isHordeIpBlock, providerFailureKind, providerFailureSummary, routeRejectionNote, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
@@ -2316,7 +2316,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // as coding, and the intent parser already excludes coding asks.
   if (!resumedContinuation && !resumedResearch && !agent.isSubagent && agent.autopilot !== true) {
     try {
-      const { parseNodeLtsIntent, runNodeLtsFastLane } = await import('../lib/evidence.mjs');
+      const { parseNodeLtsIntent, runNodeLtsFastLane, nodeLtsLaneFinish } = await import('../lib/evidence.mjs');
       const ask = String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
       const ltsIntent = parseNodeLtsIntent(ask);
       if (ltsIntent) {
@@ -2335,8 +2335,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         });
         if (out.ok) {
           const answer = `${out.markdown.trim()}\n\n${out.written ? `written: ${out.written} · ` : ''}elapsed ${out.elapsedMs}ms · deterministic fast lane, zero model steps`;
-          metrics.stopReason = 'model_answer';
-          metrics.verification = 'passed';
+          Object.assign(metrics, nodeLtsLaneFinish(out));
+          if (out.written) {
+            changed.add(out.written);
+            try { recordStageEvidence(flow, { kind: 'changed', value: out.written }); } catch { /* best effort */ }
+          }
           messages.push({ role: 'assistant', content: answer });
           printAnswer(answer);
           return answer;
@@ -3832,7 +3835,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const proofPriorWork = proofHasGate && Boolean(resumedTask?.changed
         || (resumedTask?.changedFiles || []).length
         || (resumedTask?.checks || []).some((c) => c && String(c.status || '').toLowerCase() === 'passed')
-        || carryChanged === true);
+        || resumedTask?.carryChanged === true);
       if (root && (changed.size || proofHasGate)) {
         const proofResult = changed.size ? await runFinalCheckIfRunnable() : null;
         metrics.proofSlice.check = proofResult;
@@ -4148,7 +4151,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // planned phase, with a little headroom, capped so one stalled step cannot
   // consume half an hour. P4 (tests) is capped tighter and also caps each
   // model call and each test run below.
-  const STEP_BUDGET_CAP_MS = 90_000;
+  const STEP_BUDGET_CAP_MS = stepBudgetCapMs(agent.timeouts?.providerWaitMs);
+  const STEP_PHASE_CALL_CAP_MS = Math.max(150_000, STEP_BUDGET_CAP_MS);
   const P2_STEP_BUDGET_CAP_MS = 75_000;
   const P4_STEP_BUDGET_CAP_MS = 75_000;
   const P4_CALL_CAP_MS = 60_000;
@@ -4440,6 +4444,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             canaries: stagedPromptContext.canaries || [],
             lastReply: stagedPromptContext.lastReply || '',
             testTimeoutMs: phaseTestTimeoutMs(current),
+            userPrompt: originalRequest,
           });
         } catch (err) {
           return { ok: false, reason: String(err?.message || err || 'verify failed') };
@@ -4582,6 +4587,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             canaries: stagedPromptContext.canaries || [],
             lastReply: stagedPromptContext.lastReply || '',
             testTimeoutMs: phaseTestTimeoutMs(p),
+            userPrompt: originalRequest,
           });
           if (!verdict.ok) { current = p; gate = verdict.reason || ''; break; }
           recordPhaseTiming(p, 'passed');
@@ -5150,7 +5156,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const walkBudgetMs = () => Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
     ? agent.buildBudgetMs : 0;
-  const walkElapsedMs = () => Math.max(0, Date.now() - turnStartedAt);
+  // Provider queue/think latency is not the model stalling between tool calls.
+  // Slow pinned Horde GLM Steam calls can take 200-400s in queue, which used
+  // to trip the 25% write-order gate before the first reply even arrived
+  // (live 2026-12-29 t2/t3/t4: valid first-step tool calls held WALK_WRITE_DUE).
+  let walkExcludedWaitMs = 0;
+  const walkElapsedMs = () => Math.max(0, Date.now() - turnStartedAt - walkExcludedWaitMs);
   const walkPast25 = () => {
     const ms = walkBudgetMs();
     return ms > 0 && walkElapsedMs() >= ms * 0.25;
@@ -6484,7 +6495,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const testsPhase = phaseIsTests(budgetPhase);
             const phaseCapMs = testsPhase
               ? (Number.isFinite(remainingMs) ? Math.max(1, Math.min(P4_CALL_CAP_MS, remainingMs)) : P4_CALL_CAP_MS)
-              : (budgetPhase && Number.isFinite(remainingMs) && remainingMs > 0 ? Math.max(1, Math.min(150_000, remainingMs)) : 0);
+              : (budgetPhase && Number.isFinite(remainingMs) && remainingMs > 0 ? Math.max(1, Math.min(STEP_PHASE_CALL_CAP_MS, remainingMs)) : 0);
             const globalLeftMs = deadlineMs !== null ? Math.max(0, deadlineMs - Date.now()) : Number.POSITIVE_INFINITY;
             const callCapMs = phaseCapMs > 0
               ? Math.max(1, Math.min(phaseCapMs, globalLeftMs))
@@ -6495,6 +6506,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               reply = { text: '', toolCalls: queued, assistantMessage: { role: 'assistant', content: '' } };
               break;
             }
+            const walkCallStartedAt = Date.now();
             const callPromise = completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
               buildTask: walkBuildTask,
@@ -6517,37 +6529,41 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               nextDeliverable,
               ...(callCapMs > 0 ? { maxCallMs: callCapMs } : {}),
             });
-            if (callCapMs > 0) {
-              let capTimer = null;
-              let globalTimer = null;
-              try {
-                const races = [
-                  callPromise,
-                  new Promise((_, reject) => {
-                    capTimer = setTimeout(() => {
-                      const e = new Error(`model call cap ${Math.round(callCapMs / 1000)}s reached`);
-                      e.code = 'MODEL_CALL_CAP'; e.capMs = callCapMs;
-                      reject(e);
-                    }, Math.max(50, callCapMs + 150));
-                    capTimer.unref?.();
-                  }),
-                ];
-                if (deadlineMs !== null) {
-                  races.push(new Promise((_, reject) => {
-                    globalTimer = setTimeout(() => {
-                      const e = new Error('build wall-clock budget reached');
-                      e.code = 'BUILD_BUDGET';
-                      reject(e);
-                    }, Math.max(1, deadlineMs - Date.now() + 10));
-                  }));
+            try {
+              if (callCapMs > 0) {
+                let capTimer = null;
+                let globalTimer = null;
+                try {
+                  const races = [
+                    callPromise,
+                    new Promise((_, reject) => {
+                      capTimer = setTimeout(() => {
+                        const e = new Error(`model call cap ${Math.round(callCapMs / 1000)}s reached`);
+                        e.code = 'MODEL_CALL_CAP'; e.capMs = callCapMs;
+                        reject(e);
+                      }, Math.max(50, callCapMs + 150));
+                      capTimer.unref?.();
+                    }),
+                  ];
+                  if (deadlineMs !== null) {
+                    races.push(new Promise((_, reject) => {
+                      globalTimer = setTimeout(() => {
+                        const e = new Error('build wall-clock budget reached');
+                        e.code = 'BUILD_BUDGET';
+                        reject(e);
+                      }, Math.max(1, deadlineMs - Date.now() + 10));
+                    }));
+                  }
+                  reply = await Promise.race(races);
+                } finally {
+                  if (capTimer) clearTimeout(capTimer);
+                  if (globalTimer) clearTimeout(globalTimer);
                 }
-                reply = await Promise.race(races);
-              } finally {
-                if (capTimer) clearTimeout(capTimer);
-                if (globalTimer) clearTimeout(globalTimer);
+              } else {
+                reply = await callPromise;
               }
-            } else {
-              reply = await callPromise;
+            } finally {
+              walkExcludedWaitMs += Math.max(0, Date.now() - walkCallStartedAt);
             }
             // Remember the route's real cap and any truncation for this file so
             // the next focus prompt switches to planned pieces when the cap is
@@ -9648,10 +9664,30 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const budgetLabel = walkBudgetMs() >= 1000 ? `${Math.round(walkBudgetMs() / 1000)}s` : `${Math.round(walkBudgetMs())}ms`;
       let writeSeenInBatch = false;
       let readAllowedThisBatch = false;
+      // A batch that includes a write to the first deliverable lands it in this
+      // same step: never hold the batch's verification/bash calls as
+      // "no file has landed" (live 2026-12-29 t2: 3 valid write_file calls in
+      // the first Horde reply were followed by 4 bash calls held with
+      // WALK_WRITE_DUE, wasting the rest of the 7m budget and leaving a
+      // corrupted retry as the only open error).
+      const batchWritePath = (call) => String(call?.args?.path ?? call?.args?.file ?? call?.args?.file_path ?? '').replace(/^\.\//, '');
+      const landsFirst = (p) => {
+        if (!p) return true;
+        const f = String(first).replace(/^\.\//, '');
+        return !f || p === f || p.endsWith(`/${f}`) || f.endsWith(`/${p}`);
+      };
+      const batchLandsFirst = (reply.toolCalls || []).some((call) => call && !heldResults.has(call) &&
+        WALK_WRITE_TOOLS.has(call.name) && landsFirst(batchWritePath(call)));
       for (const call of reply.toolCalls || []) {
         if (!call || heldResults.has(call)) continue;
         if (WALK_WRITE_TOOLS.has(call.name)) { writeSeenInBatch = true; continue; }
-        if (walkDueNow) {
+        // The first deliverable lands in this same batch, so no read/verify
+        // call in the batch can precede it: allow them all (live 2026-12-29
+        // t7: edit + run_tests + write REPORT.md + bash cat/node --test in
+        // one reply; the bash verification was held WALK_READ_ORDER even
+        // though REPORT.md was being written in that same batch).
+        if (batchLandsFirst) continue;
+        if (walkDueNow && !batchLandsFirst) {
           heldResults.set(call,
             `WALK_WRITE_DUE: no file has landed and ${elapsedLabel} is past 25% of the ${budgetLabel} prompt budget. The next call must be a write: call write_file for ${first} now. Nothing ran.`);
           walkAnyHeld = true;
@@ -9905,6 +9941,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         || (callCommand === 'npm test' ? 'test' : null);
       const checkEvidenceOpts = {
         artifactChanged: false,
+        promptText: originalRequest,
         checkScript: callScriptName ? agent.verify?.definition?.scripts?.[callScriptName] : undefined,
       };
       // Silent assert script (audit 451): a plain `node x.test.js`
@@ -10549,6 +10586,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
       }
       if (wroteFiles(call.name, result) || call.name === 'bash' || call.name === 'run_tests') {
+        // A doc-only write (REPORT.md, notes, .txt output) cannot invalidate
+        // a code test run: only code/config/test files can change its result.
+        // Live 2026-12-29 t7: node --test passed after the src edit, then
+        // writing REPORT.md marked it stale and the finish gate refused to
+        // conclude, spending 10m in auto-continue on a capped fallback route.
+        const docOnlyWrite = wroteFiles(call.name, result) && (() => {
+          const paths = pathsFromCall(call);
+          return paths.length > 0 && paths.every((p) => /\.(?:md|markdown|txt|rst|adoc|log|csv)$/i.test(String(p)));
+        })();
         // A later edit invalidates a passing check, so a write clears it.
         // But a plain listing must not: live 2026-12-10 the T7 run passed
         // its tests, then six `ls -la` calls each reset the recorded check
@@ -10559,7 +10605,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const shellText = String(call.args?.command ?? '').replace(/\d*>&\d|&>/g, '').replace(/\d*>\s*\/dev\/null/g, '');
         const shellWrite = call.name === 'bash' &&
           /(^|[\s;&|])(?:sed\s+-i|perl\s+-[a-z]*i|tee|mv|rm|cp|chmod|truncate|install|ln|rsync|patch|dd\b[^;&|]*\bof=|unzip|tar\s+-?x|npm\s+(?:install|i|run\s+build)(?:\s|$)|git\s+(?:commit|add|mv|rm|checkout|restore)\b|make(?:\s|$)|npx\s+prettier\b[^;&|]*--write)|>>?|(?:python3?|node|ruby|perl)\b[^;&|]*(?:open\([^)]*['"][wa]|writeFile|write_text|File\.write)/.test(shellText);
-        if (wroteFiles(call.name, result) || shellWrite) {
+        if ((wroteFiles(call.name, result) && !docOnlyWrite) || shellWrite) {
           observedCheck = null;
           observedCheckCommand = null;
           // The recorded verification pass covered the pre-edit bytes.
@@ -10593,7 +10639,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       // A later edit (or an unclassified command that may have written files)
       // invalidates past repair evidence, not the outstanding failed checks.
-      if (wroteFiles(call.name, result) || (!projectCheck && (call.name === 'bash' || call.name === 'run_tests') &&
+      if ((wroteFiles(call.name, result) && !(pathsFromCall(call).length > 0 && pathsFromCall(call).every((p) => /\.(?:md|markdown|txt|rst|adoc|log|csv)$/i.test(String(p))))) ||
+          (!projectCheck && (call.name === 'bash' || call.name === 'run_tests') &&
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? '')))) {
         for (const command of repairedProjectChecks) pendingProjectChecks.set(command, 'stale');
         repairedProjectChecks.clear();
@@ -14038,6 +14085,7 @@ async function main(workspaceOverride = null) {
   // session. A real environment variable always wins over the file.
   // Cost policy belongs to the launcher, not saved provider credentials.
   const freeOnly = args.freeOnly || process.env.TERMUX_CODE_FREE_ONLY === '1';
+  const uncensoredOnly = args.uncensoredOnly === true || process.env.TERMUX_CODE_UNCENSORED_ONLY === '1';
   const allModels = args.allModels === true || process.env.TERMUX_CODE_ALL_MODELS === '1';
   for (const [name, value] of Object.entries(cfg.keys || {})) {
     if (name === 'TERMUX_CODE_FREE_ONLY') continue;
@@ -14245,12 +14293,15 @@ async function main(workspaceOverride = null) {
     // refreshes in the background below (catalogueLoadedAt = 0 makes
     // the first model call / /model await it if it is still running).
     models = seedCatalogue(freeOnly, allModels);
+    if (uncensoredOnly) models = uncensoredOnlyRoutes(models);
     catalogueLoadedAt = 0;
   } else {
     narration.start(args.verbose ? 'Loading models' : 'Getting ready', args.verbose ? 'checking provider catalogues' : '');
     models = await loadCatalogue(cfg, freeOnly, allModels).finally(() => narration.stop());
+    if (uncensoredOnly) models = uncensoredOnlyRoutes(models);
     catalogueLoadedAt = Date.now();
   }
+  if (uncensoredOnly && !(args.json && oneShot)) console.log(C.dim('  [scope] Uncensored-only: AbliteratedAI GLM/DeepSeek and AI Horde GLM Steam only; normal failover routes are off for this run.'));
   if (!args.json && getVeniceGuestBuildStatus()?.oldBuild) {
     console.log(C.dim('  ' + veniceWorkerDeployLine()));
   }
@@ -14305,8 +14356,10 @@ async function main(workspaceOverride = null) {
   let routeHealthForCatalogue = null;
   const applyCatalogueMerge = (merged) => {
     if (!merged.refreshed) return false;
-    models = merged.models;
-    model = merged.seat;
+    models = uncensoredOnly ? uncensoredOnlyRoutes(merged.models) : merged.models;
+    model = uncensoredOnly
+      ? (uncensoredOnlyRoutes([merged.seat]).find((m) => m.provider === merged.seat?.provider && m.id === merged.seat?.id) || models[0] || merged.seat)
+      : merged.seat;
     // Audit 475: a demotion swap clears the manual flag and says
     // so — the substitute must not inherit strict-pin locking.
     if (merged.manualCleared) {
@@ -14321,7 +14374,8 @@ async function main(workspaceOverride = null) {
     if (catalogueRefreshInFlight) return catalogueRefreshInFlight;
     catalogueRefreshInFlight = (async () => {
       try {
-        const fresh = await loadCatalogue(cfg, freeOnly, allModels);
+        const freshRaw = await loadCatalogue(cfg, freeOnly, allModels);
+        const fresh = uncensoredOnly ? uncensoredOnlyRoutes(freshRaw) : freshRaw;
         const merged = mergeCatalogueRefresh({
           current: models, fresh, seat: model,
           manual: modelManuallyChosen, pickDefault: defaultModel,
@@ -15317,11 +15371,16 @@ async function main(workspaceOverride = null) {
     // One-file staged builds cut the per-call wait: a busy queue must not eat
     // a whole file step; the chain rotates to the next healthy route after 60s.
     const requestedCallCapMs = Number(narrationOpts?.maxCallMs);
-    const perCallWaitMs = stagedWaitPolicy({
+    const baseCallWaitMs = stagedWaitPolicy({
       timeouts,
       callCapMs: Number.isFinite(requestedCallCapMs) && requestedCallCapMs > 0 ? requestedCallCapMs : 0,
       hasStagedPrompt: Boolean(activeBigPrompt?.reference),
     }).perCallWaitMs;
+    // A pinned uncensored Horde GLM Steam task must be allowed to wait out
+    // its real single-worker queue (round 9), not rotate after 55s.
+    const perCallWaitMs = modelManuallyChosen
+      ? pinnedHordeCallBudgetMs(primary, timeouts.providerWaitMs, baseCallWaitMs)
+      : baseCallWaitMs;
     // Use this per-call bound inside the policy too: callHorde reads
     // opts.timeouts.callWaitMs for its queue budget, not routeTimeoutMs.
     const callTimeouts = { ...timeouts, callWaitMs: perCallWaitMs };
@@ -15505,13 +15564,22 @@ async function main(workspaceOverride = null) {
     );
     // Direct calls get MCP schemas in the provider's wire format.
     const directTurn = () => {
-      const eligible = freeInferenceModels(chain, freeOnly);
-      const selected = freeInferenceModels([primary], freeOnly)[0] || defaultModel(eligible);
-      if (!selected) throw new Error('No eligible free inference model is available.');
-      // A strict pin excluded by free-only eligibility fails plainly
-      // instead of silently seating the default model instead.
+      const scoped = uncensoredOnly
+        ? uncensoredOnlyRoutes(chain, /deepseek/i.test(String(primary?.id || '')) ? 'deepseek' : /glm/i.test(String(primary?.id || '')) ? 'glm' : null)
+        : chain;
+      const eligible = freeInferenceModels(scoped, freeOnly);
+      const selected = uncensoredOnly
+        ? (eligible.find((m) => m.provider === primary.provider && m.id === primary.id) || eligible[0])
+        : (freeInferenceModels([primary], freeOnly)[0] || defaultModel(eligible));
+      if (!selected) {
+        throw new Error(uncensoredOnly
+          ? `No uncensored route is available for ${primary?.provider}/${primary?.id} under --uncensored-only; normal failover routes are off. Pin an uncensored model (AbliteratedAI GLM/DeepSeek or AI Horde GLM Steam for GLM).`
+          : 'No eligible free inference model is available.');
+      }
+      // A strict pin excluded by free-only or uncensored-only eligibility fails
+      // plainly instead of silently seating the default model instead.
       if (chainOpts.manualModel && (selected.id !== primary.id || selected.provider !== primary.provider)) {
-        throw new Error(`Pinned model ${primary.provider}/${primary.id} is not eligible under free-only mode; no other provider was substituted. Drop --free-only or pin a free route with /model.`);
+        throw new Error(`Pinned model ${primary.provider}/${primary.id} is not eligible under ${uncensoredOnly ? '--uncensored-only' : 'free-only'} mode; no other provider was substituted. Drop the scope flag or pin an allowed route with /model.`);
       }
       return runFailoverTurn(
         selected,
@@ -15598,9 +15666,21 @@ async function main(workspaceOverride = null) {
       callCapMs,
       hasStagedPrompt: Boolean(activeBigPrompt?.reference),
     });
-    const effectiveStepWaitMs = stagedWait.stepWaitMs;
+    const waitModel = preferredModel || model;
+    const pinnedHordeCall = modelManuallyChosen
+      ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, 0)
+      : 0;
+    const callWaitMs = modelManuallyChosen
+      ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, stagedWait.perCallWaitMs)
+      : stagedWait.perCallWaitMs;
+    // A pinned Horde call can legitimately wait its queue (raised callWaitMs),
+    // so the staged 60s step wait must not cut the provider timer at 60s. Do
+    // not raise unpinned routes: --provider-wait 5 must still end a turn in 5s.
+    const effectiveStepWaitMs = pinnedHordeCall > 0
+      ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, callWaitMs)
+      : stagedWait.stepWaitMs;
     const waitForCall = () => waitForBuildBudget({
-      providerWaitMs: Math.min(effectiveStepWaitMs, stagedWait.perCallWaitMs + 30_000),
+      providerWaitMs: Math.min(effectiveStepWaitMs, callWaitMs + 30_000),
       stepCeilingMs: Math.min(timeouts.stepCeilingMs, effectiveStepWaitMs),
       deadlineMs: activeBuildDeadlineMs,
     });
@@ -15896,6 +15976,7 @@ async function main(workspaceOverride = null) {
         extraArgs: [
           ...(args.scripted ? ['--scripted'] : []),
           ...(freeOnly ? ['--free-only'] : []),
+          ...(uncensoredOnly ? ['--uncensored-only'] : []),
           ...(allModels ? ['--all-models'] : []),
           ...(Number.isInteger(args.maxTurns) && args.maxTurns > 0 ? ['--max-turns', String(args.maxTurns)] : []),
           ...(args.timeout ? ['--timeout', String(args.timeout)] : []),

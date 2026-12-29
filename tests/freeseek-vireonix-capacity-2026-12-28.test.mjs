@@ -219,7 +219,9 @@ test('vireonix/auto: keyless honest label, no GLM guarantee, 429 Retry-After sho
   assert.match(String(vx.quota), /20,000,000 input/);
   assert.match(String(vx.quota), /200,000 output/);
   assert.match(String(vx.quota), /Retry-After/);
-  assert.ok(FREE_ROUTE_ORDER_LINE.includes('Vireonix auto (vireonix/auto; pool includes GLM per owner brief'));
+  assert.ok(FREE_ROUTE_ORDER_LINE.includes('Vireonix auto'));
+  assert.ok(FREE_ROUTE_ORDER_LINE.includes('normal/uncertain, not uncensored'));
+  assert.ok(FREE_ROUTE_ORDER_LINE.includes('vireonix/auto'));
   assert.ok(FREE_ROUTE_ORDER_LINE.includes('not always GLM'));
 
   await withTempEnv(async ({ env }) => {
@@ -378,16 +380,18 @@ test('daily capacity sum: per-model counters, shared source rows, Horde own row,
     assert.equal(hordeAnswer.counted, true);
 
     const snap = await capacitySnapshot({ env, now: start });
-    assert.equal(snap.models.glm.dailyTotal, 120);
-    assert.equal(snap.models.glm.used, 6, 'AbliteratedAI 2 + GrexLabs 3 + 1 real Horde GLM answer');
-    assert.equal(snap.models.glm.leftToTarget, 194);
-    assert.equal(snap.models.glm.shortfall, 80);
+    assert.equal(snap.models.glm.dailyTotal, 20, 'uncensored-only fixed caps: AbliteratedAI 20/day');
+    assert.equal(snap.models.glm.used, 3, 'uncensored only: AbliteratedAI 2 + 1 real Horde GLM answer; GrexLabs 3 is normal and not counted');
+    assert.equal(snap.models.glm.leftToTarget, 197);
+    assert.equal(snap.models.glm.normalUsed, 3, 'GrexLabs 3 normal fallback shown separately');
+    assert.equal(snap.models.glm.shortfall, 180, '180 short by uncensored fixed caps; Horde filler covers');
     assert.equal(snap.models.glm.targetMetOnPaper, false);
     assert.equal(snap.models.glm.fillerUsed, 1);
-    assert.equal(snap.models.deepseek.dailyTotal, 3030, 'shared AbliteratedAI 20 + GrexLabs 100 + freeseek 30 + OVH 2,880 by rate');
-    assert.equal(snap.models.deepseek.used, 3, 'freeseek 2 + OVH 1 (shared rows count only DeepSeek-id use)');
-    assert.equal(snap.models.deepseek.leftToTarget, 197);
-    assert.equal(snap.models.deepseek.targetMetOnPaper, true);
+    assert.equal(snap.models.deepseek.dailyTotal, 20, 'uncensored-only fixed caps: shared AbliteratedAI 20/day');
+    assert.equal(snap.models.deepseek.used, 0, 'uncensored only: freeseek 2 + OVH 1 are normal fallback and not counted');
+    assert.equal(snap.models.deepseek.leftToTarget, 200);
+    assert.equal(snap.models.deepseek.normalUsed, 3, 'freeseek 2 + OVH 1 normal fallback shown separately');
+    assert.equal(snap.models.deepseek.targetMetOnPaper, false);
     const glmSources = snap.models.glm.sources.map((s) => s.key);
     const dsSources = snap.models.deepseek.sources.map((s) => s.key);
     assert.ok(glmSources.includes('abliteratedai') && glmSources.includes('grexlabs'));
@@ -406,28 +410,33 @@ test('daily capacity sum: per-model counters, shared source rows, Horde own row,
     assert.equal(hordeRow.capacityPerDay, null);
 
     const today = capacityTodayLine({ env, now: start });
-    assert.match(today, /GLM today: 6 used, 194 left to 200/);
-    assert.match(today, /Horde GLM Steam real answers counted 1, no fixed daily cap/);
-    assert.match(today, /GLM short|80 short by fixed caps/);
-    assert.match(today, /DeepSeek today: 3 used, 197 left to 200/);
-    assert.match(today, /confirmed caps 3,030\/day by provider/);
+    assert.match(today, /GLM uncensored today: 3\/200 \(197 left to 200/);
+    assert.match(today, /Horde GLM Steam filler real answers counted 1/);
+    assert.match(today, /normal fallback routes used 3 today, NOT counted/);
+    assert.match(today, /DeepSeek uncensored today: 0\/200 \(200 left to 200/);
+    assert.match(today, /normal fallback routes used 3 today, NOT counted: GrexLabs, freeseek, OVH/);
+    assert.match(today, /180 short by uncensored fixed caps/);
     assert.match(today, /vireonix\/auto never counted \(MiniMax M3\.1 Flash\)/);
-    assert.match(today, /shared AbliteratedAI\/GrexLabs pools are one cap total across GLM and DeepSeek/);
+    assert.match(today, /shared AbliteratedAI pool is one cap total across GLM and DeepSeek/);
 
     const usage = (await routesUsageLines({ env, now: start })).join('\n');
-    assert.match(usage, /GLM today: 6 used, 194 left to 200/);
-    assert.match(usage, /\[glm\] AbliteratedAI public trial — used 2 today for glm · shared pool total 2\/20 across both models · cap 20\/day/);
+    assert.match(usage, /GLM 5\.3 Flash: uncensored today: 3\/200 · 197 left to 200/);
+    assert.match(usage, /GLM 5\.3 Flash: .*normal fallback used 3 today \(not counted toward 200\)/);
+    assert.match(usage, /\[glm\] AbliteratedAI public trial \(uncensored\) — used 2 today for glm · shared pool total 2\/20 across both models · cap 20\/day/);
     assert.match(usage, /\[glm\] GrexLabs free \(GLM\/DeepSeek\) — used 3 today for glm · shared pool total 3\/100 across both models · cap 100\/day/);
+    assert.match(usage, /\[glm\] GrexLabs free .*NORMAL \(not uncensored; failover only, NOT counted toward 200\)/);
     assert.match(usage, /\[glm\] Vireonix vireonix\/auto \(uncounted: MiniMax M3\.1 Flash auto router\) — used 1 today \(not counted\) · cap uncounted \(never counted toward either model\)/);
-    assert.match(usage, /\[glm\] AI Horde GLM Steam 320B \(horde-glm-steam\) — used 1 today · cap no fixed daily cap \(filler; counted real answers only\)/);
+    assert.match(usage, /\[glm\] AI Horde GLM Steam 320B \(horde-glm-steam, uncensored\) — used 1 today · cap no fixed daily cap \(filler; counted real answers only\)/);
     assert.match(usage, /\[deepseek\] freeseek deepseek-flash — used 2 today · cap 30\/day/);
+    assert.match(usage, /\[deepseek\] freeseek deepseek-flash .*NORMAL \(not uncensored; failover only, NOT counted toward 200\)/);
     assert.match(usage, /\[deepseek\] OVH AI Endpoints DeepSeek — used 1 today · cap 2,880\/day by rate \(paced 31s between calls\)/);
+    assert.match(usage, /DeepSeek V4\.1 Flash: uncensored today: 0\/200 · 200 left to 200/);
     assert.match(usage, /No provider cap is bypassed and no key or signup is used/);
 
     const info = modelInfoLines(fsModel).join('\n');
-    assert.match(info, /GLM today: 6 used, 194 left to 200/);
+    assert.match(info, /GLM uncensored today: 3\/200/);
     const report = taskReportText({}, { verifyCommand: 'node --test' });
-    assert.match(report, /GLM today: 6 used, 194 left to 200/);
+    assert.match(report, /GLM uncensored today: 3\/200/);
   });
 });
 
@@ -443,16 +452,18 @@ test('round 3 fix: each model total equals the sum of its own counted rows; shar
     assert.equal((await reserveNoSignupCall('grexlabs', { env, now, modelId: 'deepseek/deepseek-v4:free' })).ok, true);
     await recordNoSignupUsage('grexlabs', { env, now, modelId: 'deepseek/deepseek-v4:free', reply: { text: 'OK' }, answer: true });
     const snap = await capacitySnapshot({ env, now });
-    const glmRows = snap.models.glm.sources.filter((s) => s.counted !== false);
-    const dsRows = snap.models.deepseek.sources.filter((s) => s.counted !== false);
-    assert.equal(glmRows.reduce((n, s) => n + s.usedToday, 0), 1, 'GLM owns only the AbliteratedAI GLM call');
-    assert.equal(dsRows.reduce((n, s) => n + s.usedToday, 0), 1, 'DeepSeek owns only the GrexLabs DeepSeek call');
+    const glmRows = snap.models.glm.sources.filter((s) => s.counted === true);
+    const dsRows = snap.models.deepseek.sources.filter((s) => s.counted === true);
+    assert.equal(glmRows.reduce((n, s) => n + s.usedToday, 0), 1, 'GLM owns only the AbliteratedAI uncensored GLM call');
+    assert.equal(dsRows.reduce((n, s) => n + s.usedToday, 0), 0, 'GrexLabs DeepSeek is normal fallback and never counted toward 200');
     assert.equal(snap.models.glm.used, 1);
-    assert.equal(snap.models.deepseek.used, 1);
+    assert.equal(snap.models.glm.normalUsed, 0);
+    assert.equal(snap.models.deepseek.used, 0);
+    assert.equal(snap.models.deepseek.normalUsed, 1, 'GrexLabs DeepSeek use shown separately as normal fallback');
     const usage = (await routesUsageLines({ env, now })).join('\n');
-    assert.match(usage, /GLM today: 1 used, 199 left to 200/);
-    assert.match(usage, /DeepSeek today: 1 used, 199 left to 200/);
-    assert.match(usage, /\[glm\] AbliteratedAI public trial — used 1 today for glm · shared pool total 1\/20/);
+    assert.match(usage, /GLM uncensored today: 1\/200 \(199 left to 200/);
+    assert.match(usage, /DeepSeek uncensored today: 0\/200 \(200 left to 200/);
+    assert.match(usage, /\[glm\] AbliteratedAI public trial \(uncensored\) — used 1 today for glm · shared pool total 1\/20/);
     assert.match(usage, /\[deepseek\] GrexLabs free \(GLM\/DeepSeek\) — used 1 today for deepseek · shared pool total 1\/100/);
   });
 });
@@ -477,7 +488,7 @@ test('round 3: blocked GrexLabs cache shows blocked with time left, never ready'
     assert.equal(grex.state.blocked, true);
     assert.equal(grex.state.blockedUntil, '2026-12-28T13:00:00.000Z');
     const usage = (await routesUsageLines({ env, now })).join('\n');
-    const line = usage.split('\n').find((l) => l.includes('GrexLabs free'));
+    const line = usage.split('\n').find((l) => l.includes('[glm] GrexLabs free'));
     assert.ok(line, usage);
     assert.match(line, /used 1 today/);
     assert.match(line, /status: blocked \(resumes in 1h\)/, line);
