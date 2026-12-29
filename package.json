@@ -488,6 +488,7 @@
     "tests/live-proof-round8-fixes-2026-12-28.test.mjs",
     "tests/capability-round9-2026-12-29.test.mjs",
     "tests/capability-round10-2026-12-29.test.mjs",
+    "tests/provider-timeout-failover-2026-12-29.test.mjs",
     "tests/only-two-models-2026-12-29.test.mjs"
   ]
 }

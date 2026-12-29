@@ -44,7 +44,7 @@ import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
 import { SlowFallbackState, formatSlowCallLine, slowPromptKeyFor } from '../lib/slow-fallback.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
-import { formatAppError, formatInferenceSuccess, formatProviderBusy, formatProviderUnavailable, formatRouteConfigured, routeFromFailure, safeErrorDetail, safeRouteLabel } from '../lib/error-clarity.mjs';
+import { formatAppError, formatInferenceSuccess, formatProviderBusy, formatProviderUnavailable, formatRouteCooldown, formatRouteConfigured, routeFromFailure, safeErrorDetail, safeRouteLabel } from '../lib/error-clarity.mjs';
 import { safeFailureLine, sanitizeSurfaceLine, logFailureDetail } from '../lib/user-surface.mjs';
 import { RepeatGuard, PathMissTracker, repeatHoldNote, repeatWarnNote } from '../lib/repeat-guard.mjs';
 import { PromptPathGuard } from '../lib/prompt-path-guard.mjs';
@@ -116,7 +116,7 @@ import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliver
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, persistRouteHealth, attachProviderParks, attachModelParks, attachSliceParks, attachExactToolStore } from '../lib/route-health-store.mjs';
-import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
+import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict, cleanScreenNextLine } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
 import { checkpointRelates, clearTaskCheckpoint, clearCheckpointsByPromptHash, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, mergeHordeJobEvent, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
@@ -225,7 +225,7 @@ import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
-import { onlyTwoModelRows, onlyTwoRowLine, uncensoredRouteFamilyFor } from '../lib/only-two-models.mjs';
+import { onlyTwoModelRows, onlyTwoRowLine } from '../lib/only-two-models.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -2977,10 +2977,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.attemptMetrics = attemptMetrics(attemptRecords);
       // One plain line per route switch for the owner: the next route resumes
       // the same task from the saved checkpoint instead of restarting it.
-      if (agent.verbose) console.log(C.amber('  [provider] ' + formatProviderUnavailable(event.provider || routeLabel(event), {
-        elapsedMs: event.latencyMs || 0,
-        detail: `type=${providerFailureKind(event.error)}`,
-      }).line));
+      if (agent.verbose) {
+        const cappedErr = event.error?.capped === true || event.error?.code === 'NO_SIGNUP_DAILY_CAP'
+          || /trial_verification_required|trial verification required/i.test(String(failedMessage));
+        const eventLine = cappedErr
+          ? formatRouteCooldown(failedRoute, { reason: failedMessage })
+          : formatProviderUnavailable(event.provider || routeLabel(event), {
+            elapsedMs: event.latencyMs || 0,
+            detail: `type=${providerFailureKind(event.error)}`,
+          });
+        console.log(C.amber('  [provider] ' + eventLine.line));
+      }
       if (!cleanScreen) if (!compactProgress) console.log(C.dim('  [switch] Previous model failed; switching to the next model and continuing from the saved checkpoint.'));
       workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`, { attempt: event.attempt || attemptRecords.length });
     } else if (event.type === 'retry') {
@@ -6968,7 +6975,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (isHordeIpBlockOnly(err) && !agent.verbose && !agent.oneShot &&
             !agent.isSubagent && !agent.suppressSummary && !agent.autopilot) metrics.hordePause = true;
         const boxWidth = width();
-        const unavailable = formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
+        const gateAttempt = (err.attempts || []).find((a) => a && !a.ok && !a.skipped && (
+          a.error?.capped === true || a.error?.code === 'NO_SIGNUP_DAILY_CAP'
+          || /trial_verification_required|trial verification required/i.test(String(a.error?.message || a.error || ''))));
+        const gateRoute = gateAttempt ? `${gateAttempt.provider}/${gateAttempt.modelId}` : null;
+        const unavailable = gateAttempt
+          ? formatRouteCooldown(gateRoute, { reason: String(gateAttempt.error?.message || gateAttempt.error || '') })
+          : formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
         metrics.providerFailureLine = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
         const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
@@ -6984,7 +6997,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             })
         );
       } else {
-        const unavailable = formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
+        const directGate = err?.capped === true || err?.code === 'NO_SIGNUP_DAILY_CAP'
+          || /trial_verification_required|trial verification required/i.test(String(err?.message || err || ''));
+        const unavailable = directGate
+          ? formatRouteCooldown(failedRoute, { reason: String(err?.message || err || '') })
+          : formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
         metrics.reportError = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
         if (cleanScreen) {
@@ -12650,7 +12667,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         console.log('');
         console.log(C.dim(doneAll ? '  Done: everything asked for, tests passed.' : '  Done: what landed is saved.'));
         if (!doneAll) console.log(C.dim(`  Not done yet: ${plainReason(left)}`));
-        console.log(C.dim(doneAll ? '  Next: nothing. /details shows the full report.' : '  Next: type continue and it picks up where it left off. /details shows the full report.'));
+        console.log(C.dim(doneAll ? '  Next: nothing. /details shows the full report.' : '  ' + cleanScreenNextLine(metrics)));
         // Flowchart report node, one capped evidence line: changed
         // files + check that actually ran, from recorded facts only.
         const changedNames = (metrics.summaryFiles || []).map((f) => f?.path).filter((f) => f && f !== '(project files)');
@@ -12981,6 +12998,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
             `  Continuing on: ${decision.target || 'the next step'} (attempt ${continuations + 1}, strategy level ${decision.escalationLevel ?? 0})...`);
           if (line) console.log(C.amber(line));
         } else console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (auto-continue ${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices})`));
+        const providerBackoffMs = Math.max(0, Number(decision.providerBackoffMs) || 0);
+        if (providerBackoffMs > 0) {
+          if (!cleanScreenEnabled(agent)) console.log(C.dim(`  [provider] route unavailable; retrying once after ${Math.max(1, Math.round(providerBackoffMs / 1000))}s backoff`));
+          await sleepAbortable(providerBackoffMs, agent.abortSignal, 'provider outage backoff');
+        }
         // Snapshot recorded facts: runTurn resets metrics, and the
         // final report must carry every continuation's work.
         const prior = {
@@ -15687,13 +15709,25 @@ async function main(workspaceOverride = null) {
     );
     // Direct calls get MCP schemas in the provider's wire format.
     const directTurn = () => {
-      const scoped = uncensoredOnly
-        ? uncensoredOnlyRoutes(chain, uncensoredRouteFamilyFor(primary, chainOpts.manualModel === true))
-        : chain;
-      const eligible = freeInferenceModels(scoped, freeOnly);
+      const scoped = uncensoredOnly ? uncensoredOnlyRoutes(chain) : chain;
+      const rawEligible = freeInferenceModels(scoped, freeOnly);
       const selected = uncensoredOnly
-        ? (eligible.find((m) => m.provider === primary.provider && m.id === primary.id) || eligible[0])
-        : (freeInferenceModels([primary], freeOnly)[0] || defaultModel(eligible));
+        ? (rawEligible.find((m) => m.provider === primary.provider && m.id === primary.id) || rawEligible[0])
+        : (freeInferenceModels([primary], freeOnly)[0] || defaultModel(rawEligible));
+      // A manual pin stays first; provider failure / 403 falls through to the
+      // next uncensored route (for example AbliteratedAI DeepSeek -> Horde GLM)
+      // before any normal filtered route, never to a refusing substitute.
+      let eligible = rawEligible;
+      if (chainOpts.manualModel && !uncensoredOnly && selected) {
+        const uncensoredFallbacks = uncensoredOnlyRoutes(rawEligible)
+          .filter((m) => !(m.provider === selected.provider && m.id === selected.id));
+        if (uncensoredFallbacks.length) {
+          const firstKeys = new Set(uncensoredFallbacks.map((m) => `${m.provider}/${m.id}`));
+          eligible = [selected, ...uncensoredFallbacks,
+            ...rawEligible.filter((m) => !firstKeys.has(`${m.provider}/${m.id}`)
+              && !(m.provider === selected.provider && m.id === selected.id))];
+        }
+      }
       if (!selected) {
         throw new Error(uncensoredOnly
           ? `No uncensored route is available for ${primary?.provider}/${primary?.id} under --uncensored-only; normal failover routes are off. Pin an uncensored model (AbliteratedAI GLM/DeepSeek or AI Horde GLM Steam for GLM).`

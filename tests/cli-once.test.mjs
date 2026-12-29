@@ -231,7 +231,8 @@ it('stops at the provider wait limit after a real edit and keeps the named check
     assert.match(out.stderr, /writing result\.txt/);
     assert.match(out.stderr, /Done: what landed is saved\./);
     assert.match(out.stderr, /Not done yet: it stopped before finishing\./);
-    assert.match(out.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+    assert.match(out.stderr, /Next: the free service stopped answering — stopped here instead of retrying the same outage; \/resume retries when it is back\. \/details shows the full report\./);
+    assert.doesNotMatch(out.stderr, /Next: type continue/);
     assert.doesNotMatch(out.stderr, /Provider wait limit reached|paused work|\[provider\]|# Full task report/);
     assert.doesNotMatch(out.stderr, /no provider answered|this late reply/);
     const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
