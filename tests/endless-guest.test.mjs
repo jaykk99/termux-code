@@ -399,3 +399,29 @@ describe('agent — capped guest records park state, sends no fresh flag', () =>
     }
   });
 });
+
+describe('browser acquisition rate limiting', () => {
+  it('returns a retryable pinned 429 instead of an opaque Worker 1101', async () => {
+    const launchBrowser = async () => {
+      const error = new Error('Unable to create new browser: code: 429: message: Rate limit exceeded');
+      error.code = 429;
+      throw error;
+    };
+    const core = createVeniceGuestCore({
+      launchBrowser,
+      timing: fastTiming(),
+      sleep: async () => {},
+    });
+    const { status, data } = await postJson(core, {
+      model: MODELS[0].id,
+      prompt: 'Reply with exactly PONG.',
+      pinned: true,
+    });
+    assert.equal(status, 429);
+    assert.equal(data.ok, false);
+    assert.equal(data.rateLimited, true);
+    assert.equal(data.pinned, true);
+    assert.ok(data.rateLimitedUntil > Date.now());
+    assert.equal(data.capped, undefined);
+  });
+});
