@@ -18,8 +18,8 @@ export const MODELS = Object.freeze([
 
 export const DEFAULT_MODEL_ID = "deepseek-v4-1-flash-uncensored";
 
-// Fresh browser per call. Cap triggers a new browser launch with a rotated
-// fingerprint instead of parking. No warm-page reuse.
+// Reuse one stable browser identity while the guest session is healthy.
+// On a shared guest cap, dispose it and park the Worker; never rotate identities.
 export const WORKER_TIMING = Object.freeze({
   maxPromptChars: 12000,
   bootWaitMs: 10000,
