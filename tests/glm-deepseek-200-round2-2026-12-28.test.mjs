@@ -302,6 +302,47 @@ test('task 3: Horde filler re-admits after transient provider_error and keeps sl
     assert.match(String(loop.stoppedReason), /slice limit/);
   });
 
+  // A faster source whose short cooldown expires mid-filler must be tried;
+  // the batch must not exit while the GLM count is still short of 200.
+  await withTempEnv(async ({ env }) => {
+    const base = Date.parse('2026-12-29T12:00:00Z');
+    let clock = base;
+    await resetNoSignupCaps({ env, now: base });
+    await parkFasterGlm(env, base);
+    await recordNoSignupAnswer(HORDE_GLM_PROVIDER_KEY, {
+      env, now: base, modelId: GLM_STEAM_MODEL_ID, count: 195,
+    });
+    let hordeCalls = 0;
+    let grexCalls = 0;
+    const resumed = await runDailyFillBatch({
+      family: 'glm',
+      untilTarget: true,
+      env,
+      now: () => clock,
+      sliceSize: 1,
+      sliceDelayMs: 0,
+      maxSlices: 10,
+      completeImpl: async (model) => {
+        if (model.provider === 'grexlabs') {
+          grexCalls += 1;
+          await recordNoSignupAnswer('grexlabs', { env, now: clock, modelId: model.id });
+          return { text: `real Grex GLM answer ${grexCalls}`, servedModel: model.id };
+        }
+        hordeCalls += 1;
+        if (hordeCalls === 1) {
+          clock = base + 20 * 60 * 1000;
+          await recordGrexReachability({ reachable: true, status: 200, env, now: clock });
+        }
+        return { text: `real Horde GLM answer ${hordeCalls}`, servedModel: model.id, hordeWorker: model.id };
+      },
+    });
+    assert.equal(hordeCalls, 1, 'one real Horde answer before the faster cooldown expires');
+    assert.ok(grexCalls >= 1, 'outer batch tries the faster source after its cooldown');
+    assert.equal(resumed.completed, 5, 'batch keeps filling instead of exiting short at 196/200');
+    assert.equal(resumed.usedAfter, DAILY_TARGET);
+    assert.equal(resumed.leftAfter, 0);
+  });
+
   // A queue refusal stops the loop at once (no spinning).
   await withTempEnv(async ({ env }) => {
     const now = Date.parse('2026-12-28T12:00:00Z');

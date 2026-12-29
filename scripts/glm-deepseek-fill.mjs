@@ -79,6 +79,7 @@ async function main() {
     return;
   }
   const env = process.env;
+  const startedAt = new Date().toISOString();
   const before = await routesUsageLines({ env });
   const batches = [];
   const families = args.family === 'both' ? ['glm', 'deepseek'] : [args.family];
@@ -109,7 +110,7 @@ async function main() {
   }
   const after = await routesUsageLines({ env });
   const report = {
-    startedAt: new Date().toISOString(),
+    startedAt,
     finishedAt: new Date().toISOString(),
     env: {
       HOME: env.HOME || null,
