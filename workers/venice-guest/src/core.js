@@ -159,8 +159,8 @@ export function createVeniceGuestCore({
     }
 
     callCount += 1;
-    const page = await ensureBrowser(env);
     try {
+      const page = await ensureBrowser(env);
       const url = model.flow === "agent" ? AGENT_URL : CLASSIC_URL;
       await page.goto(url, { waitUntil: "domcontentloaded" });
       if (!(await waitForBoot(page))) {
@@ -186,7 +186,25 @@ export function createVeniceGuestCore({
       return new Response(JSON.stringify({ ok: true, text: result.text, model: modelId, callCount }), { headers: { "content-type": "application/json" } });
     } catch (err) {
       await disposeBrowser();
-      return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), { status: 502, headers: { "content-type": "application/json" } });
+      const message = String(err?.message || err || "Worker request failed").slice(0, 400);
+      const code = Number(err?.status || err?.code || 0);
+      const rateLimited = code === 429 || /code:\s*429|rate limit exceeded|browser time limit exceeded/i.test(message);
+      const retryAfterMs = rateLimited
+        ? Math.max(1000, Number(err?.retryAfterMs) || 20_000)
+        : 0;
+      const rateLimitedUntil = rateLimited ? now() + retryAfterMs : null;
+      const headers = {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      };
+      if (rateLimited) headers["retry-after"] = String(Math.ceil(retryAfterMs / 1000));
+      return new Response(JSON.stringify({
+        ok: false,
+        error: rateLimited ? "Browser Rendering rate-limited; retry after cooldown" : message,
+        ...(rateLimited ? { rateLimited: true, retryAfterMs, rateLimitedUntil } : {}),
+        ...(err?.browserLimits ? { browserLimits: err.browserLimits } : {}),
+        ...(body?.pinned === true ? { pinned: true } : {}),
+      }), { status: rateLimited ? 429 : 502, headers });
     }
   }
 
