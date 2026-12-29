@@ -36,6 +36,8 @@ jobs:
           npx wrangler deploy --dry-run --config ./wrangler.toml --outdir dist
       - name: Commit generated bundle for Cloudflare upload
         run: |
+          git fetch origin "$GITHUB_HEAD_REF"
+          git checkout -B "$GITHUB_HEAD_REF" "origin/$GITHUB_HEAD_REF"
           git add workers/venice-guest/dist
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Build Venice Guest Worker bundle"
           git push origin HEAD:refs/heads/build/venice-worker-bundle
