@@ -131,6 +131,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
       textarea, autoLeaf, autoButton, searchButton, searchInput,
       ...(page.dialogOpen ? dialogRows.flatMap((r) => [r.paragraph, r.row]) : []),
       ...(selectedButton() ? [selectedButton()] : []),
+      ...(page.reply ? [{ tagName: 'DIV', innerText: page.reply, textContent: page.reply }] : []),
     ];
     const makeDocument = () => ({
       body: { get innerText() { return page.bodyText; } },
