@@ -165,6 +165,13 @@ async function runCase(c) {
   await fs.mkdir(c.home, { recursive: true });
   await fs.mkdir(c.work, { recursive: true });
   await fs.mkdir(TMUX, { recursive: true });
+  if (process.env.R6_CARRY_HOME) {
+    await fs.mkdir(path.join(c.home, '.termux-code'), { recursive: true });
+    for (const f of ['provider-parks.json', 'model-parks.json', 'no-signup-caps.json']) {
+      const src = path.join(process.env.R6_CARRY_HOME, '.termux-code', f);
+      if (fsSync.existsSync(src)) await fs.copyFile(src, path.join(c.home, '.termux-code', f));
+    }
+  }
   const env = {
     ...process.env,
     HOME: c.home,
@@ -355,6 +362,8 @@ export async function proofCheck(c, { json, answer, verified }) {
     const baseMatch = src.match(/(?:BASE_URL|base_url|BASE)\s*=\s*["']http:\/\/127\.0\.0\.1:(\d+)/)
       || src.match(/http:\/\/127\.0\.0\.1:(\d+)/);
     const flagStyle = /["']--base-url["']/.test(src);
+    const portStyle = /["']--port["']/.test(src);
+    const cliStyle = flagStyle || portStyle;
     let fixtureMode = 'seeded';
     let port = 8799 + (process.pid % 100);
     let serverArgs = ['site_server.py', '--port', String(port), '--directory', 'site'];
@@ -390,10 +399,13 @@ export async function proofCheck(c, { json, answer, verified }) {
     }
     const outConst = (src.match(/(?:OUTPUT_FILE|OUTPUT_PATH|OUTPUT)\s*=\s*["']([^"']+\.jsonl)["']/) || [])[1] || '';
     const stateConst = (src.match(/(?:STATE_FILE|STATE_PATH|STATE)\s*=\s*["']([^"']+)["']/) || [])[1] || '';
+    const acceptsOutputFlag = /["']--(?:output|out)["']/.test(src);
+    const acceptsStateFlag = /["']--state["']/.test(src);
     if (outConst) { try { fsSync.unlinkSync(path.join(c.work, outConst)); } catch { /* absent */ } }
     if (stateConst) { try { fsSync.unlinkSync(path.join(c.work, stateConst)); } catch { /* absent */ } }
-    let outName = flagStyle ? 'proof_output.jsonl' : (outConst || 'output.jsonl');
-    for (const f of [outName, flagStyle ? 'proof_state.json' : 'state.json']) {
+    let outName = (cliStyle && acceptsOutputFlag) ? 'proof_output.jsonl' : (outConst || 'output.jsonl');
+    const proofStateName = (cliStyle && acceptsStateFlag) ? 'proof_state.json' : (stateConst || 'state.json');
+    for (const f of [outName, proofStateName]) {
       try { fsSync.unlinkSync(path.join(c.work, f)); } catch { /* absent */ }
     }
     const beforeFiles = new Set(fsSync.readdirSync(c.work));
@@ -414,12 +426,13 @@ export async function proofCheck(c, { json, answer, verified }) {
     let args;
     try {
       const baseUrl = `http://127.0.0.1:${port}`;
-      if (flagStyle) {
+      if (cliStyle) {
         args = ['scraper.py'];
         if (hasOpt('--base-url')) args.push('--base-url', baseUrl);
+        if (hasOpt('--port')) args.push('--port', String(port));
         if (hasOpt('--output')) args.push('--output', outName);
         else if (hasOpt('--out')) args.push('--out', outName);
-        if (hasOpt('--state')) args.push('--state', 'proof_state.json');
+        if (hasOpt('--state')) args.push('--state', proofStateName);
         if (hasOpt('--rate')) args.push('--rate', '2');
         if (hasOpt('--max-retries')) args.push('--max-retries', '3');
         if (hasOpt('--timeout')) args.push('--timeout', '5');
@@ -446,7 +459,7 @@ export async function proofCheck(c, { json, answer, verified }) {
       try { server.kill('SIGTERM'); } catch { /* noop */ }
       return { pass: false, note: `scraper run threw: ${String(err.message).slice(0, 120)}` };
     }
-    if (!flagStyle) {
+    if (!cliStyle) {
       if (outConst && fsSync.existsSync(path.join(c.work, outConst))) outName = outConst;
       else {
         const cands = fsSync.readdirSync(c.work).filter((f) => f.endsWith('.jsonl'))
@@ -461,7 +474,7 @@ export async function proofCheck(c, { json, answer, verified }) {
     const rows = fsSync.existsSync(outPath) ? fsSync.readFileSync(outPath, 'utf8').split('\n').filter(Boolean) : [];
     const unique = new Set(rows.map((s) => { try { const o = JSON.parse(s); return o.url ?? o.page ?? o.id ?? s; } catch { return s; } })).size;
     const stateCandidates = [...new Set([
-      stateConst, flagStyle ? 'proof_state.json' : 'state.json',
+      stateConst, proofStateName,
       ...fsSync.readdirSync(c.work).filter((f) => /state/i.test(f) && /\.json$/i.test(f)),
     ].filter(Boolean))];
     const stateName = stateCandidates.find((f) => exists(f)) || null;
@@ -510,7 +523,13 @@ export async function proofCheck(c, { json, answer, verified }) {
     const migrateScript = scripts.find((f) => /migrat/i.test(f));
     const migrateSql = sqlFiles.find((f) => /migrat/i.test(f) && schemaSql.includes(f)) || schemaSql[0];
     const seed = scripts.find((f) => /seed/i.test(f));
-    const reportScript = scripts.find((f) => /report|quer/i.test(f));
+    const combinedRunner = scripts.find((f) => {
+      if (f === seed) return false;
+      const s = fsSync.readFileSync(path.join(c.work, f), 'utf8');
+      return /select/i.test(s) && /outstanding|balance/i.test(s)
+        && /revenue|month/i.test(s) && /overdue/i.test(s);
+    });
+    const reportScript = scripts.find((f) => /report|quer/i.test(f)) || combinedRunner || null;
     const queriesSql = sqlFiles.find((f) => /quer/i.test(f) && !schemaSql.includes(f)) || null;
     const verify = scripts.find((f) => /verify|test|check/i.test(f) && f !== seed && f !== reportScript);
     const reportSource = reportScript ? fsSync.readFileSync(path.join(c.work, reportScript), 'utf8') : '';

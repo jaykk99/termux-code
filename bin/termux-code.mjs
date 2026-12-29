@@ -5041,12 +5041,26 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     anchor.deliverables?.length || stagedPromptContext?.phases?.length);
   const walkFirstDeliverable = () => {
     const pendingPhase = stagedPromptContext?.phases?.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
+    const resumedModule = resumedTask?.modules?.[0];
+    const resumedFirst = (typeof resumedModule === 'string' ? resumedModule : resumedModule?.path)
+      || resumedTask?.changedFiles?.[0] || agent.resumedCheckpoint?.changedFiles?.[0] || '';
     return String(stagedPromptContext?.focusDeliverable || pendingPhase?.deliverables?.[0] ||
-      anchor.deliverables?.[0] || progress.outputFile || '').replace(/^\.\//, '');
+      anchor.deliverables?.[0] || progress.outputFile || resumedFirst || '').replace(/^\.\//, '');
   };
   const walkLanded = () => {
     const first = walkFirstDeliverable();
-    if (!first) return changed.size > 0;
+    if (!first) {
+      if (changed.size > 0) return true;
+      if ((resumedTask || agent.resumedCheckpoint) && root) {
+        const prior = [
+          ...(resumedTask?.changedFiles || []),
+          ...(resumedTask?.modules || []).map((m) => (typeof m === 'string' ? m : m?.path)),
+          ...(agent.resumedCheckpoint?.changedFiles || []),
+        ].filter(Boolean);
+        return prior.some((f) => existsSync(path.join(root, String(f).replace(/^\.\//, ''))));
+      }
+      return false;
+    }
     const norm = (p) => String(p ?? '').replace(/^\.\//, '');
     if (changed.has(first) || baselineExists.has(first)) return true;
     if ([...changed].some((f) => norm(f) === first || norm(f).endsWith(`/${first}`) || first.endsWith(`/${norm(f)}`))) return true;
