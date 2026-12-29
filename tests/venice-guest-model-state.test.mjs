@@ -27,7 +27,7 @@ test('Venice guest usage is counted independently per exact model id', async () 
 });
 
 test('the shared daily cap applies to both Venice guest model ids', () => {
-  const state = { date: '2026-12-29', count: 8, capped: true, cappedUntil: Date.UTC(2026, 11, 29, 13), models: {
+  const state = { date: '2026-12-29', count: 8, capped: true, cappedUntil: Date.UTC(2026, 11, 29, 12, 15), resetAt: Date.UTC(2026, 11, 30), models: {
     'deepseek-v4-1-flash-uncensored': { date: '2026-12-29', count: 6 },
     'olafangensan-glm-4.7-flash-heretic': { date: '2026-12-29', count: 2 },
   }};
