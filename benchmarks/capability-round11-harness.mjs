@@ -35,7 +35,9 @@ const MODEL = process.env.R11_MODEL || GLM_HORDE;
 const TASK_BUDGET_SEC = Number(process.env.R11_BUDGET_SEC) || 900;
 const PROVIDER_WAIT_SEC = Number(process.env.R11_PROVIDER_WAIT_SEC) || 900;
 const OUTAGE_WAIT_SEC = Number(process.env.R11_OUTAGE_WAIT_SEC) || 60;
-const OUTER_KILL_MS = (Number(process.env.R11_OUTER_KILL_SEC) || 1800) * 1000;
+// Outer wall cap only: the task clock is still 900s active, with provider
+// queue wait outside it. Slow Horde GLM calls can make wall time > 30m.
+const OUTER_KILL_MS = (Number(process.env.R11_OUTER_KILL_SEC) || 2700) * 1000;
 const AB_MAX_CALLS = 2;
 const LEDGER = process.env.R11_LEDGER || '/tmp/r11-caps-ledger.json';
 const REAL_HOME = process.env.HOME || os.homedir();

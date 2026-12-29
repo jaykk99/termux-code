@@ -3854,6 +3854,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (proofWindowStartMs !== null) proofWindowStartMs += ms;
       if (modelDeadlineMs !== null) modelDeadlineMs += ms;
+      // Provider queue wait is not task time for the staged per-phase budgets
+      // or the plan-step no-progress cap either (live round-11 t6: a 519s
+      // Horde queue timeout ate the 540s P1 budget).
+      for (const [id, at] of phaseStarts) phaseStarts.set(id, at + ms);
+      phaseBeganAt += ms;
+      if (planCap && typeof planCap.shift === 'function') planCap.shift(ms);
       for (const rearm of deadlineTimerRearmers) {
         try { rearm(); } catch { /* timer rearm is best effort */ }
       }
@@ -4036,6 +4042,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // still gets room; a loop of refusals is warned once, then stopped.
   let errorStreak = Number(agent._stagedErrorStreak || 0);
   let errorWarned = Boolean(agent._stagedErrorWarned);
+  // Consecutive provider-call failures inside one staged phase. One retry is
+  // allowed; a second failure stops through the outer provider-error handler
+  // instead of spinning dozens of zero-wait auth failures (live round-11 t6:
+  // 21 model calls after a Horde queue timeout).
+  let stagedProviderFailureStreak = 0;
+  let stagedProviderFailurePhaseId = null;
   // Identical failing calls (lib/repeat-guard.mjs): held before the
   // third run, route escalated on the second failure, honest stop
   // with checkpoint when the model repeats anyway.
@@ -4191,7 +4203,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     .map((f) => [String(f.id), f]));
   let lastServerText = '';
   let phaseFlushChain = Promise.resolve(null);
-  const phaseBeganAt = Date.now();
+  let phaseBeganAt = Date.now();
   const phaseStarts = new Map(
     phaseSameTask && existingPhaseCheckpoint?.phaseStartedAt && typeof existingPhaseCheckpoint.phaseStartedAt === 'object'
       ? Object.entries(existingPhaseCheckpoint.phaseStartedAt).map(([id, at]) => [String(id), Number(at)]).filter(([, at]) => Number.isFinite(at))
@@ -6706,6 +6718,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               console.error(`  [call-trace] call=${metrics.completionCalls} wait_s=${waitS} model=${reply.servedModel || reply.hordeWorker || model.id} prompt_chars=${promptChars} context_chars=${contextChars} prompt_tokens~=${promptEstimate} requested_cap=${reply.requestedMaxTokens ?? 'unknown'} allowed_cap=${reply.maxTokensSent ?? 'unknown'} output_chars=${outputChars} completion_tokens=${completion} truncated=${Boolean(reply.truncated)} action=${action}`);
             }
             outage.noteSuccess();
+            stagedProviderFailureStreak = 0;
+            stagedProviderFailurePhaseId = null;
             if (agent.stream?.providerWait) {
               agent.stream.providerWait({ state: 'resolved', step: spent + 1, attempt: metrics.completionCalls });
             }
@@ -6728,6 +6742,17 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                   if (!cleanScreenEnabled(agent) || agent.verbose) {
                     console.error(`  [provider-error] step=${pending.id} call failed: ${callFailure}`);
                   }
+                }
+                const failPhaseId = String(pending.id || '');
+                if (stagedProviderFailurePhaseId !== failPhaseId) {
+                  stagedProviderFailurePhaseId = failPhaseId;
+                  stagedProviderFailureStreak = 0;
+                }
+                stagedProviderFailureStreak += 1;
+                if (stagedProviderFailureStreak >= 2) {
+                  // Do not spin immediate route failures into dozens of model
+                  // calls. Let the outer provider-error handler stop honestly.
+                  throw err;
                 }
                 const expiredNow = await expireStagedPhaseIfOverBudget();
                 if (expiredNow?.stop) {
