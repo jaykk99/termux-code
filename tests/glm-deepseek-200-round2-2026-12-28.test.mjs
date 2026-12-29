@@ -38,6 +38,7 @@ import {
 import {
   GLM_STEAM_MODEL_ID,
   HORDE_GLM_PROVIDER_KEY,
+  HORDE_FILLER_QUEUE_BUDGET_MS,
   OVH_DEEPSEEK_MODEL_ID,
   ovhPaceInfo,
   reserveOvhPaced,
@@ -207,6 +208,7 @@ test('task 1: OVH is first-class keyless DeepSeek; 31s pace; 429 retries with ba
 });
 
 test('task 3: Horde filler re-admits after transient provider_error and keeps slicing to 200', async () => {
+  assert.equal(HORDE_FILLER_QUEUE_BUDGET_MS, 900_000, 'per-call queue budget fits Horde ETA past 5 minutes');
   await withTempEnv(async ({ env }) => {
     const now = Date.parse('2026-12-28T12:00:00Z');
     await parkFasterGlm(env, now);
