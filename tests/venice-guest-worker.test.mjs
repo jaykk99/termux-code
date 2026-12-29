@@ -21,18 +21,16 @@ import {
 } from '../workers/venice-guest/src/helpers.js';
 
 describe('venice-guest Worker models', () => {
-  it('holds exactly the three live-verified guest models, DeepSeek default', () => {
+  it('holds exactly the two configured guest models, DeepSeek default', () => {
     assert.equal(DEFAULT_MODEL_ID, 'deepseek-v4-1-flash-uncensored');
     assert.deepEqual(MODELS.map((m) => m.id), [
       'deepseek-v4-1-flash-uncensored',
       'olafangensan-glm-4.7-flash-heretic',
-      'venice-uncensored-1-2',
     ]);
-    assert.deepEqual(MODELS.map((m) => m.flow), ['agent', 'classic', 'classic']);
+    assert.deepEqual(MODELS.map((m) => m.flow), ['agent', 'classic']);
     assert.deepEqual(modelList(), [
       { id: 'deepseek-v4-1-flash-uncensored', label: 'DeepSeek V4.1 Flash Uncensored', default: true },
       { id: 'olafangensan-glm-4.7-flash-heretic', label: 'GLM 4.7 Flash Heretic' },
-      { id: 'venice-uncensored-1-2', label: 'Venice Uncensored 1.2' },
     ]);
   });
 
@@ -50,15 +48,14 @@ describe('venice-guest Worker models', () => {
     assert.equal(resolveModelId('olafangensan-glm-4.7-flash-heretic'), 'olafangensan-glm-4.7-flash-heretic');
     assert.equal(resolveModelId('GLM 4.7 Flash Heretic'), 'olafangensan-glm-4.7-flash-heretic');
     assert.equal(resolveModelId('glm 4.7 flash heretic'), 'olafangensan-glm-4.7-flash-heretic');
-    assert.equal(resolveModelId('venice-uncensored-1-2'), 'venice-uncensored-1-2');
-    assert.equal(resolveModelId('Venice Uncensored 1.2'), 'venice-uncensored-1-2');
-    assert.equal(resolveModelId('venice uncensored 1.2'), 'venice-uncensored-1-2');
+
   });
 
   it('rejects a model the guest page does not hold', () => {
     assert.equal(resolveModelId('qwen-3-6-plus'), null);
     assert.equal(resolveModelId('glm-5-3-flash-uncensored'), null);
     assert.equal(resolveModelId('obliteratus-kimi-k3-1-pro'), null);
+    assert.equal(resolveModelId('venice-uncensored-1-2'), null);
   });
 });
 
@@ -77,7 +74,7 @@ describe('venice-guest Worker reply cleaning', () => {
   it('keeps reply indentation and code lines intact on classic', () => {
     const prompt = 'Show code.';
     const body = [
-      'Show code.', '', 'Venice Uncensored 1.2', '', '0.81s', '',
+      'Show code.', '', 'GLM 4.7 Flash Heretic', '', '0.81s', '',
       'def f():', '    return 1', '', 'Get Pro Access', '', 'Venice Uncensored 1.2',
     ].join('\n');
     assert.equal(cleanReply(body, prompt, { classic: true, modelLabel: 'Venice Uncensored 1.2' }),
@@ -90,16 +87,17 @@ describe('venice-guest Worker reply cleaning', () => {
     assert.deepEqual(cappedResult(), {
       ok: false,
       capped: true,
-      error: 'Daily limit reached: the Venice guest budget on this egress IP is spent. Come back tomorrow or use another backend.',
+      error: 'daily limit reached',
     });
   });
 
-  it('uses one warm session with tighter waits and a UTC-midnight cap park', () => {
+  it('uses bounded waits and leaves cap rotation to a fresh browser', () => {
     assert.equal(WORKER_TIMING.bootWaitMs, 10000);
     assert.equal(WORKER_TIMING.replyWaitMs, 75000);
     assert.equal(WORKER_TIMING.pollMs, 700);
     assert.equal(WORKER_TIMING.stablePolls, 2);
     assert.ok(WORKER_TIMING.keepAliveMs >= 600000);
+    assert.equal(WORKER_TIMING.capParkMs, 0);
     const now = Date.UTC(2026, 11, 21, 17, 30, 0);
     assert.equal(nextUtcMidnight(now), Date.UTC(2026, 11, 22, 0, 0, 0));
   });
