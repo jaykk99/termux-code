@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { recordVeniceGuestState, readVeniceGuestState, veniceGuestRemaining, isVeniceGuestModelCapped, veniceGuestStatusLine } from '../lib/venice-guest.mjs';
+import { directModels } from '../lib/models.mjs';
 
 test('Venice guest usage is counted independently per exact model id', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'tc-venice-state-'));
@@ -32,4 +33,19 @@ test('the shared daily cap applies to both Venice guest model ids', () => {
   }};
   assert.equal(isVeniceGuestModelCapped('deepseek-v4-1-flash-uncensored', state, Date.UTC(2026, 11, 29, 12)), true);
   assert.equal(isVeniceGuestModelCapped('olafangensan-glm-4.7-flash-heretic', state, Date.UTC(2026, 11, 29, 12)), true);
+});
+
+test('direct route discovery hides all Venice guest models after the shared cap', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tc-venice-shared-cap-'));
+  const env = { VENICE_GUEST_STATE_FILE: path.join(home, 'state.json') };
+  const now = Date.UTC(2026, 11, 29, 12);
+  try {
+    for (let i = 0; i < 8; i += 1) {
+      recordVeniceGuestState({ model: i % 2 ? 'deepseek-v4-1-flash-uncensored' : 'olafangensan-glm-4.7-flash-heretic' }, { env, now: now + i });
+    }
+    assert.equal(veniceGuestRemaining(null, readVeniceGuestState({ env }), now), 0);
+    assert.equal(directModels(env).some((m) => m.provider === 'venice-guest'), false);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
