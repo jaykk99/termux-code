@@ -88,3 +88,26 @@ test('a daily cap parks the Worker and the next request launches no browser', as
   assert.equal(secondBody.retryAfterMs, 900000);
   assert.equal(launches, 1, 'parked request must not launch another browser');
 });
+
+
+test('agent DeepSeek response is cleaned without classic-page assumptions', async () => {
+  const deepseekText = [
+    'Search', 'Agentic Chat', 'Studio', 'More', 'Folders', 'Chats',
+    prompt, '', 'DeepSeek V4.1 Flash Uncensored', '1.2s', 'Thought Process', 'PONG',
+    'Get Pro Access',
+  ].join('\\n');
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser(deepseekText),
+    timing: { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 100, pollMs: 1, stablePolls: 2, keepAliveMs: 600000, capParkMs: 900000 },
+    sleep: async () => {},
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt }),
+  }));
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.text, 'PONG');
+  assert.equal(body.model, 'deepseek-v4-1-flash-uncensored');
+});
