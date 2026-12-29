@@ -184,6 +184,14 @@ external probe in `tests/owner-status.test.mjs` saw Vireonix return HTTP 502
 (live health endpoint; the test itself passed 4/4 on focused rerun). The final
 run passed all 4999.
 
+## Main commit
+
+Main commit: `c9be25c7a1a9c0c286629e01ea5271ff42a1d073` (round-9 code, tests,
+harness and report commit on top of `739a27b9ff88de5ad5ce869d2e720afc829c9cc3`);
+a report-only follow-up commit records the final test counts, routes snapshot
+and this hash line, and is the final `main` tip before push. `git ls-remote
+origin refs/heads/main` confirmed the pushed tip.
+
 ## 5. Still open
 
 - **AbliteratedAI GLM and DeepSeek live tasks**: not run. The uncensored route
