@@ -57,15 +57,18 @@ describe('venice-guest state', () => {
     assert.equal(veniceGuestCapUntil(late), late + 60 * 60 * 1000);
   });
 
-  it('status line names ready / capped parked / broken without a probe', () => {
+  it('status line reports per-model usage, caps and last errors without a probe', () => {
     const now = Date.UTC(2026, 11, 17, 12, 0, 0);
-    assert.match(veniceGuestStatusLine({ state: 'ready', updatedAt: now }, now), /venice-guest ready/);
-    assert.match(
-      veniceGuestStatusLine({ state: 'capped', cappedUntil: now + 3600_000, updatedAt: now }, now),
-      /venice-guest capped; guest route parked \(no rotation; not probed\)/);
-    assert.match(
-      veniceGuestStatusLine({ state: 'broken', reason: 'HTTP 403', updatedAt: now }, now),
-      /venice-guest broken: HTTP 403/);
+    const today = '2026-12-17';
+    const state = { models: {
+      [guestModel.id]: { date: today, count: 1, capped: false },
+      'olafangensan-glm-4.7-flash-heretic': { date: today, count: 200, capped: true },
+      'broken-model': { date: today, count: 1, capped: false, reason: 'HTTP 403' },
+    }};
+    const line = veniceGuestStatusLine(state, now);
+    assert.match(line, /deepseek-v4-1-flash-uncensored: 199\/200/);
+    assert.match(line, /olafangensan-glm-4\.7-flash-heretic: 0\/200 \(capped\)/);
+    assert.match(line, /broken-model: 199\/200 \(last error: HTTP 403\)/);
     assert.match(veniceGuestStatusLine(null, now), /not probed yet/);
   });
 
@@ -86,7 +89,8 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.equal(reply.text, 'OK');
     assert.equal(calls.length, 1);
     assert.match(calls[0].options.headers['User-Agent'], /^Mozilla\/5\.0/);
-    assert.equal(readVeniceGuestState({ env }).state, 'ready');
+    assert.equal(readVeniceGuestState({ env }).models[guestModel.id].count, 1);
+    assert.equal(readVeniceGuestState({ env }).models[guestModel.id].capped, false);
   });
 
   it('old Worker build is named plainly for a non-default model without spending a POST', async (t) => {
@@ -145,9 +149,9 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     assert.equal(isQuotaError(err), true);
     assert.equal(isTransientError(err), false);
     const saved = JSON.parse(await readFile(env.VENICE_GUEST_STATE_FILE, 'utf8'));
-    assert.equal(saved.state, 'capped');
-    assert.ok(saved.cappedUntil > Date.now() && saved.cappedUntil <= Date.now() + 15 * 60 * 1000, 'cap state parks 15 min');
-    assert.deepEqual(Object.keys(saved).sort(), ['cappedUntil', 'reason', 'state', 'updatedAt']);
+    assert.equal(saved.models[guestModel.id].capped, true);
+    assert.equal(saved.models[guestModel.id].count, 1);
+    assert.match(saved.models[guestModel.id].reason, /Daily limit reached/);
     // No fresh-session rotation flag is ever sent (failover park is
     // what stops re-asking; the call path itself never rotates).
     calls = [];
@@ -165,7 +169,7 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     responder = () => jsonRes({ ok: false, error: "You've used all your credits. Upgrade to Pro." });
     const err = await complete(guestModel, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
     assert.equal(err.capped, true);
-    assert.equal(readVeniceGuestState({ env }).state, 'capped');
+    assert.equal(readVeniceGuestState({ env }).models[guestModel.id].capped, true);
   });
 
   it('cap notice returned as ok text is a spent budget, not an answer', async (t) => {
@@ -195,7 +199,7 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
     const err = await complete(guestModel, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
     assert.equal(err.status, 403);
     assert.match(err.message, /HTTP 403 — error code: 1010/);
-    assert.equal(readVeniceGuestState({ env }).state, 'broken');
+    assert.match(readVeniceGuestState({ env }).models[guestModel.id].reason, /HTTP 403/);
     assert.equal(calls.length, 1);
   });
 
@@ -294,19 +298,19 @@ describe('doctor — venice-guest state without a probe', () => {
       fetchImpl: async () => { fetched++; throw new Error('doctor must not probe'); },
       hordeModels: async () => [{ workers: 1 }],
     };
-    recordVeniceGuestState({ state: 'capped', cappedUntil: Date.now() + 3600_000 }, { env });
+    recordVeniceGuestState({ model: guestModel.id, capped: true, reason: 'Venice guest: daily cap reached' }, { env });
     let report = await doctorChecks({ ...base, veniceGuestState: readVeniceGuestState({ env }) });
-    assert.ok(report.rows.some((r) => /venice-guest capped; guest route parked/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
+    assert.ok(report.rows.some((r) => /deepseek-v4-1-flash-uncensored: 0\/200 \(capped\)/.test(r.label)), report.rows.map((r) => r.label).join('\n'));
     report = await doctorChecks({
       ...base,
-      veniceGuestState: { state: 'broken', reason: 'Venice guest: HTTP 403', updatedAt: Date.now() },
+      veniceGuestState: { models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false, reason: 'Venice guest: HTTP 403' } } },
     });
-    assert.ok(report.rows.some((r) => /venice-guest broken: Venice guest: HTTP 403/.test(r.label)));
+    assert.ok(report.rows.some((r) => /deepseek-v4-1-flash-uncensored: 199\/200 \(last error: Venice guest: HTTP 403\)/.test(r.label)));
     report = await doctorChecks({
       ...base,
-      veniceGuestState: { state: 'ready', updatedAt: Date.now() },
+      veniceGuestState: { models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false } } },
     });
-    assert.ok(report.rows.some((r) => r.level === 'ok' && /venice-guest ready/.test(r.label)));
+    assert.ok(report.rows.some((r) => r.level === 'ok' && /deepseek-v4-1-flash-uncensored: 199\/200/.test(r.label)));
     assert.equal(fetched, 0, 'no probe spent');
   });
 });
