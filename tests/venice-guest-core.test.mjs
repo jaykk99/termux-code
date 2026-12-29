@@ -95,7 +95,7 @@ test('agent DeepSeek response is cleaned without classic-page assumptions', asyn
     'Search', 'Agentic Chat', 'Studio', 'More', 'Folders', 'Chats',
     prompt, '', 'DeepSeek V4.1 Flash Uncensored', '1.2s', 'Thought Process', 'PONG',
     'Get Pro Access',
-  ].join('\\n');
+  ].join('\n');
   const core = createVeniceGuestCore({
     launchBrowser: async () => fakeBrowser(deepseekText),
     timing: { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 100, pollMs: 1, stablePolls: 2, keepAliveMs: 600000, capParkMs: 900000 },
