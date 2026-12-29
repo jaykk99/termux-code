@@ -127,6 +127,26 @@ OVH AI Endpoints standard last.
    polling a submitted job instead of resubmitting. A generating job gets its
    deadline extended once; poll socket hang-ups retry the same job.
 3. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
+3b. Cloudflare Workers AI (Jay's own accounts): OpenAI-compatible
+   `POST /v1/chat/completions` under
+   `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/`, two
+   models — GLM 4.7 Flash (`@cf/zai-org/glm-4.7-flash`, uncensored probe
+   2026-12-28, Workers Free neurons) and stock DeepSeek V4.1 Flash 1017
+   (`@cf/deepseek-ai/deepseek-v4.1-flash-1017`, `stock: true`, Workers Paid
+   only). Keys live in `CLOUDFLARE_API_TOKENS` / `CLOUDFLARE_ACCOUNT_IDS`
+   (one id may cover every token, `accountId:token` entries allowed).
+   `lib/cloudflare-keys.mjs` owns the switch: the route spends one key per
+   `CLOUDFLARE_KEY_SWITCH_EVERY` prompts (default 8), then steps to the next
+   account, and a 401/403/402/429 steps on at once instead of burning the
+   rest of that key's allowance. One credential per attempt: the token and
+   the account id in the URL are the same key, and the internal retries
+   (text mode, stream, compaction) reuse it, so a retry never spends a
+   second prompt. The counter is `~/.termux-code/cloudflare-rotation.json`
+   (counters only, never a token, mode 0600, atomic tmp+rename). It counts
+   Cloudflare REQUESTS, not user prompts — a re-dispatch to this route spends
+   another. With every key spent the route fails and the chain walks on; no
+   key is invented and no account is created. `/keys` shows the live key
+   index and prompts left before the switch.
 4. venice-guest (last resort only): Cloudflare Worker, three guest-usable
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
    Heretic, Venice Uncensored 1.2), ~8 replies/day guest budget, ~1 min

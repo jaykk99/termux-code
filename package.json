@@ -141,6 +141,7 @@
     "tests/session-fork.test.mjs",
     "tests/project-config.test.mjs",
     "tests/background.test.mjs",
+    "tests/cloudflare-keys.test.mjs",
     "tests/uncensored-default.test.mjs",
     "tests/system-prompt.test.mjs",
     "tests/errors.test.mjs",

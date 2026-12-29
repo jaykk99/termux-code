@@ -226,6 +226,7 @@ import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
 import { onlyTwoModelRows, onlyTwoRowLine } from '../lib/only-two-models.mjs';
+import { cloudflareStatus } from '../lib/cloudflare-keys.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -18175,8 +18176,16 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/keys') {
-      const known = ['VENICE_API_KEY', 'OPENROUTER_API_KEY', 'NAGA_API_KEY', 'DEEPINFRA_API_KEY', 'GRATISFY_API_KEY', 'LLM7_API_KEY', 'AIHORDE_API_KEY', 'HF_TOKEN', 'ERROR_INBOX_KEY'];
+      const known = ['VENICE_API_KEY', 'OPENROUTER_API_KEY', 'NAGA_API_KEY', 'DEEPINFRA_API_KEY', 'GRATISFY_API_KEY', 'LLM7_API_KEY', 'AIHORDE_API_KEY', 'HF_TOKEN', 'ERROR_INBOX_KEY', 'CLOUDFLARE_API_TOKENS', 'CLOUDFLARE_ACCOUNT_IDS'];
       const lines = known.map((n) => `${process.env[n] ? C.green('set  ') : C.grey('unset')} ${n}`);
+      // Cloudflare is the one keyed route that spreads several of Jay's own
+      // accounts: show which key is up and how many prompts it has left
+      // before the pool switches (lib/cloudflare-keys.mjs). Read-only.
+      const cf = cloudflareStatus(process.env);
+      if (cf.configured) {
+        const left = cf.remaining === 0 ? 'next prompt' : `${cf.remaining} more prompt${cf.remaining === 1 ? '' : 's'}`;
+        lines.push('', C.dim(`cloudflare: key ${cf.index + 1}/${cf.total} (…${String(cf.accountIds[cf.index] || '').slice(-6)}) · switches in ${left} · every ${cf.every}`));
+      }
       console.log(
         '\n' +
           box([...lines, '', C.dim('/key NAME value saves one (plain text in ~/.termux-code/config.json)')], { title: 'provider keys' }) +
