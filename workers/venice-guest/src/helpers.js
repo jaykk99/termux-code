@@ -12,14 +12,21 @@ export const MODELS = Object.freeze([
     id: "olafangensan-glm-4.7-flash-heretic",
     label: "GLM 4.7 Flash Heretic",
     flow: "classic",
-    aliases: ["glm-4.7-flash-heretic", "glm-4-7-flash-heretic", "glm"],
+    aliases: ["glm-4.7-flash-heretic", "glm-4-7-flash-heretic"],
+  },
+  {
+    id: "venice-uncensored-1-2",
+    label: "Venice Uncensored 1.2",
+    flow: "classic",
+    aliases: ["venice-uncensored", "venice-uncensored-1.2"],
   },
 ]);
 
 export const DEFAULT_MODEL_ID = "deepseek-v4-1-flash-uncensored";
 
-// Fresh browser per call. Cap triggers a new browser launch with a rotated
-// fingerprint instead of parking. No warm-page reuse.
+// One warm browser/page is reused across calls; these are the Worker's
+// tighter waits. The old 25s fixed boot sleep, 2s poll and 120s reply wait
+// made one guest credit slow and wasted cap when a reply was already done.
 export const WORKER_TIMING = Object.freeze({
   maxPromptChars: 12000,
   bootWaitMs: 10000,
@@ -27,15 +34,20 @@ export const WORKER_TIMING = Object.freeze({
   pollMs: 700,
   stablePolls: 2,
   keepAliveMs: 600000,
-  sessionIdleMs: 0,
+  sessionIdleMs: 600000,
   rateLimitCooldownMs: 60000,
+  // One real retry on the same warm page when the first send comes back
+  // slow/empty (or the page dropped mid-reply). A capped or rate-limited
+  // result is never retried: that would waste the daily guest budget.
   replyRetries: 1,
   retryDelayMs: 1200,
-  // Cap no longer parks. Fresh browser + new fingerprint on next call.
-  capParkMs: 0,
+  // Audit 473 one truth: on a cap notice the endpoint PARKS for this
+  // span and reports capped. No session/model rotation, no fresh
+  // session retry, pinned or not.
+  capParkMs: 900000,
 });
 
-/** True when a failed Worker result is worth one retry. */
+/** True when a failed Worker result is worth one retry on the warm page. */
 export function isRetryableWorkerResult(result) {
   if (!result || result.ok) return false;
   if (result.capped || result.rateLimited) return false;
@@ -65,6 +77,11 @@ const normalize = (value) => String(value ?? "")
   .replace(/-+/g, "-")
   .replace(/^-|-$/g, "");
 
+/**
+ * Resolve a POSTed model (id, friendly label or alias) to a supported id.
+ * Omitted/empty means the default DeepSeek model, so old callers keep
+ * working. Returns null for anything this Worker does not hold.
+ */
 export function resolveModelId(raw) {
   if (raw === undefined || raw === null) return DEFAULT_MODEL_ID;
   const key = normalize(raw);
@@ -77,7 +94,7 @@ export function resolveModelId(raw) {
 }
 
 export function modelMeta(id) {
-  return MODELS.find((m) => m.id === id) || null;
+  return MODELS.find((model) => model.id === id) || MODELS[0];
 }
 
 export function modelList() {
@@ -88,13 +105,67 @@ export function modelList() {
   }));
 }
 
-export function cleanReply(text) {
-  return String(text ?? "").replace(/\s+/g, " ").trim();
-}
+export const CAP_RE =
+  /daily limit reached|daily (?:guest )?(?:limit|allowance)|out of credits|credits? (?:are )?(?:exhausted|spent|used up)|(?:used|spent) all (?:your |the )?(?:guest )?credits|no credits? (?:remaining|left)|insufficient credits/i;
 
 export function cappedResult() {
-  return { ok: false, capped: true, error: "daily limit reached" };
+  return {
+    ok: false,
+    capped: true,
+    error: "Daily limit reached: the Venice guest budget on this egress IP is spent. Come back tomorrow or use another backend.",
+  };
 }
 
-export const CAP_RE =
-  /daily limit reached|daily (?:guest )?(?:limit|allowance)|out of credits|credits? (?:are )?(?:exhausted|spent|used up)|(?:used|spent) all (?:your |the )?(?:guest )?credits|no credits? (?:remaining|left)|insufficient credits|guest (?:budget|allowance|credits?) (?:is )?(?:spent|exhausted|used)|limit reached[^.]{0,80}(?:tomorrow|upgrade|pro)/i;
+const CHROME_LINES = new Set([
+  "Get Pro Access", "Ask anything privately...", "Sub-agent",
+  "Use Classic Chat", "Credit Sale", "Up to 50% off", "Invite & Earn $10",
+  "Venice Guest", "Search", "Agentic Chat", "Studio", "New", "Discover",
+  "Minds", "More", "Folders", "Chats",
+  "Classic Chat", "Try Agentic Chat", "New chat", "Copy", "Share", "Retry",
+]);
+
+const MODEL_LABELS = new Set(MODELS.map((model) => model.label));
+
+/**
+ * Extract the reply text from the rendered page body.
+ *
+ * Preserve the reply's own lines exactly (indentation is code, and a
+ * <tool_call> write_file body trimmed line-by-line is broken Python).
+ * Only page chrome, the prompt itself and classic-page model/time
+ * labels are dropped. `classic: true` also strips the classic chat's
+ * "<model label> / 1.35s / Thought Process" header and trailing model
+ * button label.
+ */
+export function cleanReply(bodyText, prompt, { classic = false, modelLabel = null } = {}) {
+  const lines = String(bodyText || "").split("\n");
+  const promptLineList = String(prompt).split("\n").map((l) => l.trim()).filter(Boolean);
+  const promptLines = new Set(promptLineList.filter((l) => l.length >= 20));
+  const lastPromptLine = promptLineList[promptLineList.length - 1];
+  // The reply follows the rendered user message. Anchor on the last
+  // prompt line when it rendered whole; fall back to the last long
+  // prompt line that appears (the page may collapse the message).
+  let start = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].trim() === lastPromptLine) { start = i; break; }
+  }
+  if (start === -1) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (promptLines.has(lines[i].trim())) { start = i; break; }
+    }
+  }
+  const after = start === -1 ? lines : lines.slice(start + 1);
+  const kept = [];
+  for (const line of after) {
+    const trimmed = line.trim();
+    if (CHROME_LINES.has(trimmed)) continue;
+    if (classic && (trimmed === modelLabel || MODEL_LABELS.has(trimmed))) continue;
+    if (start === -1 && (promptLines.has(trimmed) || (classic && trimmed && promptLineList.includes(trimmed)))) continue;
+    if (/^Worked for .*· \d+ steps?$/.test(trimmed)) continue;
+    if (/^Worked for < 1s/.test(trimmed)) continue;
+    if (/^(?:Thinking|Working|Generating)[.…]*$/.test(trimmed)) continue;
+    if (classic && /^\d+(?:\.\d+)?s$/.test(trimmed)) continue;
+    if (classic && /^Thought Process[.…]*$/i.test(trimmed)) continue;
+    kept.push(line.replace(/\s+$/, ""));
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
