@@ -136,6 +136,8 @@ export function createVeniceGuestCore({
     if (request.method !== "POST") {
       return new Response(JSON.stringify({ ok: false, error: "method not allowed" }), { status: 405, headers: { "content-type": "application/json" } });
     }
+    let body;
+    try { body = await request.json(); } catch { body = {}; }
     if (parkUntil > now()) {
       return new Response(JSON.stringify({
         ok: false, capped: true, parked: true,
@@ -146,8 +148,6 @@ export function createVeniceGuestCore({
       }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (parkUntil) parkUntil = 0;
-    let body;
-    try { body = await request.json(); } catch { body = {}; }
     const modelId = resolveModelId(body.model);
     if (!modelId) {
       return new Response(JSON.stringify({ ok: false, error: "unsupported model", models: modelList() }), { status: 400, headers: { "content-type": "application/json" } });
