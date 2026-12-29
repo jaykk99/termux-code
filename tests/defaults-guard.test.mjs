@@ -87,7 +87,6 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
         'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
-        'venice-guest/venice-uncensored-1-2',
       ],
     );
     assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['abliteratedai', 'grexlabs', 'vireonix', 'ovh', 'freeseek', 'inferway', 'flm', 'apisfreellm', 'apiaifree', 'kilo', 'blockrun', 'horde', 'venice-guest']);
