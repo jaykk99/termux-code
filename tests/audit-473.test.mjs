@@ -100,7 +100,7 @@ test('473 Inferway 17.9s sample provisionally demotes behind eta0 Horde', () => 
 
 test('473 Venice one truth: park on cap, no rotation, tools false, docs agree', async () => {
   const guest = directModels({}).filter((m) => m.provider === 'venice-guest');
-  assert.equal(guest.length, 3);
+  assert.equal(guest.length, 2);
   for (const m of guest) {
     assert.equal(m.tools, false, 'text tool protocol only');
     assert.match(m.quota, /cap parks the route 15 min, no rotation/);
