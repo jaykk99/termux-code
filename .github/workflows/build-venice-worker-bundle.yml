@@ -29,7 +29,11 @@ jobs:
           npm install --no-save --package-lock=false wrangler@4
       - name: Bundle with Wrangler without deploying
         working-directory: workers/venice-guest
-        run: npx wrangler deploy --dry-run --outdir dist
+        run: |
+          pwd
+          ls -la
+          cat wrangler.toml
+          npx wrangler deploy --dry-run --config ./wrangler.toml --outdir dist
       - name: Commit generated bundle for Cloudflare upload
         run: |
           git add workers/venice-guest/dist
