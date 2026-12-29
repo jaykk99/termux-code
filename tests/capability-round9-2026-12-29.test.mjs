@@ -423,7 +423,7 @@ test('round9 walk-order does not hold bash verification in the same batch that w
       return { text: 'Done: wrote the three files and ran node main.js.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } };
     }, {}, {
       maxSteps: 8, maxTurns: 8, autoContinue: false, verify: { enabled: false },
-      buildBudgetMs: 80, metrics,
+      buildBudgetMs: 4000, metrics,
       toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
     });
   } finally {
@@ -455,7 +455,7 @@ test('round9 slow provider queue latency does not trip the 25% write-order gate 
     await turn(model, messages, null, root, async () => {
       requests.push(JSON.stringify(messages));
       calls += 1;
-      if (calls === 1) await new Promise((r) => setTimeout(r, 30)); // slow Horde queue wait
+      if (calls === 1) await new Promise((r) => setTimeout(r, 1500)); // slow Horde queue wait
       if (calls === 1) {
         return {
           text: '', toolCalls: [{ name: 'bash', args: { command: 'node --test parse.test.mjs' } }],
@@ -465,7 +465,7 @@ test('round9 slow provider queue latency does not trip the 25% write-order gate 
       return { text: 'Done: ran the check.', toolCalls: [], assistantMessage: { role: 'assistant', content: 'Done.' } };
     }, {}, {
       maxSteps: 5, maxTurns: 5, autoContinue: false, verify: { enabled: false },
-      buildBudgetMs: 80, metrics,
+      buildBudgetMs: 4000, metrics,
       toolRunner: (name, args, ctx) => runTool(name, args, { ...ctx, approve: async () => true }),
     });
   } finally {
