@@ -1,0 +1,37 @@
+name: Build Venice Guest Worker bundle
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    if: github.head_ref == 'build/venice-worker-bundle'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: workers/venice-guest/package-lock.json
+      - name: Install Worker dependencies and Wrangler
+        working-directory: workers/venice-guest
+        run: |
+          npm ci
+          npm install --no-save --package-lock=false wrangler@4
+      - name: Bundle with Wrangler without deploying
+        working-directory: workers/venice-guest
+        run: npx wrangler deploy --dry-run --outdir dist
+      - name: Commit generated bundle for Cloudflare upload
+        run: |
+          git add workers/venice-guest/dist
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Build Venice Guest Worker bundle"
+          git push
