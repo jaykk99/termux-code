@@ -186,5 +186,6 @@ test('round10 budget: the paused build timer is re-armed even when a provider ca
   const src = readFileSync(new URL('../bin/termux-code.mjs', import.meta.url), 'utf8');
   assert.ok(src.includes('// Always re-arm: completeFor paused the timer'), 'extendBuildClockBy re-arms on zero wait');
   assert.ok(src.includes('pauseBuildBudgetTimer();\n    sessionSwarmTiming.beginProviderWait();'), 'provider wait pauses the build timer before waiting');
-  assert.ok(src.includes('const providerWaitEndedMs = sessionSwarmTiming.endProviderWait();\n      extendBuildClockBy(providerWaitEndedMs);'), 'provider wait end shifts and re-arms the clock');
+  assert.ok(src.includes('const providerWaitEndedMs = sessionSwarmTiming.endProviderWait();'), 'provider wait end is measured');
+  assert.ok(src.includes('const excludedWaitMs = callOutcome?.err instanceof ProviderWaitLimitError ? 0 : providerWaitEndedMs;\n      extendBuildClockBy(excludedWaitMs);'), 'provider wait end shifts and re-arms the clock (a wait-limit failure still counts)');
 });

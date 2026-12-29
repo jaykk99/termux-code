@@ -684,6 +684,28 @@ describe('big 102,550-character stdin prompts', () => {
     }
   });
 
+  it('provider queue wait moves the forced budget-exit backstop so queue time does not end the task', async () => {
+    const stub = await stubGateway([FINAL], { chatDelayMs: 9000 });
+    const ctx = await sandbox(stub.url);
+    try {
+      const t0 = Date.now();
+      const out = await runCli([
+        '--json', '--build-budget', '5', '--timeout', '30', '--provider-wait', '30',
+        '--outage-wait', '0', '--max-turns', '3', '-p', 'Reply with OK.',
+      ], ctx);
+      const elapsed = Date.now() - t0;
+      const payload = JSON.parse(out.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop() || '{}');
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(payload.ok, true, JSON.stringify(payload));
+      assert.ok(elapsed >= 8000, `waited for the slow provider (${elapsed}ms)`);
+      assert.ok(!/build wall-clock budget|ReferenceError|agent is not defined/.test(out.stderr), out.stderr);
+    } finally {
+      stub.server.closeAllConnections?.();
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the exact 102,550-char stdin text on disk and sends a compact pinned work order on the first model request', async () => {
     const stub = await stubGateway([FINAL]);
     const ctx = await sandbox(stub.url);

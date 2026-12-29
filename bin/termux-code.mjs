@@ -92,7 +92,7 @@ import {
   permissionModeLine, isReadOnlyTool, isFileEditTool, normalizePermissionMode,
   withApproveCommands, withoutApproveCommands, approveCommandsNotice,
 } from '../lib/permission-modes.mjs';
-import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
+import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, openTodosNeedFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
 import { writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
 import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, markCheckpointGreen, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPreview } from '../lib/rewind.mjs';
 import { runRewindCli } from '../lib/rewind-cli.mjs';
@@ -3844,7 +3844,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     agent.onDeadlineShift((delta) => {
       const ms = Number(delta) || 0;
       if (!(ms > 0)) return;
-      if (deadlineMs !== null) deadlineMs += ms;
+      if (deadlineMs !== null) {
+        deadlineMs += ms;
+        // Keep the shifted deadline on the shared agent object: an
+        // auto-continue slice starts a new runTurn and must not fall back
+        // to the pre-wait wall deadline (live round-11 t2: it stopped at
+        // once on a 15m budget after 24m of provider queue wait).
+        agent.deadlineMs = deadlineMs;
+      }
       if (proofWindowStartMs !== null) proofWindowStartMs += ms;
       if (modelDeadlineMs !== null) modelDeadlineMs += ms;
       for (const rearm of deadlineTimerRearmers) {
@@ -6548,10 +6555,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const phaseCapMs = testsPhase
               ? (Number.isFinite(remainingMs) ? Math.max(1, Math.min(P4_CALL_CAP_MS, remainingMs)) : P4_CALL_CAP_MS)
               : (budgetPhase && Number.isFinite(remainingMs) && remainingMs > 0 ? Math.max(1, Math.min(STEP_PHASE_CALL_CAP_MS, remainingMs)) : 0);
+            // Provider queue wait is outside the task clock: a normal task
+            // call is not capped to the remaining build deadline. The call's
+            // own provider/call wait bounds it, and the task deadline timers
+            // are paused while it waits and shifted after it returns.
             const globalLeftMs = deadlineMs !== null ? Math.max(0, deadlineMs - Date.now()) : Number.POSITIVE_INFINITY;
             const callCapMs = phaseCapMs > 0
               ? Math.max(1, Math.min(phaseCapMs, globalLeftMs))
-              : (Number.isFinite(globalLeftMs) ? Math.max(1, globalLeftMs) : 0);
+              : 0;
             if (pendingBatchCalls.length) {
               const queued = pendingBatchCalls.splice(0, 16);
               if (!cleanScreen) console.log(C.dim(`  [workflow] Running ${queued.length} queued call(s) from the split batch, in order.`));
@@ -6581,37 +6592,48 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               nextDeliverable,
               ...(callCapMs > 0 ? { maxCallMs: callCapMs } : {}),
             });
+            let modelTimerControl = null;
             try {
               if (callCapMs > 0) {
                 let capTimer = null;
                 let globalTimer = null;
                 let stopGlobalTimer = null;
+                let timersPaused = false;
+                let capReject = null;
+                let globalReject = null;
+                let globalStopped = false;
+                const armCapTimer = () => {
+                  if (capTimer) clearTimeout(capTimer);
+                  capTimer = null;
+                  if (timersPaused) return;
+                  capTimer = setTimeout(() => {
+                    const e = new Error(`model call cap ${Math.round(callCapMs / 1000)}s reached`);
+                    e.code = 'MODEL_CALL_CAP'; e.capMs = callCapMs;
+                    capReject?.(e);
+                  }, Math.max(50, callCapMs + 150));
+                  capTimer.unref?.();
+                };
+                const armGlobalTimer = () => {
+                  if (globalTimer) clearTimeout(globalTimer);
+                  globalTimer = null;
+                  if (globalStopped || timersPaused || deadlineMs === null) return;
+                  globalTimer = setTimeout(() => {
+                    globalStopped = true;
+                    const e = new Error('build wall-clock budget reached');
+                    e.code = 'BUILD_BUDGET';
+                    globalReject?.(e);
+                  }, Math.max(1, deadlineMs - Date.now() + 10));
+                  globalTimer.unref?.();
+                };
                 try {
                   const races = [
                     callPromise,
                     new Promise((_, reject) => {
-                      capTimer = setTimeout(() => {
-                        const e = new Error(`model call cap ${Math.round(callCapMs / 1000)}s reached`);
-                        e.code = 'MODEL_CALL_CAP'; e.capMs = callCapMs;
-                        reject(e);
-                      }, Math.max(50, callCapMs + 150));
-                      capTimer.unref?.();
+                      capReject = reject;
+                      armCapTimer();
                     }),
                   ];
                   if (deadlineMs !== null) {
-                    let globalReject = null;
-                    let globalStopped = false;
-                    const armGlobalTimer = () => {
-                      if (globalTimer) clearTimeout(globalTimer);
-                      if (globalStopped || deadlineMs === null) return;
-                      globalTimer = setTimeout(() => {
-                        globalStopped = true;
-                        const e = new Error('build wall-clock budget reached');
-                        e.code = 'BUILD_BUDGET';
-                        globalReject?.(e);
-                      }, Math.max(1, deadlineMs - Date.now() + 10));
-                      globalTimer.unref?.();
-                    };
                     stopGlobalTimer = () => {
                       globalStopped = true;
                       if (globalTimer) clearTimeout(globalTimer);
@@ -6623,6 +6645,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                       armGlobalTimer();
                     }));
                   }
+                  modelTimerControl = {
+                    pause() {
+                      timersPaused = true;
+                      if (capTimer) clearTimeout(capTimer);
+                      if (globalTimer) clearTimeout(globalTimer);
+                      capTimer = null;
+                      globalTimer = null;
+                    },
+                    resume() {
+                      timersPaused = false;
+                      armCapTimer();
+                      armGlobalTimer();
+                    },
+                  };
+                  agent.onModelTimerControl?.(modelTimerControl, true);
                   reply = await Promise.race(races);
                 } finally {
                   if (capTimer) clearTimeout(capTimer);
@@ -6633,6 +6670,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 reply = await callPromise;
               }
             } finally {
+              if (modelTimerControl) {
+                try { agent.onModelTimerControl?.(modelTimerControl, false); } catch { /* cleanup best effort */ }
+              }
               walkExcludedWaitMs += Math.max(0, Date.now() - walkCallStartedAt);
             }
             // Remember the route's real cap and any truncation for this file so
@@ -7938,7 +7978,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // outranks the bookkeeping, so a model that merely forgot to
       // tick on a simple task is not trapped (pinned Dec 10 contract).
       const complexTask = multiStepRequest || researchNeed(originalRequest).needed || buildTaskNeed(originalRequest).needed || todoItems.length >= 3;
-      if (todoGate && verifiedFinish && complexTask && agent.qualityGates && !progress.blocked && todoNudges < 1 && claimFinishNudge('todo')) {
+      const todoNeedsNudge = todoGate && openTodosNeedFinishNudge(todoGate.open, {
+        prompt: originalRequest,
+        checkPassed: verifiedFinish,
+        files: [...changed, ...(anchor?.deliverables || [])],
+      });
+      if (todoGate && verifiedFinish && complexTask && todoNeedsNudge && agent.qualityGates && !progress.blocked && todoNudges < 1 && claimFinishNudge('todo')) {
         todoNudges += 1;
         if (!cleanScreen) console.log(C.amber(`  [todos] Check passed but ${todoGate.open.length} item(s) still open; asking about the remaining parts.`));
         messages.push({ role: 'user', content: '[Task completeness] A check passed, but todo_write still has open item(s): ' +
@@ -15240,14 +15285,34 @@ async function main(workspaceOverride = null) {
   // can outlive it.
   let activeBuildDeadlineMs = null;
   let activeRunDeadlineShift = null;
-  // oneShotCtl/buildBudgetTimer are declared early because the provider-wait
-  // clock pause/resume below runs inside completeFor(), which is defined
-  // before the one-shot setup block.
+  let rescheduleBudgetExitTimer = null;
+  const activeModelTimerControls = new Set();
+  let modelTimersPaused = false;
+  // oneShotCtl/buildBudgetTimer/budgetExitTimer are declared early because
+  // the provider-wait clock pause/resume below runs inside completeFor(),
+  // which is defined before the one-shot setup block.
   let oneShotCtl = null;
   let buildBudgetTimer = null;
+  let budgetExitTimer = null;
   const pauseBuildBudgetTimer = () => {
     if (buildBudgetTimer) clearTimeout(buildBudgetTimer);
     buildBudgetTimer = null;
+    // The emergency budget-exit timer is paused during provider wait too;
+    // extendBuildClockBy re-arms it at the shifted deadline when the wait ends.
+    if (budgetExitTimer) clearTimeout(budgetExitTimer);
+    budgetExitTimer = null;
+  };
+  const pauseModelCallTimers = () => {
+    modelTimersPaused = true;
+    for (const control of activeModelTimerControls) {
+      try { control.pause(); } catch { /* timer pause is best effort */ }
+    }
+  };
+  const resumeModelCallTimers = () => {
+    modelTimersPaused = false;
+    for (const control of activeModelTimerControls) {
+      try { control.resume(); } catch { /* timer rearm is best effort */ }
+    }
   };
   const armBuildBudgetTimer = () => {
     pauseBuildBudgetTimer();
@@ -15267,9 +15332,13 @@ async function main(workspaceOverride = null) {
       }
       if (typeof activeRunDeadlineShift === 'function') activeRunDeadlineShift(ms);
     }
-    // Always re-arm: completeFor paused the timer for the provider call, and
-    // an instant (0 ms) call must resume it with the remaining task time.
+    // Always re-arm: completeFor paused the timers for the provider call, and
+    // an instant (0 ms) call must resume them with the remaining task time.
+    resumeModelCallTimers();
     armBuildBudgetTimer();
+    // The forced-exit backstop follows the shifted deadline, never the old
+    // wall deadline from before the provider queue wait.
+    rescheduleBudgetExitTimer?.();
   };
   // Per-task tool list: core file/shell/test tools always; optional groups
   // only when the request needs them.
@@ -15837,10 +15906,13 @@ async function main(workspaceOverride = null) {
     const effectiveStepWaitMs = pinnedHordeCall > 0
       ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, callWaitMs)
       : stagedWait.stepWaitMs;
+    // Provider queue wait is outside the task clock, so the per-call wait is
+    // not clamped to the remaining build deadline. The call's own provider /
+    // call-wait limits bound it; extendBuildClockBy shifts the task clock after.
     const waitForCall = () => waitForBuildBudget({
       providerWaitMs: Math.min(effectiveStepWaitMs, callWaitMs + 30_000),
       stepCeilingMs: Math.min(timeouts.stepCeilingMs, effectiveStepWaitMs),
-      deadlineMs: activeBuildDeadlineMs,
+      deadlineMs: null,
     });
     const completedFailures = [];
     const guestAttempted = narrationOpts?.guestAttempted || turnGuestAttempted;
@@ -15857,6 +15929,7 @@ async function main(workspaceOverride = null) {
     // now and shift the deadline by the wait when this call settles.
     pauseBuildBudgetTimer();
     sessionSwarmTiming.beginProviderWait();
+    pauseModelCallTimers();
     // Seed once per step: chain re-walks must not re-poll a seed
     // job the first walk already consumed/faulted/preserved.
     let seedSpent = false;
@@ -15939,9 +16012,13 @@ async function main(workspaceOverride = null) {
       callOutcome = { err };
       throw err;
     } finally {
-      // Provider wait is counted apart from app time for every step.
+      // Provider wait is counted apart from app time for every step. A call
+      // that burns its whole provider-wait limit without answering is a
+      // failed/stuck call, not a healthy queue wait, so its time still counts
+      // against the task clock and the run stops instead of looping forever.
       const providerWaitEndedMs = sessionSwarmTiming.endProviderWait();
-      extendBuildClockBy(providerWaitEndedMs);
+      const excludedWaitMs = callOutcome?.err instanceof ProviderWaitLimitError ? 0 : providerWaitEndedMs;
+      extendBuildClockBy(excludedWaitMs);
       // Per-call wait line (owner brief round 4): every model call prints
       // how long it waited and which route answered or why it failed.
       if (state.verbose) {
@@ -17193,7 +17270,6 @@ async function main(workspaceOverride = null) {
     };
     let oneShotOutputEmitted = false;
     let oneShotFinished = false;
-    let budgetExitTimer = null;
     let cleanupGuard = null;
     const finishOneShot = (code) => {
       if (oneShotFinished) return;
@@ -17207,19 +17283,23 @@ async function main(workspaceOverride = null) {
     };
     // A stuck in-flight call or unwind must not keep a budgeted one-shot
     // alive past its wall-clock budget: emit the plain stop line + JSON and
-    // exit by itself. The normal budget path still stops first.
-    if (buildDeadlineMs !== null) {
+    // exit by itself. The normal budget path still stops first. Re-armed at
+    // the shifted deadline whenever provider wait pauses the task clock.
+    const armBudgetExitTimer = () => {
+      if (budgetExitTimer) clearTimeout(budgetExitTimer);
+      budgetExitTimer = null;
+      if (!Number.isFinite(activeBuildDeadlineMs)) return;
       budgetExitTimer = setTimeout(() => {
         if (oneShotFinished) return;
         if (oneShotOutputEmitted) { finishOneShot(process.exitCode || 0); return; }
-        const resumeLine = agent.oneShot
-          ? (agent.sessionId
-            ? `termux-code --resume ${agent.sessionId} -p "continue"`
+        const resumeLine = oneShot
+          ? (session.meta.id
+            ? `termux-code --resume ${session.meta.id} -p "continue"`
             : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
           : 'resume in this session, or rerun with a larger --build-budget';
         const plain = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine ||
           metrics.reportError ||
-          budgetStopPlainLine({ metrics, agent, resumePath: resumeLine });
+          budgetStopPlainLine({ metrics, agent: { buildBudgetMs, oneShot, sessionId: session.meta.id ?? null }, resumePath: resumeLine });
         metrics.stopReason = metrics.stopReason || 'budget';
         metrics.budgetSpent = true;
         metrics.stagedBudgetSpent = true;
@@ -17244,8 +17324,12 @@ async function main(workspaceOverride = null) {
           oneShotOutputEmitted = true;
           finishOneShot(1);
         });
-      }, Math.max(0, buildDeadlineMs - Date.now() + 3000));
+      }, Math.max(0, activeBuildDeadlineMs - Date.now() + 3000));
       budgetExitTimer.unref?.();
+    };
+    if (buildDeadlineMs !== null) {
+      rescheduleBudgetExitTimer = armBudgetExitTimer;
+      armBudgetExitTimer();
     }
     try {
       if (chatFileAnswer) {
@@ -17283,7 +17367,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),
@@ -17295,6 +17379,7 @@ async function main(workspaceOverride = null) {
       }
     } finally {
       pauseBuildBudgetTimer();
+      rescheduleBudgetExitTimer = null;
       activeRunDeadlineShift = null;
       activeTurnAbort = null;
       activeBuildDeadlineMs = null;
