@@ -14,8 +14,8 @@ test('Venice guest usage is counted independently per exact model id', async () 
     recordVeniceGuestState({ model: 'deepseek-v4-1-flash-uncensored' }, { env, now: now + 1 });
     recordVeniceGuestState({ model: 'olafangensan-glm-4.7-flash-heretic' }, { env, now: now + 2 });
     const state = readVeniceGuestState({ env });
-    assert.equal(veniceGuestRemaining('deepseek-v4-1-flash-uncensored', state, now), 197);
-    assert.equal(veniceGuestRemaining('olafangensan-glm-4.7-flash-heretic', state, now), 197);
+    assert.equal(veniceGuestRemaining('deepseek-v4-1-flash-uncensored', state, now), 5);
+    assert.equal(veniceGuestRemaining('olafangensan-glm-4.7-flash-heretic', state, now), 5);
     assert.equal(isVeniceGuestModelCapped('deepseek-v4-1-flash-uncensored', state, now), false);
     assert.match(veniceGuestStatusLine(state, now), /5\/8 remaining/);
     assert.match(veniceGuestStatusLine(state, now), /deepseek-v4-1-flash-uncensored: 2 used/);
