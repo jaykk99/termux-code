@@ -309,6 +309,7 @@
     "tests/task-clarity.test.mjs",
     "tests/tor-readiness.test.mjs",
     "tests/venice-guest-worker.test.mjs",
+    "tests/venice-guest-core.test.mjs",
     "tests/venice-guest.test.mjs",
     "tests/venice-guest-model-state.test.mjs",
     "tests/endless-guest.test.mjs",
