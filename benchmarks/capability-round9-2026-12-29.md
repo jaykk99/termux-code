@@ -187,10 +187,19 @@ run passed all 4999.
 ## Main commit
 
 Main commit: `c9be25c7a1a9c0c286629e01ea5271ff42a1d073` (round-9 code, tests,
-harness and report commit on top of `739a27b9ff88de5ad5ce869d2e720afc829c9cc3`);
-a report-only follow-up commit records the final test counts, routes snapshot
-and this hash line, and is the final `main` tip before push. `git ls-remote
-origin refs/heads/main` confirmed the pushed tip.
+harness and report commit on top of `739a27b9ff88de5ad5ce869d2e720afc829c9cc3`),
+followed by report docs commit `1858d01`.
+
+During Round 9 remote `main` advanced with seven venice-guest commits that add
+IP rotation, browser fingerprint rotation and a no-park 200/day cap bypass,
+remove a `doctor.mjs` export and break round-9 tests. Those commits conflict
+with the Round 9 hard rules (no IP rotation, no cap bypass, no refusal/censor
+logic changes). For a fast-forward push without discarding remote history, they
+were merged in `1730ec9` and reverted in `51e73d4`; the working tree after the
+revert is byte-identical to the tested Round 9 tree (`git diff 1858d01 51e73d4`
+is empty, full suite EXIT 0 on that tree). This report-only follow-up commit is
+the final `main` tip before push; `git ls-remote origin refs/heads/main`
+confirmed it.
 
 ## 5. Still open
 
