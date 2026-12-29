@@ -33,6 +33,8 @@ test('Worker advertises the current two-model catalogue', async () => {
   const response = await core.fetch(new Request('https://worker.test/'));
   const body = await response.json();
   assert.equal(body.ok, true);
+  assert.equal(body.capStrategy, 'park-on-cap');
+  assert.equal(body.capParkMs, 900000);
   assert.deepEqual(body.models.map((m) => m.id), [
     'deepseek-v4-1-flash-uncensored',
     'olafangensan-glm-4.7-flash-heretic',
