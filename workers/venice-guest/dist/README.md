@@ -1,0 +1,1 @@
+This folder contains the built output assets for the worker "venice-guest" generated at 2026-12-29T21:39:34.760Z.
