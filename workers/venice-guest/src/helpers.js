@@ -12,13 +12,7 @@ export const MODELS = Object.freeze([
     id: "olafangensan-glm-4.7-flash-heretic",
     label: "GLM 4.7 Flash Heretic",
     flow: "classic",
-    aliases: ["glm-4.7-flash-heretic", "glm-4-7-flash-heretic"],
-  },
-  {
-    id: "venice-uncensored-1-2",
-    label: "Venice Uncensored 1.2",
-    flow: "classic",
-    aliases: ["venice-uncensored", "venice-uncensored-1.2"],
+    aliases: ["glm-4.7-flash-heretic", "glm-4-7-flash-heretic", "glm"],
   },
 ]);
 
