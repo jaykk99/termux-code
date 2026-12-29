@@ -309,7 +309,7 @@ describe('doctor — venice-guest state without a probe', () => {
       ...base,
       veniceGuestState: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false, reason: 'Venice guest: HTTP 403', models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1, reason: 'Venice guest: HTTP 403' } } },
     });
-    assert.ok(report.rows.some((r) => /1\/8 remaining.*Venice guest: HTTP 403/.test(r.label)));
+    assert.ok(report.rows.some((r) => /7\/8 remaining.*Venice guest: HTTP 403/.test(r.label)));
     report = await doctorChecks({
       ...base,
       veniceGuestState: { date: new Date().toISOString().slice(0, 10), count: 1, capped: false, models: { [guestModel.id]: { date: new Date().toISOString().slice(0, 10), count: 1 } } },
