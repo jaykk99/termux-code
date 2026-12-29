@@ -38,4 +38,4 @@ jobs:
         run: |
           git add workers/venice-guest/dist
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Build Venice Guest Worker bundle"
-          git push
+          git push origin HEAD:refs/heads/build/venice-worker-bundle
