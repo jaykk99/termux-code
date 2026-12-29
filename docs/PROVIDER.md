@@ -147,9 +147,9 @@ OVH AI Endpoints standard last.
    another. With every key spent the route fails and the chain walks on; no
    key is invented and no account is created. `/keys` shows the live key
    index and prompts left before the switch.
-4. venice-guest (last resort only): Cloudflare Worker, three guest-usable
+4. venice-guest (last resort only): Cloudflare Worker, two guest-usable
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
-   Heretic, Venice Uncensored 1.2), ~8 replies/day guest budget, ~1 min
+   Heretic), ~8 replies/day guest budget, ~1 min
    per reply, text tool protocol only (`tools: false`). Never first, never
    burned by tests or doctor probes. One truth (audit 473): on a cap the
    guest route PARKS — 15 min provider park in failover plus capped state
