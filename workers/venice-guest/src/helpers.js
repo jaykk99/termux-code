@@ -130,13 +130,13 @@ export function cleanReply(bodyText, prompt = '', { classic = false, modelLabel 
   for (const line of after) {
     const trimmed = line.trim();
     if (CHROME_LINES.has(trimmed)) continue;
-    if (classic && (trimmed === modelLabel || MODEL_LABELS.has(trimmed))) continue;
+    if (trimmed === modelLabel || (classic && MODEL_LABELS.has(trimmed))) continue;
     if (start === -1 && (promptLines.has(trimmed) || (classic && trimmed && promptLineList.includes(trimmed)))) continue;
     if (/^Worked for .*· \d+ steps?$/.test(trimmed)) continue;
     if (/^Worked for < 1s/.test(trimmed)) continue;
     if (/^(?:Thinking|Working|Generating)[.…]*$/.test(trimmed)) continue;
-    if (classic && /^\d+(?:\.\d+)?s$/.test(trimmed)) continue;
-    if (classic && /^Thought Process[.…]*$/i.test(trimmed)) continue;
+    if (/^\d+(?:\.\d+)?s$/.test(trimmed)) continue;
+    if (/^Thought Process[.…]*$/i.test(trimmed)) continue;
     kept.push(line.replace(/\s+$/, ""));
   }
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
