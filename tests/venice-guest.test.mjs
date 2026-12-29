@@ -70,7 +70,7 @@ describe('venice-guest state', () => {
     assert.match(line, /deepseek-v4-1-flash-uncensored: 2 used/);
     assert.match(line, /olafangensan-glm-4\.7-flash-heretic: 1 used/);
     assert.match(line, /broken-model: 1 used \(last error: HTTP 403\)/);
-    assert.match(veniceGuestStatusLine(null, now), /not probed yet/);
+    assert.match(veniceGuestStatusLine(null, now), /not probed today/);
   });
 
   it('cap reply detection is short-text only', () => {
