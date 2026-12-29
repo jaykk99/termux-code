@@ -310,6 +310,7 @@
     "tests/tor-readiness.test.mjs",
     "tests/venice-guest-worker.test.mjs",
     "tests/venice-guest.test.mjs",
+    "tests/venice-guest-model-state.test.mjs",
     "tests/endless-guest.test.mjs",
     "tests/audit-fixes-closed.test.mjs",
     "tests/write-gate.test.mjs",
