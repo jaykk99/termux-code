@@ -158,6 +158,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
     function refreshBody() {
       if (!page.reply && session.used >= session.cap) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
+        page.reply = page.bodyText;
         return;
       }
       if (!page.reply) {
