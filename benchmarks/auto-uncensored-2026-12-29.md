@@ -1,6 +1,6 @@
 # termux-code round 13: `auto` model (uncensored routes only) — 2026-12-29
 
-Starting main: `566f0e1`. Round 13 commit: `6e232ff`.
+Starting main: `566f0e1`. Round 13 commit: `962a2d6`.
 
 Scope: termux-code app code, tests, and reports only. No files under `workers/` were changed. No refusal/censorship policy or provider cap bypass was added.
 
