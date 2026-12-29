@@ -484,6 +484,7 @@
     "tests/25-prompts-round4-fixes-2026-12-28.test.mjs",
     "tests/25-prompts-round5-fixes-2026-12-28.test.mjs",
     "tests/live-proof-round6-fixes-2026-12-28.test.mjs",
-    "tests/live-proof-round7-fixes-2026-12-28.test.mjs"
+    "tests/live-proof-round7-fixes-2026-12-28.test.mjs",
+    "tests/live-proof-round8-fixes-2026-12-28.test.mjs"
   ]
 }

@@ -32,7 +32,7 @@ import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverErr
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createStreamGate } from '../lib/stream-gate.mjs';
-import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS } from '../lib/outage.mjs';
+import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor } from '../lib/build-budget.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
@@ -115,7 +115,7 @@ import { EvidenceLedger, checkClaims, qualifyUnsupported, qualifyCertaintyClaims
 import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliverable-discovery.mjs';
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
-import { loadRouteHealth, persistRouteHealth, attachProviderParks, attachModelParks, attachExactToolStore } from '../lib/route-health-store.mjs';
+import { loadRouteHealth, persistRouteHealth, attachProviderParks, attachModelParks, attachSliceParks, attachExactToolStore } from '../lib/route-health-store.mjs';
 import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
@@ -183,6 +183,15 @@ import { SwarmHealth, SharedPromptCache, ProviderTiming } from '../lib/provider-
 
 // Live provider-wait ledger for the active turn; replaced per session.
 let activeSwarmTiming = new ProviderTiming();
+const PROOF_REPAIR_CONTINUE = Symbol('proof-repair-continue');
+async function timedCheckFinishDeliverables(...args) {
+  const started = Date.now();
+  try {
+    return await checkFinishDeliverables(...args);
+  } finally {
+    try { activeSwarmTiming?.addPhase?.('finishGateMs', Date.now() - started); } catch { /* timing is advisory */ }
+  }
+}
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf, isRelevantProgressWrite } from '../lib/loop-breaker.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
@@ -1551,6 +1560,11 @@ function budgetStopPlainLine({ metrics = {}, agent = {}, resumePath = '' } = {})
 }
 
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
+  // A resumed process/slice already landed its checked files in an earlier
+  // slice. Completion must credit that continuation, or every harness resume
+  // ends partial with "checked file ... was not changed in this run" and the
+  // task re-runs model calls until the wall budget dies (round-7 c2 live).
+  if ((resumedTask || agent.resumedCheckpoint) && agent.metrics) agent.metrics.resumed = true;
   // Clean screen by default (J, 2026-12-23), defined first: early
   // money/task lines gate on it too.
   const cleanScreen = cleanScreenEnabled(agent);
@@ -3784,8 +3798,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const proofWindowStartMs = deadlineMs !== null && proofReserveMs > 0
     ? deadlineMs - proofReserveMs : null;
   let proofSliceRan = false;
+  let proofRepairUsed = false;
+  let lastFinishGate = null;
   const inProofWindow = () => proofWindowStartMs !== null && now() >= proofWindowStartMs;
-  const modelDeadlineMs = proofWindowStartMs !== null ? proofWindowStartMs : deadlineMs;
+  let modelDeadlineMs = proofWindowStartMs !== null ? proofWindowStartMs : deadlineMs;
   const budgetSpent = () =>
     (modelDeadlineMs !== null && now() >= modelDeadlineMs) || agent.abortSignal?.aborted === true;
   const stopForBudget = async () => {
@@ -3823,6 +3839,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (proofResult === 'passed' || proofHasGate) {
           const proved = await concludeVerifiedIfDone('after the reserved proof check passed');
           if (proved) return proved;
+          // Round-8: one bounded repair of the named finish-gate defect, then
+          // re-run the gate on the landed artifact before the hard deadline.
+          const gateForRepair = lastFinishGate;
+          if (gateForRepair && !gateForRepair.ok && !proofRepairUsed && deadlineMs !== null && now() < deadlineMs - 12_000) {
+            proofRepairUsed = true;
+            finishCheckTries += 1;
+            const remainingMs = Math.max(0, deadlineMs - now());
+            const repairMs = Math.max(10_000, Math.min(90_000, Math.floor(remainingMs * 0.55)));
+            modelDeadlineMs = Math.min(deadlineMs - 5_000, now() + repairMs);
+            proofSliceRan = false;
+            metrics.finishCheck = { ok: false, issueCount: gateForRepair.issues.length, issues: gateForRepair.issues.slice(0, 8).map((i) => `${i.file}${i.line ? `:${i.line}` : ''} ${i.message}`), repairRound: 1 };
+            if (!cleanScreen) console.log(C.amber(`  [proof] Finish gate rejected the landed artifact; one bounded repair (${Math.round(repairMs / 1000)}s), then the gate runs again.`));
+            messages.push({ role: 'user', content: finishRepairInstruction(gateForRepair) });
+            return PROOF_REPAIR_CONTINUE;
+          }
         }
       }
     }
@@ -5532,10 +5563,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (root && !agent.isSubagent && !chatIntent.chat &&
         hasFinishContract(originalRequest, stagedPromptContext)) {
       await syncDocsNow();
-      const gate = await checkFinishDeliverables(root, originalRequest, {
+      const gate = await timedCheckFinishDeliverables(root, originalRequest, {
         changed: [...changed], promptContext: stagedPromptContext || null,
         baseline: initialWorkspaceBaseline,
       });
+      lastFinishGate = gate;
       metrics.finishCheck = { ok: gate.ok, deliverables: gate.deliverables, checkedFiles: gate.checkedFiles, issueCount: gate.issues.length };
       if (!gate.ok || (!gate.deliverables.length && (stagedPromptContext || /DELIVERABLE:/i.test(originalRequest)))) {
         const why = gate.issues[0]?.message || (!gate.deliverables.length ? 'no deliverable contract found in the request' : 'finish check failed');
@@ -6008,6 +6040,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const outageBudgetMs = agent.outageWaitMs ?? agent.timeouts?.outageWaitMs ?? 0;
   const outage = createOutageSurvivor({
     budgetMs: agent.isSubagent ? Math.min(outageBudgetMs, 300_000) : outageBudgetMs,
+    ...(agent.isSubagent ? {} : {
+      baseDelayMs: FAST_TASK_OUTAGE_BASE_DELAY_MS,
+      maxDelayMs: FAST_TASK_OUTAGE_MAX_DELAY_MS,
+    }),
     now,
   });
   const buildFinishStageNow = () => Boolean(
@@ -6144,7 +6180,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     // The wall-clock budget outranks the step budget: a step that starts
     // after the deadline never runs, however many steps are left.
-    if (budgetSpent()) return stopForBudget();
+    if (budgetSpent()) { const budgetResult = await stopForBudget(); if (budgetResult === PROOF_REPAIR_CONTINUE) { stillWorking = true; continue; } return budgetResult; }
     // Per-step budget: stop model calls for this step, gate what is on disk,
     // and mark it passed or failed with the exact gate reason.
     const stagedBudgetTop = await expireStagedPhaseIfOverBudget();
@@ -6442,7 +6478,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             if (budgetNow?.expired) {
               throw Object.assign(new Error('staged step budget moved to next phase'), { code: 'TC_STEP_BUDGET_MOVED' });
             }
-            if (budgetSpent()) return stopForBudget();
+            if (budgetSpent()) { const budgetResult = await stopForBudget(); if (budgetResult === PROOF_REPAIR_CONTINUE) { stillWorking = true; continue; } return budgetResult; }
             const budgetPhase = currentPendingPhase();
             const remainingMs = budgetPhase ? remainingPhaseBudgetMs(budgetPhase) : Number.POSITIVE_INFINITY;
             const testsPhase = phaseIsTests(budgetPhase);
@@ -6676,6 +6712,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // live wait line names the goal, the saved checkpoint
             // and the countdown to the next try, refreshed on a
             // tick instead of sitting silent for the whole park.
+            try { activeSwarmTiming.addPhase('retrySleepMs', decision.delayMs); } catch { /* timing advisory */ }
             const waitStartedAt = Date.now();
             workStatus.failed(`no route answered right now; waiting ${waitText} before trying again`);
             const narrateWait = () => {
@@ -6791,7 +6828,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // "no provider answered" box, no 10-minute cooldown, no hijack of
       // the failure counters. The abort signal is the proof — the error
       // text alone ("Upstream timed out") cannot tell them apart.
-      if (budgetSpent()) return stopForBudget();
+      if (budgetSpent()) { const budgetResult = await stopForBudget(); if (budgetResult === PROOF_REPAIR_CONTINUE) { stillWorking = true; continue; } return budgetResult; }
       if (err?.parkedRoutes?.length) metrics.parkedRoutes = err.parkedRoutes;
       // The screen shows only safe categories; the technical cause (status,
       // attempts, upstream detail) goes to .termux-code/logs/errors.log.
@@ -6912,7 +6949,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     activeStreamDelta = previousDelta;
     narration.stop();
     if (stagedPromptContext) stagedPromptContext.lastReply = String(reply.text || '').slice(0, 600);
-    if (budgetSpent()) return stopForBudget();
+    if (budgetSpent()) { const budgetResult = await stopForBudget(); if (budgetResult === PROOF_REPAIR_CONTINUE) { stillWorking = true; continue; } return budgetResult; }
 
     // Detect plain chat intent again when the first slice produced no tool
     // call and no work landed: a conversational prompt that slipped past
@@ -7391,7 +7428,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           recordStageEvidence(flow, { kind: 'checked', value: { command: 'research gate against fetched sources', status: 'passed' } });
           if (agent.verbose) console.log(C.dim(`  [research-gate] ${progress.outputFile} verified against fetched sources.`));
           if (researchOnlyNow()) {
-            const researchFinish = await checkFinishDeliverables(root, originalRequest, {
+            const researchFinish = await timedCheckFinishDeliverables(root, originalRequest, {
               changed: [...changed], promptContext: stagedPromptContext || null,
               baseline: initialWorkspaceBaseline,
             });
@@ -8393,7 +8430,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (root && !progress.blocked && !agent.isSubagent && !chatIntent.chat &&
           hasFinishContract(originalRequest, stagedPromptContext)) {
         await syncDocsNow();
-        const gate = await checkFinishDeliverables(root, originalRequest, {
+        const gate = await timedCheckFinishDeliverables(root, originalRequest, {
           changed: [...changed], promptContext: stagedPromptContext || null,
           baseline: initialWorkspaceBaseline,
         });
@@ -9759,7 +9796,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       activeSwarmTiming.noteFirstAction();
       // The wall-clock budget outranks the remaining calls in this step:
       // a call that starts after the deadline never runs.
-      if (budgetSpent()) return stopForBudget();
+      if (budgetSpent()) { const budgetResult = await stopForBudget(); if (budgetResult === PROOF_REPAIR_CONTINUE) { stillWorking = true; continue; } return budgetResult; }
       // Belt and braces next to the gateway normalisation above: a
       // malformed call must never crash the loop on call.args.path.
       if (!call.args || typeof call.args !== 'object') call.args = {};
@@ -10236,6 +10273,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         if (!cleanScreen) console.log(C.grey(`  [tools] ${sanitizeNarrationText(call.name, { max: 80 })} → ${ok ? 'ok' : 'failed'} · ${String(result ?? '').length} chars · ${first}`));
       }
       metrics.toolResults++;
+      activeSwarmTiming.addPhase('toolMs', Date.now() - toolStarted);
       turnTools.push({ name: call.name, calls: 1, durationMs: Date.now() - toolStarted });
       let projectCheck = null;
       let sideVerifyNote = '';
@@ -11329,7 +11367,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         (reply.toolCalls?.length > 0 || stepWrote || changed.size > changedBefore) &&
         hasFinishContract(originalRequest, stagedPromptContext)) {
       await syncDocsNow();
-      const gate = await checkFinishDeliverables(root, originalRequest, {
+      const gate = await timedCheckFinishDeliverables(root, originalRequest, {
         changed: [...changed], promptContext: stagedPromptContext || null,
         baseline: initialWorkspaceBaseline,
       });
@@ -11555,7 +11593,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? analyzeResearch(check.text, { fetched }) : null;
       let capFinishGate = null;
       if (check?.ok && analysis?.ok && researchOnlyNow()) {
-        capFinishGate = await checkFinishDeliverables(root, originalRequest, {
+        capFinishGate = await timedCheckFinishDeliverables(root, originalRequest, {
           changed: [...changed], promptContext: stagedPromptContext || null,
           baseline: initialWorkspaceBaseline,
         });
@@ -12452,6 +12490,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     if (metrics) {
       // Non-enumerable: report reads it, strict metrics snapshots stay stable.
       try { Object.defineProperty(metrics, 'swarmTiming', { value: activeSwarmTiming.summary(), enumerable: false, configurable: true }); } catch { /* report only */ }
+      try { metrics.phaseTiming = activeSwarmTiming.phaseSummary(); } catch { /* report only */ }
     }
     await flushRunErrors(metrics);
     if (!metrics || (metrics.summaryPrinted && !force) || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
@@ -12888,11 +12927,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           reportRoutes: prior.reportRoutes,
           routesUsed: [...(agent.metrics?.routesUsed || [])],
         };
-        // Each auto-continue slice is a new slice: route/provider slice
-        // parks from the previous slice must clear, or one timed-out call
-        // leaves every later auto-continue slice with no fast route and it
-        // burns to the ceiling without a model step (live round-7 c2/c1).
-        agent.resetSliceParks?.();
+        // A new auto-continue slice clears provider 429 slice parks but keeps
+        // unexpired route timeout parks (90s TTL): re-probing the same dead
+        // Horde queue every slice burned 12s per call (round-8 c2 measurement).
+        agent.resetSliceParks?.({ keepRouteParks: true });
         answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
           carryTask);
         const m = agent.metrics;
@@ -14333,6 +14371,10 @@ async function main(workspaceOverride = null) {
   // Route/model parks persist too (round 4): 403/401 and timeout make
   // that exact route "not this route now" for the next auto-continue slice.
   attachModelParks(tracker);
+  // Round-8: timeout slice parks persist across harness resumes/new processes
+  // for the same task (90s TTL), so a dead Horde queue route is not re-probed
+  // for 12s on every resumed slice.
+  attachSliceParks(tracker);
   // No daily venice-guest park is seeded: a cap switches guest model/browser
   // session and the task continues; the next request starts fresh.
   // Models a provider rejected as unknown (BAD_MODEL) this session,
@@ -15014,7 +15056,17 @@ async function main(workspaceOverride = null) {
   // its cycles share the scope. Internal calls filter guest out
   // before dispatch and never spend it.
   let turnGuestAttempted = { attempted: false };
-  const beginGuestTurn = () => { turnGuestAttempted = { attempted: false }; tracker.resetRunFailures?.(); };
+  const beginGuestTurn = () => {
+    turnGuestAttempted = { attempted: false };
+    if (args.resume || args.continue) {
+      // A resumed/continued process keeps the route timeout parks loaded from
+      // the shared task store; they expire on their short TTL.
+      tracker.resetRunFailures?.({ keepSliceParks: true });
+    } else {
+      tracker.clearPersistedSliceParks?.();
+      tracker.resetRunFailures?.();
+    }
+  };
   // Wall-clock deadline of the active one-shot build; every provider wait and
   // step ceiling is clamped to the remaining budget so no call or next route
   // can outlive it.
@@ -15282,6 +15334,25 @@ async function main(workspaceOverride = null) {
       // candidate ranking and each kept/dropped attempt with wait spent,
       // then forward the event to the turn narration as before.
       onEvent: (event) => {
+        try {
+          if (event?.type === 'route-failed') {
+            const ms = Number(event.latencyMs) || 0;
+            const kind = providerFailureKind(event.error) || '';
+            const route = `${event.provider || '?'}/${event.modelId || '?'}`;
+            if (ms > 0) {
+              sessionSwarmTiming.addRouteMs(route, ms);
+              sessionSwarmTiming.addPhase(kind === 'queue timeout' ? 'queueMs' : 'streamMs', ms);
+            }
+          } else if (event?.type === 'retry' || event?.type === 'chain-retry') {
+            sessionSwarmTiming.addPhase('retrySleepMs', Number(event.delayMs) || 0);
+          } else if (event?.type === 'route-decision' && event.decision === 'kept') {
+            const ms = Number(event.waitMs) || 0;
+            if (ms > 0) {
+              sessionSwarmTiming.addRouteMs(`${event.provider || '?'}/${event.modelId || '?'}`, ms);
+              sessionSwarmTiming.addPhase('streamMs', ms);
+            }
+          }
+        } catch { /* timing is advisory */ }
         try {
           if (state.verbose && event?.type === 'route-plan') {
             console.log(C.dim('  ' + formatRouteDecision(event)));
@@ -16978,7 +17049,7 @@ async function main(workspaceOverride = null) {
         answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: () => tracker.resetRunFailures?.(), stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),
@@ -17017,6 +17088,7 @@ async function main(workspaceOverride = null) {
     const costUsd = ledger.turns ? ledger.cost_usd : estimateCostUsd(model, metrics.usage);
     const durationMs = Date.now() - startedAt;
     const numTurns = Number(ledger.turns) || Number(metrics.completionCalls) || (autopilot?.cycles?.length ?? 0) || 1;
+    try { metrics.phaseTiming = activeSwarmTiming.phaseSummary(); } catch { /* report only */ }
     const completion = completionState(metrics || {});
     // Final answer: short and plain, promise lines removed, and "Done"
     // only when the independent check actually passed.

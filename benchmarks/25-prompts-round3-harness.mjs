@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hasDoneClaim } from '../lib/reply-guard.mjs';
 import { __fixtureInternals } from '../lib/workspace-fixtures.mjs';
+import { scraperAtomicRowsOk, scraperGuardedJsonOk, proofPassWithExit, scraperPagesArgIsInt, scraperPagesArgSpec } from '../lib/scraper-shape.mjs';
 
 const ROOT = process.env.R6_CHECKOUT || '/tmp/r6/repo';
 const CLI = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -246,6 +247,7 @@ async function runCase(c) {
       waitMs: waitInfo.waitMs,
       elapsedMs: waitInfo.elapsedMs,
       waitSource: waitInfo.source,
+      phaseTiming: json?.execution?.phaseTiming || null,
       keptRoutes,
       answeredBy: json?.answeredBy || json?.winningRoute || null,
       stopReason: json?.execution?.stopReason || json?.outcome?.reason || null,
@@ -283,7 +285,7 @@ async function runCase(c) {
   const totalWaitMs = calls.reduce((n, x) => n + (x.waitMs || 0), 0);
   const totalElapsedMs = calls.reduce((n, x) => n + (x.elapsedMs || 0), 0) || wallMs;
   const wait = { waitMs: totalWaitMs, elapsedMs: totalElapsedMs, source: 'sum-fresh-reports' };
-  const proof = await proofCheck(c, { json, answer, verified, res: lastRes });
+  const proof = proofPassWithExit(await proofCheck(c, { json, answer, verified, res: lastRes }), lastRes.code);
   const lastLines = (answer || lastRes.stderr).split('\n').map((s) => s.trim()).filter(Boolean).slice(-5);
   const contradiction = !verified && proof.pass !== true && (hasDoneClaim(answer) || /\bDone\b|\bverified\b/i.test(answer));
   const row = {
@@ -419,9 +421,8 @@ export async function proofCheck(c, { json, answer, verified }) {
     const hp = await runLocal('python3', ['scraper.py', '--help'], 5000);
     const helpText = hp.stdout + '\n' + hp.stderr;
     const helpOk = hp.code === 0 && /usage|options/i.test(helpText);
-    const atomicSource = /(?:os\.replace|os\.rename|\.replace\(|renameSync|rename\()/.test(src)
-      && /(?:\.tmp|tempfile|mkstemp|NamedTemporaryFile)/.test(src)
-      && /json\.dumps?\(/.test(src);
+    const atomicSource = scraperAtomicRowsOk(src);
+    const guardedSource = scraperGuardedJsonOk(src);
     const hasOpt = (name) => new RegExp('(^|[\\s,])' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(helpText);
     let args;
     try {
@@ -440,10 +441,13 @@ export async function proofCheck(c, { json, answer, verified }) {
         else if (hasOpt('--pages')) {
           // --pages may be an integer count (type=int) or a list of page
           // file names; pass the shape the script's argparse declares.
-          const pagesIsInt = /["']--pages["'][^)\n]{0,120}\btype\s*=\s*int\b/.test(src);
+          const pagesIsInt = scraperPagesArgIsInt(src);
+          const pagesSpec = pagesIsInt ? null : scraperPagesArgSpec(src);
           args.push('--pages', ...(pagesIsInt
             ? ['10']
-            : Array.from({ length: 10 }, (_, i) => `page-${String(i + 1).padStart(2, '0')}.html`)));
+            : pagesSpec
+              ? [pagesSpec]
+              : Array.from({ length: 10 }, (_, i) => `page-${String(i + 1).padStart(2, '0')}.html`)));
         }
         if (hasOpt('--backoff-base')) args.push('--backoff-base', '0.05');
         if (hasOpt('--backoff-max')) args.push('--backoff-max', '0.3');
@@ -489,8 +493,8 @@ export async function proofCheck(c, { json, answer, verified }) {
       corruptNote = `corrupt state(${stateName}) rerun exit=${cr.code} rows=${crows.length} unique=${cUnique}${cr.code !== 0 ? ' stderr=' + (cr.stderr || cr.stdout).trim().slice(-100) : ''}`;
     }
     try { server.kill('SIGTERM'); } catch { /* noop */ }
-    const pass = run.code === 0 && rows.length >= 10 && unique >= 10 && helpOk && atomicSource && corruptOk;
-    return { pass, note: `py_compile ok; help=${helpOk}; atomicSource=${atomicSource}; corruptRecovery=${corruptOk} (${corruptNote}); real run(${fixtureMode}) exit=${run.code} rows=${rows.length} unique=${unique}; output=${outName}; main=${hasMain}; state=${stateFile}${run.code !== 0 ? '; stderr=' + (run.stderr || run.stdout).trim().slice(-120) : ''}` };
+    const pass = run.code === 0 && rows.length >= 10 && unique >= 10 && helpOk && atomicSource && guardedSource && corruptOk;
+    return { pass, note: `py_compile ok; help=${helpOk}; atomicSource=${atomicSource}; guardedJson=${guardedSource}; corruptRecovery=${corruptOk} (${corruptNote}); real run(${fixtureMode}) exit=${run.code} rows=${rows.length} unique=${unique}; output=${outName}; main=${hasMain}; state=${stateFile}${run.code !== 0 ? '; stderr=' + (run.stderr || run.stdout).trim().slice(-120) : ''}` };
   }
   if (c.id === 'c2-sqlite') {
     const files = walkFiles(c.work);
