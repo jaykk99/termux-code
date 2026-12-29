@@ -176,6 +176,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
       const prompt = textarea.value || '';
       if (session.used >= session.cap) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
+        page.reply = page.bodyText;
         return;
       }
       session.used += 1;
