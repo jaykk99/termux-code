@@ -10,7 +10,7 @@ const pageText = [
   'Get Pro Access', '', 'GLM 4.7 Flash Heretic',
 ].join('\n');
 
-function fakeBrowser() {
+function fakeBrowser(replyText = pageText) {
   const page = {
     keyboard: { press: async () => {} },
     setViewport: async () => {},
@@ -21,7 +21,7 @@ function fakeBrowser() {
     evaluate: async (fn) => {
       const source = String(fn);
       if (source.includes('querySelector("textarea, [contenteditable], input[type=text]")')) return true;
-      if (source.includes('querySelectorAll("[data-message]')) return pageText;
+      if (source.includes('querySelectorAll("[data-message]')) return replyText;
       return undefined;
     },
   };
@@ -55,4 +55,34 @@ test('classic GLM response is cleaned before returning to Termux-Code', async ()
   assert.equal(body.ok, true);
   assert.equal(body.text, 'PONG');
   assert.equal(body.model, 'olafangensan-glm-4.7-flash-heretic');
+});
+
+
+test('a daily cap parks the Worker and the next request launches no browser', async () => {
+  let launches = 0;
+  const capText = 'Daily limit reached. Come back tomorrow.';
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => { launches += 1; return fakeBrowser(capText); },
+    timing: { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 100, pollMs: 1, stablePolls: 2, keepAliveMs: 600000, capParkMs: 900000 },
+    now: () => 1000,
+    sleep: async () => {},
+  });
+  const request = () => new Request('https://worker.test/', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt }),
+  });
+  const first = await core.fetch(request());
+  const firstBody = await first.json();
+  assert.equal(firstBody.capped, true);
+  assert.equal(firstBody.parked, true);
+  assert.equal(firstBody.retryAfterMs, 900000);
+  assert.equal(launches, 1);
+
+  const second = await core.fetch(request());
+  const secondBody = await second.json();
+  assert.equal(secondBody.capped, true);
+  assert.equal(secondBody.parked, true);
+  assert.equal(secondBody.retryAfterMs, 900000);
+  assert.equal(launches, 1, 'parked request must not launch another browser');
 });
