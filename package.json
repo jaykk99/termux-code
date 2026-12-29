@@ -480,6 +480,7 @@
     "tests/selftest-round3-fixes-2026-12-28.test.mjs",
     "tests/test-home-isolation.test.mjs",
     "tests/25-prompts-round2-fixes-2026-12-28.test.mjs",
-    "tests/25-prompts-round4-fixes-2026-12-28.test.mjs"
+    "tests/25-prompts-round4-fixes-2026-12-28.test.mjs",
+    "tests/25-prompts-round5-fixes-2026-12-28.test.mjs"
   ]
 }

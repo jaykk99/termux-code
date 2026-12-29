@@ -41,6 +41,7 @@ import { generatedSuitePresent, verifyGeneratedBuild, formatBuildSmokeLine, pars
 import { selectMixedPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
+import { SlowFallbackState, formatSlowCallLine } from '../lib/slow-fallback.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
 import { formatAppError, formatInferenceSuccess, formatProviderBusy, formatProviderUnavailable, formatRouteConfigured, routeFromFailure, safeErrorDetail, safeRouteLabel } from '../lib/error-clarity.mjs';
 import { safeFailureLine, sanitizeSurfaceLine, logFailureDetail } from '../lib/user-surface.mjs';
@@ -1345,6 +1346,11 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     // order and sent task calls to slow Inferway again.
     fastRoutePreference: opts.fastRoutePreference,
     allowTextToolFallback: opts.allowTextToolFallback === true,
+    slowFallbackState: opts.slowFallbackState,
+    slowFallbackLimit: opts.slowFallbackLimit,
+    buildTask: opts.buildTask === true,
+    mustWrite: opts.mustWrite === true,
+    firstDeliverable: opts.firstDeliverable || '',
     requiresTools: opts.requiresTools,
     promptChars: opts.promptChars,
     maxOutputTokens: opts.maxOutputTokens,
@@ -5013,6 +5019,59 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let noWriteStreak = 0;
   let noWriteNudged = false;
   let noWriteEscalated = false;
+  // Walk order (owner brief round 5): in a build task, land the first required
+  // deliverable before the second research/read call; at 25% of the prompt
+  // budget with no file landed, the next call must be a write.
+  const WALK_READ_TOOLS = new Set([
+    'web_search', 'fetch_url', 'read_file', 'read_range', 'read_files',
+    'outline', 'file_info', 'list_dir', 'glob', 'grep', 'project_map',
+    'repo_map', 'read_spec_section', 'read_skill', 'read_resource', 'search_files',
+  ]);
+  const WALK_WRITE_TOOLS = new Set([
+    'write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch',
+    'move_file', 'rename_file', 'download_file', 'delete_file', 'app_spec',
+  ]);
+  const walkBuildTask = Boolean(buildTaskNeed(originalRequest)?.needed || progress.coding ||
+    anchor.deliverables?.length || stagedPromptContext?.phases?.length);
+  const walkFirstDeliverable = () => {
+    const pendingPhase = stagedPromptContext?.phases?.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id));
+    return String(stagedPromptContext?.focusDeliverable || pendingPhase?.deliverables?.[0] ||
+      anchor.deliverables?.[0] || progress.outputFile || '').replace(/^\.\//, '');
+  };
+  const walkLanded = () => {
+    const first = walkFirstDeliverable();
+    if (!first) return changed.size > 0;
+    const norm = (p) => String(p ?? '').replace(/^\.\//, '');
+    if (changed.has(first) || baselineExists.has(first)) return true;
+    if ([...changed].some((f) => norm(f) === first || norm(f).endsWith(`/${first}`) || first.endsWith(`/${norm(f)}`))) return true;
+    if ((resumedTask || agent.resumedCheckpoint) && root && existsSync(path.join(root, first))) return true;
+    return false;
+  };
+  const walkBudgetMs = () => Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
+    ? agent.buildBudgetMs : 0;
+  const walkElapsedMs = () => Math.max(0, Date.now() - turnStartedAt);
+  const walkPast25 = () => {
+    const ms = walkBudgetMs();
+    return ms > 0 && walkElapsedMs() >= ms * 0.25;
+  };
+  // A prompt budget is what the 25% gate is measured against. Direct turn()
+  // callers without one keep the old walk behavior.
+  const walkOrderActive = () => walkBuildTask && walkBudgetMs() > 0;
+  let walkWriteOnlyLatched = false;
+  let walkReadCalls = 0;
+  let walkWriteDueNudges = 0;
+  let walkHolds = 0;
+  const walkWriteDue = () => {
+    if (walkOrderActive() && !walkLanded() && walkPast25()) walkWriteOnlyLatched = true;
+    return walkOrderActive() && !walkLanded() && (walkWriteOnlyLatched || walkPast25());
+  };
+  const walkMustWrite = () => walkOrderActive() && !walkLanded();
+  const walkIsReadCall = (call) => {
+    if (WALK_READ_TOOLS.has(call?.name)) return true;
+    if (call?.name !== 'bash') return false;
+    const cmd = String(call.args?.command ?? '').trim();
+    return /^(?:ls|find|cat|sed|head|tail|rg|grep|pwd)\b/.test(cmd) || /^git\s+(?:status|ls-files)\b/.test(cmd);
+  };
   // Owner extra: progress guard for two steps with no new file content.
   let stuckNoContentSteps = 0;
   let stuckPrevShape = null;
@@ -6326,6 +6385,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             }
             const callPromise = completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
+              buildTask: walkBuildTask,
+              mustWrite: walkMustWrite(),
+              writeDue: walkWriteDue(),
+              firstDeliverable: walkFirstDeliverable(),
+              promptBudgetMs: walkBudgetMs(),
+              budgetElapsedMs: walkElapsedMs(),
               seedHordeJobs: firstSliceStep ? (resumedTask?.hordeJobs || []) : [], // seed once, never re-poll a consumed job each step
               promptHash: resumedTask?.promptHash || null,
               // Stall watchdog: checkpoint the step BEFORE the stuck
@@ -6959,6 +7024,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       emitNoAnswerLine({ routes: [{ route, reason: 'promised work, no answer' }], next: 'stop; ask again', key: 'promise-only-answer' });
       if (!cleanScreen) console.log(C.amber('  [chat] ' + note));
       return null;
+    }
+
+    // Walk order (round 5): at 25% of the prompt budget with no file landed,
+    // a text-only reply is rejected and the next call must be a write. This
+    // outranks the generic promise/stall nudges below.
+    if (!reply.toolCalls.length && walkOrderActive() && !walkLanded() && walkWriteDue()) {
+      if (walkWriteDueNudges < 2) {
+        walkWriteDueNudges += 1;
+        const first = walkFirstDeliverable() || 'the first required deliverable';
+        if (!cleanScreen) console.log(C.amber(`  [walk-order] 25% of the prompt budget passed with no file landed; demanding a write to ${first}.`));
+        messages.push({ role: 'user', content: `[Walk order] 25% of the prompt budget has passed and no file has landed. The next call must be a write: call write_file for ${first} now. Do not reply in prose, research, or read first.` });
+        metrics.walkOrder = { ...(metrics.walkOrder || {}), writeDueNudges: walkWriteDueNudges };
+        stillWorking = true;
+        continue;
+      }
     }
 
     // "I'll write the script now." with no call is a plan, not a result. This
@@ -9439,6 +9519,43 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (batchBlocked.length) {
       pendingBatchCalls.push(...batchBlocked.map((b) => b.call).filter(Boolean));
       if (!cleanScreen) console.log(C.dim(`  [workflow] Batch split: ${batchBlocked.length} call(s) queued to run next, in order. Nothing dropped.`));
+    }
+    // Walk order (round 5): a build task lands its first required deliverable
+    // before the second research/read call; at 25% of the prompt budget with
+    // no file landed, the next call must be a write. Held calls do not run.
+    const walkDueNow = walkWriteDue();
+    let walkAnyHeld = false;
+    if (walkOrderActive() && root && (reply.toolCalls?.length || 0) > 0 && !walkLanded()) {
+      const first = walkFirstDeliverable() || 'the first required deliverable';
+      const elapsedLabel = walkElapsedMs() >= 1000 ? `${Math.round(walkElapsedMs() / 1000)}s` : `${Math.round(walkElapsedMs())}ms`;
+      const budgetLabel = walkBudgetMs() >= 1000 ? `${Math.round(walkBudgetMs() / 1000)}s` : `${Math.round(walkBudgetMs())}ms`;
+      let writeSeenInBatch = false;
+      let readAllowedThisBatch = false;
+      for (const call of reply.toolCalls || []) {
+        if (!call || heldResults.has(call)) continue;
+        if (WALK_WRITE_TOOLS.has(call.name)) { writeSeenInBatch = true; continue; }
+        if (walkDueNow) {
+          heldResults.set(call,
+            `WALK_WRITE_DUE: no file has landed and ${elapsedLabel} is past 25% of the ${budgetLabel} prompt budget. The next call must be a write: call write_file for ${first} now. Nothing ran.`);
+          walkAnyHeld = true;
+          continue;
+        }
+        if (walkIsReadCall(call)) {
+          if (writeSeenInBatch || readAllowedThisBatch || walkReadCalls >= 1) {
+            heldResults.set(call,
+              `WALK_READ_ORDER: land the first required deliverable (${first}) before the second research/read call. Nothing was read. Write ${first} now with write_file, then continue.`);
+            walkAnyHeld = true;
+          } else {
+            walkReadCalls += 1;
+            readAllowedThisBatch = true;
+          }
+        }
+      }
+      if (walkAnyHeld) {
+        walkHolds += 1;
+        metrics.walkOrder = { ...(metrics.walkOrder || {}), holds: (metrics.walkOrder?.holds || 0) + 1, readCalls: walkReadCalls, writeDue: Boolean(walkDueNow) };
+        if (agent.verbose || agent.debugTools) console.log(C.amber(`  [walk-order] Held ${[...heldResults.values()].filter((v) => /^WALK_(?:READ_ORDER|WRITE_DUE):/.test(String(v))).length} call(s); ${walkDueNow ? 'next call must be a write' : `write ${first} before more research/reads`}.`));
+      }
     }
     // Non-empty diff before re-running tests: do not rerun the exact failed
     // check unchanged. Focus the next step on ONE file plus the exact stderr tail.
@@ -14990,6 +15107,9 @@ async function main(workspaceOverride = null) {
   const sessionStickyRoutes = new StickyRoutes({
     file: path.join(root, '.termux-code', 'sticky-routes.json'),
   });
+  // Per-prompt slow fallback cap/ban state for this process (slice): calls
+  // reset per process, prompt-scoped no-tool bans persist in the workspace.
+  const sessionSlowFallback = new Map();
   const sessionPromptCache = new PromptResultCache();
   const sessionTiming = new TimingLedger();
   // Live provider swarm state shared by planner, main agent, subagents,
@@ -15024,6 +15144,18 @@ async function main(workspaceOverride = null) {
     const stickyPromptKey = stickyPromptMsg
       ? createHash('sha256').update(stickyPromptMsg.content).digest('hex').slice(0, 16)
       : (currentSessionId || 'session');
+    let slowFallbackState = narrationOpts?.slowFallbackState || null;
+    if (!slowFallbackState && !internal && !cfg.gateway && msgs === messages) {
+      const slowKey = stickyPromptKey || 'session';
+      slowFallbackState = sessionSlowFallback.get(slowKey) || null;
+      if (!slowFallbackState) {
+        slowFallbackState = new SlowFallbackState({
+          file: path.join(root || process.cwd(), '.termux-code', 'slow-fallback.json'),
+          promptKey: slowKey,
+        });
+        sessionSlowFallback.set(slowKey, slowFallbackState);
+      }
+    }
     try {
       sessionStickyRoutes.setScope(`${stickyPromptKey}:${primary?.provider || ''}/${primary?.id || ''}`);
     } catch { /* sticky persistence is advisory */ }
@@ -15078,6 +15210,11 @@ async function main(workspaceOverride = null) {
         ok: a.ok,
         cancelled: /^cancelled|sibling won|aborted/i.test(String(a.error ?? '')),
       }),
+      slowFallbackState,
+      slowFallbackLimit: slowFallbackState?.limit,
+      buildTask: narrationOpts?.buildTask === true,
+      mustWrite: narrationOpts?.mustWrite === true,
+      firstDeliverable: narrationOpts?.firstDeliverable || '',
     };
     // Task-based routing: only for the conversation's own turns (msgs ===
     // messages — a compaction/summarize call runs on its own list), only
@@ -15410,7 +15547,14 @@ async function main(workspaceOverride = null) {
           ? `${callOutcome.model.provider || callOutcome.model.source || '?'}/${callOutcome.model.id || '?'}`
           : 'none';
         const why = callOutcome?.err ? ` reason=${providerFailureKind(callOutcome.err) || 'failed'}` : '';
-        console.log(C.dim(`  [call] call=${narrationOpts?.callPurpose || (narrationOpts?.internal ? 'internal' : 'task')} wait=${waitS.toFixed(2)}s route=${route}${why}`));
+        let slowState = narrationOpts?.slowFallbackState || null;
+        if (!slowState) {
+          const promptMsg = (Array.isArray(msgs) ? msgs : []).find((m) => m?.role === 'user' && typeof m.content === 'string');
+          const key = promptMsg ? createHash('sha256').update(promptMsg.content).digest('hex').slice(0, 16) : null;
+          slowState = key ? sessionSlowFallback.get(key) || null : null;
+        }
+        const slowLine = slowState?.summary ? formatSlowCallLine(slowState.summary()) : '';
+        console.log(C.dim(`  [call] call=${narrationOpts?.callPurpose || (narrationOpts?.internal ? 'internal' : 'task')} wait=${waitS.toFixed(2)}s route=${route}${why}${slowLine}`));
       }
     }
   };
