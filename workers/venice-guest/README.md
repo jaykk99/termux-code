@@ -24,7 +24,7 @@ budget on the Worker egress IP.
 
 ```
 GET  /   -> { ok, service: "venice-guest", model, default, models: [{ id, label, default? }],
-             capStrategy: "park-15m-no-rotation", capParkMs, parked, retryAfterMs }
+             capStrategy: "park-on-cap", capParkMs, parked, retryAfterMs }
 POST /   { "prompt": "...", "model": "optional id/label/alias", "pinned"?: true }
          -> { ok, text, model } or { ok: false, error, capped, cappedUntil?, parked? }
 ```
