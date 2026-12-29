@@ -27,6 +27,7 @@ import {
 } from '../lib/grex-reachability.mjs';
 import {
   reserveNoSignupCall,
+  recordNoSignupUsage,
   noSignupCapsSnapshot,
   resetNoSignupCaps,
 } from '../lib/no-signup-routes.mjs';
@@ -342,7 +343,11 @@ test('GrexLabs reachability: blocked cache skips fast without provider call, sna
 
 test('daily capacity sum: per-model counters, shared source rows, Horde own row, /routes usage, /model-info and report lines', async () => {
   await withTempEnv(async ({ env }) => {
-    const start = Date.parse('2026-12-28T12:00:00Z');
+    // Use today's UTC day (the earlier hardcoded 2026-12-28 failed after the
+    // UTC day rolled over, because /model-info and the task report read today).
+    const now0 = Date.now();
+    const dayStart = Date.UTC(new Date(now0).getUTCFullYear(), new Date(now0).getUTCMonth(), new Date(now0).getUTCDate());
+    const start = Math.max(dayStart + 1, now0 - 10_000);
     const abGlm = routeModel('abliteratedai', 'glm-5.3-flash-abliterated');
     const gxGlm = routeModel('grexlabs', 'zhipu/glm-5.3:free');
     const fsModel = routeModel('freeseek', 'deepseek-flash');
@@ -351,14 +356,23 @@ test('daily capacity sum: per-model counters, shared source rows, Horde own row,
     const hordeGlmId = 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3';
     assert.ok(CAPACITY_SOURCES.find((s) => s.key === 'horde-glm-steam').modelIds.includes(hordeGlmId), 'Horde GLM Steam is listed in the capacity table');
 
+    const answer = async (provider, modelId, at) => {
+      assert.ok(await recordNoSignupUsage(provider, { env, now: at, modelId, reply: { text: 'real answer' }, answer: true }));
+    };
     assert.equal((await reserveNoSignupCall('abliteratedai', { env, now: start, modelId: abGlm.id })).ok, true);
+    await answer('abliteratedai', abGlm.id, start);
     assert.equal((await reserveNoSignupCall('abliteratedai', { env, now: start + 1000, modelId: abGlm.id })).ok, true);
+    await answer('abliteratedai', abGlm.id, start + 1000);
     for (let i = 0; i < 3; i += 1) {
       assert.equal((await reserveNoSignupCall('grexlabs', { env, now: start + i * 2000, modelId: gxGlm.id })).ok, true);
+      await answer('grexlabs', gxGlm.id, start + i * 2000);
     }
     assert.equal((await reserveNoSignupCall('freeseek', { env, now: start, modelId: fsModel.id })).ok, true);
+    await answer('freeseek', fsModel.id, start);
     assert.equal((await reserveNoSignupCall('freeseek', { env, now: start + 1000, modelId: fsModel.id })).ok, true);
+    await answer('freeseek', fsModel.id, start + 1000);
     assert.equal((await reserveNoSignupCall('ovh', { env, now: start, modelId: ovhModel.id })).ok, true);
+    await answer('ovh', ovhModel.id, start);
     assert.equal((await reserveNoSignupCall('vireonix', { env, now: start, modelId: vx.id })).ok, true);
     const hordeAnswer = await recordHordeGlmAnswer({ env, now: start, jobId: 'cap-horde-job-1', reply: { text: 'real Horde GLM answer', servedModel: hordeGlmId } });
     assert.equal(hordeAnswer.counted, true);
@@ -407,7 +421,7 @@ test('daily capacity sum: per-model counters, shared source rows, Horde own row,
     assert.match(usage, /\[glm\] Vireonix vireonix\/auto \(uncounted: MiniMax M3\.1 Flash auto router\) — used 1 today \(not counted\) · cap uncounted \(never counted toward either model\)/);
     assert.match(usage, /\[glm\] AI Horde GLM Steam 320B \(horde-glm-steam\) — used 1 today · cap no fixed daily cap \(filler; counted real answers only\)/);
     assert.match(usage, /\[deepseek\] freeseek deepseek-flash — used 2 today · cap 30\/day/);
-    assert.match(usage, /\[deepseek\] OVH AI Endpoints DeepSeek — used 1 today · cap 2,880\/day by rate \(paced 30s between calls\)/);
+    assert.match(usage, /\[deepseek\] OVH AI Endpoints DeepSeek — used 1 today · cap 2,880\/day by rate \(paced 31s between calls\)/);
     assert.match(usage, /No provider cap is bypassed and no key or signup is used/);
 
     const info = modelInfoLines(fsModel).join('\n');
@@ -425,7 +439,9 @@ test('round 3 fix: each model total equals the sum of its own counted rows; shar
     // One AbliteratedAI GLM call and one GrexLabs deepseek-id call. Both draw
     // down the shared pools; each model counts only its own model id.
     assert.equal((await reserveNoSignupCall('abliteratedai', { env, now, modelId: 'glm-5.3-flash-abliterated' })).ok, true);
+    await recordNoSignupUsage('abliteratedai', { env, now, modelId: 'glm-5.3-flash-abliterated', reply: { text: 'OK' }, answer: true });
     assert.equal((await reserveNoSignupCall('grexlabs', { env, now, modelId: 'deepseek/deepseek-v4:free' })).ok, true);
+    await recordNoSignupUsage('grexlabs', { env, now, modelId: 'deepseek/deepseek-v4:free', reply: { text: 'OK' }, answer: true });
     const snap = await capacitySnapshot({ env, now });
     const glmRows = snap.models.glm.sources.filter((s) => s.counted !== false);
     const dsRows = snap.models.deepseek.sources.filter((s) => s.counted !== false);
@@ -447,6 +463,7 @@ test('round 3: blocked GrexLabs cache shows blocked with time left, never ready'
     // One request already used today; a reachability cache entry recorded
     // blocked must still show blocked (not ready) on that row.
     assert.equal((await reserveNoSignupCall('grexlabs', { env, now, modelId: 'zhipu/glm-5.3:free' })).ok, true);
+    await recordNoSignupUsage('grexlabs', { env, now, modelId: 'zhipu/glm-5.3:free', reply: { text: 'real answer' }, answer: true });
     await recordGrexReachability({
       reachable: false,
       status: 403,

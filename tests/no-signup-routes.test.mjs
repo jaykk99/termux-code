@@ -410,6 +410,8 @@ test('OVH AI Endpoints is keyless, last fallback, 2/min with 2 MB payload and sh
     });
 
     // A 429 puts OVH in a short cooldown and failover moves on, not a day cap.
+    // Pacing itself is covered in the round-2 test; avoid a real 31s wait here.
+    env.TERMUX_CODE_OVH_PACE_MS = '0';
     const calls = [];
     const out = await completeWithFailover([ov, ab], [{ role: 'user', content: 'hi' }], async (m) => {
       calls.push(m.provider);

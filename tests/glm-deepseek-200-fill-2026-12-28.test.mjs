@@ -19,6 +19,7 @@ import {
   markNoSignupCapped,
   markNoSignupPoolEmpty,
   reserveNoSignupCall,
+  recordNoSignupUsage,
 } from '../lib/no-signup-routes.mjs';
 import { recordGrexReachability } from '../lib/grex-reachability.mjs';
 import { capacitySnapshot, capacityTodayLine, routesUsageLines, CAPACITY_SOURCES, DAILY_TARGET } from '../lib/model-capacity.mjs';
@@ -215,7 +216,7 @@ test('Horde filler batch: max 3 concurrent, separate Horde job ids, skipped whil
   });
 });
 
-test('DeepSeek plan: shared + freeseek cover first 150, OVH last and paced 2/min at 30s spacing (no burst)', async () => {
+test('DeepSeek plan: shared + freeseek cover first 150, OVH last and paced 2/min at 31s spacing (no burst)', async () => {
   await withTempEnv(async ({ env }) => {
     const now = Date.parse('2026-12-28T12:00:00Z');
     const plan = await dailyPlan({ family: 'deepseek', env, now });
@@ -225,13 +226,13 @@ test('DeepSeek plan: shared + freeseek cover first 150, OVH last and paced 2/min
     assert.equal(plan.steps[2].modelId, 'deepseek-flash');
     assert.equal(plan.steps[3].modelId, OVH_DEEPSEEK_MODEL_ID);
     assert.equal(plan.steps[3].role, 'paced-bonus');
-    assert.equal(plan.steps[3].paceMs, 30_000);
+    assert.equal(plan.steps[3].paceMs, 31_000);
     assert.equal(plan.steps[3].available, false, 'OVH is held while the other DeepSeek sources (first 150) are available');
     assert.match(plan.steps[3].reason, /first 150/);
     assert.equal(plan.steps[0].cap + plan.steps[1].cap + plan.steps[2].cap, 150, 'other DeepSeek sources cover the first 150');
     assert.equal(plan.confirmedCaps, 3030);
 
-    // Virtual clock: 4 OVH calls must wait 30s between calls (2/min) instead of bursting.
+    // Virtual clock: 4 OVH calls must wait 31s between calls (2/min) instead of bursting.
     let clock = Date.parse('2026-12-28T12:05:00Z');
     const nowFn = () => clock;
     const sleeps = [];
@@ -240,11 +241,12 @@ test('DeepSeek plan: shared + freeseek cover first 150, OVH last and paced 2/min
     for (let i = 0; i < 4; i += 1) {
       const res = await reserveOvhPaced({ env, now: nowFn, sleep });
       assert.equal(res.ok, true, JSON.stringify(res));
+      await recordNoSignupUsage('ovh', { env, now: clock, modelId: OVH_DEEPSEEK_MODEL_ID, reply: { text: 'OK' }, answer: true });
       times.push(clock);
     }
-    assert.deepEqual(sleeps, [30_000, 30_000, 30_000], 'one 30s wait between each of 4 calls');
+    assert.deepEqual(sleeps, [31_000, 31_000, 31_000], 'one 31s wait between each of 4 calls');
     for (let i = 1; i < times.length; i += 1) {
-      assert.ok(times[i] - times[i - 1] >= 30_000, 'calls at least 30s apart');
+      assert.ok(times[i] - times[i - 1] >= 31_000, 'calls at least 31s apart');
     }
     const snap = await capacitySnapshot({ env, now: clock });
     const ds = snap.models.deepseek;
@@ -268,9 +270,10 @@ test('DeepSeek daily fill: fast sources parked/skipped -> OVH paced live batch a
     let clock = now;
     const fakeComplete = async (model) => {
       calls.push({ provider: model.provider, modelId: model.id, hasNoSignupReserved: true });
+      await recordNoSignupUsage(model.provider, { env, now: clock, modelId: model.id, reply: { text: 'OK' }, answer: true });
       return { text: 'OK', servedModel: model.id, usage: { total_tokens: 2 } };
     };
-    env.TERMUX_CODE_OVH_PACE_MS = '30000';
+    env.TERMUX_CODE_OVH_PACE_MS = '31000';
     const batch = await runDailyFillBatch({
       family: 'deepseek',
       count: 2,
@@ -284,10 +287,10 @@ test('DeepSeek daily fill: fast sources parked/skipped -> OVH paced live batch a
     const snap = await capacitySnapshot({ env, now: clock });
     assert.equal(snap.models.deepseek.used, 2);
     assert.equal(snap.models.deepseek.leftToTarget, 198);
-    assert.ok(clock - clockBase >= 30_000, 'second OVH call paced at least 30s after the first');
+    assert.ok(clock - clockBase >= 31_000, 'second OVH call paced at least 31s after the first');
     const usage = (await routesUsageLines({ env, now: clock })).join('\n');
     assert.match(usage, /DeepSeek V4\.1 Flash: 2 used today · 198 left to 200/);
-    assert.match(usage, /OVH AI Endpoints DeepSeek — used 2 today · cap 2,880\/day by rate \(paced 30s between calls\)/);
+    assert.match(usage, /OVH AI Endpoints DeepSeek — used 2 today · cap 2,880\/day by rate \(paced 31s between calls\)/);
   });
 });
 
@@ -335,13 +338,20 @@ test('OVH long Retry-After (yearly limit) is respected: one 429 parks it until r
 test('/routes usage: per-model used, every real source with cap, left to 200, Vireonix never counted', async () => {
   await withTempEnv(async ({ env }) => {
     const now = Date.parse('2026-12-28T12:00:00Z');
-    assert.equal((await reserveNoSignupCall('abliteratedai', { env, now, modelId: 'glm-5.3-flash-abliterated' })).ok, true);
-    assert.equal((await reserveNoSignupCall('abliteratedai', { env, now, modelId: 'deepseek-v4.1-flash-abliterated' })).ok, true);
-    assert.equal((await reserveNoSignupCall('grexlabs', { env, now, modelId: 'zhipu/glm-5.3:free' })).ok, true);
-    assert.equal((await reserveNoSignupCall('grexlabs', { env, now, modelId: 'deepseek/deepseek-v4:free' })).ok, true);
-    assert.equal((await reserveNoSignupCall('freeseek', { env, now, modelId: 'deepseek-flash' })).ok, true);
-    assert.equal((await reserveNoSignupCall('ovh', { env, now, modelId: OVH_DEEPSEEK_MODEL_ID })).ok, true);
-    assert.equal((await reserveNoSignupCall('vireonix', { env, now, modelId: 'auto' })).ok, true);
+    for (const [provider, modelId] of [
+      ['abliteratedai', 'glm-5.3-flash-abliterated'],
+      ['abliteratedai', 'deepseek-v4.1-flash-abliterated'],
+      ['grexlabs', 'zhipu/glm-5.3:free'],
+      ['grexlabs', 'deepseek/deepseek-v4:free'],
+      ['freeseek', 'deepseek-flash'],
+      ['ovh', OVH_DEEPSEEK_MODEL_ID],
+      ['vireonix', 'auto'],
+    ]) {
+      assert.equal((await reserveNoSignupCall(provider, { env, now, modelId })).ok, true);
+      if (provider !== 'vireonix') {
+        assert.ok(await recordNoSignupUsage(provider, { env, now, modelId, reply: { text: 'OK' }, answer: true }));
+      }
+    }
     await recordHordeGlmAnswer({ env, now, jobId: 'usage-horde-1', reply: { text: 'real Horde GLM answer' } });
     await recordHordeGlmAnswer({ env, now, jobId: 'usage-horde-2', reply: { text: 'second Horde GLM answer' } });
 
@@ -387,8 +397,8 @@ test('/routes usage: per-model used, every real source with cap, left to 200, Vi
     assert.match(usage, /\[deepseek\] AbliteratedAI public trial — used 1 today for deepseek · shared pool total 2\/20 across both models · cap 20\/day/);
     assert.match(usage, /\[deepseek\] GrexLabs free \(GLM\/DeepSeek\) — used 1 today for deepseek · shared pool total 2\/100 across both models · cap 100\/day/);
     assert.match(usage, /\[deepseek\] freeseek deepseek-flash — used 1 today · cap 30\/day/);
-    assert.match(usage, /\[deepseek\] OVH AI Endpoints DeepSeek — used 1 today · cap 2,880\/day by rate \(paced 30s between calls\)/);
-    assert.match(usage, /DeepSeek -> AbliteratedAI DS \+ GrexLabs DS \+ freeseek cover the first 150, then OVH 2\/min paced at least 30s apart/);
+    assert.match(usage, /\[deepseek\] OVH AI Endpoints DeepSeek — used 1 today · cap 2,880\/day by rate \(paced 31s between calls\)/);
+    assert.match(usage, /DeepSeek -> AbliteratedAI DS \+ GrexLabs DS \+ freeseek cover the first 150, then OVH 2\/min paced at least 31s apart/);
     assert.match(usage, /every non-GLM\/non-DeepSeek route are never counted/);
     assert.match(usage, /No provider cap is bypassed and no key or signup is used/);
 

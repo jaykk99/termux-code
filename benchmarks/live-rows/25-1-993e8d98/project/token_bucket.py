@@ -24,6 +24,14 @@ class TokenBucket:
         self._last_refill = datetime.now()
         self._lock = asyncio.Lock()
 
+    def is_empty(self) -> bool:
+        """True when fewer than one token is available right now (no await)."""
+        now = datetime.now()
+        elapsed = (now - self._last_refill).total_seconds()
+        self._balance = min(self.capacity, self._balance + elapsed * self.rate)
+        self._last_refill = now
+        return self._balance < 1.0
+
     async def consume(self, tokens: float = 1.0, timeout: Optional[float] = None) -> bool:
         """
         Consume `tokens` from the bucket.
@@ -67,9 +75,20 @@ class AsyncTokenBucket:
         self._bucket = TokenBucket(capacity, rate)
         self._semaphore = asyncio.Semaphore(1)
 
+    def is_empty(self) -> bool:
+        """True when fewer than one token is available right now (no await)."""
+        now = datetime.now()
+        elapsed = (now - self._last_refill).total_seconds()
+        self._balance = min(self.capacity, self._balance + elapsed * self.rate)
+        self._last_refill = now
+        return self._balance < 1.0
+
     async def consume(self, tokens: float = 1.0, timeout: Optional[float] = None) -> bool:
         async with self._semaphore:
             return await self._bucket.consume(tokens, timeout)
+
+    def is_empty(self) -> bool:
+        return self._bucket.is_empty()
 
     @property
     def balance(self) -> float:

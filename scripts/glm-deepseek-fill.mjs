@@ -11,7 +11,7 @@
  * is under 200, Horde GLM Steam filler runs (max 3 concurrent, separate Horde
  * job ids, anonymous, real answers only counted).
  * DeepSeek: AbliteratedAI + GrexLabs + freeseek first (the first 150), then
- * OVH DeepSeek paced at least 30s apart (2/min) so burst 429s do not waste it.
+ * OVH DeepSeek paced at least 31s apart (2/min) so burst 429s do not waste it.
  *
  * No key, no signup, no local weights, no provider-cap bypass. Uses the same
  * no-signup caps/usage files as the app (set HOME or TERMUX_CODE_* to isolate).
@@ -22,7 +22,11 @@ import { routesUsageLines } from '../lib/model-capacity.mjs';
 import { runDailyFillBatch } from '../lib/model-daily-plan.mjs';
 
 function parseArgs(argv) {
-  const out = { family: 'both', glmCount: 6, dsCount: 4, concurrency: 3, prompt: null, outFile: null, paceMs: null, hordeConcurrency: null, maxOvhWaitMs: null, hordeBudgetMs: null };
+  const out = {
+    family: 'both', glmCount: 6, dsCount: 4, concurrency: 3, prompt: null, outFile: null,
+    paceMs: null, hordeConcurrency: null, maxOvhWaitMs: null, hordeBudgetMs: null,
+    untilDone: false, sliceSize: null, sliceDelayMs: null, maxSlices: null, maxZeroSlices: null,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => argv[++i];
@@ -37,6 +41,11 @@ function parseArgs(argv) {
     else if (a === '--pace-ms') out.paceMs = Number(next());
     else if (a === '--max-ovh-wait-ms') out.maxOvhWaitMs = Number(next());
     else if (a === '--horde-budget-ms') out.hordeBudgetMs = Number(next());
+    else if (a === '--until-done') out.untilDone = true;
+    else if (a === '--slice-size') out.sliceSize = Number(next());
+    else if (a === '--slice-delay-ms') out.sliceDelayMs = Number(next());
+    else if (a === '--max-slices') out.maxSlices = Number(next());
+    else if (a === '--max-zero-slices') out.maxZeroSlices = Number(next());
     else if (a === '--help' || a === '-h') { out.help = true; }
     else throw new Error(`Unknown argument: ${a}`);
   }
@@ -66,7 +75,7 @@ function logResult(r) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('Usage: node scripts/glm-deepseek-fill.mjs [--family glm|deepseek|both] [--glm-count 6] [--ds-count 4] [--concurrency 3] [--prompt "..."] [--out result.json]');
+    console.log('Usage: node scripts/glm-deepseek-fill.mjs [--family glm|deepseek|both] [--glm-count 6] [--ds-count 4] [--concurrency 3] [--prompt "..."] [--until-done] [--slice-size 3] [--slice-delay-ms 5000] [--max-slices 60] [--max-zero-slices 6] [--out result.json]');
     return;
   }
   const env = process.env;
@@ -75,17 +84,25 @@ async function main() {
   const families = args.family === 'both' ? ['glm', 'deepseek'] : [args.family];
   for (const family of families) {
     const count = family === 'glm' ? args.glmCount : args.dsCount;
-    if (!Number.isFinite(count) || count <= 0) continue;
-    console.error(`[fill] starting ${family} count=${count} concurrency=${args.concurrency}`);
+    if (!args.untilDone && (!Number.isFinite(count) || count <= 0)) continue;
+    console.error(`[fill] starting ${family} ${args.untilDone ? 'until 200/200' : `count=${count}`} concurrency=${args.concurrency}`);
     const batch = await runDailyFillBatch({
       family,
       count: Math.floor(count),
       env,
       prompt: args.prompt || undefined,
       concurrency: Number.isFinite(args.concurrency) && args.concurrency >= 1 ? Math.floor(args.concurrency) : 3,
+      untilTarget: args.untilDone === true,
+      ...(Number.isFinite(args.sliceSize) && args.sliceSize >= 1 ? { sliceSize: Math.floor(args.sliceSize) } : {}),
+      ...(Number.isFinite(args.sliceDelayMs) && args.sliceDelayMs >= 0 ? { sliceDelayMs: Math.floor(args.sliceDelayMs) } : {}),
+      ...(Number.isFinite(args.maxSlices) && args.maxSlices >= 1 ? { maxSlices: Math.floor(args.maxSlices) } : {}),
+      ...(Number.isFinite(args.maxZeroSlices) && args.maxZeroSlices >= 1 ? { maxZeroSlices: Math.floor(args.maxZeroSlices) } : {}),
       ...(Number.isFinite(args.maxOvhWaitMs) && args.maxOvhWaitMs > 0 ? { maxOvhWaitMs: Math.floor(args.maxOvhWaitMs) } : {}),
       ...(Number.isFinite(args.hordeBudgetMs) && args.hordeBudgetMs > 0 ? { hordeQueueBudgetMs: Math.floor(args.hordeBudgetMs) } : {}),
       onResult: logResult,
+      onSlice: ({ slice, completed, used, leftTo200, fillerUsed, reason }) => {
+        console.error(`[fill] ${family} slice=${slice} +${completed} used=${used}/200 left=${leftTo200} filler=${fillerUsed}${reason ? ` ${reason}` : ''}`);
+      },
     });
     batches.push(batch);
     console.error(`[fill] ${family} done: ${batch.completed}/${batch.countRequested} answered, used ${batch.usedBefore}->${batch.usedAfter}, left ${batch.leftAfter}`);

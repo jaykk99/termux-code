@@ -41,7 +41,7 @@ import { generatedSuitePresent, verifyGeneratedBuild, formatBuildSmokeLine, pars
 import { selectMixedPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { repairCall } from '../lib/tool-repair.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
-import { SlowFallbackState, formatSlowCallLine } from '../lib/slow-fallback.mjs';
+import { SlowFallbackState, formatSlowCallLine, slowPromptKeyFor } from '../lib/slow-fallback.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
 import { formatAppError, formatInferenceSuccess, formatProviderBusy, formatProviderUnavailable, formatRouteConfigured, routeFromFailure, safeErrorDetail, safeRouteLabel } from '../lib/error-clarity.mjs';
 import { safeFailureLine, sanitizeSurfaceLine, logFailureDetail } from '../lib/user-surface.mjs';
@@ -214,7 +214,7 @@ import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '
 import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/update-run.mjs';
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
-import { capacityTodayLine, routesUsageLines } from '../lib/model-capacity.mjs';
+import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
 import {
   SecretsVault, detectSecrets, redactDetected, scrubSecrets, parseSecretAsk, promptHidden, maskVaultValue,
   secretWarning, validSecretName, VAULT_WARNING,
@@ -1770,6 +1770,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let originalRequest = resumedResearch || resumedContinuation ? resumedTaskPrompt : currentRequest;
   const retainedTaskPrompt = isContinuationRequest(currentRequest) && originalRequest && !isContinuationRequest(originalRequest)
     ? originalRequest : '';
+  const slowFallbackPromptKey = slowPromptKeyFor({
+    taskPrompt: retainedTaskPrompt || originalRequest || currentRequest,
+    messages,
+    fallback: resumedTask?.prompt || resumedTask?.promptHash || '',
+    sessionId: agent.sessionId || currentSessionId || '',
+  });
   // Start notes (money brief, anchor, spec) belong with the task prompt, not
   // as a newer last user message that replaces the task as turnText and
   // auto-continue text.
@@ -2881,7 +2887,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     } else if (event.type === 'route-failed') {
       const failedRoute = routeLabel(event);
       const failedKind = providerFailureKind(event.error);
-      const rawFailedMessage = oneLine(renderError(event.error), 300) || String(event.error ?? 'unknown error');
+      const rawFailedMessage = oneLine(event.error?.plainLine || renderError(event.error), 300) || String(event.error ?? 'unknown error');
       const failedStatus = Number.isInteger(Number(event.status)) && Number(event.status) >= 100
         ? Number(event.status)
         : (Number.isInteger(Number(event.error?.status)) ? Number(event.error.status)
@@ -6393,6 +6399,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               budgetElapsedMs: walkElapsedMs(),
               seedHordeJobs: firstSliceStep ? (resumedTask?.hordeJobs || []) : [], // seed once, never re-poll a consumed job each step
               promptHash: resumedTask?.promptHash || null,
+              promptKey: slowFallbackPromptKey,
               // Stall watchdog: checkpoint the step BEFORE the stuck
               // route is cancelled, so the next route resumes exactly
               // here and a killed process still resumes with continue.
@@ -15144,9 +15151,10 @@ async function main(workspaceOverride = null) {
     const stickyPromptKey = stickyPromptMsg
       ? createHash('sha256').update(stickyPromptMsg.content).digest('hex').slice(0, 16)
       : (currentSessionId || 'session');
+    const providedSlowKey = String(narrationOpts?.promptKey || '').trim();
     let slowFallbackState = narrationOpts?.slowFallbackState || null;
     if (!slowFallbackState && !internal && !cfg.gateway && msgs === messages) {
-      const slowKey = stickyPromptKey || 'session';
+      const slowKey = providedSlowKey || stickyPromptKey || 'session';
       slowFallbackState = sessionSlowFallback.get(slowKey) || null;
       if (!slowFallbackState) {
         slowFallbackState = new SlowFallbackState({
@@ -15519,7 +15527,10 @@ async function main(workspaceOverride = null) {
           parentSignal: activeTurnSignal ?? activeTurnAbort?.signal,
         },
       );
-      callOutcome = { model: reply?.model ?? reply?.responseRoute ?? null };
+      callOutcome = {
+        model: reply?.model ?? reply?.responseRoute ?? null,
+        answer: String(reply?.text ?? '').trim(),
+      };
       return reply;
     } catch (err) {
       // The outer wait timer can fire before an in-flight attempt hands back a
@@ -15550,11 +15561,21 @@ async function main(workspaceOverride = null) {
         let slowState = narrationOpts?.slowFallbackState || null;
         if (!slowState) {
           const promptMsg = (Array.isArray(msgs) ? msgs : []).find((m) => m?.role === 'user' && typeof m.content === 'string');
-          const key = promptMsg ? createHash('sha256').update(promptMsg.content).digest('hex').slice(0, 16) : null;
+          const key = String(narrationOpts?.promptKey || '').trim()
+            || (promptMsg ? createHash('sha256').update(promptMsg.content).digest('hex').slice(0, 16) : null);
           slowState = key ? sessionSlowFallback.get(key) || null : null;
         }
         const slowLine = slowState?.summary ? formatSlowCallLine(slowState.summary()) : '';
-        console.log(C.dim(`  [call] call=${narrationOpts?.callPurpose || (narrationOpts?.internal ? 'internal' : 'task')} wait=${waitS.toFixed(2)}s route=${route}${why}${slowLine}`));
+        const errDetail = callOutcome?.err
+          ? String(callOutcome.err?.plainLine || renderError(callOutcome.err) || '').replace(/\s+/g, ' ').trim().slice(0, 180)
+          : '';
+        const whyFull = callOutcome?.err
+          ? ` reason=${providerFailureKind(callOutcome.err) || 'failed'}${errDetail ? ` (${errDetail})` : ''}`
+          : '';
+        const answerPreview = callOutcome?.answer
+          ? ` answer=${JSON.stringify(String(callOutcome.answer).replace(/\s+/g, ' ').trim().slice(0, 120))}`
+          : '';
+        console.log(C.dim(`  [call] call=${narrationOpts?.callPurpose || (narrationOpts?.internal ? 'internal' : 'task')} wait=${waitS.toFixed(2)}s route=${route}${whyFull}${answerPreview}${slowLine}`));
       }
     }
   };
@@ -15824,6 +15845,10 @@ async function main(workspaceOverride = null) {
       return;
     }
     if (name === 'routes') {
+      if (/--json\b/i.test(input)) {
+        console.log(JSON.stringify(await routesUsageJson({ env: process.env })));
+        return;
+      }
       const lines = await routesUsageLines({ env: process.env });
       for (const line of lines) console.log(C.dim(`  [routes] ${line}`));
       return;
@@ -17583,6 +17608,10 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/routes' || /^\/routes\s/.test(input)) {
+      if (/--json\b/i.test(input)) {
+        console.log(JSON.stringify(await routesUsageJson({ env: process.env })));
+        continue;
+      }
       const lines = await routesUsageLines({ env: process.env });
       console.log('\n' + box(lines.flatMap((line) => wrap(line, width() - 4)), { title: 'keyless routes usage' }) + '\n');
       continue;
@@ -17829,6 +17858,10 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/routes' || /^\/routes\s/.test(input)) {
+      if (/--json\b/i.test(input)) {
+        console.log(JSON.stringify(await routesUsageJson({ env: process.env })));
+        continue;
+      }
       const lines = await routesUsageLines({ env: process.env });
       console.log('\n' + box(lines.flatMap((line) => wrap(line, width() - 4)), { title: 'keyless routes usage' }) + '\n');
       continue;

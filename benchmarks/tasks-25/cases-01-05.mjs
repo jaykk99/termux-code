@@ -59,7 +59,7 @@ def main():
 if __name__ == '__main__':
     main()
 `;
-const C1_SCRAPER = `#!/usr/bin/env python3
+export const C1_SCRAPER = `#!/usr/bin/env python3
 """Resumable, rate-limited scraper: 2 requests/second token bucket, 5xx retry."""
 import argparse
 import json
@@ -78,11 +78,19 @@ class TokenBucket:
         self.tokens = capacity
         self.last = time.monotonic()
 
+    def _refill(self, now=None):
+        now = time.monotonic() if now is None else now
+        self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
+        self.last = now
+        return self.tokens
+
+    def is_empty(self):
+        """True when no whole token is available right now (no blocking)."""
+        return self._refill() < 1.0
+
     def acquire(self):
         while True:
-            now = time.monotonic()
-            self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
-            self.last = now
+            self._refill()
             if self.tokens >= 1.0:
                 self.tokens -= 1.0
                 return
