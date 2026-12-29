@@ -8,25 +8,23 @@ Browser Rendering and chats on the page.
 
 ## Models (verified live on Venice's guest page, 2026-12-21)
 
-These are the uncensored models a guest can actually pick and get a reply
-from. Each answered `PONG` live in a real browser:
+These are the two uncensored models the current Worker supports. Each answered
+`PONG` live in a real browser:
 
 | id | label | page flow |
 | --- | --- | --- |
 | `deepseek-v4-1-flash-uncensored` (default) | DeepSeek V4.1 Flash Uncensored | agent page `venice.ai/chat/agent/IsRbU9G` |
 | `olafangensan-glm-4.7-flash-heretic` | GLM 4.7 Flash Heretic | classic page `venice.ai/chat/classic` model picker |
-| `venice-uncensored-1-2` | Venice Uncensored 1.2 | classic page `venice.ai/chat/classic` model picker |
 
-The other uncensored/heretic models on the classic page are not listed:
-they ask for login ("Please Login or Create an account in order to access
-this text model") or require Pro. All models here share one guest budget on
-the Worker egress IP.
+Other uncensored/heretic models on the classic page are not listed unless
+they are verified as guest-accessible. Both models share one daily guest
+budget on the Worker egress IP.
 
 ## Use
 
 ```
 GET  /   -> { ok, service: "venice-guest", model, default, models: [{ id, label, default? }],
-             capStrategy: "park-on-cap", capParkMs, cappedUntil }
+             capStrategy: "park-on-cap", capParkMs, parked, retryAfterMs }
 POST /   { "prompt": "...", "model": "optional id/label/alias", "pinned"?: true }
          -> { ok, text, model } or { ok: false, error, capped, cappedUntil?, parked? }
 ```

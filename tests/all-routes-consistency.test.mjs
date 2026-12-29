@@ -13,12 +13,11 @@ import { autoContinueDecision, GENUINE_BLOCKERS } from '../lib/not-done.mjs';
 const M = (id, provider, auth, extra = {}) => ({ id, provider, auth, label: id, ...extra });
 
 describe('better models first everywhere', () => {
-  it('ranks the three venice-guest models DeepSeek, GLM 4.7, then Venice Uncensored', () => {
+  it('ranks the two supported venice-guest models DeepSeek and GLM 4.7', () => {
     const guest = directModels({}).filter((m) => m.provider === 'venice-guest');
-    assert.equal(guest.length, 3);
+    assert.equal(guest.length, 2);
     assert.equal(modelTier(M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'venice-guest', { free: true })), 3);
     assert.equal(modelTier(M('olafangensan-glm-4.7-flash-heretic', 'venice-guest', 'venice-guest', { free: true })), 3);
-    assert.equal(modelTier(M('venice-uncensored-1-2', 'venice-guest', 'venice-guest', { free: true })), 1);
     const plan = buildFailoverPlan(guest, null, { includeVeniceGuest: true }).filter((m) => m.provider === 'venice-guest');
     assert.deepEqual(buildFailoverPlan(guest, null), [], 'venice-guest is pin-only, never automatic');
     assert.deepEqual(plan.map((m) => m.id), guest.map((m) => m.id));
@@ -60,7 +59,6 @@ describe('better models first everywhere', () => {
     assert.deepEqual(guestOrder, [
       'deepseek-v4-1-flash-uncensored',
       'olafangensan-glm-4.7-flash-heretic',
-      'venice-uncensored-1-2',
     ]);
     assert.equal(ordered[0].id, '0bserverx/Qwen3.8-27B-Heretic:free');
   });

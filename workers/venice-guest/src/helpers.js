@@ -18,8 +18,8 @@ export const MODELS = Object.freeze([
 
 export const DEFAULT_MODEL_ID = "deepseek-v4-1-flash-uncensored";
 
-// Fresh browser per call. Cap triggers a new browser launch with a rotated
-// fingerprint instead of parking. No warm-page reuse.
+// Reuse one stable browser identity while the guest session is healthy.
+// On a shared guest cap, dispose it and park the Worker; never rotate identities.
 export const WORKER_TIMING = Object.freeze({
   maxPromptChars: 12000,
   bootWaitMs: 10000,
@@ -31,8 +31,8 @@ export const WORKER_TIMING = Object.freeze({
   rateLimitCooldownMs: 60000,
   replyRetries: 1,
   retryDelayMs: 1200,
-  // Cap no longer parks. Fresh browser + new fingerprint on next call.
-  capParkMs: 0,
+  // Respect the guest page's shared cap; stop launching browsers for 15 minutes.
+  capParkMs: 900000,
 });
 
 /** True when a failed Worker result is worth one retry. */
@@ -88,8 +88,58 @@ export function modelList() {
   }));
 }
 
-export function cleanReply(text) {
-  return String(text ?? "").replace(/\s+/g, " ").trim();
+const CHROME_LINES = new Set([
+  "Get Pro Access", "Ask anything privately...", "Sub-agent",
+  "Use Classic Chat", "Credit Sale", "Up to 50% off", "Invite & Earn $10",
+  "Venice Guest", "Search", "Agentic Chat", "Studio", "New", "Discover",
+  "Minds", "More", "Folders", "Chats",
+  "Classic Chat", "Try Agentic Chat", "New chat", "Copy", "Share", "Retry",
+]);
+
+const MODEL_LABELS = new Set(MODELS.map((model) => model.label));
+
+/**
+ * Extract the reply text from the rendered page body.
+ *
+ * Preserve the reply's own lines exactly (indentation is code, and a
+ * <tool_call> write_file body trimmed line-by-line is broken Python).
+ * Only page chrome, the prompt itself and classic-page model/time
+ * labels are dropped. `classic: true` also strips the classic chat's
+ * "<model label> / 1.35s / Thought Process" header and trailing model
+ * button label.
+ */
+export function cleanReply(bodyText, prompt = '', { classic = false, modelLabel = null } = {}) {
+  const lines = String(bodyText || "").split("\n");
+  const promptLineList = String(prompt).split("\n").map((l) => l.trim()).filter(Boolean);
+  const promptLines = new Set(promptLineList.filter((l) => l.length >= 20));
+  const lastPromptLine = promptLineList[promptLineList.length - 1];
+  // The reply follows the rendered user message. Anchor on the last
+  // prompt line when it rendered whole; fall back to the last long
+  // prompt line that appears (the page may collapse the message).
+  let start = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].trim() === lastPromptLine) { start = i; break; }
+  }
+  if (start === -1) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (promptLines.has(lines[i].trim())) { start = i; break; }
+    }
+  }
+  const after = start === -1 ? lines : lines.slice(start + 1);
+  const kept = [];
+  for (const line of after) {
+    const trimmed = line.trim();
+    if (CHROME_LINES.has(trimmed)) continue;
+    if (trimmed === modelLabel || (classic && MODEL_LABELS.has(trimmed))) continue;
+    if (start === -1 && (promptLines.has(trimmed) || (classic && trimmed && promptLineList.includes(trimmed)))) continue;
+    if (/^Worked for .*· \d+ steps?$/.test(trimmed)) continue;
+    if (/^Worked for < 1s/.test(trimmed)) continue;
+    if (/^(?:Thinking|Working|Generating)[.…]*$/.test(trimmed)) continue;
+    if (/^\d+(?:\.\d+)?s$/.test(trimmed)) continue;
+    if (/^Thought Process[.…]*$/i.test(trimmed)) continue;
+    kept.push(line.replace(/\s+$/, ""));
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export function cappedResult() {

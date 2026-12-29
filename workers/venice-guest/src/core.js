@@ -12,31 +12,6 @@ import {
   workerFailureText,
 } from "./helpers.js";
 
-// Rotate fingerprint + fresh browser every 8 replies.
-// Venice counts ~8 against the connection; a new browser with a new
-// fingerprint is the next best lever from a single Worker.
-
-const ROTATE_EVERY = 8;
-
-const FINGERPRINTS = Object.freeze([
-  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", viewport: { width: 1366, height: 768 }, timezone: "America/New_York", locale: "en-US" },
-  { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", viewport: { width: 1440, height: 900 }, timezone: "America/Los_Angeles", locale: "en-US" },
-  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", viewport: { width: 1920, height: 1080 }, timezone: "Europe/London", locale: "en-GB" },
-  { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15", viewport: { width: 1512, height: 982 }, timezone: "America/Chicago", locale: "en-US" },
-  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0", viewport: { width: 1280, height: 800 }, timezone: "Europe/Berlin", locale: "en-US" },
-  { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", viewport: { width: 1600, height: 900 }, timezone: "America/Denver", locale: "en-US" },
-]);
-
-let callCount = 0;
-let fpIndex = 0;
-let currentBrowser = null;
-let currentPage = null;
-
-function nextFingerprint() {
-  const fp = FINGERPRINTS[fpIndex % FINGERPRINTS.length];
-  fpIndex += 1;
-  return fp;
-}
 
 export function createVeniceGuestCore({
   launchBrowser,
@@ -54,6 +29,10 @@ export function createVeniceGuestCore({
   const POLL_MS = timing.pollMs;
   const STABLE_POLLS = timing.stablePolls;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
+  let callCount = 0;
+  let currentBrowser = null;
+  let currentPage = null;
+  let parkUntil = 0;
 
   async function disposeBrowser() {
     if (currentBrowser) {
@@ -64,17 +43,13 @@ export function createVeniceGuestCore({
   }
 
   async function ensureBrowser(env) {
-    callCount += 1;
-    const shouldRotate = !currentBrowser || (callCount % ROTATE_EVERY === 0);
-    if (shouldRotate) {
-      await disposeBrowser();
-      const fp = nextFingerprint();
+    if (!currentBrowser) {
       currentBrowser = await launchBrowser(env, { keep_alive: KEEP_ALIVE_MS });
       currentPage = await currentBrowser.newPage();
-      await currentPage.setViewport(fp.viewport);
-      await currentPage.setUserAgent(fp.ua);
-      try { await currentPage.emulateTimezone(fp.timezone); } catch { /* best effort */ }
-      try { await currentPage.setExtraHTTPHeaders({ "Accept-Language": fp.locale }); } catch { /* best effort */ }
+      await currentPage.setViewport({ width: 1366, height: 768 });
+      await currentPage.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+      try { await currentPage.emulateTimezone("America/Winnipeg"); } catch { /* best effort */ }
+      try { await currentPage.setExtraHTTPHeaders({ "Accept-Language": "en-CA,en;q=0.9" }); } catch { /* best effort */ }
     }
     return currentPage;
   }
@@ -120,7 +95,7 @@ export function createVeniceGuestCore({
     await page.keyboard.press("Enter");
   }
 
-  async function waitForReply(page) {
+  async function waitForReply(page, prompt, model) {
     const start = now();
     let reply = "";
     let stable = 0;
@@ -140,7 +115,7 @@ export function createVeniceGuestCore({
       }
       await sleepImpl(POLL_MS);
     }
-    return { ok: true, text: cleanReply(reply) };
+    return { ok: true, text: cleanReply(reply, prompt, { classic: model.flow === "classic", modelLabel: model.label }) };
   }
 
   async function handleFetch(request, env) {
@@ -150,8 +125,11 @@ export function createVeniceGuestCore({
         service: "venice-guest",
         model: DEFAULT_MODEL_ID,
         models: modelList(),
-        capStrategy: "rotate-every-8",
-        rotateEvery: ROTATE_EVERY,
+        capStrategy: "park-on-cap",
+        capParkMs: Math.max(0, Number(timing.capParkMs) || 0),
+        parked: parkUntil > now(),
+        retryAfterMs: Math.max(0, parkUntil - now()),
+        cappedUntil: parkUntil || null,
         callCount,
       }), { headers: { "content-type": "application/json" } });
     }
@@ -160,6 +138,16 @@ export function createVeniceGuestCore({
     }
     let body;
     try { body = await request.json(); } catch { body = {}; }
+    if (parkUntil > now()) {
+      return new Response(JSON.stringify({
+        ok: false, capped: true, parked: true,
+        error: "daily limit reached; parked 15 min (no rotation)",
+        retryAfterMs: Math.max(0, parkUntil - now()),
+        cappedUntil: parkUntil || null,
+        ...(body?.pinned === true ? { pinned: true } : {}),
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (parkUntil) parkUntil = 0;
     const modelId = resolveModelId(body.model);
     if (!modelId) {
       return new Response(JSON.stringify({ ok: false, error: "unsupported model", models: modelList() }), { status: 400, headers: { "content-type": "application/json" } });
@@ -170,6 +158,7 @@ export function createVeniceGuestCore({
       return new Response(JSON.stringify({ ok: false, error: "prompt required" }), { status: 400, headers: { "content-type": "application/json" } });
     }
 
+    callCount += 1;
     const page = await ensureBrowser(env);
     try {
       const url = model.flow === "agent" ? AGENT_URL : CLASSIC_URL;
@@ -182,10 +171,17 @@ export function createVeniceGuestCore({
         return new Response(JSON.stringify({ ok: false, error: "model not selectable" }), { status: 502, headers: { "content-type": "application/json" } });
       }
       await sendPrompt(page, prompt);
-      const result = await waitForReply(page);
+      const result = await waitForReply(page, prompt, model);
       if (result.capped) {
+        parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
         await disposeBrowser();
-        return new Response(JSON.stringify({ ok: false, capped: true, error: result.error, rotated: true }), { status: 200, headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({
+          ok: false, capped: true, parked: parkUntil > now(),
+          error: `${result.error}; parked 15 min (no rotation)`,
+          retryAfterMs: Math.max(0, parkUntil - now()),
+          cappedUntil: parkUntil || null,
+          ...(body?.pinned === true ? { pinned: true } : {}),
+        }), { status: 200, headers: { "content-type": "application/json" } });
       }
       return new Response(JSON.stringify({ ok: true, text: result.text, model: modelId, callCount }), { headers: { "content-type": "application/json" } });
     } catch (err) {
@@ -194,5 +190,14 @@ export function createVeniceGuestCore({
     }
   }
 
-  return { fetch: handleFetch };
+  function health() {
+    return {
+      capped: parkUntil > now(),
+      capStrategy: "park-on-cap",
+      cappedUntil: parkUntil || null,
+      callCount,
+    };
+  }
+
+  return { fetch: handleFetch, health };
 }

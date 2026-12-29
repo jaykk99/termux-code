@@ -73,18 +73,16 @@ describe('directModels()', () => {
     assert.ok(!alignedKeyed.includes('anthropic'));
   });
 
-  it('lists the three live-verified Venice guest models by default (keyless, default URL set)', () => {
+  it('lists the two configured Venice guest models by default (keyless, default URL set)', () => {
     const models = directModels(EMPTY_ENV);
     const guest = models.filter((m) => m.provider === 'venice-guest');
-    assert.equal(guest.length, 3);
+    assert.equal(guest.length, 2);
     assert.deepEqual(guest.map((m) => m.id), [
       'deepseek-v4-1-flash-uncensored',
       'olafangensan-glm-4.7-flash-heretic',
-      'venice-uncensored-1-2',
     ]);
     assert.equal(guest[0].label, 'DeepSeek V4.1 Flash Uncensored (Venice guest)');
     assert.equal(guest[1].label, 'GLM 4.7 Flash Heretic (Venice guest)');
-    assert.equal(guest[2].label, 'Venice Uncensored 1.2 (Venice guest)');
     for (const m of guest) {
       assert.equal(m.auth, 'venice-guest');
       assert.equal(m.free, true);
