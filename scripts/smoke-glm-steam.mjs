@@ -17,6 +17,6 @@ console.log(JSON.stringify({
   error: result.error || null,
 }, null, 2));
 
-if (result.ok !== true || !/\\bPONG\\b/i.test(String(result.answer || ''))) {
+if (result.ok !== true || !/PONG/i.test(String(result.answer || ''))) {
   process.exitCode = 1;
 }
