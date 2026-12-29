@@ -1,15 +1,16 @@
 name: one-shot GLM Steam live smoke
 
 on:
-  push:
+  pull_request:
     branches:
-      - smoke/glm-steam-live-2026-12-29
+      - main
 
 permissions:
   contents: read
 
 jobs:
   glm-steam:
+    if: github.head_ref == 'smoke/glm-steam-live-2026-12-29'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
