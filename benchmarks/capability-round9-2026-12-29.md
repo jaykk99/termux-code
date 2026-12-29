@@ -14,14 +14,14 @@ of the live battery:
 
 | Model | Uncensored today / 200 | Left to 200 | Normal-fallback today (not counted) | Uncensored sources |
 |---|---:|---:|---:|---|
-| GLM 5.3 Flash | 163 | 37 | 0 | AbliteratedAI `glm-5.3-flash-abliterated` (3, cap 20/day, 403 trial verification, resting until 00:00 UTC) + AI Horde GLM Steam filler (160, uncapped single worker) |
+| GLM 5.3 Flash | 166 | 34 | 0 | AbliteratedAI `glm-5.3-flash-abliterated` (3, cap 20/day, 403 trial verification, resting until 00:00 UTC) + AI Horde GLM Steam filler (163, uncapped single worker) |
 | DeepSeek V4.1 Flash | 0 | 200 | 0 | AbliteratedAI `deepseek-v4.1-flash-abliterated` (0, shared 20/day pool, capped/403; no other keyless uncensored source → fixed shortfall 180/day) |
 
 Normal failover labels (never counted): GrexLabs `grexlabs` (ready at snapshot,
 0 used, normal), freeseek (normal, 0 used), OVH AI Endpoints standard (in
 cooldown, parked, 0 used, normal), Vireonix `vireonix/auto` (1 uncounted,
-MiniMax auto router). Snapshot time: 15:23 UTC; GLM filler was still running
-and had reached 163/200 (filler=160).
+MiniMax auto router). Snapshot time: 15:26 UTC; GLM filler was still running
+and had reached 166/200 (filler=163).
 
 GLM Horde filler: `scripts/glm-deepseek-fill.mjs --family glm --until-done
 --concurrency 3 --slice-size 3 --slice-delay-ms 5000 --max-slices 200
