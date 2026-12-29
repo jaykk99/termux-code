@@ -1,0 +1,38 @@
+name: targeted Venice guest regressions
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  targeted:
+    if: github.head_ref == 'smoke/venice-targeted-2026-12-29'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Run Venice, routing and failover regression tests
+        run: >-
+          node --test
+          tests/audit-473.test.mjs
+          tests/audit-484-provider.test.mjs
+          tests/audit-485.test.mjs
+          tests/defaults-guard.test.mjs
+          tests/models.test.mjs
+          tests/all-routes-consistency.test.mjs
+          tests/endless-guest.test.mjs
+          tests/venice-guest.test.mjs
+          tests/venice-guest-model-state.test.mjs
+          tests/venice-guest-core.test.mjs
+          tests/venice-guest-worker.test.mjs
+          tests/failover.test.mjs
+          tests/agent.test.mjs
