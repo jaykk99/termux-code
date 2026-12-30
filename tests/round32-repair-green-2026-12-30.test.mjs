@@ -53,7 +53,9 @@ test('round32 job1: syntax error parses file and line so repair fixes the test f
     slice: { index: 1, total: 3, title: 'core', testCommand: 'node --test tests/site.test.js', files: ['src/site.mjs', 'tests/site.test.js'] },
     failure: f, attempt: 1, maxAttempts: 3,
   });
-  assert.match(prompt.split('\n')[0], /^REPAIR STEP 1 of 3 — TOP INSTRUCTION: Fix the syntax error in tests\/site\.test\.js:10 first, before any new code\./);
+  assert.equal(f.line, 10);
+  assert.equal(f.column, 1);
+  assert.match(prompt.split('\n')[0], /^REPAIR STEP 1 of 3 — TOP INSTRUCTION: Fix the syntax error in tests\/site\.test\.js:10:1 first, before any new code\./);
   assert.match(prompt, /Fix tests\/site\.test\.js first, before any new code/);
   assert.doesNotMatch(prompt, /Original task \(all requirements still apply\)/);
 });
@@ -67,7 +69,7 @@ test('round32 job1: assertion parses file, line, expected and actual', () => {
   assert.equal(f.expected, '4');
   assert.equal(f.actual, '3');
   const prompt = buildRepairPrompt({ slice: { index: 1, total: 3, testCommand: 'node --test tests/a.test.js' }, failure: f });
-  assert.match(prompt.split('\n')[0], /Fix the failing assertion in tests\/a\.test\.js:12 first: expected 4, actual 3/);
+  assert.match(prompt.split('\n')[0], /Fix the failing assertion in tests\/a\.test\.js:12:3 first: expected 4, actual 3/);
   assert.match(prompt, /Expected: 4/);
   assert.match(prompt, /Actual: 3/);
 });

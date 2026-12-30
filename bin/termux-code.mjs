@@ -36,7 +36,7 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, testResultLabel, slicesSummaryLines } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines } from '../lib/slices.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -18571,7 +18571,7 @@ async function main(workspaceOverride = null) {
             const slice = slicePlan.slices[si];
             const remainingBefore = overallDeadline - Date.now();
             if (remainingBefore <= 2000) {
-              recordSlice(slice, { counted: false, lines: 0, repairs: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
+              recordSlice(slice, { counted: false, lines: 0, repairs: [], fixers: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
               continue;
             }
             if (si > 0) messages.push({ role: 'user', content: slice.prompt });
@@ -18590,14 +18590,91 @@ async function main(workspaceOverride = null) {
               autoContinue: false,
               sliceMode: true,
             });
-            let { test, testOutput } = runSliceTest(slice, sliceBudget);
+            let testState = runSliceTest(slice, sliceBudget);
             const repairs = [];
-            // Round 32: repair failing independent tests inside this slice,
-            // up to 3 repair steps, while the slice budget remains.
-            for (let attempt = 1; !test.ok && attempt <= MAX_REPAIR_STEPS; attempt += 1) {
+            const fixers = [];
+            const fixerAttempts = new Set();
+            const sourceLinesAdded = () => addedLinesForFiles(beforeFiles, workspaceSnapshots(root), [slice.sourceFile]);
+            // Round 33: deterministic pre-repair fixers run before any model
+            // repair and after every failed independent test.
+            const runFixers = async () => {
+              for (let guard = 0; guard < 4 && !testState.test.ok; guard += 1) {
+                const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
+                if (budgetLeft <= 2000) break;
+                const testAbs = path.join(root, slice.testFile);
+                const sourceAbs = path.join(root, slice.sourceFile);
+                const beforeLabel = testResultLabel(testState.test);
+                // Missing test file: build one smoke test per module export.
+                if (!fs.existsSync(testAbs) && fs.existsSync(sourceAbs) && sourceLinesAdded() > 0) {
+                  if (fixerAttempts.has('missing-test')) break;
+                  fixerAttempts.add('missing-test');
+                  const exp = extractModuleExports(fs.readFileSync(sourceAbs, 'utf8'));
+                  const content = buildSmokeTestContent({ sourceFile: slice.sourceFile, testFile: slice.testFile, exports: exp });
+                  if (!content) break;
+                  fs.mkdirSync(path.dirname(testAbs), { recursive: true });
+                  fs.writeFileSync(testAbs, content, 'utf8');
+                  testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+                  const fixer = { name: 'missing-test', file: slice.testFile, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok, detail: `${exp.length} export smoke tests` };
+                  fixers.push(fixer);
+                  console.error(C.dim('  ' + fixerLine(fixer)));
+                  continue;
+                }
+                const failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
+                // Assert import: X is not a function from node:assert -> node:assert/strict.
+                if (failure.kind === 'runtime' && /is not a function/i.test(`${failure.message} ${failure.testName}`) && fs.existsSync(testAbs)) {
+                  const key = `assert-import:${failure.message}`;
+                  if (!fixerAttempts.has(key)) {
+                    fixerAttempts.add(key);
+                    const fix = fixAssertImportText(fs.readFileSync(testAbs, 'utf8'), failure);
+                    if (fix.changed) {
+                      fs.writeFileSync(testAbs, fix.content, 'utf8');
+                      const chk = spawnSync(process.execPath, ['--check', testAbs], { cwd: root, encoding: 'utf8' });
+                      testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+                      const fixer = { name: 'assert-import', file: slice.testFile, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok, detail: fix.detail, check: chk.status === 0 ? 'passed' : 'failed' };
+                      fixers.push(fixer);
+                      console.error(C.dim('  ' + fixerLine(fixer)));
+                      continue;
+                    }
+                  }
+                }
+                // Syntax error: print exact line and column, ask for a whole-file rewrite of that one file only.
+                if (failure.kind === 'syntax' && failure.file) {
+                  const file = failure.file;
+                  const key = `syntax:${file}:${failure.line}:${failure.column}`;
+                  if (!fixerAttempts.has(key)) {
+                    fixerAttempts.add(key);
+                    const fixerFile = `${file}:${failure.line ?? '?'}:${failure.column ?? '?'}`;
+                    messages.push({ role: 'user', content: buildSyntaxRewritePrompt({ slice, failure }) });
+                    resetAbortSignalForSlice(budgetLeft);
+                    sliceAnswer = await runTurnSlice({
+                      deadlineMs: Math.min(sliceDeadline, overallDeadline),
+                      buildBudgetMs: budgetLeft,
+                      hardWallBudget: false,
+                      abortSignal: oneShotCtl.signal,
+                      autoContinue: false,
+                      sliceMode: true,
+                    });
+                    let check = '';
+                    if (/\.(?:mjs|js|cjs)$/.test(file)) {
+                      const chk = spawnSync(process.execPath, ['--check', path.resolve(root, file)], { cwd: root, encoding: 'utf8' });
+                      check = chk.status === 0 ? 'passed' : 'failed';
+                    }
+                    testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+                    const fixer = { name: 'syntax-rewrite', file: fixerFile, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok, detail: failure.message || 'SyntaxError', check };
+                    fixers.push(fixer);
+                    console.error(C.dim('  ' + fixerLine(fixer)));
+                    continue;
+                  }
+                }
+                break;
+              }
+            };
+            await runFixers();
+            // Round 32: model repair steps for failures the fixers did not clear.
+            for (let attempt = 1; !testState.test.ok && attempt <= MAX_REPAIR_STEPS; attempt += 1) {
               const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
               if (budgetLeft <= 2000) break;
-              const failure = parseSliceTestFailure(testOutput, { testFile: slice.testFile, root });
+              const failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
               messages.push({ role: 'user', content: buildRepairPrompt({ slice, failure, attempt, maxAttempts: MAX_REPAIR_STEPS }) });
               resetAbortSignalForSlice(budgetLeft);
               sliceAnswer = await runTurnSlice({
@@ -18608,9 +18685,8 @@ async function main(workspaceOverride = null) {
                 autoContinue: false,
                 sliceMode: true,
               });
-              const afterRepair = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
-              test = afterRepair.test;
-              testOutput = afterRepair.testOutput;
+              testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+              const test = testState.test;
               const repairResult = test.ok ? 'passed' : 'failed';
               console.error(C.dim('  ' + repairLine({
                 sliceIndex: slice.index, sliceTotal: slice.total, attempt, maxAttempts: MAX_REPAIR_STEPS,
@@ -18621,7 +18697,9 @@ async function main(workspaceOverride = null) {
                 expected: failure.expected, actual: failure.actual, message: failure.message,
                 result: repairResult, testLabel: testResultLabel(test),
               });
+              if (!testState.test.ok) await runFixers();
             }
+            const { test, testOutput } = testState;
             const elapsedSliceMs = Date.now() - sliceStartedAt;
             const cs = completionState(metrics || {});
             const afterFiles = workspaceSnapshots(root);
@@ -18657,6 +18735,7 @@ async function main(workspaceOverride = null) {
               lines: counted ? countedLines : 0,
               reason,
               repairs,
+              fixers,
               files: slice.files,
               test,
               testLabel: testResultLabel(test),
@@ -18670,10 +18749,11 @@ async function main(workspaceOverride = null) {
             const nextText = si + 1 < slicePlan.slices.length
               ? (remainingAfter > 2000 ? 'state saved; continuing to next slice' : 'overall wall budget reached; no next slice')
               : 'last slice';
-            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} ${counted ? 'done/verified · counted' : `not counted: ${oneLine(String(reason), 140)}`} · lines ${counted ? countedLines : 0} · repairs ${repairs.length} · test ${testResultLabel(test)} · ${(elapsedSliceMs / 1000).toFixed(1)}s · ${nextText}`));
+            const fixerNames = fixers.map((f) => f.name);
+            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} ${counted ? 'done/verified · counted' : `not counted: ${oneLine(String(reason), 140)}`} · lines ${counted ? countedLines : 0} · fixers ${fixerNames.length ? fixerNames.join(', ') : 'none'} · repairs ${repairs.length} · test ${testResultLabel(test)} · ${(elapsedSliceMs / 1000).toFixed(1)}s · ${nextText}`));
             if (remainingAfter <= 2000 && si + 1 < slicePlan.slices.length) {
               for (let sj = si + 1; sj < slicePlan.slices.length; sj += 1) {
-                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, repairs: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
+                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, repairs: [], fixers: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
               }
               break;
             }
