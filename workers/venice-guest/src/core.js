@@ -67,6 +67,9 @@ export function createVeniceGuestCore({
   const boundPages = new WeakSet();
   let currentWatcher = null;
   let queue = Promise.resolve();
+  let queueDepth = 0;
+  const QUEUE_MAX = timing.queueMax ?? 2;
+  const HEARTBEAT_MS = timing.heartbeatMs ?? 15000;
   let lastLaunchAt = 0;
 
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
@@ -680,6 +683,26 @@ export function createVeniceGuestCore({
     const prompt = String(body.prompt || "").slice(0, MAX_PROMPT_CHARS);
     if (!prompt) return json({ ok: false, error: "prompt required" }, 400);
     const wantStream = body.stream === true;
+    // Cloudflare Browser quota preflight: 600 browser-sec/day free.
+    // Exhausted = park immediately, no queue, no launch, no retry into quota.
+    if (typeof browserLimits === "function") {
+      try {
+        const limits = await browserLimits(env);
+        const used = Number(limits?.usedBrowserTimeSeconds);
+        if (Number.isFinite(used) && used >= 600) {
+          const d = new Date(now());
+          const resetAt = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+          return json({ ok:false, capped:true, quotaExhausted:true, browserQuotaExhausted:true,
+            error:`Venice browser quota exhausted (${Math.round(used)}/600 browser-seconds today); parked, resets ${new Date(resetAt).toISOString()}. Use /model auto meanwhile.`,
+            usedBrowserTimeSeconds: used, dailyBrowserSeconds: 600, resetAt,
+            retryAfterMs: Math.max(1000, resetAt - now()) }, 429);
+        }
+      } catch { /* limits probe failure must not block a call */ }
+    }
+    if (queueDepth >= QUEUE_MAX) {
+      return json({ ok:false, busy:true, error:"Venice guest queue full; parked this call instead of silent queue wait. Retry later or use /model auto.", queueDepth, retryAfterMs: 30000 }, 429);
+    }
+    queueDepth += 1;
 
     // Serialize: one shared page, one guest budget. The queue holds
     // until the reply (or stream) finishes, so a sibling call can
@@ -719,6 +742,8 @@ export function createVeniceGuestCore({
       const writer = stream.writable.getWriter();
       const enc = new TextEncoder();
       const send = (obj) => writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
+      const heartbeat = setInterval(() => { void send({ type:"progress", line:"Still working: Venice guest is answering, no silent wait.", elapsedMs: now() - started }); }, HEARTBEAT_MS);
+      heartbeat?.unref?.();
       const done = (async () => {
         try {
           const result = await attemptWithRotation(env, model, prompt, (delta) => { void send({ delta }); });
@@ -737,6 +762,7 @@ export function createVeniceGuestCore({
           const f = failureResponse(err, body);
           await send(f.payload);
         } finally {
+          clearInterval(heartbeat);
           try { await writer.close(); } catch { /* already closed */ }
         }
       })();
@@ -748,7 +774,7 @@ export function createVeniceGuestCore({
       };
     });
     // Queue waits for the whole job, stream included.
-    queue = job.then(async (out) => { if (out && typeof out === "object" && out.done) await out.done; }).catch(() => {});
+    queue = job.then(async (out) => { if (out && typeof out === "object" && out.done) await out.done; }).catch(() => {}).finally(() => { queueDepth = Math.max(0, queueDepth - 1); });
     const out = await job;
     return out && typeof out === "object" && out.response ? out.response : out;
   }
@@ -769,6 +795,7 @@ export function createVeniceGuestCore({
         capStrategy: "rotate-on-cap",
         rotations: rotationCount,
         callCount,
+        queueDepth,
         serialized: true,
         streaming: true,
         speed: {

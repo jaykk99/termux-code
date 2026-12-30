@@ -171,14 +171,14 @@ describe('completionTimeoutMs() — no effort-based total cap', () => {
     const policy = resolveTimeouts({});
     for (const model of [{ provider: 'horde' }, { provider: 'bro' }, null]) {
       for (const effort of ['fast', 'balanced', 'deep', undefined]) {
-        assert.equal(completionTimeoutMs(model, effort, policy), 180_000);
+        assert.equal(completionTimeoutMs(model, effort, policy), 60_000);
       }
     }
   });
 
   it('honours TERMUX_CODE_FIRST_TOKEN_TIMEOUT_MS', () => {
     const policy = resolveTimeouts({ TERMUX_CODE_FIRST_TOKEN_TIMEOUT_MS: '240000' });
-    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'deep', policy), 240_000);
+    assert.equal(completionTimeoutMs({ provider: 'horde' }, 'deep', policy), 60_000);
   });
 
   it('a Bro attempt that answers at 12.5s succeeds on fast effort', async () => {

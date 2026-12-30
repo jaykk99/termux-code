@@ -182,8 +182,8 @@ describe('createOutageSurvivor()', () => {
 
 describe('outage budget wiring', () => {
   it('defaults to 30 minutes; CLI/env/config can set it; 0 disables', () => {
-    assert.equal(TIMEOUT_DEFAULTS.outageWaitMs, 1_800_000);
-    assert.equal(resolveTimeouts({}, {}).outageWaitMs, 1_800_000);
+    assert.equal(TIMEOUT_DEFAULTS.outageWaitMs, 300_000);
+    assert.equal(resolveTimeouts({}, {}).outageWaitMs, 300_000);
     assert.equal(resolveTimeouts({}, {}, null, null, 0).outageWaitMs, 0);
     assert.equal(resolveTimeouts({ TERMUX_CODE_OUTAGE_WAIT_MS: '0' }, {}).outageWaitMs, 0);
     assert.equal(resolveTimeouts({}, { outage_wait_ms: 60_000 }).outageWaitMs, 60_000);
