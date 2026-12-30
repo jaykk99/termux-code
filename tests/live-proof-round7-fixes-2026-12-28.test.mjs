@@ -18,6 +18,7 @@ import { runHordeGlmFillerCall } from '../lib/model-daily-plan.mjs';
 import { acquireLiveTaskLock, liveTaskActive, liveTaskLockPath } from '../lib/live-task-priority.mjs';
 import { buildThinkingNotes, thinkingNotesPrompt, persistenceIdempotencyRequired, PERSISTENCE_IDEMPOTENCY_REQUIREMENT } from '../lib/thinking-system.mjs';
 import { checkFinishDeliverables, hasFinishContract, scraperPersistenceTaskRequested, sqliteInvoiceTaskRequested } from '../lib/finish-checks.mjs';
+import { execSqliteScript } from '../lib/sqlite-verify.mjs';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
 
@@ -243,29 +244,23 @@ test('round7 c2 deterministic gate checks the real SQLite schema, rows and integ
     await fs.writeFile(path.join(root, 'migrate.sql'), schema);
     await fs.writeFile(path.join(root, 'seed.py'), 'import sqlite3\n# INSERT INTO rows\n');
     await fs.writeFile(path.join(root, 'run.py'), 'import sqlite3\n# SELECT outstanding balance per customer, revenue by month, overdue\n# Independent verification: recompute totals and mismatch check\n');
-    const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(path.join(root, 'billing.db'));
-    db.exec(schema);
-    const insC = db.prepare('INSERT INTO customers(id,name) VALUES (?,?)');
-    const insI = db.prepare('INSERT INTO invoices(id,customer_id,amount_cents,status,issued_date,due_date) VALUES (?,?,?,?,?,?)');
-    const insL = db.prepare('INSERT INTO line_items(id,invoice_id,quantity,unit_price_cents) VALUES (?,?,?,?)');
-    db.exec('BEGIN');
+    // Build the fixture through execSqliteScript so this test also
+    // runs on Node 20, where node:sqlite does not exist.
+    const seedRows = [schema];
     for (let i = 1; i <= 500; i += 1) {
-      insC.run(i, `Customer ${i}`);
-      insI.run(i, i, 1000 + i, i % 3 === 0 ? 'overdue' : 'paid', '2026-01-15', '2026-02-15');
+      seedRows.push(`INSERT INTO customers(id,name) VALUES (${i}, 'Customer ${i}');`);
+      seedRows.push(`INSERT INTO invoices(id,customer_id,amount_cents,status,issued_date,due_date) VALUES (${i}, ${i}, ${1000 + i}, '${i % 3 === 0 ? 'overdue' : 'paid'}', '2026-01-15', '2026-02-15');`);
     }
-    for (let i = 1; i <= 20; i += 1) insL.run(i, i, 2, 500);
-    db.exec('COMMIT');
-    db.close();
+    for (let i = 1; i <= 20; i += 1) seedRows.push(`INSERT INTO line_items(id,invoice_id,quantity,unit_price_cents) VALUES (${i}, ${i}, 2, 500);`);
+    await execSqliteScript(path.join(root, 'billing.db'), seedRows.join('\n'));
     const good = await checkFinishDeliverables(root, C2, { changed: ['migrate.sql', 'seed.py', 'run.py', 'billing.db'] });
     assert.equal(good.ok, true, JSON.stringify(good.issues));
     assert.equal(good.deterministicProves, true);
     assert.ok(good.checkedFiles.includes('billing.db'));
 
     // Real (non-integer) money fails the integer-cent gate.
-    const db2 = new DatabaseSync(path.join(root, 'billing.db'));
-    db2.exec('UPDATE invoices SET amount_cents = 12.5 WHERE id = 1');
-    db2.close();
+    await execSqliteScript(path.join(root, 'billing.db'),
+      'UPDATE invoices SET amount_cents = 12.5 WHERE id = 1');
     const bad = await checkFinishDeliverables(root, C2, { changed: ['migrate.sql', 'seed.py', 'run.py', 'billing.db'] });
     assert.equal(bad.ok, false);
     assert.ok(bad.issues.some((i) => i.code === 'money-not-integer-cents'));

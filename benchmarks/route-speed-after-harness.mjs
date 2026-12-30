@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hasDoneClaim } from '../lib/reply-guard.mjs';
 import { __fixtureInternals } from '../lib/workspace-fixtures.mjs';
+import { execSqliteScript, querySqlite, sqliteTables } from '../lib/sqlite-verify.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'bin', 'termux-code.mjs');
@@ -416,12 +417,10 @@ export async function proofCheck(c, { json, answer, verified }) {
     for (const rel of schemaSql) {
       const sql = fsSync.readFileSync(path.join(c.work, rel), 'utf8');
       try {
-        const { DatabaseSync } = await import('node:sqlite');
-        const db = new DatabaseSync(':memory:');
-        db.exec(sql);
-        const rows = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
-        for (const r of rows) tables.add(String(r.name).toLowerCase());
-        db.close();
+        // node:sqlite is Node 22.5+ only; execSqliteScript falls back
+        // to python3 sqlite3 on Node 20 and still really loads the SQL.
+        const loaded = await execSqliteScript(':memory:', sql);
+        for (const name of loaded.tables) tables.add(String(name).toLowerCase());
       } catch (err) {
         return { pass: false, note: `SQL ${rel} failed to load: ${String(err.message).slice(0, 120)}` };
       }
@@ -464,22 +463,18 @@ export async function proofCheck(c, { json, answer, verified }) {
         const m = await runScript(migrateScript, extra);
         if (m.code !== 0) return { pass: false, note: `${migrateScript} failed: ${(m.stderr || m.stdout).slice(0, 160)}` };
       } else {
-        const { DatabaseSync } = await import('node:sqlite');
-        const db = new DatabaseSync(path.join(scriptDir, 'ledger.db'));
-        db.exec(fsSync.readFileSync(path.join(c.work, migrateSql), 'utf8'));
-        db.close();
+        await execSqliteScript(path.join(scriptDir, 'ledger.db'),
+          fsSync.readFileSync(path.join(c.work, migrateSql), 'utf8'));
       }
     }
     if (!schemaSql.length) {
       // Script-defined schema: read the tables the migration really made.
       try {
-        const { DatabaseSync } = await import('node:sqlite');
         const cand = walkFiles(c.work).filter((f) => /\.(?:db|sqlite3?)$/i.test(f) && !/\.termux-code\//.test(f))
           .sort((x, y) => fsSync.statSync(path.join(c.work, y)).mtimeMs - fsSync.statSync(path.join(c.work, x)).mtimeMs);
         if (!cand.length) return { pass: false, note: 'migration script created no SQLite database file' };
-        const db = new DatabaseSync(path.join(c.work, cand[0]));
-        for (const r of db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()) tables.add(String(r.name).toLowerCase());
-        db.close();
+        const found = await sqliteTables(path.join(c.work, cand[0]));
+        for (const name of found.tables) tables.add(String(name).toLowerCase());
       } catch (err) { return { pass: false, note: `schema read failed: ${String(err.message).slice(0, 120)}` }; }
       if (!hasAll(tables)) return { pass: false, note: `tables=${[...tables].join(',')}` };
     }
@@ -490,21 +485,20 @@ export async function proofCheck(c, { json, answer, verified }) {
     } else {
       // Run each SELECT in queries.sql against the seeded DB and require rows.
       try {
-        const { DatabaseSync } = await import('node:sqlite');
         const cand = fsSync.readdirSync(c.work).filter((f) => /\.(?:db|sqlite3?)$/i.test(f))
           .sort((x, y) => fsSync.statSync(path.join(c.work, y)).mtimeMs - fsSync.statSync(path.join(c.work, x)).mtimeMs);
-        const db = new DatabaseSync(path.join(c.work, cand[0] || 'db.sqlite'));
         const stmts = fsSync.readFileSync(path.join(c.work, queriesSql), 'utf8')
           .split(';').map((x) => x.replace(/^\s*--[^\n]*\n/gm, '').trim()).filter(Boolean);
         if (stmts.length < 3) return { pass: false, note: `${queriesSql} has ${stmts.length} query statements (<3)` };
+        const selects = stmts.filter((q) => /^select/i.test(q));
+        const { results } = await querySqlite(path.join(c.work, cand[0] || 'db.sqlite'),
+          selects.map((q, i) => ({ key: String(i), sql: q })));
         let queryRows = 0;
-        for (const q of stmts) {
-          if (!/^select/i.test(q)) continue;
-          const got = db.prepare(q).all();
-          if (!got.length) return { pass: false, note: `${queriesSql} query returned no rows: ${q.slice(0, 60)}` };
+        for (let i = 0; i < selects.length; i += 1) {
+          const got = results[String(i)] || [];
+          if (!got.length) return { pass: false, note: `${queriesSql} query returned no rows: ${selects[i].slice(0, 60)}` };
           queryRows += got.length;
         }
-        db.close();
         r = { code: 0, stdout: `queries=${stmts.length} rows=${queryRows}`, stderr: '' };
       } catch (err) {
         return { pass: false, note: `${queriesSql} failed: ${String(err.message).slice(0, 160)}` };
@@ -519,14 +513,16 @@ export async function proofCheck(c, { json, answer, verified }) {
     }
     let rows = 0;
     try {
-      const { DatabaseSync } = await import('node:sqlite');
       const cand = walkFiles(c.work).filter((f) => /\.(?:db|sqlite3?)$/i.test(f) && !/\.termux-code\//.test(f))
         .sort((x, y) => fsSync.statSync(path.join(c.work, y)).mtimeMs - fsSync.statSync(path.join(c.work, x)).mtimeMs);
-      const db = new DatabaseSync(path.join(c.work, cand[0] || 'db.sqlite'));
-      for (const t of ['customers', 'invoices', 'line_items']) {
-        try { rows += Number(db.prepare(`SELECT count(*) AS n FROM ${t}`).get().n) || 0; } catch { /* name difference */ }
+      const dbPath = path.join(c.work, cand[0] || 'db.sqlite');
+      const present = new Set((await sqliteTables(dbPath)).tables.map((t) => t.toLowerCase()));
+      const counted = ['customers', 'invoices', 'line_items'].filter((t) => present.has(t));
+      if (counted.length) {
+        const { results } = await querySqlite(dbPath,
+          counted.map((t) => ({ key: t, sql: `SELECT count(*) AS n FROM "${t}"` })));
+        for (const t of counted) rows += Number(results[t]?.[0]?.n) || 0;
       }
-      db.close();
     } catch { /* db name difference */ }
     const pass = rows >= 500 && r.code === 0 && v.code === 0;
     return { pass, note: `tables=${[...tables].join(',')}; migrate=${migrateScript || migrateSql}; seed=${seed || 'none'}; report=${reportScript || queriesSql}; verify=${verify || `${reportScript}#verification`}; dbRows=${rows || 'not-read'}; queries=${r.stdout.slice(0, 80)}` };
