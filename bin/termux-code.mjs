@@ -148,7 +148,7 @@ import {
 } from '../lib/split.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
 import { buildSubagentRun, resolveAgentModel } from '../lib/subagents.mjs';
-import { runSubagentBatch, createTaskManager, formatBatchSummaries, formatTaskList, DEFAULT_SUBAGENT_CONCURRENCY } from '../lib/subagent-runner.mjs';
+import { runSubagentBatch, createTaskManager, formatBatchSummaries, formatTaskList, cleanupOrphanWorktrees, DEFAULT_SUBAGENT_CONCURRENCY } from '../lib/subagent-runner.mjs';
 import { eventPayload } from '../lib/hooks-events.mjs';
 import { loadMemoryV2, appendAutoMemory, setAutoMemoryEnabled, readMemoryTopic, listMemoryTopics, autoMemoryStatusLines, autoMemoryDir, autoMemoryFile } from '../lib/auto-memory.mjs';
 import { createPlanFile, planPinNote, parsePlanChecklist, planInput, readPlanFile, updatePlanStep, listPlanFiles } from '../lib/plan-file.mjs';
@@ -202,7 +202,8 @@ import { isSearchSuccess, isSearchUnavailable, searchStatus, webBudgetForRoute }
 import { recordWebSearchEvidence, recordWebFetchEvidence, recordWebAnswerEvidence } from '../lib/web-evidence.mjs';
 import { parsePlanArg, PLAN_APPROVED } from '../lib/plan-mode.mjs';
 import { claimsToolsUnavailable, toolAvailabilityCorrection, availableToolNames } from '../lib/tool-availability.mjs';
-import { skillsNoteForPrompt, skillsUserNote, withSkills, listSkillsReport, readSkillByName } from '../lib/skills.mjs';
+import { skillsNoteForPrompt, skillsUserNote, withSkills, listSkillsReport, readSkillByName, formatSkillResult, resolveSkillSlash } from '../lib/skills.mjs';
+import { withWakeLock } from '../lib/wake-lock.mjs';
 import { loadOutputStyle, saveOutputStyle, styleNote, styleSummaryInstruction, OUTPUT_STYLE_NAMES } from '../lib/output-styles.mjs';
 import { listPlugins, installPlugin, setPluginEnabled, removePlugin } from '../lib/plugins.mjs';
 import { announceRepoCode } from '../lib/repo-code.mjs';
@@ -10211,7 +10212,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           result = benchWriteGate.message;
           ok = false;
         } else if (
-          (hookPre = await runPreHooks(hooks, { root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn, onStatus: hookWarn })).blocked
+          (hookPre = await runPreHooks(hooks, {
+            root, tool: call.name, args: call.args, sessionId: agent.sessionId, policy: agent.timeouts,
+            promptRunner: hookPromptRunner, onWarning: hookWarn, onStatus: hookWarn,
+            schema: TOOL_SCHEMA.find((t) => t.name === call.name) || null,
+            validateArgs: (nextArgs) => excludedPathReason(agent.projectConfig, { ...call, args: nextArgs }) || commandBlockReason(agent.projectConfig, { ...call, args: nextArgs }),
+          })).blocked
         ) {
           // PreToolUse gates every outbound action, not just local tools:
           // MCP and Composio calls used to run before this check, so a hook
@@ -10290,6 +10296,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               }
               result = await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
+            home: HOME_DIR,
             userPrompt: originalRequest,
             isSubagent: agent.isSubagent === true,
             promptContext: stagedPromptContext || null,
@@ -10369,9 +10376,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // see that local binding itself).
             spawn: agent.spawn,
             spawnBatch: agent.spawnBatch,
-            readSkill: async (name) => {
-              const r = await readSkillByName(root, name, { home: HOME_DIR });
-              return r.ok ? `Skill: ${r.name}\nDescription: ${r.description}\n\n${r.text}` : r.error;
+            readSkill: async (name, file = '') => {
+              const r = await readSkillByName(root, name, { home: HOME_DIR, file: file || null });
+              return formatSkillResult(r);
             },
             // Only the browser tool reads these: its no-Chromium read
             // fallback goes through the gateway, like Composio does.
@@ -10409,7 +10416,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               narration.stop();
             }
           }
-          const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
+          const hookNoteLines = [...(hookPre.context ? [`[hook context] ${hookPre.context}`] : []), ...hookPre.notes];
+          const hookNotes = hookNoteLines.length ? '\n' + hookNoteLines.join('\n') : '';
           const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn, onStatus: hookWarn });
           result = hookPost.result + hookNotes;
         }
@@ -10418,7 +10426,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         // used to never fire. (A call the pre-hook blocked never ran, so no
         // post-hook fires for it.)
         if (!hookPre.blocked && (isGatewayTool(call.name) || parseQualified(call.name))) {
-          const hookNotes = hookPre.notes.length ? '\n' + hookPre.notes.join('\n') : '';
+          const hookNoteLines = [...(hookPre.context ? [`[hook context] ${hookPre.context}`] : []), ...hookPre.notes];
+          const hookNotes = hookNoteLines.length ? '\n' + hookNoteLines.join('\n') : '';
           const hookPost = await runPostHooksResult(hooks, { root, tool: call.name, args: call.args, result, sessionId: agent.sessionId, policy: agent.timeouts, promptRunner: hookPromptRunner, onWarning: hookWarn, onStatus: hookWarn });
           result = hookPost.result + hookNotes;
         }
@@ -13447,6 +13456,7 @@ export const HELP = [
   ['/clear', 'forget this conversation'],
   ['/map', 'summarize this project: stack, files, entry points, scripts'],
   ['/init [--force]', 'write TERMUX.md from this project: stack, scripts, layout (refuses to overwrite unless --force)'],
+  ['/skill <name> [args]', 'run a skill as a slash command; skills never shadow built-ins'],
   ['/memory status', 'show startup memory, auto memory, rules and topics'],
   ['/memory remember <text>', 'append a preference to auto memory; on/off toggles auto memory'],
   ['/memory', 'show loaded memory files and open the nearest TERMUX.md for editing'],
@@ -13493,7 +13503,7 @@ export const HELP_GROUPS = [
   ['Start', ['/plan', '/queue', '/split', '/stop', '/todos', '/diff', '/status', '/context', '/compact', '/clear', '/exit']],
   ['Model', ['/model', '/models', '/model-info', '/routes', '/keys', '/key', '/gateway', '/gateway-token', '/bro', '/bro-code', '/routing', '/failover', '/verbose', '/quiet', '/trace', '/history']],
   ['Session', ['/resume', '/sessions', '/session', '/related', '/new', '/manifest', '/fork', '/rename', '/export', '/cost', '/undo', '/rewind', '/checkpoints']],
-  ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
+  ['Work', ['/commit', '/pr', '/worktree', '/cwd', '/repo', '/map', '/init', '/memory', '/skill', '/verify', '/loop', '/images', '!<cmd>', '@<file>']],
   ['Safety', ['/audit', '/approve', '/permissions', '/allow', '/deny', '/unpermit', '/permits', '/doctor', '/vault']],
   ['Tools', ['/tools', '/ask', '/inbox-key', '/proxy', '/untrackable', '/keymap', '/agents', '/mcp', '/recon', '/browser', '/device']],
 ];
@@ -13860,6 +13870,7 @@ async function main(workspaceOverride = null) {
 
   let root = process.cwd();
   const mainRoot = root;
+  cleanupOrphanWorktrees(mainRoot).catch(() => {});
   // D9-lite: one append-only audit trail for this run. For interactive runs
   // a run id is created here so /audit and the run summary always have one.
   activeAuditTrail = createAuditTrail({
@@ -16426,6 +16437,35 @@ async function main(workspaceOverride = null) {
       console.log("\n" + box(wrap(task.summary || task.error || "(no summary)", width() - 4), { title: `task ${task.id} · ${task.status}` }) + "\n");
       return;
     }
+    if (rest === 'status' || rest.startsWith('status ')) {
+      const id = rest.split(/\s+/)[1];
+      const task = id ? taskManager?.get(id) : null;
+      if (!task) { console.log(C.dim("  Usage: /tasks status <id>\n")); return; }
+      const lines = [`${task.id} ${task.status} ${task.agent || 'subagent'}`, `started: ${task.startedAt || '-'}`, `finished: ${task.finishedAt || '-'}`, `prompt: ${oneLine(task.promptText || task.prompt || '', 200)}`, `summary: ${oneLine(task.summary || task.error || '(none)', 300)}`];
+      if (task.worktreeWarning) lines.push(`worktree: ${oneLine(task.worktreeWarning, 300)}`);
+      console.log("\n" + box(lines, { title: `task ${task.id}` }) + "\n");
+      return;
+    }
+    if (rest === 'cancel' || rest.startsWith('cancel ')) {
+      const id = rest.split(/\s+/)[1];
+      if (!id) { console.log(C.dim("  Usage: /tasks cancel <id>\n")); return; }
+      const task = taskManager?.cancel(id);
+      if (!task) { console.log(C.dim(`  No task ${id}.\n`)); return; }
+      console.log(C.dim(`  ${task.id} ${task.status}.\n`));
+      return;
+    }
+    if (rest === 'resume' || rest.startsWith('resume ')) {
+      const id = rest.split(/\s+/)[1];
+      if (id) {
+        const task = taskManager?.resume(id);
+        if (!task) { console.log(C.dim(`  No task ${id}.\n`)); return; }
+        console.log(C.dim(`  ${task.id} ${task.status}.\n`));
+      } else {
+        const resumed = taskManager?.resumeInterrupted() || [];
+        console.log(C.dim(resumed.length ? `  Resumed ${resumed.length} interrupted task(s): ${resumed.map((t) => t.id).join(', ')}\n` : '  No interrupted tasks to resume.\n'));
+      }
+      return;
+    }
     const tasks = taskManager?.list() || [];
     const runs = await listRuns(root).catch(() => []);
     const runLines = runs.map((r) => "run " + formatRunLine(r));
@@ -16439,6 +16479,8 @@ async function main(workspaceOverride = null) {
     if (!lines.length) lines.push("No background or in-flight tasks yet. A detached run or background subagent appears here.");
     console.log("\n" + box(lines, { title: "tasks" }) + "\n");
   };
+
+  const resolveSkillCommand = (raw) => resolveSkillSlash(root, raw, { home: HOME_DIR });
 
   const handleMidTaskSlash = async (raw) => {
     const input = String(raw || '').trim();
@@ -16455,6 +16497,18 @@ async function main(workspaceOverride = null) {
     }
     if (name === 'tasks') {
       await showTasks(input.slice('/tasks'.length).trim());
+      return;
+    }
+    if (name === 'skill') {
+      const skillCmd = await resolveSkillCommand(input);
+      if (!skillCmd.ok) { console.log(C.red('  ' + skillCmd.error)); return; }
+      console.log(C.dim(`  [skill ${skillCmd.skill.name} · ${skillCmd.skill.scope}]`));
+      try {
+        const answer = await runSidePrompt(skillCmd.prompt);
+        console.log('\n' + (answer || '(no answer)') + '\n');
+      } catch (err) {
+        console.log(C.red('  ' + explainError(err)));
+      }
       return;
     }
     if (input === '/split' || input.startsWith('/split ')) {
@@ -16574,6 +16628,18 @@ async function main(workspaceOverride = null) {
     }
     // Custom commands run at once in a tool-free side call on this session's
     // model; they never touch the running task's messages or the other session.
+    if (name === 'skill') {
+      const skillCmd = await resolveSkillCommand(input);
+      if (!skillCmd.ok) { console.log(C.red('  ' + skillCmd.error)); return; }
+      console.log(C.dim(`  [skill ${skillCmd.skill.name} · ${skillCmd.skill.scope}]`));
+      try {
+        const answer = await runSidePrompt(skillCmd.prompt);
+        console.log('\n' + (answer || '(no answer)') + '\n');
+      } catch (err) {
+        console.log(C.red('  ' + explainError(err)));
+      }
+      return;
+    }
     const command = customCommands.find((c) => c.name.toLowerCase() === name);
     if (command) {
       try {
@@ -16728,7 +16794,7 @@ async function main(workspaceOverride = null) {
    * fill the main conversation with its transcript. It reports back in text;
    * the main session decides what to do with that.
    */
-  const runSubagent = async (taskPrompt, extraContext = '', agentDef = null, { worktreePath = null, guestAttempted = null } = {}) => {
+  const runSubagent = async (taskPrompt, extraContext = '', agentDef = null, { worktreePath = null, guestAttempted = null, signal = null } = {}) => {
     // A named agent gets its own instructions, tool allowlist and model; an
     // unnamed task keeps the generic sub-agent contract. buildSubagentRun is
     // pure and tested: the sub-agent's message list starts empty apart from
@@ -16766,7 +16832,7 @@ async function main(workspaceOverride = null) {
         console.log(C.amber(`  [agent] ${agentDef?.name || 'subagent'}: ${parsedHooks.error}; hooks disabled.`));
       }
     }
-    const out = await turn(
+    const out = await withWakeLock(() => turn(
       subModel,
       sub,
       rl,
@@ -16820,8 +16886,9 @@ async function main(workspaceOverride = null) {
         onChanged: noteChanged,
         maxTurns: agentDef?.maxTurns ?? args.maxTurns ?? null,
         stopHookMaxBlocks: Math.max(1, Math.min(Number(agentDef?.maxTurns) || 4, 8)),
+        ...(signal ? { abortSignal: signal } : {}),
       }
-    );
+    ), { config: cfg, root: runRoot, env: process.env });
     const report = typeof out === 'string' ? out : String(out?.text ?? '');
     return report.trim().slice(0, 4000) || 'The sub-agent returned nothing.';
   };
@@ -16831,7 +16898,7 @@ async function main(workspaceOverride = null) {
     if (resolved.error) throw new Error(resolved.error);
     const wtPath = meta?.worktree?.ok && meta.worktree.isolated ? meta.worktree.path : null;
     return runSubagent(job.prompt, job.context || '', resolved.def,
-      { worktreePath: wtPath, guestAttempted: job.guestAttempted || null });
+      { worktreePath: wtPath, guestAttempted: job.guestAttempted || null, signal: job.signal || null });
   };
   const onSubagentEvent = async (ev) => {
     const payload = ev.type === 'start'
@@ -16849,7 +16916,8 @@ async function main(workspaceOverride = null) {
     onDone: (task) => {
       backgroundResults.push(task);
       if (!args.json && !oneShot) {
-        console.log(C.dim(`\n  [tasks] ${task.id} ${task.status}${task.agent ? ` (${task.agent})` : ''} — /tasks lists the result`));
+        const summary = task.summary ? ` — ${oneLine(task.summary, 120)}` : '';
+        console.log(C.dim(`\n  [tasks] ${task.id} ${task.status}${task.agent ? ` (${task.agent})` : ''}${summary} — /tasks lists the result`));
       }
     },
   });
@@ -17002,10 +17070,10 @@ async function main(workspaceOverride = null) {
           activeTurnSignal = ctl.signal;
           activeTurnAbort = ctl;
           try {
-            cycleAnswer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
+            cycleAnswer = await withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
               gateway: cfg.gateway,
               gatewayToken: cfg.gatewayToken,
-            }, cycleAgent);
+            }, cycleAgent), { config: cfg, root, env: process.env });
           } catch (err) {
             logFailureDetail(root, 'autopilot-cycle', err);
             console.log(C.red(`  [autopilot] cycle ${cycle} failed: ${safeFailureLine(err, { action: 'cycle failed' })}`));
@@ -17558,7 +17626,7 @@ async function main(workspaceOverride = null) {
       } else {
         reasoning = await prepareReasoning(prompt);
         if (!allowedToolsRun) activeTaskToolScope = taskToolScope(prompt);
-        answer = await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
+        answer = await withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
         }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
@@ -17568,7 +17636,7 @@ async function main(workspaceOverride = null) {
             { taskKind: 'general' }),
           swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
             baseTools: false, signal: opts.signal, timeouts, verbose: false, maxTokens: opts.maxTokens, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
-          }) });
+          }) }), { config: cfg, root, env: process.env });
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
@@ -20028,11 +20096,19 @@ async function main(workspaceOverride = null) {
     // chance: project/user files can never shadow /model, /help or another
     // built-in; such a file is rejected at load time with a clear reason.
     let expandedFromCommand = false;
+    let expandedFromSkill = false;
     let commandAllowedTools = null;
     if (input.startsWith('/')) {
       const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(input);
       const name = match?.[1] || '';
-      const command = customCommands.find((c) => c.name.toLowerCase() === name.toLowerCase());
+      if (name.toLowerCase() === 'skill') {
+        const skillCmd = await resolveSkillCommand(input);
+        if (!skillCmd.ok) { console.log(C.red('  ' + skillCmd.error + '\n')); continue; }
+        console.log(C.dim(`  [skill ${skillCmd.skill.name} · ${skillCmd.skill.scope}]`));
+        input = skillCmd.prompt;
+        expandedFromSkill = true;
+      }
+      const command = expandedFromSkill ? null : customCommands.find((c) => c.name.toLowerCase() === name.toLowerCase());
       const clash = rejectedCommands.find((r) => String(r.name).toLowerCase() === name.toLowerCase());
       if (command) {
         try {
@@ -20052,7 +20128,7 @@ async function main(workspaceOverride = null) {
       }
     }
     let expandedFromMcpPrompt = false;
-    if (!expandedFromCommand && input.startsWith('/')) {
+    if (!expandedFromCommand && !expandedFromSkill && input.startsWith('/')) {
       const mcpPrompt = await resolveMcpPromptCommand(input, mcpServers, { builtinNames: builtinCommandNames });
       if (mcpPrompt.matched) {
         if (mcpPrompt.clash) {
@@ -20069,11 +20145,11 @@ async function main(workspaceOverride = null) {
         expandedFromMcpPrompt = true;
       }
     }
-    if (!expandedFromCommand && !expandedFromMcpPrompt && input.startsWith('/')) {
+    if (!expandedFromCommand && !expandedFromSkill && !expandedFromMcpPrompt && input.startsWith('/')) {
       console.log(C.dim(`  Unknown command. /help for the list.\n`));
       continue;
     }
-    if (expandedFromCommand || expandedFromMcpPrompt) {
+    if (expandedFromCommand || expandedFromSkill || expandedFromMcpPrompt) {
       // A custom command file can carry a secret too: scan the expanded
       // prompt before it becomes the user message.
       input = await scanPromptSecrets(input);
@@ -20190,7 +20266,7 @@ async function main(workspaceOverride = null) {
     let replTurnRan = false;
     try {
     replTurnRan = true;
-    replAnswer = await turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
+    replAnswer = await withWakeLock(() => turn(model, messages, rl, root, completeFn, { gateway: cfg.gateway, gatewayToken: cfg.gatewayToken }, {
       verify: verifyState,
       summarize, flagshipPlan, flagshipReview,
       verbose: state.verbose,
@@ -20260,7 +20336,7 @@ async function main(workspaceOverride = null) {
       sessionId: session.meta.id ?? null,
       runId: activeRunId || null,
       isolateCheckpoint: splitIsolationOn(),
-    });
+    }), { config: cfg, root, env: process.env });
     } catch (err) {
       if (!turnCtl.signal.aborted) throw err;
       console.log(C.dim('  [interrupt] turn stopped; the session is still here.'));

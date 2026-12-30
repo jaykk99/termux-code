@@ -17,7 +17,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import { execFile, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -74,17 +74,19 @@ test('batch parallelism is barrier-proven and git calls are cached/pruned once',
     });
     assert.ok(peak >= 2, `peak concurrency was ${peak}`);
     assert.deepEqual(batch.summaries, ['summary 0', 'summary 1']);
-    // Isolation + cleanup intact.
+    // Isolation + cleanup intact, and worktree edits are merged into the parent.
     assert.notEqual(seenPaths[0], seenPaths[1]);
-    await assert.rejects(stat(path.join(root, 'sub-0.txt')), { code: 'ENOENT' });
+    assert.equal(await readFile(path.join(root, 'sub-0.txt'), 'utf8'), 'work\n');
+    assert.equal(await readFile(path.join(root, 'sub-1.txt'), 'utf8'), 'work\n');
     for (const p of seenPaths) await assert.rejects(stat(p), { code: 'ENOENT' });
-    // Git budget: 1 probe + 2 add + 2 status + 2 remove + 1 prune = 8,
-    // down from 12 (per-job rev-parse pair + per-job prune).
+    // Git budget: 1 probe + 2 add + 2 status + 2 base reads + 2 remove + 1 prune = 10,
+    // still one cached probe and one prune per batch.
     const count = (prefix) => calls.filter((c) => c.startsWith(prefix)).length;
     assert.equal(count('rev-parse'), 1, `one cached probe, got: ${calls.join(' | ')}`);
     assert.equal(count('worktree prune'), 1, 'prune once per batch');
     assert.equal(count('worktree add'), 2);
-    assert.ok(calls.length <= 8, `git calls reduced, got ${calls.length}: ${calls.join(' | ')}`);
+    assert.equal(count('show'), 2, 'one base read per changed file for merge');
+    assert.ok(calls.length <= 10, `git calls reduced, got ${calls.length}: ${calls.join(' | ')}`);
     // Probe returns repo + head sha in one call; non-git returns null.
     const info = await probeRepo(root);
     assert.equal(info.repo, root);

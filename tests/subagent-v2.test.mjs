@@ -162,10 +162,10 @@ test('batch runs subagents at the same time in isolated worktrees and returns su
     assert.notEqual(seen[0].worktree.path, seen[1].worktree.path);
     assert.notEqual(seen[0].worktree.path, root);
     assert.equal(seen[0].worktree.kind, 'git-worktree');
-    // Parent workspace is clean: subagent writes happened in the worktrees.
-    await assert.rejects(stat(path.join(root, 'sub-0.txt')), { code: 'ENOENT' });
-    await assert.rejects(stat(path.join(root, 'sub-1.txt')), { code: 'ENOENT' });
-    // Worktrees are cleaned up after the batch.
+    // Worktree edits are merged back into the parent workspace.
+    assert.equal(await readFile(path.join(root, 'sub-0.txt'), 'utf8'), 'work by 0\n');
+    assert.equal(await readFile(path.join(root, 'sub-1.txt'), 'utf8'), 'work by 1\n');
+    // Clean worktrees are removed after the merge.
     await assert.rejects(stat(seen[0].worktree.path), { code: 'ENOENT' });
     await assert.rejects(stat(seen[1].worktree.path), { code: 'ENOENT' });
     const formatted = formatBatchSummaries(batch);

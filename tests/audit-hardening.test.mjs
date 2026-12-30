@@ -162,7 +162,7 @@ test('MCP server names containing __ or trailing _ are rejected and skipped on l
   }
 });
 
-test('isolated subagent worktree edits are reported as unmerged, not silently dropped', async () => {
+test('isolated subagent worktree edits are merged into the parent, not silently dropped', async () => {
   const root = await tmp();
   try {
     execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
@@ -183,9 +183,10 @@ test('isolated subagent worktree edits are reported as unmerged, not silently dr
     const result = batch.results[0];
     assert.equal(result.ok, true);
     assert.deepEqual(result.worktreeChanges, ['sub-0.txt']);
-    assert.match(result.worktreeWarning, /not merged into the parent workspace/);
-    assert.match(formatBatchSummaries(batch), /not merged into the parent workspace/);
-    await assert.rejects(fs.stat(path.join(root, 'sub-0.txt')), { code: 'ENOENT' });
+    assert.deepEqual(result.worktreeMerged, ['sub-0.txt']);
+    assert.equal(result.worktreeWarning, null);
+    assert.doesNotMatch(formatBatchSummaries(batch), /not merged into the parent workspace/);
+    assert.equal(await fs.readFile(path.join(root, 'sub-0.txt'), 'utf8'), 'work by 0\n');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
