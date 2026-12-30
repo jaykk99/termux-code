@@ -194,6 +194,7 @@ async function timedCheckFinishDeliverables(...args) {
 }
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf, isRelevantProgressWrite } from '../lib/loop-breaker.mjs';
 import { RepeatedActionGuard, NoProgressGuard, NO_PROGRESS_STEPS_DEFAULT, buildTestFailureFeedback, parseTestFailure, callFingerprint } from '../lib/action-guards.mjs';
+import { runFinishRepairPhase, repairStepBudget } from '../lib/finish-repair.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
@@ -1590,7 +1591,7 @@ async function checkOutputCitations(root, outputFile, flow) {
 
 /** Owner decision 5 + extras: plain early-stop line with files written,
  * line counts, routes tried and the exact remaining gaps. */
-function budgetStopPlainLine({ metrics = {}, agent = {}, resumePath = '' } = {}) {
+export function budgetStopPlainLine({ metrics = {}, agent = {}, resumePath = '' } = {}) {
   const fileByPath = new Map();
   for (const f of (metrics.summaryFiles || [])) {
     if (!f?.path || f.path.startsWith('(')) continue;
@@ -1612,7 +1613,24 @@ function budgetStopPlainLine({ metrics = {}, agent = {}, resumePath = '' } = {})
   const gaps = [...new Set([...(metrics.remainingDeliverables || []), ...openPlan, ...unverified]
     .map((s) => String(s ?? '').trim()).filter(Boolean))];
   const label = agent.buildBudgetMs ? buildBudgetLabel(agent.buildBudgetMs) : 'time';
-  return `Not finished: the ${label} budget ended before verification. Tried routes: ${tried.length ? tried.join(', ') : 'none'}${answered ? `; answered by ${answered}` : ''}. Files written: ${files.length ? files.join(', ') : 'none'}. Still missing: ${gaps.length ? gaps.slice(0, 6).join('; ') : 'the independent check did not pass'}. I saved the work; next: ${resumePath}.`;
+  const stepNow = Number(metrics.currentStep) || null;
+  const stepMax = Number(metrics.stepBudget) || null;
+  const stepText = stepNow ? ` Step: ${stepNow}${stepMax ? `/${stepMax}` : ''}${metrics.currentStepLabel ? ` (${String(metrics.currentStepLabel).slice(0, 80)})` : ''}.` : '';
+  const checksNow = Array.isArray(metrics.summaryChecks) ? metrics.summaryChecks : [];
+  const lastFailed = [...checksNow].reverse().find((c) => c && /failed|timed_out|unrecognized|stale/i.test(String(c.status || '')));
+  const lastAny = lastFailed || checksNow.at(-1);
+  const ltf = metrics.lastTestFailure;
+  let lastTest = 'Last test: none run.';
+  if (ltf) {
+    const failName = Array.isArray(ltf.failingTests) && ltf.failingTests.length ? ltf.failingTests[0] : (ltf.failingTest || 'test failed');
+    const failing = ltf.passed === true ? 'passed' : 'failed';
+    lastTest = `Last test: ${failName} ${failing}${ltf.command ? ` (${String(ltf.command).slice(0, 100)})` : ''}.`;
+  } else if (lastAny) {
+    lastTest = `Last test: ${String(lastAny.command || 'check').slice(0, 100)} ${String(lastAny.status || 'not_run')}.`;
+  } else if (metrics.unverified?.reason) {
+    lastTest = `Last test: ${String(metrics.unverified.reason).slice(0, 140)}.`;
+  }
+  return `Not finished: the ${label} budget ended before verification. Tried routes: ${tried.length ? tried.join(', ') : 'none'}${answered ? `; answered by ${answered}` : ''}. Files written: ${files.length ? files.join(', ') : 'none'}.${stepText} ${lastTest} Still missing: ${gaps.length ? gaps.slice(0, 6).join('; ') : 'the independent check did not pass'}. I saved the work; next: ${resumePath}.`;
 }
 
 let activeTeamGate = null;
@@ -6379,6 +6397,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Visible budget: the ceiling is real and finite, so a long job shows
     // where it is instead of looking stuck. A new window says so explicitly.
     const stepBudget = Math.max(1, budget);
+    const stepInfoNow = currentWorkStepFile();
+    setHiddenMetric(metrics, 'currentStep', spent + 1);
+    setHiddenMetric(metrics, 'stepBudget', stepBudget);
+    setHiddenMetric(metrics, 'stepsSpent', Math.max(Number(metrics.stepsSpent) || 0, spent + 1));
+    setHiddenMetric(metrics, 'currentStepLabel', String(stepInfoNow?.step || '').slice(0, 100));
     const stepContentBefore = contentStateNow();
     workStatus.beginStep({ step: spent + 1, budget: stepBudget, plan: todoItems.length ? todoItems : planSteps });
     if (agent.stream?.phase) agent.stream.phase('working', { step: spent + 1, budget: stepBudget });
@@ -9378,7 +9401,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
         const protectedPaths = [call.args?.path, call.args?.file, call.args?.from, call.args?.to, call.args?.dest, call.args?.destination,
-          ...(call.args?.edits ?? []).map((e) => e?.path ?? e?.file),
+          ...(Array.isArray(call.args?.edits) ? call.args.edits : []).map((e) => e?.path ?? e?.file),
           ...[...String(call.args?.patch ?? '').matchAll(/(?:\*\*\* (?:Update|Add|Delete) File:\s*|\+\+\+\s+(?:b\/)?|---\s+(?:a\/)?)([^\s]+)/g)].map((m) => m[1]),
           ...(call.name === 'bash' && /\b(?:sed\s+-i|rm|mv|cp|tee|cat\s*>|printf[^|]*>|python3?\s+-c|node\s+-e)\b/.test(String(call.args?.command ?? ''))
             ? [...String(call.args.command).matchAll(/[\w./-]+\.(?:test|spec)\.[a-z]+\b|(?:tests?|__tests__)\/[\w./-]+/g)].map((m) => m[0]) : []),
@@ -11248,6 +11271,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           failingTests: parsedFailure.failingTests, assertionDiff: parsedFailure.assertionDiff,
           file: focusFile, reason: reasonLine, at: Date.now(),
         };
+        setHiddenMetric(metrics, 'lastTestFailure', {
+          command: failingCmd, failingTests: parsedFailure.failingTests,
+          failingTest: parsedFailure.failingTests?.[0] || 'test failed',
+          assertionDiff: parsedFailure.assertionDiff || '', reason: reasonLine, file: focusFile,
+        });
         if (reasonLine === 'test file has no test cases') {
           metrics.testGateReason = reasonLine;
           metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []), reasonLine])];
@@ -11256,6 +11284,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         wroteSinceFailure = false;
       } else if (focusedCheckRun === 'passed' || observedCheck === 'passed') {
         lastTestFailure = null;
+        if (metrics.lastTestFailure) metrics.lastTestFailure = { ...metrics.lastTestFailure, passed: true };
         delete metrics.testGateReason;
       }
       // Deterministic verify-after-write (bench 2026-12-23 t1: correct
@@ -13071,6 +13100,134 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     const resumedTask = resumedCheckpoint && !createTaskProgress(resumedCheckpoint.prompt).recon
       ? resumedCheckpoint : null;
     answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, recoveredCoding, resumedTask);
+    // Round 26 bounded finish repair: after the model run, if the independent
+    // test check failed, let the model make one targeted edit at a time and
+    // rerun until tests pass or the repair budget is spent. Repair steps are
+    // bounded by the remaining step budget and only edit inside the workspace.
+    let repairPhaseStopped = false;
+    {
+      const mt = agent.metrics || {};
+      const canRepair = root && !agent.isSubagent && !agent.autopilot && !mt.plainChat &&
+        agent.verify?.enabled !== false &&
+        (agent.verify?.enabled === true || typeof agent.verifyRunner === 'function' || Boolean(agent.verify?.command));
+      const stateNow = canRepair ? completionState(mt).state : 'partial';
+      const skipReason = [
+        'verified_answer', 'model_answer', 'budget', 'cancelled', 'no_progress',
+        'provider_error', 'provider_wait_limit', 'internal_error', 'interrupted', 'blocked',
+        'verification_timeout', 'verification_failed', 'repair_budget_exhausted', 'repair_write_blocked',
+        'empty_answer', 'syntax_failed',
+      ].includes(String(mt.stopReason || ''));
+      if (canRepair && stateNow !== 'verified' && !skipReason) {
+        const failedChecks = (mt.summaryChecks || []).filter((c) => c && ['failed', 'timed_out', 'unrecognized', 'stale'].includes(String(c.status || '')));
+        const testCmdRe = /(?:^|\s)(?:node\s+--test|npm\s+(?:run\s+)?test|npm\s+test|yarn\s+test|pnpm\s+test|pytest|jest|vitest|mocha|go\s+test|cargo\s+test)\b|\btests?\b/i;
+        const failedTestCheck = failedChecks.find((c) => testCmdRe.test(String(c.command || ''))) || null;
+        const lastFailureOpen = Boolean(mt.lastTestFailure && mt.lastTestFailure.passed !== true && testCmdRe.test(String(mt.lastTestFailure.command || '')));
+        if (failedTestCheck || lastFailureOpen) {
+          let repairCommand = String(failedTestCheck?.command || mt.lastTestFailure?.command || agent.verify?.command || '').trim();
+          if (!repairCommand) {
+            repairCommand = await detectVerifyCommand(root, (mt.summaryFiles || []).map((f) => f?.path).filter(Boolean)).catch(() => null) || '';
+          }
+          if (repairCommand) {
+            const repairBudgetNow = repairStepBudget({ agent, metrics: mt, env: process.env });
+            const stepsBeforeRepair = Number(mt.stepsSpent) || 0;
+            if (repairBudgetNow > 0 && stepsBeforeRepair + repairBudgetNow > (Number(mt.stepBudget) || 0)) {
+              setHiddenMetric(mt, 'stepBudget', stepsBeforeRepair + repairBudgetNow);
+            }
+            const rep = await runFinishRepairPhase({
+              root, completeFn, messages, agent, metrics: mt, command: repairCommand,
+              verifyRunner: agent.verifyRunner || ((cmd, cwd) => runCommand(cmd, cwd, agent.timeouts?.toolMs ?? 120_000)),
+              toolRunner: agent.toolRunner || runTool,
+              budget: repairBudgetNow,
+            });
+            mt.stepsSpent = (Number(mt.stepsSpent) || 0) + rep.attempts;
+            if (Number(mt.stepBudget) > 0) mt.stepsSpent = Math.min(mt.stepsSpent, Number(mt.stepBudget));
+            mt.repairPhase = {
+              ok: rep.ok, attempts: rep.attempts, budget: rep.budget,
+              failingTest: rep.failingTest || '', testFile: rep.testFile || '', sourceFile: rep.sourceFile || '',
+              command: repairCommand, reason: rep.reason || '',
+            };
+            if (rep.ok) {
+              const doneText = `Done. The bounded repair phase passed all tests (${rep.attempts}/${rep.budget} step(s), ${rep.testFile || 'test file'}).`;
+              if (typeof answer !== 'string' || !answer.trim() || /still missing|not done|remain/i.test(answer)) answer = doneText;
+              setHiddenMetric(mt, 'finalReply', answer);
+              setHiddenMetric(mt, 'lastModelReply', answer);
+              delete mt.incompleteReply;
+              delete mt.unfinishedReply;
+              mt.summaryChecks = (mt.summaryChecks || []).filter((c) => !c || !/failed|timed_out|unrecognized|stale/i.test(String(c.status || '')));
+              recordSummaryCheck(mt.summaryChecks, repairCommand, 'passed');
+              mt.verification = 'passed';
+              mt.stopReason = 'verified_answer';
+              delete mt.unverified;
+              delete mt.testGateReason;
+              delete mt.reportError;
+              delete mt.phaseBlockedLine;
+              delete mt.sawUnfinishedReply;
+              // Clear test/verify gaps only. A named deliverable file the run
+              // really did not write stays open (tests passing is not a fake
+              // pass for a missing required file).
+              mt.remainingDeliverables = (mt.remainingDeliverables || []).filter((d) =>
+                /named deliverable|deliverable missing|\bWrite\s+[A-Za-z0-9_.-]+|copy-paste padding/i.test(String(d || '')));
+              if (Array.isArray(mt.summaryPlan)) mt.summaryPlan = mt.summaryPlan.map((s) => ({ ...s, done: true }));
+              if (mt.finishCheck && mt.finishCheck.ok === false && !mt.remainingDeliverables.length) {
+                mt.finishCheck = { ...mt.finishCheck, ok: true, repaired: true };
+              }
+              mt.lastTestFailure = { ...(mt.lastTestFailure || {}), passed: true, failingTests: [], failingTest: rep.failingTest || '' };
+              try { agent.runErrors?.recover?.(() => true); } catch { /* best effort */ }
+              if (mt.runErrors) mt.runErrors = { ...mt.runErrors, open: [], unresolved: 0 };
+              console.log(C.amber(`  [repair] All tests pass after ${rep.attempts} repair step(s). Verified.`));
+            } else {
+              const failName = rep.failingTest || 'test failed';
+              const reasonPlain = rep.blockedOutside
+                ? rep.reason
+                : `repair budget spent after ${rep.attempts} of ${rep.budget} step(s); failing test: ${failName}`;
+              const resumeCmd = agent.sessionId
+                ? `termux-code --resume ${agent.sessionId} -p "continue"`
+                : 're-run the same prompt in this workspace (saved checkpoint)';
+              const line = `Not finished: ${reasonPlain}. I saved the workspace; next: ${resumeCmd}.`;
+              // Keep an existing terminal stop reason (local_check_failed,
+              // verification_failed) for callers that already classify it;
+              // the repair outcome and failing test are recorded separately.
+              const priorStop = String(mt.stopReason || '');
+              const keepPrior = priorStop && !['unverified_changes', 'unverified_answer', 'incomplete', 'max_turns', 'step_budget_exceeded'].includes(priorStop);
+              mt.stopReason = keepPrior ? priorStop : (rep.blockedOutside ? 'repair_write_blocked' : 'repair_budget_exhausted');
+              mt.verification = 'failed';
+              mt.unverified = { check: repairCommand, reason: reasonPlain, nextStep: `resume with ${resumeCmd}; failing test: ${failName}` };
+              mt.remainingDeliverables = [...new Set([...(mt.remainingDeliverables || []), `failing test: ${failName}`])];
+              recordSummaryCheck(mt.summaryChecks, repairCommand, 'failed');
+              mt.lastTestFailure = { command: repairCommand, failingTest: failName, failingTests: [failName], passed: false, reason: reasonPlain };
+              mt.reportError = line;
+              mt.phaseBlockedLine = line;
+              repairPhaseStopped = true;
+              console.log(C.amber(`  ${line}`));
+              const lastUser = [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+              const promptForCheckpoint = mt.reportPrompt || lastUser;
+              try {
+                if (!agent.isSubagent) {
+                  await writeTaskCheckpoint(root, checkpointSnapshot(createTaskProgress(promptForCheckpoint), {
+                    prompt: promptForCheckpoint,
+                    stopReason: mt.stopReason,
+                    sessionId: agent.sessionId ?? null,
+                    plan: mt.summaryPlan || [],
+                    changedFiles: [...new Set([
+                      ...(mt.summaryFiles || []).map((f) => f?.path).filter(Boolean),
+                      rep.sourceFile, rep.testFile,
+                    ].filter(Boolean))],
+                    checks: mt.summaryChecks,
+                    verification: mt.verification,
+                    observedCheck: mt.observedCheck ?? null,
+                    unverified: mt.unverified,
+                    toolResults: mt.toolResults ?? 0,
+                    completionState: 'partial',
+                    modules: Object.values(mt.fileLines || {}).filter((m) => m?.path),
+                  })).catch(() => null);
+                }
+                if (typeof agent.checkpoint === 'function') await agent.checkpoint().catch(() => null);
+              } catch { /* checkpoint is best effort, workspace stays */ }
+            }
+          }
+        }
+      }
+    }
     // Auto-continue (J 2026-12-17): Not done yet non-empty and no
     // genuine blocker means the task continues in this same session
     // without J typing "continue", targeted at the first not-done
@@ -13081,7 +13238,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     // No local-lane bypass: a partial/failed lane (long-form partial,
     // CC quote failure, red local tests) auto-continues like any
     // slice; a verified lane stops in the decision (nothing not-done).
-    if (agent.autoContinue !== false && !(readSplitEnv(process.env)?.teamId || activeTeamGate?.teamId) && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
+    if (agent.autoContinue !== false && !repairPhaseStopped && !(readSplitEnv(process.env)?.teamId || activeTeamGate?.teamId) && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
       const originalPrompt = agent.metrics?.reportPrompt ||
         [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
       const limits = autoContinueLimits({
@@ -17636,10 +17793,14 @@ async function main(workspaceOverride = null) {
     // (no new Horde submits, in-flight jobs cancelled) while this lock lives.
     const liveTaskLock = acquireLiveTaskLock({ reason: 'one-shot task' });
     process.once('exit', () => liveTaskLock.release());
+    const keylessRun = Boolean(model && (model.free === true || model.auth === 'none' || model.keyless === true || model.source === 'keyless'));
+    const codingPrompt = hasDeliverableContract(prompt) || detectBigBuild(prompt).needed ||
+      /\b(?:build|create|implement|write|fix|test|tests|app|cli|module|script|website|service|project)\b/i.test(String(prompt || ''));
     const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
       seconds: args.buildBudget, env: process.env, bigBuild: hasDeliverableContract(prompt) ? false : detectBigBuild(prompt).needed,
       hugeInput: Number(inputMeta.receivedChars || 0) >= BIG_PROMPT_THRESHOLD || Boolean(activeBigPrompt),
       chars: Number(inputMeta.promptChars || 0),
+      keyless: keylessRun && codingPrompt,
     });
     const buildDeadlineMs = buildBudgetMs ? startedAt + buildBudgetMs : null;
     const resetAbortSignalForSlice = (ms) => {
