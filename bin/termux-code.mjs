@@ -36,6 +36,7 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, parseTestOutput, testResultLabel, slicesSummaryLines } from '../lib/slices.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -4077,9 +4078,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // stop, not an incomplete task.
     const verified = await concludeVerifiedIfDone('instead of stopping on the time budget');
     if (verified) return verified;
-    const budgetText = agent.buildBudgetMs
-      ? `Build wall-clock budget (${buildBudgetLabel(agent.buildBudgetMs)}) reached`
-      : 'Time budget reached';
+    const budgetText = agent.sliceMode
+      ? `Slice budget (${buildBudgetLabel(agent.buildBudgetMs)}) reached`
+      : agent.buildBudgetMs
+        ? `Build wall-clock budget (${buildBudgetLabel(agent.buildBudgetMs)}) reached`
+        : 'Time budget reached';
     const resumePath = agent.oneShot
       ? (agent.sessionId
         ? `termux-code --resume ${agent.sessionId} -p "continue"`
@@ -18236,7 +18239,21 @@ async function main(workspaceOverride = null) {
         }
       }
     }
-    messages.push({ role: 'user', content: oneShotContent });
+    // Round 31: plan time slices for a multi-file deliverable build. Each
+    // slice gets its own budget and ends with code plus a real passing test.
+    const slicePlan = (!args.autopilot && !args.scripted && !chatFileAnswer && !brandQuestions)
+      ? buildSlicePlan(prompt) : null;
+    const sliceMode = slicePlan ? {
+      ...resolveSliceBudgets({ args, env: process.env }),
+      plan: slicePlan, results: [], countedLines: 0, startedAt: Date.now(),
+    } : null;
+    if (sliceMode) {
+      console.error(C.dim('  ' + sliceStartLine(sliceMode)));
+      for (const s of slicePlan.slices) {
+        console.error(C.dim(`  Plan slice ${s.index}/${s.total}: ${s.title}${s.exports.length ? ' — ' + s.exports.join('; ') : ''}`));
+      }
+    }
+    messages.push({ role: 'user', content: slicePlan ? slicePlan.slices[0].prompt : oneShotContent });
     await persist();
     if (headlessStream) {
       const toolNames = [
@@ -18265,12 +18282,12 @@ async function main(workspaceOverride = null) {
     const codingPrompt = hasDeliverableContract(prompt) || detectBigBuild(prompt).needed ||
       /\b(?:build|create|implement|write|fix|test|tests|app|cli|module|script|website|service|project)\b/i.test(String(prompt || ''));
     const envBudgetSet = process.env.TERMUX_CODE_BUILD_BUDGET_MS !== undefined && process.env.TERMUX_CODE_BUILD_BUDGET_MS !== '';
-    const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
+    const buildBudgetMs = args.autopilot ? null : (sliceMode ? sliceMode.overallMs : resolveBuildBudgetMs({
       ms: args.budgetMs, seconds: args.buildBudget, env: process.env, bigBuild: hasDeliverableContract(prompt) ? false : detectBigBuild(prompt).needed,
       hugeInput: Number(inputMeta.receivedChars || 0) >= BIG_PROMPT_THRESHOLD || Boolean(activeBigPrompt),
       chars: Number(inputMeta.promptChars || 0),
       keyless: keylessRun && codingPrompt,
-    });
+    }));
     const hardWallBudget = Boolean(buildBudgetMs) &&
       (Number.isFinite(args.budgetMs) || (keylessRun && codingPrompt && args.buildBudget === null && !envBudgetSet));
     activeHardWallBudget = hardWallBudget;
@@ -18516,10 +18533,11 @@ async function main(workspaceOverride = null) {
       } else {
         reasoning = await prepareReasoning(prompt);
         if (!allowedToolsRun) activeTaskToolScope = taskToolScope(prompt);
-        answer = await withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
+        const runTurnSlice = (overrides = {}) => withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
         }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, routeTrace: true, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+          ...overrides,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),
@@ -18527,6 +18545,124 @@ async function main(workspaceOverride = null) {
           swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
             baseTools: false, signal: opts.signal, timeouts, verbose: false, maxTokens: opts.maxTokens, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
           }) }), { config: cfg, root, env: process.env });
+        if (sliceMode) {
+          const overallDeadline = sliceMode.startedAt + sliceMode.overallMs;
+          const priorFiles = new Map();
+          const priorChecks = new Map();
+          let priorPlan = [];
+          let lastCountedFiles = workspaceSnapshots(root);
+          const recordSlice = (slice, result) => {
+            sliceMode.results.push({ index: slice.index, total: slice.total, title: slice.title, ...result });
+            if (result.counted) sliceMode.countedLines += result.lines;
+          };
+          for (let si = 0; si < slicePlan.slices.length; si += 1) {
+            const slice = slicePlan.slices[si];
+            const remainingBefore = overallDeadline - Date.now();
+            if (remainingBefore <= 2000) {
+              recordSlice(slice, { counted: false, lines: 0, reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run' });
+              continue;
+            }
+            if (si > 0) messages.push({ role: 'user', content: slice.prompt });
+            const sliceBudget = Math.min(sliceMode.perSliceMs, remainingBefore);
+            const sliceStartedAt = Date.now();
+            const sliceDeadline = sliceStartedAt + sliceBudget;
+            resetAbortSignalForSlice(sliceBudget);
+            const beforeFiles = workspaceSnapshots(root);
+            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} started · budget ${sliceMsLabel(sliceBudget)} · overall left ${sliceMsLabel(Math.max(0, remainingBefore))} · ${slice.title}`));
+            const sliceAnswer = await runTurnSlice({
+              deadlineMs: sliceDeadline,
+              buildBudgetMs: sliceBudget,
+              hardWallBudget: false,
+              abortSignal: oneShotCtl.signal,
+              autoContinue: false,
+              sliceMode: true,
+            });
+            const elapsedSliceMs = Date.now() - sliceStartedAt;
+            const cs = completionState(metrics || {});
+            const afterFiles = workspaceSnapshots(root);
+            const linesAdded = addedLinesBetween(beforeFiles, afterFiles);
+            const sourceChanged = beforeFiles[slice.sourceFile] !== afterFiles[slice.sourceFile];
+            const testChanged = beforeFiles[slice.testFile] !== afterFiles[slice.testFile];
+            const touchedCode = (metrics?.summaryFiles || []).some((f) => f && (f.path === slice.sourceFile || f.path === slice.testFile));
+            const codeWritten = sourceChanged || testChanged || touchedCode;
+            const testRun = spawnSync('sh', ['-c', slice.testCommand], {
+              cwd: root, encoding: 'utf8', timeout: Math.min(120_000, Math.max(15_000, sliceBudget)),
+              env: { ...process.env, TERMUX_CODE_SLICE_TEST: '1' },
+            });
+            const test = parseTestOutput(`${testRun.stdout || ''}\n${testRun.stderr || ''}`, testRun.status ?? (testRun.error ? 1 : 0));
+            if (testRun.error?.code === 'ETIMEDOUT') test.timedOut = true;
+            let counted = cs.state === 'verified' && test.ok === true && codeWritten && linesAdded > 0;
+            // Net new deliverable lines since the last counted slice: failed
+            // slice work is not counted until a later slice is green.
+            const countedLines = counted ? addedLinesBetween(lastCountedFiles, afterFiles) : 0;
+            if (counted && countedLines <= 0) counted = false;
+            let reason = '';
+            if (!counted) {
+              if (cs.state !== 'verified') reason = metrics?.phaseBlockedLine || metrics?.reportError || metrics?.stopReason || cs.state || 'not verified';
+              else if (!test.ok) reason = test.timedOut ? 'independent test timed out' : `independent test failed (${testResultLabel(test)})`;
+              else if (!codeWritten) reason = 'no source or test code written in this slice';
+              else reason = 'no counted lines';
+            } else {
+              lastCountedFiles = afterFiles;
+            }
+            const result = {
+              counted,
+              lines: counted ? countedLines : 0,
+              reason,
+              test,
+              testLabel: testResultLabel(test),
+              elapsedMs: elapsedSliceMs,
+            };
+            recordSlice(slice, result);
+            for (const f of metrics?.summaryFiles || []) if (f?.path) priorFiles.set(f.path, f);
+            for (const c of metrics?.summaryChecks || []) if (c?.command) priorChecks.set(c.command, c);
+            if (Array.isArray(metrics?.summaryPlan) && metrics.summaryPlan.length) priorPlan = metrics.summaryPlan;
+            const remainingAfter = overallDeadline - Date.now();
+            const nextText = si + 1 < slicePlan.slices.length
+              ? (remainingAfter > 2000 ? 'state saved; continuing to next slice' : 'overall wall budget reached; no next slice')
+              : 'last slice';
+            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} ${counted ? 'done/verified · counted' : `not counted: ${oneLine(String(reason), 140)}`} · lines ${counted ? countedLines : 0} · test ${testResultLabel(test)} · ${(elapsedSliceMs / 1000).toFixed(1)}s · ${nextText}`));
+            if (remainingAfter <= 2000 && si + 1 < slicePlan.slices.length) {
+              for (let sj = si + 1; sj < slicePlan.slices.length; sj += 1) {
+                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run' });
+              }
+              break;
+            }
+            answer = sliceAnswer;
+          }
+          if (priorFiles.size) metrics.summaryFiles = [...priorFiles.values()];
+          if (priorChecks.size) metrics.summaryChecks = [...priorChecks.values()];
+          if (!metrics.summaryPlan?.length && priorPlan.length) metrics.summaryPlan = priorPlan;
+          metrics.sliceResults = sliceMode.results;
+          metrics.slices = {
+            planned: slicePlan.slices.length,
+            countedSlices: sliceMode.results.filter((r) => r.counted).length,
+            countedLines: sliceMode.results.reduce((n, r) => n + (Number(r.lines) || 0), 0),
+            perSliceMs: sliceMode.perSliceMs,
+            overallMs: sliceMode.overallMs,
+            elapsedMs: Date.now() - sliceMode.startedAt,
+          };
+          const allCounted = sliceMode.results.length === slicePlan.slices.length && sliceMode.results.every((r) => r.counted);
+          if (!allCounted) {
+            const failedCount = sliceMode.results.filter((r) => !r.counted).length;
+            metrics.stopReason = 'incomplete';
+            metrics.verification = 'failed';
+            metrics.unverified = {
+              check: slicePlan.testCommand,
+              reason: `${failedCount} of ${slicePlan.slices.length} slice(s) not counted`,
+              nextStep: 'run the failed slice again; each green slice counts on its own',
+            };
+            answer = slicesSummaryLines(sliceMode.results).join('\n');
+          }
+          pauseBuildBudgetTimer();
+          const summaryLines = slicesSummaryLines(sliceMode.results);
+          for (const line of summaryLines) console.log(C.dim('  ' + line));
+          try {
+            if (root) await fs.appendFile(path.join(root, REPORT_REL_PATH), `\n## Slices\n\n${summaryLines.map((l) => '- ' + l.trim()).join('\n')}\n`);
+          } catch { /* the slice summary is already printed */ }
+        } else {
+          answer = await runTurnSlice();
+        }
         if (args.commit && !args.noCommit && typeof answer === 'string') commit = await tryCommit(prompt);
       }
     } finally {
