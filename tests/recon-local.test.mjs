@@ -46,7 +46,7 @@ function scanContext(overrides = {}) {
 
 describe('built-in recon plugins', () => {
   it('offers the plugins the scan advertises, all in-process and passive', () => {
-    assert.deepEqual(LOCAL_PLUGIN_IDS, ['dns', 'email', 'tls', 'headers', 'exposure', 'ports']);
+    assert.deepEqual(LOCAL_PLUGIN_IDS, ['dns', 'email', 'tls', 'headers', 'exposure', 'ports', 'subdomains', 'paths', 'methods', 'tls-ciphers', 'banners']);
     for (const plugin of LOCAL_PLUGINS) {
       assert.equal(plugin.mode, 'passive');
       assert.ok(plugin.description.length > 10);

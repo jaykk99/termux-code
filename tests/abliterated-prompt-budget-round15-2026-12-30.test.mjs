@@ -109,7 +109,8 @@ test('normal AbliteratedAI step with the failing ask is under 3,300 chars and ke
   assert.equal(lines.filter((l) => l.startsWith('Task context: ')).length, 1);
   assert.ok(compactAbliteratedSystem({ tools: TOOL_SCHEMA }).length < 1600,
     'base + tools system must leave room for step context and the user message');
-  assert.ok(compactAbliteratedSystem({ tools: TOOL_SCHEMA, context: 'x'.repeat(400) }).length <= 1800);
+  // 1800 -> 1820 for find_symbol and find_references in the compact tool list (round 19).
+  assert.ok(compactAbliteratedSystem({ tools: TOOL_SCHEMA, context: 'x'.repeat(400) }).length <= 1820);
   assert.ok(promptCharsOfMessages([{ role: 'system', content: prepared.system }, ...prepared.messages]) === prepared.promptChars);
 });
 

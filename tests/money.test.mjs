@@ -213,7 +213,7 @@ test('read-only address check: stub RPC, read methods only, labelled source+time
   assert.equal(r.balance, '1');
   assert.equal(r.nonce, 7);
   assert.equal(r.gasPriceGwei, '20');
-  assert.equal(r.source, 'https://ethereum-sepolia-rpc.publicnode.com');
+  assert.equal(r.source, 'http://127.0.0.1:8545');
   assert.equal(r.checkedAt, '2026-12-17T15:00:00.000Z');
   assert.ok(methods.every((m) => ['eth_chainId', 'eth_getBalance', 'eth_getTransactionCount', 'eth_gasPrice', 'eth_blockNumber'].includes(m)));
   const bad = await checkAddress({ address: 'ab'.repeat(32), rpcUrl: 'https://rpc.example', fetchImpl });

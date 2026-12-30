@@ -48,6 +48,8 @@ test('local phone tools: filesystem, editing, web search and the browser, no Com
     'expand_app_spec',
     'fetch_url',
     'file_info',
+    'find_references',
+    'find_symbol',
     'git',
     'glob',
     'grep',
