@@ -227,12 +227,14 @@ it('stops at the provider wait limit after a real edit and keeps the named check
     assert.equal(result.outcome.reason, 'provider_wait_limit');
     assert.equal(result.execution.toolResults, 1);
     // Clean screen: what landed, an honest not-done ending and the
-    // continue/details next step; no provider-wait dump on screen.
+    // continue/details next step; one route line with the real reason,
+    // no provider-wait dump on screen.
     assert.match(out.stderr, /writing result\.txt/);
     assert.doesNotMatch(out.stderr, /Done: what landed is saved\./);
     assert.match(out.stderr, /Not done yet: it stopped before finishing\. · next: the free service stopped answering; \/resume retries when it is back\. \/details shows the full report\./);
     assert.doesNotMatch(out.stderr, /type continue/i);
-    assert.doesNotMatch(out.stderr, /Provider wait limit reached|paused work|\[provider\]|# Full task report/);
+    assert.match(out.stderr, /\[route\] step 2: failed .*Provider wait limit reached/);
+    assert.doesNotMatch(out.stderr, /paused work|\[provider\]|# Full task report/);
     assert.doesNotMatch(out.stderr, /no provider answered|this late reply/);
     const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
     assert.match(report, /# Full task report/);

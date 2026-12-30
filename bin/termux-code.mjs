@@ -21,6 +21,7 @@ import { compactInPlace, needsCompaction, contextChars, compactionBudget, contex
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
+import { routeTableLines, formatStepRouteLine, slowSliceReason, slowSlicePlanLine } from '../lib/route-table.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, routeSkipReportReason, hasTaskReport, taskReportText, workspaceFilesSnapshot, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource, testEvidenceWithSource } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
@@ -2862,6 +2863,91 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let providerSubmittedNoted = new Set();
   let providerEarlyAbandonNoted = new Set();
   let providerLastFailure = null;
+  // Round 30 route trace: one row per model step with the answering route
+  // (or first failed route and real reason), wait seconds and every retry.
+  // Keep every slice's rows so the per-prompt route table covers the whole
+  // prompt, not only the last auto-continue slice.
+  const stepRouteRows = Array.isArray(metrics?.stepRoutes) ? metrics.stepRoutes.slice() : [];
+  const routeStepOffset = stepRouteRows.length;
+  let currentStepTrace = null;
+  let slowSliceApplied = false;
+  let slowSliceLine = '';
+  const plainTraceReason = (err) => oneLine(String(err?.plainLine || renderError(err) || err?.message || err || 'failed'), 180) || 'failed';
+  const traceProviderEvent = (event) => {
+    if (!currentStepTrace || !event || typeof event !== 'object') return;
+    const route = routeLabel(event);
+    if (event.type === 'route-start') {
+      currentStepTrace.routeStarts.push({ route, phase: event.phase || null });
+    } else if (event.type === 'route-failed') {
+      const kind = providerFailureKind(event.error) || 'failed';
+      const msg = plainTraceReason(event.error);
+      const reason = msg && msg !== kind ? `${kind}: ${msg}` : kind;
+      if (!currentStepTrace.firstFailure) currentStepTrace.firstFailure = { route, reason };
+      currentStepTrace.attempts.push({ route, ok: false, reason, ms: Number(event.latencyMs) || 0 });
+    } else if (event.type === 'route-stalled') {
+      if (!currentStepTrace.firstFailure) currentStepTrace.firstFailure = { route, reason: `stalled after ${Math.round((Number(event.waitMs ?? event.idleMs) || 0) / 1000)}s without progress` };
+    } else if (event.type === 'retry') {
+      currentStepTrace.retries.push({ route, reason: event.reason || 'transient retry', delayMs: Number(event.delayMs) || 0 });
+    } else if (event.type === 'chain-retry') {
+      currentStepTrace.retries.push({ route: 'all routes', reason: event.summary ? `re-walk after ${event.summary}` : 're-walk after a failed walk', delayMs: Number(event.delayMs) || 0 });
+    }
+  };
+  const maybeShrinkSlowSlice = (row) => {
+    if (slowSliceApplied || !row || !row.answeredBy || agent.isSubagent || chatIntent?.chat) return;
+    const threshold = Number(process.env.TERMUX_CODE_SLOW_STEP_SECONDS) > 0 ? Number(process.env.TERMUX_CODE_SLOW_STEP_SECONDS) : 20;
+    const slow = slowSliceReason(stepRouteRows, row, threshold);
+    if (!slow) return;
+    slowSliceApplied = true;
+    const sliceSteps = 8;
+    const currentStepNo = spent + 1;
+    windowSize = Math.min(windowSize, currentStepNo + sliceSteps);
+    budget = Math.min(budget, currentStepNo + sliceSteps);
+    slowSliceLine = slowSlicePlanLine({ route: slow.route, meanSec: slow.meanSec, sliceSteps });
+    console.log(C.dim('  ' + slowSliceLine));
+    if (metrics) metrics.slowSlice = { ...slow, sliceSteps, planLine: slowSliceLine, reason: `picked route ${slow.route} is slow (mean ${slow.meanSec}s/step)` };
+    if (Array.isArray(messages)) {
+      messages.push({ role: 'user', content: `[Slow route slice] ${slowSliceLine} Work in a smaller slice now: write or keep package.json, the source file and the test file first; skip README until the tests pass; run the test command; if the tests pass, finish now with no extra model call.` });
+    }
+    try { agent.stream?.note?.(slowSliceLine); } catch { /* note only */ }
+  };
+  const finalizeStepTrace = ({ reply = null, err = null } = {}) => {
+    if (!currentStepTrace || currentStepTrace.done) return null;
+    const tr = currentStepTrace;
+    tr.done = true;
+    let answeredBy = null;
+    if (reply) {
+      const route = reply.responseRoute || metrics.lastResponseRoute || model || {};
+      if (route.provider && route.id) answeredBy = `${route.provider}/${route.id}`;
+      if (route.provider && route.id && !tr.firstFailure) tr.firstFailure = null;
+    } else if (err) {
+      if (!tr.firstFailure) {
+        const a = (Array.isArray(err.attempts) ? err.attempts : []).find((x) => x && !x.ok && !x.skipped);
+        const pre = Array.isArray(err.uncensoredPreFailures) ? err.uncensoredPreFailures.find((x) => x) : null;
+        if (a) tr.firstFailure = { route: `${a.provider || 'route'}/${a.modelId || 'model'}`, reason: plainTraceReason(a.error) };
+        else if (pre) tr.firstFailure = { route: `${pre.provider || 'route'}/${pre.modelId || 'model'}`, reason: oneLine(pre.reason || pre.error || 'route not eligible', 160) };
+        else tr.firstFailure = { route: routeFromFailure(err, `${model?.provider || 'route'}/${model?.id || 'model'}`), reason: oneLine(err.plainLine || err.message || providerFailureKind(err) || 'failed', 160) };
+      }
+    }
+    const row = {
+      step: routeStepOffset + tr.step,
+      localStep: tr.step,
+      answeredBy,
+      firstFailure: tr.firstFailure || null,
+      retries: tr.retries,
+      waitSec: Number(((Date.now() - tr.startedAt) / 1000).toFixed(2)),
+      attempts: tr.attempts,
+      ok: Boolean(reply),
+    };
+    stepRouteRows.push(row);
+    if (metrics) {
+      try { Object.defineProperty(metrics, 'stepRoutes', { value: stepRouteRows, enumerable: false, configurable: true, writable: true }); }
+      catch { /* a read-only fixture still keeps the printed table */ }
+    }
+    currentStepTrace = null;
+    if (!agent.isSubagent && !chatIntent?.chat && (!cleanScreen || agent.routeTrace === true)) console.log(C.dim('  ' + formatStepRouteLine(row)));
+    maybeShrinkSlowSlice(row);
+    return row;
+  };
   const resetProviderNarration = () => {
     providerWaitStartedAt = Date.now();
     stallNotedRoutes = new Set();
@@ -2898,6 +2984,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   const onProviderEvent = (event) => {
     if (!event || typeof event !== 'object') return;
+    traceProviderEvent(event);
     // A new attempt resets the stream gate's held tail.
     if (event.type === 'route-start') resetStreamGate();
     if (event.type === 'route-stalled') {
@@ -4067,14 +4154,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   };
   // Effort sizes a window, not the whole turn. A capped number of extra
   // windows is available when work is still in flight.
-  const windowSize = Math.min(agent.reasoning?.maxSteps ?? agent.maxSteps ?? MAX_STEPS, chatIntent.chat ? 4 : 40);
+  let windowSize = Math.min(agent.reasoning?.maxSteps ?? agent.maxSteps ?? MAX_STEPS, chatIntent.chat ? 4 : 40);
   // Four extensions (five windows) instead of two: a job that was still making
   // real progress used to be cut off at three windows and handed back half done.
   // The loop detector below, not the window count, is what stops a model that
   // is going round in circles.
   const maxContinuations = chatIntent.chat || agent.autoContinue === false ? 0 : (Number.isInteger(agent.maxContinuations) && agent.maxContinuations >= 0 ? agent.maxContinuations : 4);
   const maxTurns = Number.isInteger(agent.maxTurns) && agent.maxTurns > 0 ? agent.maxTurns : null;
-  const budget = maxTurns ? Math.min(maxTurns, windowSize * (maxContinuations + 1)) : windowSize * (maxContinuations + 1);
+  let budget = maxTurns ? Math.min(maxTurns, windowSize * (maxContinuations + 1)) : windowSize * (maxContinuations + 1);
   let spent = 0;
   // Per-turn recovery counters. Each is capped so a stubborn model still stops.
   let stallNudges = 0;
@@ -6668,6 +6755,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // Verbose names the brain and lets the chain walk update the line
     // through onProviderEvent, queue facts and all.
     resetProviderNarration();
+    currentStepTrace = { step: spent + 1, startedAt: Date.now(), firstFailure: null, retries: [], routeStarts: [], attempts: [], done: false };
     noteGoalOnce();
     if (agent.verbose) {
       const who = sanitizeNarrationText(`${model.provider}/${model.id}`, { max: 90 });
@@ -7091,6 +7179,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             // and the countdown to the next try, refreshed on a
             // tick instead of sitting silent for the whole park.
             try { activeSwarmTiming.addPhase('retrySleepMs', decision.delayMs); } catch { /* timing advisory */ }
+            if (currentStepTrace) currentStepTrace.retries.push({ route: 'all routes', reason: `${decision.kind || 'outage'} — waited before re-walking the chain`, delayMs: decision.delayMs });
             const waitStartedAt = Date.now();
             workStatus.failed(`no route answered right now; waiting ${waitText} before trying again`);
             const narrateWait = () => {
@@ -7193,6 +7282,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const raw = String(reply?.text ?? '').trim();
         if (!cleanScreen) if (raw) console.log(C.grey(`  [trace] ${sanitizeNarrationText(raw, { max: 400 })}`));
       }
+      finalizeStepTrace({ reply });
     } catch (err) {
       activeStreamDelta = previousDelta;
       activeToolDelta = previousToolDelta;
@@ -7202,6 +7292,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         stillWorking = true;
         continue;
       }
+      finalizeStepTrace({ err });
       // A deadline abort is a budget stop, not a provider failure: no red
       // "no provider answered" box, no 10-minute cooldown, no hijack of
       // the failure counters. The abort signal is the proof — the error
@@ -7323,6 +7414,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         metrics.providerFailureLine = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
+        if (err.uncensoredOnly || err.allUncensoredBlocked) {
+          const leftMs = Number.isFinite(deadlineMs) ? Math.max(0, deadlineMs - Date.now()) : null;
+          const totalMs = Number(agent.buildBudgetMs) > 0 ? Number(agent.buildBudgetMs) : null;
+          if (leftMs !== null) {
+            metrics.budgetLeftLine = `Budget left: ${formatElapsed(leftMs)}${totalMs ? ` of ${formatElapsed(totalMs)}` : ''}.`;
+            console.log(C.amber('  ' + metrics.budgetLeftLine));
+          }
+        }
         const autoLines = err.autoUncensored === true
           ? autoUncensoredAllOutLines({ attempts: err.attempts, preFailures: err.autoPreFailures })
           : null;
@@ -13354,6 +13453,10 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         if (writesLine) console.log(C.dim('  ' + writesLine));
         if (reportPath) console.log(C.dim('  /details shows the full report.'));
       }
+      if (!showFull && !agent.isSubagent && !metrics.plainChat && (!cleanScreen || agent.routeTrace === true)) {
+        const table = routeTableLines(metrics.stepRoutes || []);
+        if (table.length) console.log('\n' + table.map((line) => C.dim('  ' + line)).join('\n'));
+      }
     } catch { /* a report is optional; never break the turn for it */ }
   };
   const clearActiveReport = registerActiveTurnReport({
@@ -18416,7 +18519,7 @@ async function main(workspaceOverride = null) {
         answer = await withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, routeTrace: true, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),

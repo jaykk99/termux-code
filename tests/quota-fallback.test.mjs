@@ -119,20 +119,24 @@ it('keeps a provider cooldown if a blank reply is followed by a quota response',
   assert.equal(tracker.quotaRemainingMs('alpha'), 120_000);
 });
 
-it('remembers a cooldown when the caller interrupts an in-flight backoff', async () => {
+it('remembers a cooldown from a 429 rejection without retrying or waiting', async () => {
   let now = 1000;
   const tracker = new FailureTracker({ now: () => now });
   const routes = [model('only-uncensored', 'alpha')];
-  const stop = new AbortController();
   let hits = 0;
+  const retries = [];
+  const started = Date.now();
   await assert.rejects(completeWithFailover(routes, [], async () => {
     hits++;
     throw Object.assign(new Error('Too many requests'), { status: 429, retryAfterMs: 15_000 });
   }, tracker, {
-    transientRetries: 1, maxRetryDelayMs: 20_000, signal: stop.signal,
-    onRetry: () => stop.abort(),
-  }), { name: 'AbortError' });
+    transientRetries: 1, maxRetryDelayMs: 20_000,
+    onRetry: (info) => retries.push(info),
+  }), { name: 'FailoverError' });
   assert.equal(hits, 1);
+  assert.deepEqual(retries, [], 'a 429 moves on at once with no same-route backoff');
+  assert.ok(Date.now() - started < 500, 'no wait on a 429 rejection');
+  assert.equal(tracker.quotaRemainingMs('alpha'), 15_000);
   now += 14_999;
   await assert.rejects(completeWithFailover(routes, [], async () => { hits++; return reply; }, tracker),
     err => err.quotaWaitMs === 1 && err.attempts.length === 0);

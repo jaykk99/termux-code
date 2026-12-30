@@ -258,7 +258,10 @@ describe('turn loop: miss pile and malformed edits recover on a quiet screen', (
         ]),
         {}, { maxSteps: 12, autoContinue: false, verify: { enabled: false }, metrics }));
       const screen = lines.join('\n');
-      assert.doesNotMatch(screen, /INVALID_ARGS|still invalid|\[route\]/);
+      const routeLines = screen.split('\n').filter((line) => /\[route\] step \d+:/.test(line));
+      assert.equal(routeLines.length, 4, 'one route line per step');
+      const quietScreen = screen.split('\n').filter((line) => !/\[route\] step \d+:/.test(line)).join('\n');
+      assert.doesNotMatch(quietScreen, /INVALID_ARGS|still invalid/);
       assert.match(screen, /Fixing that edit/);
       assert.equal(await readFile(path.join(root, 'app.mjs'), 'utf8'), 'const answer = 43;\n');
       assert.equal(metrics.argRepairs.length, 1, 'recorded once for the report');

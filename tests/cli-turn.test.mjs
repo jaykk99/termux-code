@@ -2289,9 +2289,12 @@ describe('screen narration shows work, not provider plumbing', () => {
     assert.match(screen, /\[work\] Writing note\.txt/);
     assert.match(screen, /\[work\] Changed: note\.txt/);
     assert.equal((screen.match(/\[switch\] Previous model failed; switching to the next model and continuing from the saved checkpoint\./g) || []).length, 4, 'one plain line per route switch');
-    assert.doesNotMatch(screen,
+    // Round 30 job 1: each step has one route line at normal verbosity.
+    assert.match(screen, /\[route\] step 1: answered by .* wait 0\.00s/);
+    const withoutRouteLines = screen.split('\n').filter((line) => !/\[route\] step \d+:/.test(line)).join('\n');
+    assert.doesNotMatch(withoutRouteLines,
       /Trying |Skipping|skipped|parked|queue|Horde|gateway|route \d|route limit|total wait limit|retrying|re-walk|model-a|model-b|model-c|Using llm7|\[chain\]|\[quota\]|\[provider\]|\[proxy\]|Refreshing the model list|Worker is generating|Waiting in Horde|eta about|budget/i,
-      screen);
+      withoutRouteLines);
     assert.doesNotMatch(screen, /\x1b\[2J|\x1b\[3J|\x1b\[2K|\x1b\[\?1049/);
   });
 

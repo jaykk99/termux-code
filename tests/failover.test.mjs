@@ -667,21 +667,21 @@ describe('renderError() — no more "[object Object]"', () => {
 });
 
 describe('transient retry', () => {
-  it('retries a 429 once, then succeeds', async () => {
-    let calls = 0;
-    const completeFn = async () => {
-      calls += 1;
-      if (calls === 1) throw new Error('429 Too Many Requests');
+  it('moves a 429 to the next route at once without a same-route retry', async () => {
+    const calls = [];
+    const completeFn = async (m) => {
+      calls.push(m.id);
+      if (m.id === 'm1') throw new Error('429 Too Many Requests');
       return { text: 'hi', toolCalls: [] };
     };
-    const { reply, attempts } = await completeWithFailover([M('m1', 'kilo', 'none', true)], [{ role: 'user', content: 'hi' }], completeFn);
-    assert.equal(calls, 2);
+    const { reply, attempts } = await completeWithFailover([M('m1', 'kilo', 'none', true), M('m2', 'llm7', 'none', true)], [{ role: 'user', content: 'hi' }], completeFn);
+    assert.deepEqual(calls, ['m1', 'm2']);
     assert.equal(reply.text, 'hi');
-    assert.equal(attempts.length, 1);
-    assert.equal(attempts[0].ok, true);
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[1].ok, true);
   });
 
-  it('retries a transient 429 once but skips the second pass if it persists', async () => {
+  it('does not retry a 429 on itself and skips the second pass', async () => {
     let calls = 0;
     const completeFn = async () => {
       calls += 1;
@@ -691,9 +691,7 @@ describe('transient retry', () => {
       completeWithFailover([M('m1', 'kilo', 'none', true)], [{ role: 'user', content: 'hi' }], completeFn),
       (e) => e instanceof FailoverError
     );
-    // The initial transient retry is retained, but the quota-blocked route
-    // must not run again during the second pass.
-    assert.equal(calls, 2);
+    assert.equal(calls, 1);
   });
 
   it('does not retry a 400', async () => {
@@ -1154,7 +1152,7 @@ describe('retry-after parsing and pacing', () => {
     assert.equal(parseRetryAfterMs(new Error('fetch failed')), null);
   });
 
-  it('paces the next candidate on a short retry-after instead of hammering', async () => {
+  it('moves past a 429 retry-after at once with zero wait', async () => {
     const models = [M('limited', 'kilo', 'none'), M('good', 'llm7', 'none')];
     const started = Date.now();
     const { model, attempts } = await completeWithFailover(models, [], async (m) => {
@@ -1164,7 +1162,7 @@ describe('retry-after parsing and pacing', () => {
     const elapsed = Date.now() - started;
     assert.equal(model.id, 'good');
     assert.equal(attempts.length, 2);
-    assert.ok(elapsed >= 900, `expected the chain to honour the 1s retry-after, took ${elapsed}ms`);
+    assert.ok(elapsed < 900, `expected the next route at once, took ${elapsed}ms`);
   });
 });
 
@@ -1293,17 +1291,18 @@ describe('callWithTransientRetry()', () => {
     assert.equal(calls, 1);
   });
 
-  it('retries once on a transient 429, honouring a short retry-after', async () => {
+  it('does not retry a 429 on itself even with a short retry-after', async () => {
     let calls = 0;
     const started = Date.now();
-    const out = await callWithTransientRetry(model, messages, async () => {
-      calls++;
-      if (calls === 1) throw new Error('429 Too Many Requests (retry-after: 1)');
-      return 'second try';
-    });
-    assert.equal(out, 'second try');
-    assert.equal(calls, 2);
-    assert.ok(Date.now() - started >= 900, 'should have waited about a second');
+    await assert.rejects(
+      () => callWithTransientRetry(model, messages, async () => {
+        calls++;
+        throw new Error('429 Too Many Requests (retry-after: 1)');
+      }),
+      /429 Too Many Requests/,
+    );
+    assert.equal(calls, 1);
+    assert.ok(Date.now() - started < 900, 'no wait on a 429 rejection');
   });
 
   it('throws the last error when both attempts are transient', async () => {
@@ -1329,16 +1328,15 @@ describe('callWithTransientRetry()', () => {
     }
   });
 
-  it('honours a structured retry-after that fits the delay cap', async () => {
+  it('does not wait on a structured retry-after 429 rejection', async () => {
     let calls = 0;
     const retries = [];
-    const answer = await callWithTransientRetry(model, messages, async () => {
+    await assert.rejects(() => callWithTransientRetry(model, messages, async () => {
       calls++;
-      if (calls === 1) throw Object.assign(new Error('Too many requests'), { status: 429, retryAfterMs: 100 });
-      return 'ok';
-    }, { transientRetries: 1, retryBaseMs: 0, maxRetryDelayMs: 125, onRetry: info => retries.push(info) });
-    assert.equal(answer, 'ok');
-    assert.deepEqual(retries, [{ attempt: 2, maxAttempts: 2, delayMs: 100, reason: 'rate limited', status: 429 }]);
+      throw Object.assign(new Error('Too many requests'), { status: 429, retryAfterMs: 100 });
+    }, { transientRetries: 1, retryBaseMs: 0, maxRetryDelayMs: 125, onRetry: info => retries.push(info) }), /Too many requests/);
+    assert.equal(calls, 1);
+    assert.deepEqual(retries, []);
   });
 
   it('stops during backoff without trying another route', async () => {
