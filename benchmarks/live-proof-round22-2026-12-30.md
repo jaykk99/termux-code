@@ -182,10 +182,13 @@ Full suite command:
 
 `env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/tmux-hw VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test`
 
-Result: **exit 0 — 5,183 tests, 642 suites, 5,183 pass, 0 fail, 0 cancelled,
-0 skipped, 0 todo; duration 518,837.65 ms (8m 39s)**. The first run failed two
-existing `tests/long-turn.test.mjs` checkpoint/verify tests; the narrower guard
-fixed both and the rerun passed. `benchmarks/pentest-report.md` changed only
-date/ephemeral ports and was reverted. Real HOME hash stayed
+Result on the final tree (after merging the remote owner commits): **exit 0 —
+5,188 tests, 642 suites, 5,188 pass, 0 fail, 0 cancelled, 0 skipped, 0 todo;
+duration 517,988.99 ms (8m 38s)**. Before the merge, the run on the round-22
+change passed **5,183/5,183** (518,837.65 ms). The first post-merge run had one
+live external status probe failure (`vireonix` returned HTTP 502 in
+`tests/owner-status.test.mjs`); the focused file then passed 4/4 and the full
+rerun passed 5,188/5,188. `benchmarks/pentest-report.md` changed only
+date/ephemeral ports each time and was reverted. Real HOME hash stayed
 `a1a946aafde025b85f8497d3ad33cfb53638bc3b0a43c3bc67148947a83e3ccc` and
-`workers/` had no diff.
+`workers/` had no diff from this round's work.
