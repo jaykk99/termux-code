@@ -94,16 +94,29 @@ export async function inspectHookWatchDeliverables(app, { prompt = '', answer = 
     'CANARY_REQ_03 present': files.some(rel => /CANARY_REQ_03/.test(contents.get(rel) ?? '')),
   };
   const quotes = quoteEvidence(prompt, research, canaryText, answer);
-  quotes.researchFound = quoteEvidence(prompt, research).found;
+  const researchQuotes = quoteEvidence(prompt, research);
+  quotes.researchFound = researchQuotes.found;
+  quotes.researchExpected = researchQuotes.expected;
+  // The four exact canary lines must appear in RESEARCH.md, not only in
+  // CANARIES.md or the final answer. This is separate from quotes.ok so the
+  // runner can reject a build whose RESEARCH.md omits them.
+  quotes.researchOk = researchQuotes.ok === true && researchQuotes.found === researchQuotes.expected && researchQuotes.expected === 4;
   quotes.canaryFile = canariesRel || null;
   // Built code must carry all four canary requirement markers (test names or
-  // comments), not only the exact quote lines in RESEARCH.md.
+  // comments), not only the exact quote lines in docs. Scan code and tests
+  // only, never CANARIES.md / RESEARCH.md / README.md.
+  const markerRels = [...new Set([...codeFiles, ...testRels])];
   const canaryMarkers = {};
   for (const id of ['CANARY_REQ_01', 'CANARY_REQ_02', 'CANARY_REQ_03', 'CANARY_REQ_04']) {
-    canaryMarkers[id] = files.some(rel => contents.get(rel)?.includes(id));
+    canaryMarkers[id] = markerRels.some(rel => contents.get(rel)?.includes(id));
   }
-  const canaryOk = quotes.ok && Object.values(canaryMarkers).every(Boolean);
+  const canaryOk = quotes.ok && quotes.researchOk && Object.values(canaryMarkers).every(Boolean);
   return { exists, files, contents, deliverables, quotes, canaryMarkers, canaryOk, testRels };
+}
+
+/** Runner acceptance rule for canaries: exact four in RESEARCH.md plus built-code markers. */
+export function gradeCanaryEvidence(quotes, canaryOk) {
+  return quotes?.ok === true && quotes?.researchOk === true && canaryOk === true;
 }
 
 export function testEvidence(run) {

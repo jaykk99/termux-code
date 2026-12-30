@@ -46,7 +46,7 @@ function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0, models = [MO
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ models }));
         };
-        if (modelsDelayMs > 0) setTimeout(send, modelsDelayMs);
+        if (modelsDelayMs > 0) setTimeout(send, modelsDelayMs).unref?.();
         else send();
         return;
       }
@@ -65,7 +65,7 @@ function stubGateway(replies, { modelsDelayMs = 0, chatDelayMs = 0, models = [MO
           res.end(JSON.stringify({ ...reply, servedModel: body.model?.id }));
         };
         const delay = typeof chatDelayMs === 'function' ? chatDelayMs(index) : chatDelayMs;
-        if (delay > 0) setTimeout(send, delay);
+        if (delay > 0) setTimeout(send, delay).unref?.();
         else send();
         return;
       }
@@ -228,10 +228,11 @@ it('stops at the provider wait limit after a real edit and keeps the named check
     assert.equal(result.execution.toolResults, 1);
     // Clean screen: what landed, an honest not-done ending and the
     // continue/details next step; no provider-wait dump on screen.
-    assert.match(out.stderr, /Did: wrote result\.txt/);
+    assert.match(out.stderr, /writing result\.txt/);
     assert.match(out.stderr, /Done: what landed is saved\./);
     assert.match(out.stderr, /Not done yet: it stopped before finishing\./);
-    assert.match(out.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+    assert.match(out.stderr, /Next: the free service stopped answering — stopped here instead of retrying the same outage; \/resume retries when it is back\. \/details shows the full report\./);
+    assert.doesNotMatch(out.stderr, /Next: type continue/);
     assert.doesNotMatch(out.stderr, /Provider wait limit reached|paused work|\[provider\]|# Full task report/);
     assert.doesNotMatch(out.stderr, /no provider answered|this late reply/);
     const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
@@ -486,6 +487,8 @@ describe('termux-code CLI without a REPL', () => {
     assert.equal(payload.ok, true);
     assert.match(payload.answer, /STUB ANSWER/);
     assert.equal(payload.model, MODEL.id);
+    assert.equal(payload.winningRoute, `${MODEL.provider}/${MODEL.id}`);
+    assert.equal(payload.requestedModel, MODEL.id);
     assert.equal(payload.savedSession, null);
     assert.equal(payload.stepBudget, payload.steps);
     assert.equal(payload.execution.completionCalls, 1);
@@ -493,6 +496,39 @@ describe('termux-code CLI without a REPL', () => {
     assert.equal(payload.execution.stopReason, 'model_answer');
     assert.deepEqual(payload.execution.lastResponseRoute, {id: MODEL.id, provider: MODEL.provider, source: MODEL.source});
     assert.deepEqual(payload.outcome, { status: 'answered', label: 'Model answered', reason: 'model_answer', toolResults: 0 });
+  });
+
+  it('exact replies report the local route and record usage for /cost', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['-p', 'Reply with exactly: ping', '--json', '--session', 'exact-cost'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      const payload = JSON.parse(out.stdout);
+      assert.equal(payload.answer, 'ping');
+      assert.equal(payload.completionState, 'verified');
+      assert.equal(payload.verifiedBy, undefined);
+      assert.equal(payload.completion.verifiedBy, 'plain answer');
+      assert.equal(payload.model, 'exact-reply');
+      assert.equal(payload.provider, 'local');
+      assert.equal(payload.answeredBy, 'local/exact-reply');
+      assert.equal(payload.winningRoute, 'local/exact-reply');
+      assert.equal(payload.requestedModel, MODEL.id);
+      assert.notEqual(payload.model, payload.requestedModel);
+      assert.deepEqual(payload.execution.lastResponseRoute, { id: 'exact-reply', provider: 'local', source: 'local' });
+      assert.ok(payload.execution.routesUsed.some((r) => r.provider === 'local' && r.id === 'exact-reply'));
+      assert.ok(payload.execution.reportRoutes.some((r) => r.route === 'local/exact-reply' && r.status === 'used'));
+      const ledger = (await fs.readFile(path.join(ctx.home, '.termux-code', 'usage.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+      const last = ledger.at(-1);
+      assert.equal(last.model.id, 'exact-reply');
+      assert.equal(last.model.provider, 'local');
+      assert.equal(last.winning_route, 'local/exact-reply');
+      assert.ok(last.prompt_tokens > 0 && last.completion_tokens > 0, 'the local reply is counted for /cost');
+      assert.equal(stub.seen.length, 0, 'the exact reply did not call a model');
+    } finally {
+      await new Promise(r => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
   });
 
   it('returns one parseable JSON error and a nonzero exit for startup failures', async () => {
@@ -537,11 +573,10 @@ describe('termux-code CLI without a REPL', () => {
     assert.match(out.stdout, /STUB ANSWER/);
   });
 
-  it('keeps piped input as the prompt even when the model load is slow', async () => {
-    // Piped stdin is a one-shot prompt by design ("cat spec.md | termux-code"),
-    // read before the catalogue loads — it must survive a slow load, not be
-    // dropped. (Round 3 first misread this as lost REPL input: piped "/init"
-    // never runs as a command, it becomes prompt text. A PTY is the REPL.)
+  it('runs piped slash commands instead of sending them to the model', async () => {
+    // A pipe made only of known slash commands is a command script for the
+    // REPL (`printf '/cwd\\n/exit\\n' | termux-code`), not a model prompt.
+    // Plain piped text ("cat spec.md | termux-code") still goes to the model.
     const slow = await stubGateway([FINAL], { modelsDelayMs: 1500 });
     const slowCtx = await sandbox(slow.url);
     try {
@@ -563,10 +598,46 @@ describe('termux-code CLI without a REPL', () => {
         child.stdin.end('/models\n/exit\n');
       });
       assert.equal(out.code, 0, out.stderr);
-      assert.match(out.stdout, /STUB ANSWER/, 'the piped text must reach the model as its prompt');
+      assert.doesNotMatch(out.stdout, /STUB ANSWER/, 'slash commands must not be sent to the model');
+      assert.match(out.stdout, /models/i, 'the /models command ran and printed its output');
+      assert.equal(slow.seen.length, 0, 'no model call was made for slash commands');
     } finally {
       await new Promise((r) => slow.server.close(r));
       await fs.rm(slowCtx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('piped /verify status, bare /session and /recon run as commands without a model call', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [BIN], {
+          cwd: ctx.project,
+          env: { ...process.env, HOME: ctx.home, TERMUX_CODE_NO_UPDATE: '1', VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (c) => (stdout += c));
+        child.stderr.on('data', (c) => (stderr += c));
+        const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+        child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+        child.stdin.end('/verify status\n/verify\n/session\n/recon\n/exit\n');
+      });
+      assert.equal(out.code, 0, out.stderr);
+      const plain = out.stdout.replace(/\x1b\[[0-9;]*m/g, '');
+      assert.doesNotMatch(plain, /verify (?:on|off): status/, '/verify status must not set the command to "status"');
+      assert.match(plain, /verify: (?:no test or build command found|verify (?:on|off):)/);
+      assert.match(plain, /Usage: \/session <n\|id>/);
+      assert.doesNotMatch(plain, /No such session\./, 'bare /session prints usage');
+      assert.match(plain, /ReconAnything/);
+      assert.doesNotMatch(plain, /Installing.*recon|installing from git in the background/i, 'plain /recon must not start a background install');
+      assert.doesNotMatch(plain, /STUB ANSWER/);
+      assert.equal(stub.seen.length, 0, 'none of the piped commands reached the model');
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
     }
   });
 });
@@ -591,6 +662,49 @@ describe('big 102,550-character stdin prompts', () => {
       child.stdin.end(input);
     });
   }
+
+  it('a blocked HookWatch build exits by itself at its build budget with a clear final line and JSON', async () => {
+    const prompt = await fs.readFile(path.join(ROOT, 'benchmarks', 'hookwatch-prompt-100k.txt'), 'utf8');
+    const stub = await stubGateway([FINAL], { chatDelayMs: 60_000 });
+    const ctx = await sandbox(stub.url);
+    try {
+      const t0 = Date.now();
+      const out = await runCliStdin(['--json', '--build-budget', '5', '--timeout', '30', '--provider-wait', '5', '--outage-wait', '0', '--max-turns', '6'], ctx, prompt);
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed < 15_000, `exited by itself at its budget (${elapsed}ms)`);
+      const payload = JSON.parse(out.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop());
+      assert.equal(payload.ok, false);
+      assert.match(payload.error, /I stopped the build: build wall-clock budget \(5s\) reached/i);
+      assert.match(payload.error, /\/resume/);
+      assert.match(out.stderr, /I stopped the build: build wall-clock budget \(5s\) reached/i);
+    } finally {
+      stub.server.closeAllConnections?.();
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('provider queue wait moves the forced budget-exit backstop so queue time does not end the task', async () => {
+    const stub = await stubGateway([FINAL], { chatDelayMs: 9000 });
+    const ctx = await sandbox(stub.url);
+    try {
+      const t0 = Date.now();
+      const out = await runCli([
+        '--json', '--build-budget', '5', '--timeout', '30', '--provider-wait', '30',
+        '--outage-wait', '0', '--max-turns', '3', '-p', 'Reply with OK.',
+      ], ctx);
+      const elapsed = Date.now() - t0;
+      const payload = JSON.parse(out.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop() || '{}');
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(payload.ok, true, JSON.stringify(payload));
+      assert.ok(elapsed >= 8000, `waited for the slow provider (${elapsed}ms)`);
+      assert.ok(!/build wall-clock budget|ReferenceError|agent is not defined/.test(out.stderr), out.stderr);
+    } finally {
+      stub.server.closeAllConnections?.();
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
 
   it('keeps the exact 102,550-char stdin text on disk and sends a compact pinned work order on the first model request', async () => {
     const stub = await stubGateway([FINAL]);
@@ -1090,7 +1204,7 @@ describe('sub-agents and MCP tools in a real run', () => {
       // Clean screen shows the step landed, not the raw MCP result;
       // the echo itself proves dispatch in the tool result the model
       // got back and in the saved full report.
-      assert.match(out.stderr, /Did: finished a step/);
+      assert.match(out.stderr, /finished a step/);
       assert.doesNotMatch(out.stdout + out.stderr, /echo: hello-mcp/);
       assert.match(JSON.stringify(stub.seen[1].messages), /echo: hello-mcp/);
       const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
@@ -1215,8 +1329,8 @@ describe('local test evidence in the real CLI', () => {
       assert.equal(payload.outcome.toolResults, 5);
       // Clean screen: snag + honest not-done naming the missing lint
       // check, no raw check dump; exact failure stays in the report.
-      assert.match(result.stderr, /Snag: the check failed/);
-      assert.match(result.stderr, /Did: wrote math\.mjs/);
+      assert.match(result.stderr, /test failed, fixing it/);
+      assert.match(result.stderr, /writing math\.mjs/);
       assert.match(result.stderr, /Not done yet: the check failed and no passing rerun followed/);
       assert.match(result.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
       assert.doesNotMatch(result.stderr, /still failing:|Command failed|# Full task report/);
@@ -1251,8 +1365,8 @@ describe('local test evidence in the real CLI', () => {
         const result = await runCli(['--yes', '--json', '-p', 'Run the fixture checks and report their outcome.'], ctx);
         // Clean screen: snag for the failed check, Did for the pass,
         // no raw exit dumps; the exact commands stay in the report.
-        assert.match(result.stderr, /Snag: the check failed/);
-        assert.match(result.stderr, /Did: ran the tests, they passed/);
+        assert.match(result.stderr, /test failed, fixing it/);
+        assert.match(result.stderr, /test passed/);
         assert.doesNotMatch(result.stderr, /Command failed|Command succeeded|# Full task report/);
         const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
         assert.match(report, /# Full task report/);
@@ -1363,6 +1477,46 @@ describe('headless mode and scriptable runs', () => {
       assert.equal(out.code, 0, out.stderr);
       assert.equal(out.stdout, FINAL.text + '\n');
       assert.match(stub.seen[0].messages.at(-1).content, /prompt from a pipe/);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('run --headless never reports an empty answer as success', async () => {
+    const stub = await stubGateway([{ text: '' }, { text: '' }]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['run', 'Reply with the single word: ok', '--headless', '--max-turns', '1'], ctx);
+      assert.equal(out.code, 1, out.stderr);
+      const events = out.stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      const result = events.at(-1);
+      assert.equal(result.type, 'result');
+      assert.equal(result.ok, false);
+      assert.equal(result.subtype, 'error');
+      assert.equal(result.is_error, true);
+      assert.equal(result.answer, null);
+      assert.match(String(result.error), /without an answer/);
+    } finally {
+      await new Promise((r) => stub.server.close(r));
+      await fs.rm(ctx.home, { recursive: true, force: true });
+    }
+  });
+
+  it('run --headless keeps a real answer as success with exit 0', async () => {
+    const stub = await stubGateway([FINAL]);
+    const ctx = await sandbox(stub.url);
+    try {
+      const out = await runCli(['run', 'Reply with the single word: ok', '--headless', '--max-turns', '1'], ctx);
+      assert.equal(out.code, 0, out.stderr);
+      const events = out.stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      const result = events.at(-1);
+      assert.equal(result.type, 'result');
+      assert.equal(result.ok, true);
+      assert.equal(result.subtype, 'success');
+      assert.equal(result.is_error, false);
+      assert.equal(result.answer, FINAL.text);
+      assert.equal(result.error, null);
     } finally {
       await new Promise((r) => stub.server.close(r));
       await fs.rm(ctx.home, { recursive: true, force: true });
@@ -1487,7 +1641,7 @@ describe('headless mode and scriptable runs', () => {
       await assert.rejects(fs.access(path.join(ctx.project, 'blocked.txt')));
       // Clean screen: plain snag, no raw denial dump; the denial
       // itself is in the tool result the model got back.
-      assert.match(out.stderr, /Snag: that edit did not land\. Continuing another way\./);
+      assert.match(out.stderr, /that edit did not save, trying another way\./);
       assert.doesNotMatch(out.stdout + out.stderr, /not permitted|not available/i);
       assert.match(JSON.stringify(stub.seen[1].messages), /allowed|denied|not permitted|not available/i);
     } finally {
@@ -1594,9 +1748,9 @@ describe('live narration in one-shot runs', () => {
       // Done / Not done yet / Next ending; no bracket tags, goal
       // dump, provider words or full report on screen.
       assert.match(out.stderr, /Working on it\.\.\./);
-      assert.match(out.stderr, /Did: wrote note\.txt/);
+      assert.match(out.stderr, /writing note\.txt/);
       assert.match(out.stderr, /Working on running check: sleep 2; test -f note\.txt\.\.\./);
-      assert.match(out.stderr, /Did: ran a command/); // existence check is not a real check
+      assert.match(out.stderr, /ran a command/); // existence check is not a real check
       assert.doesNotMatch(out.stderr, /last progress \d+s ago:|queued follow-ups|switches route if no progress/);
       assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);
       assert.doesNotMatch(out.stderr, /\[work\]|\[checking\]|\[waiting\]|\[step \d+\/\d+\]|Goal: Write note|# Full task report/);

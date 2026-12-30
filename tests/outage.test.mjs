@@ -254,7 +254,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       ));
       assert.equal(out, 'Done, hello.txt created.', lines.join('\n'));
       assert.equal(calls, 3, 'the same step is retried after the stall');
-      assert.deepEqual(sleeps, [30_000], 'stall waits once like an outage, never ends the task');
+      assert.deepEqual(sleeps, [10_000], 'stall waits once like a fast-route task outage, never ends the task');
       assert.equal(checkpointSeen?.stopReason, 'provider_outage');
       assert.ok(Array.isArray(metrics.outageWaits) && metrics.outageWaits[0]?.kind === 'outage', JSON.stringify(metrics.outageWaits));
       assert.match(await readFile(path.join(root, 'hello.txt'), 'utf8'), /hi/);
@@ -289,10 +289,10 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       ));
       assert.equal(out, 'Done, hello.txt created.', lines.join('\n'));
       assert.equal(calls, 4);
-      assert.deepEqual(sleeps, [30_000, 60_000]);
+      assert.deepEqual(sleeps, [10_000, 20_000]);
       assert.equal(metrics.outageCycles, 2);
       assert.match(await readFile(path.join(root, 'hello.txt'), 'utf8'), /hi/);
-      assert.ok(lines.some((l) => l.includes('waiting') && l.includes('before trying again') && l.includes('task checkpoint saved')), lines.join('\n'));
+      assert.ok(lines.some((l) => l.includes('waiting') && l.includes('before trying again') && l.includes('i saved the work')), lines.join('\n'));
       assert.ok(!lines.some((l) => l.includes('outage cycle') || l.includes('Every route')), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -325,8 +325,8 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
         const banner = lines.find(l => l.includes('before trying again'));
         assert.ok(banner, lines.join('\n'));
         assert.doesNotMatch(banner, /outage cycle|parked|route/);
-        if (mode === 'blocked') assert.match(banner, /no task checkpoint saved/);
-        else assert.match(banner, /task checkpoint saved/);
+        if (mode === 'blocked') assert.match(banner, /could not save the work/);
+        else assert.match(banner, /i saved the work/);
       } finally { await rm(root, { recursive: true, force: true }); }
     }
   });
@@ -368,7 +368,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
         'resume record exists before the first provider call, not only after a wipeout');
       assert.match(earlyCheckpoint.prompt, /lighthouse/);
       assert.ok(narrationLines.some((l) => /providers unavailable/.test(l) &&
-        /checkpoint saved/.test(l) && /trying the routes again in/.test(l)),
+        /i saved the work/.test(l) && /trying the routes again in/.test(l)),
         narrationLines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -462,7 +462,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       ));
       assert.equal(out, 'The crew found the map at dawn.', lines.join('\n'));
       assert.equal(calls, 3);
-      assert.deepEqual(sleeps, [OUTAGE_MAX_DELAY_MS, 60_000], 'park wait capped at 2m, then growing backoff');
+      assert.deepEqual(sleeps, [60_000, 20_000], 'fast-route park wait capped at 60s, then short growing backoff');
       assert.equal(metrics.outageCycles, 2);
       // Default screen: one plain work line per wait, no parked/refused
       // plumbing; the kinds are recorded in metrics for the report.
@@ -495,7 +495,7 @@ describe('turn loop outage survival (stubbed wipeout)', () => {
       assert.equal(out, null);
       assert.equal(calls, 2, 'one outage cycle, then the budget stops it');
       assert.equal(metrics.stopReason, 'provider_error');
-      assert.ok(lines.some((l) => l.includes('task checkpoint saved')), lines.join('\n'));
+      assert.ok(lines.some((l) => l.includes('i saved the work')), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

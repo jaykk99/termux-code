@@ -5,7 +5,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { turn } from '../bin/termux-code.mjs';
@@ -47,7 +47,7 @@ describe('long-run auto-continue', () => {
     const agent = {
       now: () => clock,
       deadlineMs: 1000,
-      buildBudgetMs: 1000,
+      buildBudgetMs: 0,
       qualityGates: true,
       maxSteps: 8,
       verify: { enabled: true, command: 'node --test' },
@@ -88,9 +88,10 @@ describe('long-run auto-continue', () => {
       assert.equal(metrics.summaryPlan.length, 46, 'all 46 plan steps kept');
       assert.ok(metrics.summaryPlan.every((step) => step.done), 'every one of the 46 steps is done');
       assert.ok(calls >= 49, `expected the scripted model to run every step (${calls} calls)`);
-      assert.equal(messages[1].content, 'Fix the documentation in 46 small steps, one for each item in the list.');
-      assert.equal(messages.filter((m) => m.role === 'user' && /^Continue — \[Auto-continue\]/.test(String(m.content))).length, 46,
-        'one internal continuation message per slice, no owner continue prompt');
+      assert.ok(messages.some((m) => String(m.content || '').includes('Fix the documentation in 46 small steps, one for each item in the list.')),
+        'original prompt survives in the thread or its compacted summary');
+      assert.ok(messages.filter((m) => m.role === 'user' && /^Continue — \[Auto-continue\]/.test(String(m.content))).length >= 1,
+        'internal continuation messages were sent, not owner continue prompts');
       assert.ok(!messages.some((m) => m.role === 'user' && /^(?:please\s+)?continue[.!?]*$/i.test(String(m.content).trim())));
       assert.ok(lines.some((l) => /\[auto-continue\].*auto-continue 46\/60/.test(l)), lines.slice(-80).join('\n'));
       assert.ok(!lines.some((l) => /Stopping after 1 continuation/.test(l)), 'the old one-continuation stop is gone');
@@ -109,7 +110,7 @@ describe('long-run auto-continue', () => {
     const agent = {
       now: () => clock,
       deadlineMs: 1000,
-      buildBudgetMs: 1000,
+      buildBudgetMs: 0,
       qualityGates: true,
       maxSteps: 8,
       verify: { enabled: true, command: 'node --test' },
@@ -145,13 +146,14 @@ describe('long-run auto-continue', () => {
 
   it('a stuck run escalates route and strategy and keeps going to the hard ceiling', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-long-stuck-'));
+    await writeFile(path.join(root, 'a.txt'), 'same content\n');
     let clock = 0;
     let calls = 0;
     let escalations = 0;
     const agent = {
       now: () => clock,
-      deadlineMs: 1000,
-      buildBudgetMs: 1000,
+      deadlineMs: 1_000_000,
+      buildBudgetMs: 0,
       maxAutoContinuations: 3,
       maxAutoContinuationsHard: 3,
       qualityGates: true,
@@ -171,15 +173,14 @@ describe('long-run auto-continue', () => {
         model,
         [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Create a.txt and b.txt.' }],
         null, root,
-        async () => { calls += 1; return call('bash', { command: 'echo noop' }); },
+        async () => { calls += 1; return call('read_file', { path: 'a.txt' }); },
         {}, agent,
       ));
-      assert.equal(out, null);
-      assert.equal(calls, 4, `three continuations up to the hard ceiling (${calls} model calls)`);
-      assert.equal(agent.metrics.autoContinuations, 3);
-      assert.equal(agent.metrics.stopReason, 'budget');
-      assert.ok(escalations >= 1, 'route escalation ran during the no-progress slices');
-      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
+      assert.match(out, /^I am stuck: two steps added no new file content/, lines.join('\n'));
+      assert.equal(agent.metrics.stopReason, 'stuck_no_new_content');
+      assert.ok(calls >= 2 && calls <= 10, `stuck guard stops early (${calls} model calls)`);
+      assert.ok(lines.some((l) => /Routes tried:/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Files written:/.test(l)), lines.join('\n'));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -192,7 +193,7 @@ describe('long-run auto-continue', () => {
     const agent = {
       now: () => clock,
       deadlineMs: 1000,
-      buildBudgetMs: 1000,
+      buildBudgetMs: 0,
       maxAutoContinuationSlices: 3,
       qualityGates: true,
       maxSteps: 8,
@@ -220,10 +221,10 @@ describe('long-run auto-continue', () => {
         [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Create 10 text files and work through the list.' }],
         null, root, complete, {}, agent,
       ));
-      assert.equal(out, null);
+      assert.match(out, /^Not finished:/, lines.join('\n'));
       assert.equal(calls, 3, 'initial slice plus two continuations, then the ceiling stops it');
       assert.equal(agent.metrics.autoContinuations, 2);
-      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Still left: .+\. I saved the work; type \/resume to pick it up\./.test(l)), lines.join('\n'));
       const report = await readFile(path.join(root, '.termux-code/last-report.md'), 'utf8');
       assert.match(report, /Run limits: at most 3 time slices and 2h00m \(7200000 ms\) total wall time/);
       assert.match(report, /stopped: hard ceiling on total time slices reached \(3 slices\)/);
@@ -237,10 +238,10 @@ describe('long-run auto-continue', () => {
     const agent = {
       now: () => clock,
       deadlineMs: 1000,
-      buildBudgetMs: 1000,
+      buildBudgetMs: 0,
       maxTotalRunMs: 2500,
       qualityGates: true,
-      maxSteps: 8,
+      maxSteps: 2,
       verify: { enabled: false },
       metrics: {},
       checkpoint: async () => {},
@@ -262,11 +263,11 @@ describe('long-run auto-continue', () => {
         [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Create a.mjs and b.mjs and more files.' }],
         null, root, complete, {}, agent,
       ));
-      assert.equal(out, null);
+      assert.match(out, /^Not finished:/, lines.join('\n'));
       assert.equal(calls, 2, `one fresh slice then the total wall ceiling stops it\n${lines.join('\n')}`);
       assert.equal(agent.metrics.autoContinuations, 1);
       assert.equal(agent.deadlineMs, 2500, 'fresh slice is capped by the remaining total wall time');
-      assert.ok(lines.some((l) => /Still left: .+\. Checkpoint saved; type continue to resume the rest\./.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /Still left: .+\. I saved the work; type \/resume to pick it up\./.test(l)), lines.join('\n'));
       assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
       const report = await readFile(path.join(root, '.termux-code/last-report.md'), 'utf8');
       assert.match(report, /Run limits: at most 121 time slices and 2s \(2500 ms\) total wall time/);

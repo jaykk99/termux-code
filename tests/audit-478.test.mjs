@@ -8,7 +8,7 @@ import path from 'node:path';
 process.env.VENICE_GUEST_ENDPOINT = 'http://127.0.0.1:9';
 import { isGuestModel, normalizeModelIdentity, mergeDuplicateModelRows } from '../lib/models.mjs';
 import { complete } from '../lib/agent.mjs';
-import { completeWithFailover, buildFailoverPlan, FailureTracker } from '../lib/failover.mjs';
+import { completeWithFailover, buildFailoverPlan, FailureTracker, FailoverError, isRetryableFailover } from '../lib/failover.mjs';
 import { mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { pickRoute, isDirectDelivery } from '../lib/cc-script.mjs';
 import { providerRowUncertainty, formatProviderRanking } from '../lib/cc-crypto.mjs';
@@ -123,6 +123,49 @@ test('478 strict pin: missing served fails, fallback answers; HF omits served', 
   const loose = await completeWithFailover([pinned, fallback], [{ role: 'user', content: 'hi' }],
     completeFn, new FailureTracker(), { pinFirst: pinned });
   assert.equal(loose.reply.text, 'unproven answer', 'non-strict missing served still accepted');
+
+  // Missing pin is told in one plain line before fallback or stop.
+  const notices = [];
+  const replaced = await completeWithFailover([pinned, fallback], [{ role: 'user', content: 'hi' }],
+    async (m) => (m.id === pinned.id
+      ? okReply('other answer', { servedModel: 'served/other-uncensored' })
+      : okReply('fallback answer', { servedModel: fallback.id })),
+    new FailureTracker(), { pinFirst: pinned, pinStrict: true, onPinMismatch: (line) => notices.push(line) });
+  assert.equal(replaced.reply.text, 'fallback answer');
+  assert.equal(notices.length, 1, 'one plain line, not a repeated error');
+  assert.match(notices[0], /Pinned model .* was not served.*served\/other-uncensored.*using fallback/i);
+
+  const thrownNotices = [];
+  const thrownFallback = await completeWithFailover([pinned, fallback], [{ role: 'user', content: 'hi' }],
+    async (m) => {
+      if (m.id === pinned.id) {
+        const err = new Error(`pinned model ${pinned.provider}/${pinned.id} was not served; qwen/qwen4-35b-a3b-uncensored answered instead. No substitute accepted under a strict pin.`);
+        err.servedMismatch = true;
+        err.servedModel = 'qwen/qwen4-35b-a3b-uncensored';
+        throw err;
+      }
+      return okReply('fallback answer', { servedModel: fallback.id });
+    }, new FailureTracker(),
+    { pinFirst: pinned, pinStrict: true, pinSilentFallback: true, onPinMismatch: (line) => thrownNotices.push(line) });
+  assert.equal(thrownFallback.reply.text, 'fallback answer');
+  assert.equal(thrownNotices.length, 1);
+  assert.match(thrownNotices[0], /Pinned model .* was not served.*fallback/i);
+
+  const stopNotices = [];
+  let stopErr = null;
+  try {
+    await completeWithFailover([pinned], [{ role: 'user', content: 'hi' }], async () => {
+      const err = new Error(`pinned model ${pinned.provider}/${pinned.id} was not served; qwen/qwen4-35b-a3b-uncensored answered instead; the pin did not hold.`);
+      err.servedMismatch = true;
+      err.servedModel = 'qwen/qwen4-35b-a3b-uncensored';
+      throw err;
+    }, new FailureTracker(), { pinFirst: pinned, pinStrict: true, onPinMismatch: (line) => stopNotices.push(line) });
+  } catch (err) { stopErr = err; }
+  assert.ok(stopErr instanceof FailoverError);
+  assert.equal(stopErr.pinMismatch, true);
+  assert.equal(isRetryableFailover(stopErr), false, 'a strict pin mismatch stops instead of retrying');
+  assert.equal(stopNotices.length, 1);
+  assert.match(stopNotices[0], /Pinned model .* was not served.*stopping/i);
 
   // HF wire shape: generated_text names no model -> served omitted.
   const realFetch = globalThis.fetch;

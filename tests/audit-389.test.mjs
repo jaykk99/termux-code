@@ -72,7 +72,7 @@ describe('farming/refusal/snag residuals (389)', () => {
     let lines = [];
     for (let i = 0; i < 20; i++) { const l = d.note(`continuing|${i}`, `Continuing ${i}`); if (l) lines.push(l); }
     assert.equal(lines.length, 9);
-    assert.match(lines.at(-1), /Continuing: still working/);
+    assert.match(lines.at(-1), /still working on the remaining steps/);
   });
   it('one goal word does not launder side task; bash evasions drift', () => {
     const anchor = taskAnchor('fix the login bug in src/store.mjs');

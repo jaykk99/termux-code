@@ -76,7 +76,7 @@ describe('explainError — one plain line for every mapped code', () => {
     const line = explainError(err);
     assert.match(line, /The request failed/);
     assert.doesNotMatch(line, /boom while doing a thing/, 'free-form error text is never echoed');
-    assert.match(line, /Next: .*checkpoint/); assert.doesNotMatch(line, /say continue|--debug/i);
+    assert.match(line, /Next: .*\/resume/); assert.doesNotMatch(line, /say continue|--debug/i);
     assert.ok(!line.includes(err.stack.split('\n')[1]));
   });
 

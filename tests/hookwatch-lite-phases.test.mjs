@@ -172,8 +172,8 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     await fs.writeFile(path.join(base, 'server.mjs'), 'export const placeholder = 1;\n');
     const p2Missing = await verifyPhase(root, phase('P2'), opts());
     assert.equal(p2Missing.ok, false);
-    assert.match(p2Missing.reason, /stub|placeholder|createHmac|ssrf_blocked/);
-    const serverSrc = `import { createServer as createNodeServer, createHmac, timingSafeEqual } from 'node:http';\nimport crypto from 'node:crypto';\nexport const replay_log = 'replay_log.jsonl'; export const block = 'ssrf_blocked'; export const dev = 'HOOKWATCH_ALLOW_PRIVATE'; export const signature = 'signature';\nexport const x = [createHmac, timingSafeEqual];\nexport function route(pathname) { return /^\\/hook\\/([a-z0-9_-]{1,64})$/.exec(pathname); }\nexport function createServer() { return createNodeServer(() => {}); }\n`;
+    assert.match(p2Missing.reason, /no real content|createHmac|ssrf_blocked/);
+    const serverSrc = `import { createServer as createNodeServer } from 'node:http';\nimport crypto, { createHmac, timingSafeEqual } from 'node:crypto';\nexport const replay_log = 'replay_log.jsonl'; export const block = 'ssrf_blocked'; export const dev = 'HOOKWATCH_ALLOW_PRIVATE'; export const signature = 'signature';\nexport const x = [createHmac, timingSafeEqual];\nexport function route(pathname) { return /^\\/hook\\/([a-z0-9_-]{1,64})$/.exec(pathname); }\nexport function createServer() { return createNodeServer(() => {}); }\n`;
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc);
     assert.equal(await ok('P2'), true);
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc + 'server.listen(3000);\n');
@@ -189,7 +189,7 @@ test('each phase is verified before the next starts: package, server, CLI, dashb
     const p3Bad = await verifyPhase(root, phase('P3'), opts());
     assert.equal(p3Bad.ok, false);
     assert.match(p3Bad.reason, /serve/);
-    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), `import { server } from '../server.mjs';\nconst cmd = process.argv[2];\nif (cmd === 'serve') server.listen(0, '127.0.0.1');\n`);
+    await fs.writeFile(path.join(base, 'bin', 'hookwatch.js'), `import { server } from '../server.mjs';\nconst cmd = process.argv[2];\n// --help text and replay command\nif (cmd === 'serve') server.listen(0, '127.0.0.1');\n`);
     assert.equal(await ok('P3'), true);
     await fs.writeFile(path.join(base, 'server.mjs'), serverSrc + 'server.listen(3000);\n');
     const p3Auto = await verifyPhase(root, phase('P3'), opts());

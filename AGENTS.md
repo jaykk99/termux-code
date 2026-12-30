@@ -8,6 +8,9 @@ Merge to main on green CI (Vercel fail = known account pause, ignore it).
 - `lib/agent.mjs` provider calls (Horde submit/poll, venice-guest, gateway), prompts, tool protocol brief.
 - `lib/models.mjs` provider/model registry + live Horde catalogue. Adding a model = one registry entry here.
 - `lib/uncensored.mjs` uncensored allowlist. Intent untouched: uncensored routes only.
+- `lib/cloudflare-keys.mjs` Cloudflare Workers AI key pool (GLM 4.7 Flash +
+  stock DeepSeek V4.1 Flash): one key per 8 prompts, immediate step on
+  401/403/402/429. Counters only in ~/.termux-code/cloudflare-rotation.json.
 - `lib/task-routing.mjs` heavy/fast route choice. `lib/doctor.mjs` /doctor checks incl. provider pool.
 - `lib/rate-limit.mjs` shared parks for non-provider paths (search/fetch/http/download/recon) + Horde poll cadence. Retry-After is a floor; a parked host answers locally, one wait line, no request.
 - Turn loop, finish gates, narration: `bin/termux-code.mjs`. Phone: `lib/device.mjs`, `lib/phone-control.mjs`, docs/ANDROID-DEVICE.md.

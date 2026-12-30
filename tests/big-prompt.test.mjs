@@ -276,6 +276,20 @@ test('compaction pins the original huge request by path, outline and tail across
     assert.ok(prompt.includes('[WORK ORDER'), 'compaction keeps the compact work order');
     assert.ok(!prompt.includes(raw), 'compaction does not replay the 100k prompt body');
     assert.ok(prompt.includes('proves the tail was never cut'), 'contract acceptance stays reachable');
+
+    // The single-oversized-request clip path must keep the same pinned
+    // reference and preserve flag as the normal compaction path.
+    const clippedMessages = [
+      { role: 'system', content: 'system' },
+      { role: 'user', content: raw },
+    ];
+    const clipped = await compactInPlace(clippedMessages, { force: true, keepChars: 600, keepTurns: 0, pinnedPrompt: ctx });
+    assert.ok(clipped?.clipped, 'the single oversized request takes the clip path');
+    assert.equal(clipped.pinnedPrompt, true);
+    assert.equal(clipped.originalPromptPreserved, true);
+    assert.equal(hasPinnedPromptReference(clippedMessages, ctx), true);
+    assert.ok(clippedMessages[1].content.includes(ctx.path));
+    assert.equal(await fs.readFile(path.join(root, ctx.path), 'utf8'), raw, 'disk copy stays intact after clip');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

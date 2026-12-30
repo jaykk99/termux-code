@@ -46,7 +46,7 @@ test('swarm lane builds spreadsheet engine, clean screen, resume skips', async (
   const again = await runSwarmLane(root, prompt);
   assert.ok(again);
   assert.equal(again.written.length, 0, 'resume rewrites nothing');
-  assert.match(again.answer, /resumed from checkpoint/);
+  assert.match(again.answer, /resumed \d+ file\(s\) already written/);
 });
 
 test('swarm lane refuses to overwrite a different implementation', async () => {

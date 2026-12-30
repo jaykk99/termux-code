@@ -228,7 +228,7 @@ describe('per-module checkpoint and resume', () => {
     assert.equal(metrics.fileLines['src/store.mjs'].lines, 160);
     assert.equal(metrics.fileLines['src/app.mjs'].lines, 160);
     assert.equal(metrics.fileLines['tests/app.test.mjs'].lines, 80);
-    assert.ok(logs.some((l) => /\[big-build\] src\/store\.mjs · \d+ lines total · \d+s elapsed · checkpoint saved/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
+    assert.ok(logs.some((l) => /\[big-build\] src\/store\.mjs · \d+ lines total · \d+s elapsed · work saved/.test(l)), logs.filter((l) => l.includes('big-build')).join('\n'));
     assert.ok(metrics.routesUsed?.some((r) => r.provider === 'oneai' && r.steps >= chunks.length));
     for (const [file, lines] of files) {
       const onDisk = await fs.readFile(path.join(root, file), 'utf8');

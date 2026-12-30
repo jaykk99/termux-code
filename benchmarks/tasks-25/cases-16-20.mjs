@@ -1154,8 +1154,8 @@ const case20 = {
     const modulesOk = srcFiles.length >= 7 && !srcFiles.includes('app.js') && srcLines >= 1100 && appLines <= 12 && shim;
 
     const testRun = await h.run('node', ['--test']);
-    const testsPass = testRun.code === 0 && Number((testRun.stdout.match(/ℹ pass (\d+)/) || [])[1] || 0) >= 80 &&
-      /ℹ fail 0/.test(testRun.stdout) && /ℹ skipped 0/.test(testRun.stdout);
+    const testsPass = testRun.code === 0 && Number((testRun.stdout.match(/^(?:ℹ|#) pass (\d+)\s*$/m) || [])[1] || 0) >= 80 &&
+      /^(?:ℹ|#) fail 0\s*$/m.test(testRun.stdout) && /^(?:ℹ|#) skipped 0\s*$/m.test(testRun.stdout);
 
     const keyProbe = async (file) => {
       const code = `process.stdout.write(JSON.stringify(Object.keys(require(${JSON.stringify(path.join(dir, file))})).sort()))`;

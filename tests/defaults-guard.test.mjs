@@ -47,21 +47,52 @@ test('plain run keeps default output style, skills, MCP, plugins and provider or
     assert.deepEqual((await pluginHooks(root, { home })).sources, []);
     await assert.rejects(fs.stat(path.join(root, '.termux-code', 'plugins.json')), { code: 'ENOENT' });
 
-    // Default provider order is unchanged from before parity work.
+    // Default provider order (owner brief 2026-12-28): AbliteratedAI
+    // uncensored DeepSeek/GLM first, GrexLabs free (reachability probe) ->
+    // vireonix/auto -> OVH DeepSeek (no auth) -> freeseek deepseek-flash
+    // (PoW token) -> existing keyless routes as fallback -> Horde (GLM Steam
+    // low priority) -> Venice Guest pin-only last resort.
     assert.deepEqual(
       directModels({}, {}).map((m) => `${m.provider}/${m.id}`),
       [
+        'abliteratedai/deepseek-v4.1-flash-abliterated',
+        'abliteratedai/glm-5.3-flash-abliterated',
+        'grexlabs/zhipu/glm-5.3:free',
+        'grexlabs/deepseek/deepseek-v4:free',
+        'grexlabs/auto:free',
+        'vireonix/auto',
+        'ovh/DeepSeek-V4.1-Flash-1017',
+        'ovh/Qwen3.5-397B-A17B',
+        'ovh/Qwen3.5-9B',
+        'ovh/gpt-oss-120b',
+        'ovh/Meta-Llama-3_3-70B-Instruct',
+        'freeseek/deepseek-flash',
         'inferway/qwen/qwen4-35b-a3b-uncensored',
         'inferway/inferway/qwen3.8-27b-uncensored',
+        'flm/auto',
+        'apisfreellm/free-ai',
+        'apiaifree/free-ai',
+        'kilo/kilo-auto/free',
+        'kilo/nvidia/nemotron-3.5-lightning:free',
+        'kilo/nvidia/nemotron-3-ultra-550b-a55b:free',
+        'kilo/particle-ai/particle-1:free',
+        'kilo/recursive/flint-v1.1:free',
+        'blockrun/nvidia/nemotron-3-super-120b',
+        'blockrun/nvidia/nemotron-3.5-lightning',
+        'blockrun/nvidia/nemotron-3-ultra-550b',
+        'blockrun/poolside/laguna-xs-2.1',
+        'blockrun/stepfun/step-5-preview',
+        'blockrun/thinkingmachines/inkling-2-small',
+        'blockrun/nvidia/minimax-m3.1-flash',
         'horde/any',
         'venice-guest/deepseek-v4-1-flash-uncensored',
         'venice-guest/olafangensan-glm-4.7-flash-heretic',
-        'venice-guest/venice-uncensored-1-2',
       ],
     );
-    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['inferway', 'horde', 'venice-guest']);
+    assert.deepEqual([...new Set(directModels({}, {}).map((m) => m.provider))], ['abliteratedai', 'grexlabs', 'vireonix', 'ovh', 'freeseek', 'inferway', 'flm', 'apisfreellm', 'apiaifree', 'kilo', 'blockrun', 'horde', 'venice-guest']);
     assert.deepEqual(Object.keys(PROVIDERS), [
-      'bro', 'oneai', 'chutes', 'openuncensored', 'kilo', 'llm7', 'freeai', 'inferway', 'horde',
+      'bro', 'oneai', 'chutes', 'openuncensored', 'cloudflare', 'kilo', 'llm7', 'freeai', 'inferway',
+      'apiaifree', 'flm', 'apisfreellm', 'blockrun', 'abliteratedai', 'grexlabs', 'ovh', 'vireonix', 'freeseek', 'horde',
       'openrouter', 'deepinfra', 'venice', 'naga', 'venice-guest', 'cohere', 'anthropic', 'hf', 'gratisfy',
     ]);
   } finally {

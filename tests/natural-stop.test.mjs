@@ -272,7 +272,7 @@ describe('natural stop in the turn loop', () => {
       assert.equal(out, null);
       assert.equal(metrics.stopReason, 'research_without_writing');
       assert.equal(calls, 16, 'hard cap at 16 research calls, not the full step budget');
-      assert.ok(lines.some((line) => line.includes('research calls with no file written')));
+      assert.ok(lines.some((line) => line.includes('research calls ran with no file written')));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

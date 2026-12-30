@@ -39,7 +39,7 @@ test('owner status reports build, node, writability, checkpoint, routes and last
     assert.match(text, /Node: v22\.1\.0/);
     assert.match(text, /Workspace: .* · writable/);
     assert.match(text, /Checkpoint: none/);
-    assert.match(text, /Routes configured: .*horde/);
+    assert.match(text, /Routes configured: [\s\S]*horde/);
     assert.match(text, /- horde: healthy \(HTTP 200\)/);
         assert.match(text, /Routes healthy now: horde/);
     assert.match(text, /Last run: none recorded yet/);
@@ -180,10 +180,11 @@ test('CLI status command prints plain output with healthy routes and no prompts'
     assert.match(out.stdout, new RegExp(`Node: ${process.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     assert.match(out.stdout, /Workspace: .* · writable/);
     assert.match(out.stdout, /Checkpoint: none/);
-    assert.match(out.stdout, /Routes configured: .*horde/);
+    assert.match(out.stdout, /Routes configured: [\s\S]*horde/);
     assert.match(out.stdout, /- horde: healthy \(HTTP 200\)/);
     assert.match(out.stdout, /- venice-guest: healthy \(HTTP 200\)/);
-    assert.match(out.stdout, /Routes healthy now: inferway, horde, venice-guest/);
+    assert.match(out.stdout, /Routes healthy now: abliteratedai, grexlabs, vireonix, ovh, inferway, flm,\s+apisfreellm, apiaifree, kilo, blockrun, horde, venice-guest/);
+    assert.match(out.stdout, /- freeseek: not healthy \(no health endpoint configured\)/);
     assert.match(out.stdout, /Last run: none recorded yet/);
     assert.ok(hits.includes('/horde') && hits.includes('/guest'));
     assert.doesNotMatch(out.stdout, /sk-|Bearer|Authorization/);

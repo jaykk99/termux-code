@@ -84,7 +84,9 @@ test('diagnostics distinguish actual calls from budget and count returned result
   assert.equal(r.result,'Listed.');
   // Full-report recording rides on metrics now: prompt, steps, routes.
   // Large-write seams ride too: per-file lines and routes used.
-  const {reportStartedAt,reportPath,runErrors,runId,...rest}=metrics;
+  const {reportStartedAt,reportPath,runErrors,runId,phaseTiming,...rest}=metrics;
+  assert.equal(typeof phaseTiming?.phaseMs?.toolMs, 'number');
+  assert.equal(typeof phaseTiming?.routeMs, 'object');
   assert.equal(typeof reportStartedAt,'number');
   assert.match(reportPath,/last-report\.md$/);
   assert.equal(runErrors.total,0);
@@ -145,8 +147,8 @@ test('provider failure checkpoints an interrupted turn without claiming completi
   assert.equal(attempts,2);
   assert.equal(saves.length,2);
   assert.ok(messages.some(m=>m.role==='tool'&&m.content.includes('README.md')));
-  assert.ok(logs.some(line=>line.includes('Task interrupted by provider failure')));
-  assert.ok(logs.some(line=>line.includes('Task checkpoint saved')));
+  assert.ok(logs.some(line=>line.includes('Task interrupted by a provider failure')));
+  assert.ok(logs.some(line=>line.includes('I saved the work')));
   const onDisk = JSON.parse(await fs.readFile(checkpointPath(root), 'utf8'));
   assert.equal(onDisk.stopReason, 'provider_error');
 });
@@ -168,8 +170,8 @@ test('first provider failure attempts checkpoint even if saving fails', async (t
   assert.equal(metrics.stopReason,'provider_error');
   assert.equal(metrics.toolResults,0);
   assert.ok(logs.some(line=>line.includes('Checkpoint failed')));
-  assert.ok(logs.some(line=>line.includes('Task checkpoint could not be saved')));
-  assert.ok(!logs.some(line=>line.includes('Task checkpoint saved')));
+  assert.ok(logs.some(line=>line.includes('I could not save the work')));
+  assert.ok(!logs.some(line=>line.includes('I saved the work')));
 });
 
 test('inspection alone does not report completed local implementation', async () => {
@@ -269,7 +271,7 @@ test('invalid tool reply reports a saved checkpoint without dispatching the requ
   assert.equal(runCount, 0);
   assert.equal(metrics.stopReason, 'tool_protocol_error');
   assert.equal(JSON.parse(await fs.readFile(checkpointPath(root), 'utf8')).stopReason, 'tool_protocol_error');
-  assert.ok(logs.some(line => line.includes('Task checkpoint saved')));
+  assert.ok(logs.some(line => line.includes('I saved the work')));
 });
 
 test('stateless one-shot with real progress saves its own unsaved checkpoint', async (t) => {
@@ -315,7 +317,7 @@ test('stateless one-shot with no progress writes no checkpoint', async (t) => {
   assert.equal(result, null);
   assert.equal(metrics.stopReason, 'provider_error');
   await assert.rejects(fs.access(checkpointPath(root)), { code: 'ENOENT' });
-  assert.ok(!logs.some((line) => line.includes('Task checkpoint saved')));
+  assert.ok(!logs.some((line) => line.includes('I saved the work')));
 });
 
 test('a later stateless run with the same prompt resumes the unsaved checkpoint', async (t) => {

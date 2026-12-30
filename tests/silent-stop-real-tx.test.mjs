@@ -10,6 +10,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { turn } from '../bin/termux-code.mjs';
@@ -129,7 +130,7 @@ describe('real transaction state is separate from simulation', () => {
     assert.equal(sent.state, 'sent');
     assert.equal(sent.txHash, HASH_A);
     const confirmed = classifyRealTxResult({ result: `exit 0\nreceipt status 1 confirmed ${HASH_A}\n`, ok: true });
-    assert.equal(confirmed.state, 'confirmed');
+    assert.equal(confirmed.state, 'sent', 'EVM text alone never confirms without a chain receipt');
     const failed = classifyRealTxResult({ result: 'exit 1\nError: nonce too low\n', ok: true });
     assert.equal(failed.state, 'failed');
     assert.match(failed.error, /nonce too low/i);
@@ -191,6 +192,18 @@ describe('turn() — real transaction after simulation', () => {
   it('prints what it will send and where before, then the tx hash after success', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-realtx-ok-'));
     const metrics = {};
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        let rpc = {};
+        try { rpc = JSON.parse(body || '{}'); } catch { /* empty */ }
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: rpc.method === 'eth_getTransactionReceipt' ? { transactionHash: HASH_A, status: '0x1', blockNumber: '0x10' } : null }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const rpcUrl = `http://127.0.0.1:${server.address().port}`;
     try {
       await mkdir(path.join(root, 'test'), { recursive: true });
       await mkdir(path.join(root, 'scripts'), { recursive: true });
@@ -201,7 +214,7 @@ describe('turn() — real transaction after simulation', () => {
         `const hash = '${HASH_A}';\n` +
         "console.log(JSON.stringify({ txHash: hash, status: 'confirmed', receipt: true }));\n" +
         "console.log('Transaction confirmed', hash);\n");
-      const realCmd = `node scripts/real-tx-test.mjs --to ${TO} --value 0.01 --rpc http://127.0.0.1:8545`;
+      const realCmd = `node scripts/real-tx-test.mjs --to ${TO} --value 0.01 --rpc ${rpcUrl}`;
       const { lines } = await runWithLog(root, PROMPT, [
         call('write_file', { path: 'wallet.mjs', content: 'export const version = 1;\n' }),
         call('run_tests', { command: 'node test/sim.test.mjs' }),
@@ -210,7 +223,7 @@ describe('turn() — real transaction after simulation', () => {
         plain('Done.'),
       ], metrics, { verify: { enabled: false, command: 'node test/sim.test.mjs' } });
       const text = lines.join('\n');
-      assert.match(text, /\[real-tx\] Real transaction test: about to send 0\.01 ETH \(test funds\) to 0x1111111111111111111111111111111111111111 via http:\/\/127\.0\.0\.1:8545/);
+      assert.match(text, new RegExp(`\\[real-tx\\] Real transaction test: about to send 0\\.01 ETH \\(test funds\\) to 0x1111111111111111111111111111111111111111 via ${rpcUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
       assert.match(text, /\[real-tx\] Real transaction confirmed: tx hash 0xaaaaaaaa/);
       assert.equal(metrics.realTx?.simulation, 'verified');
       assert.equal(metrics.realTx?.realTx, 'confirmed');
@@ -218,7 +231,10 @@ describe('turn() — real transaction after simulation', () => {
       const report = taskReportText(metrics);
       assert.match(report, /Real transaction: simulation verified — real transaction confirmed \(tx hash 0xaaaaaaaa/);
       assert.doesNotMatch(report, /real transaction not run/i);
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('prints before and the real error after a failed real transaction, and never verifies it', async () => {

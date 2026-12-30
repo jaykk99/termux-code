@@ -13,29 +13,37 @@ import { autoContinueDecision, GENUINE_BLOCKERS } from '../lib/not-done.mjs';
 const M = (id, provider, auth, extra = {}) => ({ id, provider, auth, label: id, ...extra });
 
 describe('better models first everywhere', () => {
-  it('ranks the three venice-guest models DeepSeek, GLM 4.7, then Venice Uncensored', () => {
+  it('ranks the two supported venice-guest models DeepSeek and GLM 4.7', () => {
     const guest = directModels({}).filter((m) => m.provider === 'venice-guest');
-    assert.equal(guest.length, 3);
+    assert.equal(guest.length, 2);
     assert.equal(modelTier(M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'venice-guest', { free: true })), 3);
     assert.equal(modelTier(M('olafangensan-glm-4.7-flash-heretic', 'venice-guest', 'venice-guest', { free: true })), 3);
-    assert.equal(modelTier(M('venice-uncensored-1-2', 'venice-guest', 'venice-guest', { free: true })), 1);
     const plan = buildFailoverPlan(guest, null, { includeVeniceGuest: true }).filter((m) => m.provider === 'venice-guest');
     assert.deepEqual(buildFailoverPlan(guest, null), [], 'venice-guest is pin-only, never automatic');
     assert.deepEqual(plan.map((m) => m.id), guest.map((m) => m.id));
   });
 
-  it('Kilo live list puts flagship free models ahead of legacy small RP ones before capping at 12', () => {
+  it('Kilo live list admits only the owner-brief free ids and drops old/paid/uncensored-named rows', () => {
     const rows = [
       ...Array.from({ length: 14 }, (_, i) => ({ id: `lab/stheno-${i}:free`, name: `Stheno ${i}` })),
-      { id: 'lab/deepseek-v4.1-flash-uncensored:free', name: 'DeepSeek V4.1 Uncensored' },
-      { id: 'lab/qwen3.8-27b-heretic:free', name: 'Qwen3.8 27B Heretic' },
-      { id: 'venice/venice-uncensored:free', name: 'Venice Uncensored' },
+      { id: 'lab/dolphin-3:free', name: 'Dolphin 3' },
+      { id: 'deepseek/deepseek-v4.1:free', name: 'Paid DeepSeek' },
+      { id: 'zhipu/glm-5.3:free', name: 'Paid GLM' },
+      { id: 'kilo-auto/free', name: 'Auto' },
+      { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron 3.5 Lightning' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', name: 'Nemotron 3 Ultra' },
+      { id: 'particle-ai/particle-1:free', name: 'Particle 1' },
+      { id: 'recursive/flint-v1.1:free', name: 'Flint v1.1' },
     ];
     const out = filterKiloFreeModels(rows);
-    assert.equal(out.length, 12);
-    assert.equal(out[0].id, 'lab/deepseek-v4.1-flash-uncensored:free');
-    assert.ok(out.slice(0, 3).some((m) => m.id === 'lab/qwen3.8-27b-heretic:free'));
-    assert.ok(out.some((m) => m.id === 'venice/venice-uncensored:free'));
+    assert.deepEqual(out.map((m) => m.id).sort(), [
+      'kilo-auto/free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'particle-ai/particle-1:free',
+      'recursive/flint-v1.1:free',
+    ]);
+    assert.ok(!out.some((m) => /dolphin|stheno|deepseek|glm/i.test(m.id)));
   });
 
   it('the shared heavy order keeps flagships first and venice-guest last across routes', () => {
@@ -51,7 +59,6 @@ describe('better models first everywhere', () => {
     assert.deepEqual(guestOrder, [
       'deepseek-v4-1-flash-uncensored',
       'olafangensan-glm-4.7-flash-heretic',
-      'venice-uncensored-1-2',
     ]);
     assert.equal(ordered[0].id, '0bserverx/Qwen3.8-27B-Heretic:free');
   });

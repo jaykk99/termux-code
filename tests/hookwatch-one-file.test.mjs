@@ -53,7 +53,7 @@ test('per-file prompt asks for one deliverable with its exact requirements and k
     // A CLI with stub subcommands is not a real CLI phase.
     await fs.mkdir(path.join(root, 'hookwatch', 'bin'), { recursive: true });
     await fs.writeFile(path.join(root, 'hookwatch', 'bin', 'hookwatch.js'),
-      `import { createServer } from '../server.mjs';\nconst serve = () => createServer().listen(0);\nserve();\nconsole.log('List events (stub)');\n`);
+      `import { createServer } from '../server.mjs';\nconst serve = () => createServer().listen(0);\nserve();\n// serve list show replay export --help\nconsole.log('List events (stub)');\n`);
     const cliGate = await verifyPhase(root, p3, { commands: [], canaries: ctx.canaries });
     assert.equal(cliGate.ok, false);
     assert.match(cliGate.reason, /stub commands/);
@@ -156,7 +156,8 @@ test('phase gate rejects missing files, stubs and the literal /hook/:source endp
 
     // Waiting: a callWaitMs cap bounds the Horde queue budget, and a worker
     // that did not answer or was cut down sorts behind a healthy worker.
-    assert.equal(hordeQueueBudgetMs('deep', { firstTokenMs: 300_000, providerWaitMs: 900_000, callWaitMs: 60_000 }), 60_000);
+    assert.equal(hordeQueueBudgetMs('deep', { firstTokenMs: 300_000, providerWaitMs: 900_000, callWaitMs: 60_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('deep', { firstTokenMs: 300_000, providerWaitMs: 900_000, callWaitMs: 20_000 }), 20_000);
     clearHordeWorkerMemory();
     const feed = [
       { name: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', count: 1, eta: 0, queued: 0, jobs: 1, performance: 10 },
@@ -218,7 +219,7 @@ test('second ok', () => { assert.ok(true); });
     const elapsed = Date.now() - started;
     assert.equal(verdict.ok, false);
     assert.match(verdict.reason, /hung: node --test did not exit within 900ms/);
-    assert.match(verdict.reason, /killed child \(SIGTERM then SIGKILL\)/);
+    assert.match(verdict.reason, /stopped the test process after the timeout/);
     assert.match(verdict.reason, /last output:/);
     assert.match(verdict.reason, /LEAK_HANDLE_MARKER/);
     assert.ok(elapsed < 6000, `leak test was killed promptly (${elapsed}ms)`);

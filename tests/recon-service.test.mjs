@@ -331,8 +331,10 @@ describe('explicit local ReconAnything startup and status', () => {
     try {
       const missing = await getReconStatus(LOCAL, {}, { home, probe: async () => false });
       assert.match(missing.text, /^Recon ready: built-in plugins/);
-      assert.match(missing.text, /not installed yet\. The first recon call installs it from git/);
-      assert.match(missing.text, /\/recon start installs and launches it here now/);
+      assert.match(missing.text, /not installed yet\. \/recon start installs it from git/);
+      assert.match(missing.text, /\/recon start installs it from git/);
+      assert.match(missing.text, /recon tool calls use the built-in plugins until then/);
+      assert.doesNotMatch(missing.text, /first recon call installs it/);
       assert.match(missing.text, /concurrency=8 rps=20 workers=16/);
       assert.match(missing.text, /\/recon config preset phone\|balanced\|fast/);
       assert.doesNotMatch(missing.text, /unavailable/);

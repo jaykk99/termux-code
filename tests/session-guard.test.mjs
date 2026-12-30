@@ -23,7 +23,7 @@ test('crash journal round-trips and names the cause plainly', async () => {
   const record = readCrashJournal({ homeDir: home });
   assert.equal(record.kind, 'SIGHUP');
   assert.match(record.reason, /Termux session closed/);
-  assert.match(crashNoticeLine(record, { resuming: true }), /resuming your task automatically/);
+  assert.match(crashNoticeLine(record, { resuming: true }), /picking the task back up automatically/);
   clearCrashJournal({ homeDir: home });
   assert.equal(readCrashJournal({ homeDir: home }), null);
 });
@@ -32,7 +32,7 @@ test('signal exit codes are conventional', () => {
   assert.equal(signalExitCode('SIGHUP'), 129);
   assert.equal(signalExitCode('SIGTERM'), 143);
   assert.equal(signalExitCode('SIGINT'), 130);
-  assert.match(plainCloseReason('hot_update_crash'), /updated build crashed/);
+  assert.match(plainCloseReason('hot_update_crash'), /updated build did not start/);
 });
 
 test('supervisor restarts only crash exits, bounded', () => {

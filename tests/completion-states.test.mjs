@@ -85,6 +85,25 @@ test('a capped run with unmet requirements is partial and names them from the pl
   assert.doesNotMatch(report, /Done: all items verified/);
 });
 
+test('a plain answer with no files to check is verified, not partial with 0 unmet', () => {
+  const metrics = {
+    stopReason: 'model_answer', verification: 'not_run', toolResults: 0,
+    plainChat: true, completionCalls: 0,
+    summaryFiles: [], summaryChecks: [], summaryPlan: [],
+  };
+  const cs = completionState(metrics);
+  assert.equal(cs.state, 'verified');
+  assert.equal(cs.label, 'Verified — answer only (no files to check)');
+  assert.equal(cs.verifiedBy, 'plain answer');
+  assert.deepEqual(cs.unmet, []);
+  assert.match(completionLine(metrics), /Completion state: verified — plain answer/);
+  const done = buildDoneNotDone(metrics);
+  assert.equal(done.completion.state, 'verified');
+  assert.equal(done.notDone.length, 0, 'no Not done yet item for a complete answer');
+  assert.match(done.next, /^nothing/);
+  assert.equal(buildSelfReview(metrics).verdict, 'Done: all items verified');
+});
+
 test('a real passing independent check verifies the output', () => {
   const metrics = {
     stopReason: 'verified_answer', verification: 'passed', toolResults: 3,

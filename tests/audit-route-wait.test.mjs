@@ -145,13 +145,13 @@ test('fix 2: silent pin with all routes parked waits for reopening, not an early
 });
 
 test('fix 3: per-call wait budget is capped independently of a long whole-task timeout', () => {
-  assert.equal(TIMEOUT_DEFAULTS.callWaitMs, 150_000);
+  assert.equal(TIMEOUT_DEFAULTS.callWaitMs, 55_000);
   const policy = resolveTimeouts({}, {}, 1860);
   assert.equal(policy.firstTokenMs, 1_860_000, 'whole-task --timeout still sets the long deadline');
-  assert.equal(policy.callWaitMs, 150_000, 'one model call cannot wait the whole task');
+  assert.equal(policy.callWaitMs, 55_000, 'one model call waits 45-60s, not the whole task');
   const glm = horde('GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3');
-  assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 1_860_000, timeouts: policy }, 0, glm), 150_000);
-  assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 1_860_000, timeouts: policy }, 0, inferway('qwen/qwen4-35b-a3b-uncensored')), 150_000);
+  assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 1_860_000, timeouts: policy }, 0, glm), 55_000);
+  assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 1_860_000, timeouts: policy }, 0, inferway('qwen/qwen4-35b-a3b-uncensored')), 55_000);
   const short = resolveTimeouts({ TERMUX_CODE_CALL_WAIT_MS: '90000' }, {}, 1860);
   assert.equal(short.callWaitMs, 90_000);
   assert.equal(routeTimeoutMsFor({ routeTimeoutMs: 1_860_000, timeouts: short }, 0, glm), 90_000);

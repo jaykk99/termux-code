@@ -131,12 +131,13 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
       textarea, autoLeaf, autoButton, searchButton, searchInput,
       ...(page.dialogOpen ? dialogRows.flatMap((r) => [r.paragraph, r.row]) : []),
       ...(selectedButton() ? [selectedButton()] : []),
+      ...(page.reply ? [{ tagName: 'DIV', innerText: page.reply, textContent: page.reply }] : []),
     ];
     const makeDocument = () => ({
       body: { get innerText() { return page.bodyText; } },
       querySelector(sel) {
-        if (sel === 'textarea') return textarea;
-        if (sel === 'input') return searchInput;
+        if (sel.includes('textarea') || sel.includes('contenteditable')) return textarea;
+        if (sel.includes('input')) return searchInput;
         return null;
       },
       querySelectorAll(sel) {
@@ -158,6 +159,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
     function refreshBody() {
       if (!page.reply && session.used >= session.cap) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
+        page.reply = page.bodyText;
         return;
       }
       if (!page.reply) {
@@ -175,6 +177,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
       const prompt = textarea.value || '';
       if (session.used >= session.cap) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
+        page.reply = page.bodyText;
         return;
       }
       session.used += 1;
@@ -346,7 +349,7 @@ describe('termux-code failover — capped guest parks, no sibling walk', () => {
     const parks = events.filter((e) => e.type === 'provider-status' && e.status === 'guest-switch');
     assert.equal(parks.length, 1);
     assert.equal(parks[0].toModelId, null);
-    assert.match(guestSwitchLine({ fromLabel: parks[0].fromLabel }),
+    assert.match(guestSwitchLine({ fromLabel: parks[0].fromLabel, reason: parks[0].reason }),
       /venice guest capped on .*; guest route parked 15 min \(no rotation\)/);
   });
 
@@ -383,7 +386,7 @@ describe('agent — capped guest records park state, sends no fresh flag', () =>
       const err = await complete(model, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
       assert.equal(err.capped, true);
       const saved = readVeniceGuestState({ env });
-      assert.equal(saved.state, 'capped');
+      assert.equal(saved.capped, true);
       assert.ok(veniceGuestParkRemainingMs(saved) > 0, 'cap park recorded');
       assert.ok(veniceGuestParkRemainingMs(saved) <= 15 * 60 * 1000);
       const reply = await complete(model, [{ role: 'user', content: 'hi' }], env);

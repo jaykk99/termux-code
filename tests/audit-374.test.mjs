@@ -162,7 +162,7 @@ test('snag loop: 25 same failures print once, decision stops bounded', () => {
       lastCheckFailure: { command: 'npm test', exit: 1, outputTail: 'AssertionError: expected 3 got 4' },
     };
     const dec = autoContinueDecision(metrics, { continuations: slice, lastSignature, lastFingerprint, escalationLevel });
-    if (dec.action === 'stop') { stoppedAt = slice; assert.match(dec.reason, /escalation ladder exhausted/); break; }
+    if (dec.action === 'stop') { stoppedAt = slice; assert.match(dec.reason, /several ways without progress|I saved the work/); break; }
     lastFingerprint = dec.fingerprint; escalationLevel = dec.escalationLevel; lastSignature = dec.signature;
   }
   assert.ok(stoppedAt !== null && stoppedAt <= 6, `stoppedAt=${stoppedAt}`);

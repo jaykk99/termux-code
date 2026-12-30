@@ -122,7 +122,7 @@ describe('tool calling — the loop does real multi-step work', () => {
       assert.equal(out, null);
       assert.equal(calls, 2);
       assert.ok(lines.some((line) => line.includes('[step 2/2]')));
-      assert.ok(lines.some((line) => line.includes('model-step budget reached (2/2)')));
+      assert.ok(lines.some((line) => line.includes('step budget ran out (2/2)')));
     });
   });
 });

@@ -16,6 +16,12 @@ describe('parseArgs()', () => {
     assert.equal(opts.prompt, 'check my receipts');
   });
 
+  it('accepts --uncensored-only to disable normal failover routes for the run', () => {
+    assert.equal(parseArgs([]).uncensoredOnly, false);
+    assert.equal(parseArgs(['--uncensored-only']).uncensoredOnly, true);
+    assert.match(USAGE, /--uncensored-only/);
+  });
+
   it('leaves the interactive default alone when there are no arguments', () => {
     const opts = parseArgs([]);
     assert.deepEqual(
@@ -27,7 +33,10 @@ describe('parseArgs()', () => {
         model: null,
         cwd: null,
         freeOnly: false,
+        uncensoredOnly: false,
         allModels: false,
+        listModels: false,
+        listModelsAll: false,
         debugTools: false,
         yes: false,
         approveCommands: false,
@@ -99,6 +108,13 @@ describe('parseArgs()', () => {
     assert.equal(stepBudgetFor(parseArgs(['--deep'])), DEFAULT_STEPS);
     assert.equal(stepBudgetFor(parseArgs(['-n', '7'])), 7);
     assert.equal(stepBudgetFor({ maxSteps: 0 }), DEFAULT_STEPS);
+  });
+
+  it('help explains the live Step x/N ceiling in per-window terms', () => {
+    assert.match(USAGE, /tool steps allowed per turn window \(default: 40\)/);
+    assert.match(USAGE, /up to 5 windows/);
+    assert.match(USAGE, /200/);
+    assert.match(USAGE, /adaptive effort can lower/);
   });
 
   it('subagentStepBudget() stays within the delegated task window', () => {

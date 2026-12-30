@@ -27,7 +27,7 @@ test('real cc_run prepares to tap, never simulation', async () => {
     { coin: 'BTC', payCad: 200 },
     { fetchImpl, stateDir: dir, userPrompt: 'do a real CC to crypto run $200 CAD to BTC my own card, not simulation' },
   );
-  assert.equal(out.ok, true);
+  assert.equal(out.ok, false, 'a blocked real plan is not a verified plan');
   assert.equal(out.plan.mode, 'real');
   assert.equal(out.plan.dryRun, false);
   assert.match(out.text, /REAL/);

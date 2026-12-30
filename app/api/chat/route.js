@@ -1,5 +1,8 @@
 import { complete } from '../../../lib/agent.mjs';
-import { resolveModel } from '../../../lib/models.mjs';
+import { listModels, resolveModel } from '../../../lib/models.mjs';
+import { isUnusableReply } from '../../../lib/failover.mjs';
+import { autoUncensoredPlan, autoUncensoredAllOutLines, isAutoUncensoredModel } from '../../../lib/auto-uncensored.mjs';
+import { recordHordeGlmAnswer } from '../../../lib/model-daily-plan.mjs';
 import { readJSON, bad, upstreamError, logRequest } from '../../../lib/http.mjs';
 import { gatewayAccess } from '../../../lib/auth.mjs';
 import { cleanToolCalls, repairToolPairing } from '../../../lib/history.mjs';
@@ -182,6 +185,19 @@ export async function POST(req) {
     logRequest(req, 400, Date.now() - started);
     return res;
   }
+  const auto = isAutoUncensoredModel(model);
+  let autoPlan = null;
+  let autoCandidates = [model];
+  if (auto) {
+    const catalogue = await listModels();
+    autoPlan = autoUncensoredPlan(catalogue, { env: process.env, now: Date.now() });
+    if (!autoPlan.eligible.length) {
+      const res = bad('AUTO_UNCENSORED_ALL_OUT', autoUncensoredAllOutLines({ preFailures: autoPlan.attempts }).join('\n'), 503);
+      logRequest(req, 503, Date.now() - started, 'model=auto all_out=true');
+      return res;
+    }
+    autoCandidates = autoPlan.eligible.map((row) => row.model);
+  }
 
   let messages;
   try {
@@ -213,13 +229,57 @@ export async function POST(req) {
     // named subagent) holds here too; absent means the full tool set.
     const allowedTools = Array.isArray(body.allowedTools)
       ? body.allowedTools.filter((n) => typeof n === 'string').slice(0, 200) : null;
-    const reply = await complete(model, messages, process.env, gatewayExtraTools(model), {
-      signal: completion.signal,
-      ...(allowedTools ? { allowedTool: (name) => allowedTools.includes(name) } : {}),
-    });
+    const completeOne = async (candidate) => {
+      let hordeJobId = null;
+      const reply = await complete(candidate, messages, process.env, gatewayExtraTools(candidate), {
+        signal: completion.signal,
+        ...(allowedTools ? { allowedTool: (name) => allowedTools.includes(name) } : {}),
+        ...(candidate.provider === 'horde' ? { onHordeJob: (ev) => { if (ev?.jobId) hordeJobId = ev.jobId; } } : {}),
+      });
+      completion.signal.throwIfAborted();
+      if (candidate.provider === 'horde' && reply && reply.truncated !== true && !isUnusableReply(reply)) {
+        try {
+          await recordHordeGlmAnswer({
+            env: process.env, jobId: hordeJobId, reply,
+            usage: reply.usage || null,
+            worker: reply.hordeWorker || reply.servedModel || null,
+            messages,
+          });
+        } catch { /* usage bookkeeping only */ }
+      }
+      return reply;
+    };
+    let reply;
+    let usedModel = model;
+    if (!auto) {
+      reply = await completeOne(model);
+    } else {
+      const failed = [];
+      for (const candidate of autoCandidates) {
+        try {
+          const got = await completeOne(candidate);
+          if (isUnusableReply(got)) {
+            const err = new Error('empty or unusable reply');
+            failed.push({ provider: candidate.provider, modelId: candidate.id, ok: false, error: err });
+            continue;
+          }
+          reply = got;
+          usedModel = candidate;
+          break;
+        } catch (err) {
+          failed.push({ provider: candidate.provider, modelId: candidate.id, ok: false, error: err, capped: err?.capped === true || err?.code === 'NO_SIGNUP_DAILY_CAP' });
+          if (completion.signal.aborted) throw err;
+        }
+      }
+      if (!reply) {
+        const res = bad('AUTO_UNCENSORED_ALL_OUT', autoUncensoredAllOutLines({ attempts: failed, preFailures: autoPlan?.attempts || [] }).join('\n'), 503);
+        logRequest(req, 503, Date.now() - started, 'model=auto all_out=true');
+        return res;
+      }
+    }
     completion.signal.throwIfAborted();
     const res = Response.json(clampReply(reply));
-    logRequest(req, 200, Date.now() - started, `model=${model.provider}/${model.id}`);
+    logRequest(req, 200, Date.now() - started, `model=${usedModel.provider}/${usedModel.id}${auto ? ' auto=true' : ''}`);
     return res;
   } catch (err) {
     let res;

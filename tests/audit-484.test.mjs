@@ -33,7 +33,9 @@ test('484 reply guard: short plain defaults, headings and promises drop even for
     assert.equal(isPromiseLine(out), false);
   }
   const long = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of a long final reply.`).join('\n');
-  const clipped = formatFinalReply(long, { verified: true, task: true });
+  const whole = formatFinalReply(long, { verified: true, task: true });
+  assert.equal(whole.split('\n').length, 12, 'task final reply keeps the full list');
+  const clipped = formatFinalReply(long, { verified: true, task: true, maxLines: 2, maxChars: 240 });
   assert.ok(clipped.split('\n').length <= 2);
   assert.ok(clipped.length <= 240);
 });

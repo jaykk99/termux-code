@@ -64,7 +64,7 @@ test('checkpoint failure reports the exact path and reason, wrapper returns null
     assert.match(result.path, /task-checkpoint-.*\.json$/);
     assert.match(result.error, /\.termux-code/);
     const line = checkpointFailureLine(result);
-    assert.match(line, /Task checkpoint could not be saved at /);
+    assert.match(line, /I could not save the work at /);
     assert.ok(line.includes(result.path), 'line names the checkpoint path');
     assert.match(line, /continuing with state in memory/);
     assert.equal(await writeTaskCheckpoint(root, record), null);

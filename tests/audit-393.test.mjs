@@ -73,7 +73,7 @@ test('stream gate strips ANSI and holds Done/card', () => {
 });
 
 test('unprobed live rows rank behind proven keyless', () => {
-  const kilo = filterKiloFreeModels([{ id: 'dolphin-x:free', supported_parameters: ['tools'], pricing: { prompt: '0', completion: '0' } }]);
+  const kilo = filterKiloFreeModels([{ id: 'nvidia/nemotron-3.5-lightning:free', supported_parameters: ['tools'], pricing: { prompt: '0', completion: '0' } }]);
   assert.equal(kilo[0].probed, false);
   const inferway = { id: 'qwen4-35b-a3b-uncensored', provider: 'inferway', auth: 'none', tools: false, free: true };
   const plan = buildFailoverPlan([kilo[0], inferway]);

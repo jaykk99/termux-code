@@ -190,7 +190,10 @@ test('a narrow prompt follows the end of a long line and returns to its start', 
     const answer = question(editor);
     const text = 'start of a long draft with editable tail';
     type(input, text);
-    assert.match(output.chunks.at(-1), /editable tail/);
+    const frame = output.chunks.at(-1).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+    assert.match(frame, /editable/);
+    assert.match(frame, /tail/);
+    assert.doesNotMatch(frame, /‹/);
     type(input, '\x01');
     assert.match(output.chunks.at(-1), /start of a long/);
     type(input, '\x05\x7f\r');
@@ -239,3 +242,73 @@ for (const mode of ['question', 'queue']) {
     assert.ok(output.chunks.includes('\x1b[?2004l'));
   });
 }
+
+test('typed input soft-wraps at 40 cols and keeps its first letters', async () => {
+  const { input, output } = harness();
+  output.columns = 40;
+  const editor = new LineEditor({ input, output });
+  try {
+    const answer = question(editor, '❯ ');
+    const text = 'Create greeting.txt in this folder with the single line: hello from termux-code.';
+    output.chunks.length = 0;
+    type(input, text);
+    const plain = output.chunks.join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '\n');
+    assert.ok(!plain.includes('‹'), 'no horizontal-scroll marker overwrites the prompt start');
+    assert.ok(plain.includes('Create greeting.txt'), 'the first letters stay visible');
+    assert.match(plain.replace(/\s+/g, ' '), /hello from termux-code\./, 'the tail stays visible on wrapped rows');
+    type(input, '\r');
+    assert.equal(await answer, text);
+  } finally {
+    editor.close();
+  }
+});
+
+test('long status rows wrap into footer rows the editor can erase at 40 cols', async () => {
+  const { input, output } = harness();
+  output.columns = 40;
+  const editor = new LineEditor({ input, output, gateStreams: [output] });
+  try {
+    editor.startQueueCapture({ onSubmit: () => {} });
+    output.chunks.length = 0;
+    output.write('\r\x1b[2K  Working on running check: test -s greeting.txt && echo "exists and non-empty" || echo "missing or empty"...');
+    const plain = output.chunks.join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+    assert.ok(plain.includes('Working on running check:'), 'status head is shown');
+    assert.ok(plain.includes('missing or empty'), 'status tail is wrapped, not left as an unaccounted screen row');
+    assert.ok(editor.painted >= 4, 'two wrapped status rows plus the prompt are all tracked');
+    // Real narration wraps at cols-1 and sends multiple rows in one block.
+    output.chunks.length = 0;
+    output.write('\r\x1b[2K  Working on running check: test -s\n\r\x1b[2K  greeting.txt && echo "exists and\n\r\x1b[2K  non-empty" || echo "missing…');
+    const multi = output.chunks.join('').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+    assert.ok(multi.includes('greeting.txt && echo') && multi.includes('non-empty'), 'all real narration rows pin above the prompt');
+    assert.ok(editor.painted >= 4, 'three status rows plus the prompt are tracked');
+    output.chunks.length = 0;
+    editor.stopQueueCapture();
+    const erase = output.chunks.join('');
+    assert.ok(erase.includes('\x1b[2K'), 'stop clears every wrapped footer row');
+  } finally {
+    editor.close();
+  }
+});
+
+test('streamed output buffers partial lines, previews them, and flushes on stop', () => {
+  const { input, output } = harness();
+  output.columns = 40;
+  const editor = new LineEditor({ input, output, gateStreams: [output] });
+  try {
+    editor.startQueueCapture({ onSubmit: () => {} });
+    output.chunks.length = 0;
+    output.write('The quick brown fox ');
+    const partial = output.chunks.join('');
+    assert.ok(partial.includes('The quick brown fox'), 'partial tail is previewed above the prompt');
+    assert.ok(!partial.includes('The quick brown fox \n'), 'partial tail is not forced onto a new line');
+    output.write('jumps over the lazy dog.\n');
+    const done = output.chunks.join('');
+    assert.ok(done.includes('The quick brown fox jumps over the lazy dog.\n'), 'complete line lands whole, not in rewound fragments');
+    output.chunks.length = 0;
+    output.write('tail without newline');
+    editor.stopQueueCapture();
+    assert.ok(output.chunks.join('').includes('tail without newline\n'), 'leftover tail flushes when capture stops');
+  } finally {
+    editor.close();
+  }
+});

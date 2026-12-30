@@ -21,6 +21,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
+import { autoContinueDecision } from '../lib/not-done.mjs';
+import { completionState } from '../lib/completion-state.mjs';
 import {
   frameworkInstallBlock, nodeTestProject, pinnedContentStrings, testsProtected,
 } from '../lib/spec-files.mjs';
@@ -115,6 +117,34 @@ describe('finish conclusion from observed facts', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('verified readback outranks stale unticked todos, no auto-continue attempt 2', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-finish-readback-todos-'));
+    const metrics = {};
+    const prompt = 'Create greeting.txt in this folder with the single line: hello from termux-code. Then read it back.';
+    const replies = [
+      call('todo_write', { items: [
+        { content: "Create greeting.txt with the single line 'hello from termux-code'", status: 'pending' },
+        { content: 'Run test -s greeting.txt', status: 'pending' },
+        { content: 'Read greeting.txt back', status: 'pending' },
+      ] }),
+      call('write_file', { path: 'greeting.txt', content: 'hello from termux-code\n' }),
+      call('read_file', { path: 'greeting.txt' }),
+      plain('Done.'),
+    ];
+    try {
+      const { out, calls } = await runTurn(root, prompt, replies, metrics);
+      assert.equal(metrics.stopReason, 'verified_answer');
+      assert.equal(calls, 3, 'concludes at the readback even with unticked todos');
+      assert.match(out, /Done/);
+      assert.ok(metrics.summaryPlan.length >= 3);
+      assert.ok(metrics.summaryPlan.every((s) => s.done), 'stale bookkeeping rows are closed by the verified check');
+      assert.equal(completionState(metrics).state, 'verified');
+      const decision = autoContinueDecision(metrics, { originalPrompt: prompt, finalReply: out });
+      assert.equal(decision.action, 'stop');
+      assert.equal(decision.reason, 'everything done and verified');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('case 6 shape: output.txt read back with pinned content concludes, no verify loop', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-finish-case6-'));
     const metrics = {};
@@ -171,9 +201,9 @@ describe('bounded failure endings', () => {
       // Done / Not done yet / Next. The bounded honest ending and
       // the full report are not dumped on screen.
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Did: wrote impossible\.mjs$/m);
-      assert.match(text, /^\s*Did: wrote test\/impossible\.test\.mjs$/m);
-      assert.match(text, /^\s*Snag: the check failed/m);
+      assert.match(text, /^\s*writing impossible\.mjs$/m);
+      assert.match(text, /^\s*writing test\/impossible\.test\.mjs$/m);
+      assert.match(text, /^\s*test failed, fixing it/m);
       assert.match(text, /^\s*Not done yet: the check failed 3 times/m);
       assert.doesNotMatch(text, /NODE_TEST|TESTS_PROTECTED|npm install|jest/i);
       // Full detail still saved for /details: exact check, why, next.
@@ -205,7 +235,7 @@ describe('bounded failure endings', () => {
       assert.equal(metrics.stopReason, 'repeated_tool_call');
       assert.equal(calls, 3, 'second unknown tool stops the turn');
       const text = assertCleanScreen(lines);
-      assert.match(text, /^\s*Did: wrote x\.mjs$/m);
+      assert.match(text, /^\s*writing x\.mjs$/m);
       assert.doesNotMatch(text, /tools that do not exist/);
       const saved = await savedReport(root);
       assert.match(saved, /# Full task report \(paused work\)/);
@@ -256,7 +286,7 @@ describe('SIGTERM total report', () => {
     child.stderr.on('data', (c) => { stderr += c; });
     const code = await new Promise((resolve) => child.on('close', resolve));
     assert.equal(code, 143);
-    assert.match(stderr, /SIGTERM received/);
+    assert.match(stderr, /The run was interrupted/);
     assert.match(stdout, /Build the tracker and run the tests/);
     assert.match(stdout, /src\/store\.mjs/);
     assert.match(stdout, /## Not done yet/);

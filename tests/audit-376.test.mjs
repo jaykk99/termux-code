@@ -28,7 +28,7 @@ test('snag fingerprint canonical across stopReason/wording/tail shift, history e
   const d = autoContinueDecision(metrics, { continuations: 6, failedSlices: 6, escalationLevel: 1,
     fingerprintHistory: [errorFingerprint(base)] });
   assert.equal(d.action, 'stop');
-  assert.match(d.reason, /failed-slice budget|escalation/);
+  assert.match(d.reason, /tried 6 times|several ways|I saved the work/);
 });
 
 test('visible snag dedupe: varying detail, one print', () => {

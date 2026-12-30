@@ -30,7 +30,7 @@ test('expense tracker lane builds, tests pass, clean screen, resume skips landed
   assert.ok(out.passCount > 0);
   assert.ok(out.totalLines >= 300, `lines ${out.totalLines}`);
   assert.match(out.answer, /Workflow:/);
-  assert.match(out.answer, /Did: wrote src\/expenses\.mjs/);
+  assert.match(out.answer, /writing src\/expenses\.mjs/);
   assert.match(out.answer, /Done:/);
   assert.match(out.answer, /Not done yet: nothing\./);
   assert.doesNotMatch(out.answer, /waiting on model|provider|Horde|tool_call/i);
@@ -39,7 +39,7 @@ test('expense tracker lane builds, tests pass, clean screen, resume skips landed
   assert.ok(again);
   assert.equal(again.written.length, 0, 'resume rewrites nothing');
   assert.ok(again.skipped.length >= 3);
-  assert.match(again.answer, /resumed from checkpoint/);
+  assert.match(again.answer, /resumed \d+ file\(s\) already written/);
 });
 
 test('lane refuses to overwrite a different existing implementation', async () => {

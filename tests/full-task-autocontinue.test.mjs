@@ -55,7 +55,7 @@ describe('whole task in one run', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a spent wall-clock budget starts a fresh slice with carried files and finishes in the same run', async () => {
+  it('a spent wall-clock build budget stops the whole run with a plain not-finished line', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-budget-auto-'));
     let clock = 0;
     let checkpointed = 0;
@@ -96,22 +96,20 @@ describe('whole task in one run', () => {
         {},
         agent,
       ));
-      assert.ok(out, lines.join('\n'));
-      assert.ok(calls >= 3, `continued into a fresh slice (${calls} calls)`);
-      assert.notEqual(agent.metrics.stopReason, 'budget', lines.join('\n'));
-      assert.ok(agent.metrics.autoContinuations >= 1, `autoContinuations=${agent.metrics.autoContinuations}`);
-      assert.equal(agent.deadlineMs, 3000, 'the fresh slice has the same length as the first');
-      assert.ok(checkpointed >= 1, 'a checkpoint is written at the slice boundary');
-      assert.ok(lines.some((l) => /\[budget\]/.test(l)), lines.join('\n'));
-      assert.ok(lines.some((l) => /time slice ended/.test(l)), lines.join('\n'));
-      assert.ok(lines.some((l) => /\[auto-continue\].*auto-continue 1\/60/.test(l)), lines.join('\n'));
-      assert.ok(!lines.some((l) => /Stopping after 1 continuation/.test(l)), lines.join('\n'));
+      assert.match(String(out), /Not finished: the 1s budget ended before verification/);
+      assert.match(String(out), /Files written: a\.mjs/);
+      assert.match(String(out), /next: /);
+      assert.equal(calls, 1, 'no fresh slice or extra model call after the build budget');
+      assert.equal(agent.metrics.stopReason, 'budget', lines.join('\n'));
+      assert.ok(!agent.metrics.autoContinuations, 'no auto-continue fresh slice');
+      assert.equal(agent.deadlineMs, 1000, 'deadline is not extended');
+      assert.ok(checkpointed >= 1, 'a checkpoint is written at the stop');
       assert.match(await readFile(path.join(root, 'a.mjs'), 'utf8'), /export const a/);
-      assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
+      await assert.rejects(readFile(path.join(root, 'b.mjs'), 'utf8'), { code: 'ENOENT' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a one-shot build with a --build-budget starts a fresh slice instead of asking for continue', async () => {
+  it('a one-shot build with a --build-budget stops early with a resume line instead of a fresh slice', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tc-hard-budget-'));
     let clock = 0;
     const agent = {
@@ -119,6 +117,7 @@ describe('whole task in one run', () => {
       deadlineMs: 1000,
       buildBudgetMs: 1000,
       oneShot: true,
+      sessionId: 'sess-build-1',
       qualityGates: true,
       verify: { enabled: true, command: 'node --test' },
       verifyRunner: async () => 'exit 0\n# pass 2\n# fail 0',
@@ -143,12 +142,15 @@ describe('whole task in one run', () => {
         async () => { calls += 1; return replies.shift() ?? plain('Created both files.'); },
         {}, agent,
       ));
-      assert.ok(out, lines.join('\n'));
-      assert.ok(calls >= 3, `continued into a fresh slice (${calls} model calls)`);
-      assert.notEqual(agent.metrics.stopReason, 'budget', lines.join('\n'));
-      assert.ok(agent.metrics.autoContinuations >= 1, 'one-shot budget takes a fresh slice in the same run');
-      assert.match(await readFile(path.join(root, 'b.mjs'), 'utf8'), /export const b/);
-      assert.ok(!lines.some((l) => /Stopping after 1 continuation/.test(l)), lines.join('\n'));
+      assert.match(String(out), /Not finished: the 1s budget ended before verification/);
+      assert.match(String(out), /Files written: a\.mjs/);
+      assert.match(String(out), /next: termux-code --resume sess-build-1 -p "continue"/);
+      assert.equal(calls, 1, 'no fresh slice or second model call after the build budget');
+      assert.equal(agent.metrics.stopReason, 'budget', lines.join('\n'));
+      assert.ok(!agent.metrics.autoContinuations, 'one-shot budget does not take a fresh slice');
+      assert.equal(agent.metrics.budgetResume, 'termux-code --resume sess-build-1 -p "continue"');
+      assert.match(await readFile(path.join(root, 'a.mjs'), 'utf8'), /export const a/);
+      await assert.rejects(readFile(path.join(root, 'b.mjs'), 'utf8'), { code: 'ENOENT' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

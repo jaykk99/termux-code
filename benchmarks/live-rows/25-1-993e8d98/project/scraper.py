@@ -17,15 +17,23 @@ class TokenBucket:
         self.last = time.monotonic()
         self.lock = threading.Lock()
 
+    def _refill(self):
+        now = time.monotonic()
+        elapsed = now - self.last
+        self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
+        self.last = now
+        return self.tokens
+
+    def is_empty(self):
+        """True when fewer than one token is available right now."""
+        with self.lock:
+            return self._refill() < 1.0
+
     def consume(self, n: int = 1):
         """Block until n tokens are available, then consume them."""
         with self.lock:
             while True:
-                now = time.monotonic()
-                elapsed = now - self.last
-                self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
-                self.last = now
-                if self.tokens >= n:
+                if self._refill() >= n:
                     self.tokens -= n
                     return
                 wait = (n - self.tokens) / self.rate

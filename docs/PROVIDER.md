@@ -6,6 +6,94 @@ answer, or an honest waiting state — never a raw error dump or a dead stop
 while a route might recover.
 
 ## Routes, in order
+
+No-signup hosted routes added 2026-12-27 and 2026-12-28 (no keys, no signup;
+local UTC-day caps in `lib/no-signup-routes.mjs`, state in
+`~/.termux-code/no-signup-caps.json`). Limits below are reported by each
+provider; the client does not invent quotas.
+- **AbliteratedAI public trial** (high priority uncensored DeepSeek/GLM):
+  `https://api.abliteratedai.io/v1`, fixed public public-trial bearer
+  `sk-public-abliterated-trial` (not a user secret, never asked from the user),
+  models `deepseek-v4.1-flash-abliterated` (also answers as
+  `deepseek-v4.1-flash-uncensored`) + `glm-5.3-flash-abliterated`; ~20
+  requests/day/IP, ~$1/day shared pool. The website and public trial key share
+  three short requests per IP/day; long inputs or unusual traffic can require
+  Playground verification sooner, and the daily 20-request limit applies after
+  verification in the Playground (subject to shared credit). This client never
+  automates or bypasses that verification: a `trial_verification_required`
+  reply says plainly that verification is required and rests the route until
+  00:00 UTC, then fails over. A clear daily-cap/credit answer says plainly that
+  the free uncensored pool is out for now and returns at 00:00 UTC; a plain
+  transient 429 or quota reply gets a short cooldown (Retry-After respected)
+  and fails over. Never evade its limit.
+- **Inferway guest** (keyless front fallback): `https://api.inferway.ai/v1`,
+  models `qwen/qwen4-35b-a3b-uncensored` + `inferway/qwen3.8-27b-uncensored`,
+  text tool protocol only; 429 parks, never rotates.
+- **FLM** (keyless, model `auto` only): `https://flm.stonech.at/v1`, no auth
+  (`Authorization: Bearer flm_anonymous` is accepted by the host for SDKs).
+  Provider-reported limits: 60 requests/min, 20,000 requests and 10M tokens
+  per day per IP, resets 00:00 UTC; max input 65,536; max output 8,192.
+  `max_tokens` is always set up to 8,192 (omitted replies cap at 2,048) and
+  temperature is nonzero to avoid the host's identical-reply cache. The host
+  chooses the served model and answered as NVIDIA Nemotron; the route is
+  labelled `flm/auto`, never DeepSeek or GLM.
+- **APIsFreeLLM** (keyless uncensored fallback): two separate services and
+  allowances. `api.apiaifree.com` (`apiaifree/free-ai`) is the main route:
+  provider-reported 10,000 requests + 10M tokens per UTC day per IP, 2
+  parallel, 32k ctx, 16k output, resets 00:00 UTC. `api.apisfreellm.com`
+  (`apisfreellm/free-ai`) names itself Semalt FreeAI and is a separate
+  provider/allowance: provider-reported 10,000 requests or 10M tokens/day,
+  32k context.
+- **Kilo Gateway free ids** (keyless): `https://ai-gateway.kilo.ai/api/v1`,
+  no auth for free ids; provider-reported 200 requests/hour per IP shared
+  across free models. Registered free ids only: `kilo-auto/free`,
+  `nvidia/nemotron-3.5-lightning:free`,
+  `nvidia/nemotron-3-ultra-550b-a55b:free`, `particle-ai/particle-1:free`,
+  `recursive/flint-v1.1:free`. Paid DeepSeek/GLM ids (they return
+  `401 PAID_MODEL_AUTH_REQUIRED` keyless) are never registered or called.
+- **BlockRun free ids** (keyless): `https://blockrun.ai/api/v1`, no auth;
+  provider-reported about 10 requests/min and 100 requests/hour per IP.
+  Registered free ids only: `nvidia/nemotron-3-super-120b`,
+  `nvidia/nemotron-3.5-lightning`, `nvidia/nemotron-3-ultra-550b`,
+  `poolside/laguna-xs-2.1`, `stepfun/step-5-preview`,
+  `thinkingmachines/inkling-2-small`, `nvidia/minimax-m3.1-flash`. Paid
+  DeepSeek/GLM ids are never registered or called. Replies may put the
+  answer in `reasoning` or `reasoning_content` with empty `content`; both
+  fields count as a real reply.
+- **AI Horde** (keyless uncensored fallback): GLM Steam
+  (`GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3`) is kept as a low-priority
+  GLM rung with its real long queue; the short queue budget skips it rather
+  than stalling a step.
+- **GrexLabs** (fallback only, standard GLM/DeepSeek builds, not uncensored
+  builds): `https://www.grexlabs.in/api/v1`, models `zhipu/glm-5.3:free`,
+  `deepseek/deepseek-v4:free`, `auto:free`; 100 requests/UTC day per IP,
+  60/min. A Cloudflare challenge page is a clear route failure (no crash).
+  When a route is capped or down the walk moves on; an all-out line names
+  every route tried and why.
+- **OVH AI Endpoints** (last fallback, standard models, not uncensored
+  builds): base `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1`, no auth
+  header, models `DeepSeek-V4.1-Flash-1017`, `Qwen3.5-397B-A17B`, `Qwen3.5-9B`,
+  `gpt-oss-120b`, `Meta-Llama-3_3-70B-Instruct`; 2 requests/minute per IP per
+  model, no signup, no key, 2 MB payload. A 429 is normal: short cooldown and
+  fail over, never a day rest. All no-signup routes use a short cooldown for
+  plain HTTP 429/quota replies; only a clear daily cap or verification answer
+  rests until 00:00 UTC.
+
+The reliable DeepSeek/GLM routes (AbliteratedAI uncensored, GrexLabs GLM, OVH
+DeepSeek) and free routes treat reasoning-only replies as real (both
+`reasoning_content` and `reasoning`), retry one empty reply on the same route,
+use a short connect wait and longer read wait, retry one 5xx or network drop
+with short backoff, and parse tolerant text without cutting lists or code
+blocks. `/model-info` and help show this same route order: uncensored
+AbliteratedAI first, existing keyless fallbacks next, GrexLabs fallback, OVH
+standard last, Venice Guest pin-only last resort.
+
+Full no-signup chain order inside the keyless chat band: AbliteratedAI (when
+the IP is verified) → Inferway guest → FLM → APIsFreeLLM (`apisfreellm.com`,
+then `api.apiaifree.com`) → Kilo free ids → BlockRun free ids → AI Horde
+uncensored (GLM Steam low priority, long queue) → GrexLabs standard fallback →
+OVH AI Endpoints standard last.
+
 1. Inferway guest (front rung): keyless, `qwen/qwen4-35b-a3b-uncensored`
    + `inferway/qwen3.8-27b-uncensored`, text tool protocol only, 429 parks
    (never rotate). Other Inferway uncensored listings are 401 key-gated.
@@ -39,9 +127,29 @@ while a route might recover.
    polling a submitted job instead of resubmitting. A generating job gets its
    deadline extended once; poll socket hang-ups retry the same job.
 3. Bro gateway (local, when configured): OpenAI-compatible `POST /v1/chat/completions`.
-4. venice-guest (last resort only): Cloudflare Worker, three guest-usable
+3b. Cloudflare Workers AI (Jay's own accounts): OpenAI-compatible
+   `POST /v1/chat/completions` under
+   `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/`, two
+   models — GLM 4.7 Flash (`@cf/zai-org/glm-4.7-flash`, uncensored probe
+   2026-12-28, Workers Free neurons) and stock DeepSeek V4.1 Flash 1017
+   (`@cf/deepseek-ai/deepseek-v4.1-flash-1017`, `stock: true`, Workers Paid
+   only). Keys live in `CLOUDFLARE_API_TOKENS` / `CLOUDFLARE_ACCOUNT_IDS`
+   (one id may cover every token, `accountId:token` entries allowed).
+   `lib/cloudflare-keys.mjs` owns the switch: the route spends one key per
+   `CLOUDFLARE_KEY_SWITCH_EVERY` prompts (default 8), then steps to the next
+   account, and a 401/403/402/429 steps on at once instead of burning the
+   rest of that key's allowance. One credential per attempt: the token and
+   the account id in the URL are the same key, and the internal retries
+   (text mode, stream, compaction) reuse it, so a retry never spends a
+   second prompt. The counter is `~/.termux-code/cloudflare-rotation.json`
+   (counters only, never a token, mode 0600, atomic tmp+rename). It counts
+   Cloudflare REQUESTS, not user prompts — a re-dispatch to this route spends
+   another. With every key spent the route fails and the chain walks on; no
+   key is invented and no account is created. `/keys` shows the live key
+   index and prompts left before the switch.
+4. venice-guest (last resort only): Cloudflare Worker, two guest-usable
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
-   Heretic, Venice Uncensored 1.2), ~8 replies/day guest budget, ~1 min
+   Heretic), ~8 replies/day guest budget, ~1 min
    per reply, text tool protocol only (`tools: false`). Never first, never
    burned by tests or doctor probes. One truth (audit 473): on a cap the
    guest route PARKS — 15 min provider park in failover plus capped state

@@ -88,7 +88,7 @@ test('repair lane: missing module, syntax balance, partial call, missing export 
     'util.mjs': 'export const clamp=(v,min,max)=>Math.min(max,Math.max(min,\n',
     'util.test.mjs': "import {test} from 'node:test';import assert from 'node:assert';import {clamp} from './util.mjs';test('c',()=>{assert.equal(clamp(5,0,10),5);assert.equal(clamp(-1,0,10),0);assert.equal(clamp(99,0,10),10);});\n",
   });
-  assert.ok(runRepairLane(partial, 'Finish util.mjs so the tests pass.'));
+  assert.ok(runRepairLane(partial, 'Repair util.mjs so the tests pass.'));
 
   const trap = seed({
     'helpers.mjs': 'export const double=(n)=>n*2;\n',

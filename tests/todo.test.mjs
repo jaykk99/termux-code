@@ -70,6 +70,32 @@ test('validates statuses and allows exactly one in_progress', () => {
 // then died `todos_open` even though a local check had passed. The text
 // is the model's own claim that the step is done, so a leading done
 // marker on a pending item normalises to completed, marker stripped.
+test('validateTodos accepts a boolean done field and reports it in errors', () => {
+  const got = validateTodos([
+    { content: 'Write greeting.txt', done: true },
+    { content: 'Read it back', done: false },
+    { content: 'Run tests', status: 'in_progress', done: true },
+    { content: 'Blocked step', done: 'maybe' },
+  ]);
+  assert.equal(got.ok, false);
+  assert.match(got.error, /got "maybe"/);
+  const parsed = validateTodos([
+    { content: 'Write greeting.txt', done: true },
+    { content: 'Read it back', done: false },
+    { content: 'Run tests', status: 'in_progress', done: true },
+    { content: 'Finish docs', status: 'pending', done: true },
+  ]);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.items, [
+    { content: 'Write greeting.txt', status: 'completed' },
+    { content: 'Read it back', status: 'pending' },
+    { content: 'Run tests', status: 'in_progress' },
+    { content: 'Finish docs', status: 'completed' },
+  ]);
+  assert.equal(todoFinishGate([parsed.items[0], parsed.items[3]]), null);
+  assert.ok(todoFinishGate(parsed.items), 'one pending/in-progress item still blocks');
+});
+
 test('a leading done marker on a pending item normalises to completed', () => {
   const marked = validateTodos([
     { content: '✓ Run the test suite', status: 'pending' },

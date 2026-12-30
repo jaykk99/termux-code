@@ -28,7 +28,7 @@ describe('quiet startup', () => {
     assert.match(entry, /if \(input === '\/doctor'\) \{\s*[^\n]+\n\s*await autoSetupPhone\(/);
   });
 
-  it('open checkpoint + saved queue -> queue stays empty, notice shown, stale queue archived', async () => {
+  it('open checkpoint + saved queue -> follow-up restored once, continue skipped, notice shown, sidecar archived', async () => {
     const root = await temp();
     try {
       await writeTaskCheckpoint(root, checkpointSnapshot(
@@ -42,20 +42,21 @@ describe('quiet startup', () => {
 
       const queue = new MessageQueue();
       const result = await prepareQuietStartup({ root, queue });
-      assert.equal(queue.size, 0, 'nothing queued on a normal start');
-      assert.deepEqual(queue.list(), []);
+      assert.equal(queue.size, 1, 'queued follow-up is restored on the next launch');
+      assert.deepEqual(queue.list(), ['old follow-up that must not come back']);
+      assert.equal(result.restoredItems, 1);
       assert.match(result.notice, /^Unfinished task available/);
       assert.match(result.notice, /\/resume picks it up/);
       assert.doesNotMatch(result.notice, /resuming it automatically/i);
       assert.equal(result.archivedQueue, true);
-      assert.equal(await loadQueue(root), null, 'stale queue sidecar is gone');
+      assert.equal(await loadQueue(root), null, 'queue sidecar is gone after restoring');
       const archived = JSON.parse(await readFile(path.join(root, `${QUEUE_FILE}.archived`), 'utf8'));
       assert.deepEqual(archived.items, ['continue', 'old follow-up that must not come back']);
       await assert.rejects(stat(path.join(root, QUEUE_FILE)));
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('a stale queue with no checkpoint is still archived and queues nothing', async () => {
+  it('a continue-only stale queue is still archived and queues nothing', async () => {
     const root = await temp();
     try {
       const saved = new MessageQueue();
@@ -64,6 +65,7 @@ describe('quiet startup', () => {
       const queue = new MessageQueue();
       const result = await prepareQuietStartup({ root, queue });
       assert.equal(queue.size, 0);
+      assert.equal(result.restoredItems, 0);
       assert.equal(result.notice, null);
       assert.equal(result.archivedQueue, true);
       assert.equal(await loadQueue(root), null);

@@ -62,12 +62,17 @@ test('PromptPathGuard holds repeated read_spec_section calls for the same sectio
   };
   const guard = new PromptPathGuard();
   assert.equal(guard.check({ name: 'read_spec_section', args: { section: 'S03' } }, ctx), null);
-  assert.equal(guard.check({ name: 'read_spec_section', args: { section: 'S03' } }, ctx), null);
+  const second = guard.check({ name: 'read_spec_section', args: { section: 'S03' } }, ctx);
+  assert.equal(second?.miss, false, 'first repeat returns the section text again with a note');
+  assert.equal(second?.allowWithNote, true);
+  assert.match(second.note, /already read/);
   const held = guard.check({ name: 'read_spec_section', args: { section: 'S03' } }, ctx);
   assert.equal(held?.miss, true, 'third read of the same section is held');
   assert.equal(held.stop, false, 'the model is redirected to write, not killed immediately');
   assert.match(held.note, /^SECTION_ALREADY_READ/);
   assert.match(held.note, /S03/);
+  assert.match(held.note, /NEXT ACTION:/);
+  assert.match(held.note, /write_file/);
   assert.match(held.note, /hookwatch\/server\.mjs/);
   assert.equal(guard.check({ name: 'read_spec_section', args: { section: 'S04' } }, ctx), null,
     'a different section is still readable');

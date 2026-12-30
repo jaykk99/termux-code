@@ -87,7 +87,7 @@ test('provider-dead ending with no work still reports where things stand', () =>
   assert.match(text, /Stopped: model provider failed/);
   assert.match(text, /No files changed\./);
   assert.match(text, /Check pending — check: no check ran\. Why: every provider route failed/);
-  assert.match(text, /Next: wait for a provider to answer, then resume/);
+  assert.match(text, /Next: wait for a free route to answer, then type \/resume to pick it up/);
   assert.doesNotMatch(text, /say "continue"/i);
   assert.doesNotMatch(text, /Task is not verified\./);
 });
@@ -138,11 +138,7 @@ test('a later edit marks passed summary checks stale, failures stay failed', () 
   assert.ok(!lines.some((l) => /npm test passed/.test(l)), lines.join(' | '));
 });
 
-test('verified finish with unticked plan items names them as not ticked, not still open', () => {
-  // Live 2026-12-15/16: a run whose tests passed printed "Done" over
-  // "Plan: 0/3 done · still open", contradicting itself. The unticked
-  // items stay named (a dropped part must stay visible) but the label
-  // says the check passed and the model never updated its list.
+test('passing check with unticked plan items stays partial and names them as still open', () => {
   const lines = taskSummaryLines({
     stopReason: 'verified_answer',
     verification: 'passed',
@@ -154,8 +150,8 @@ test('verified finish with unticked plan items names them as not ticked, not sti
     ],
   });
   const text = lines.join('\n');
-  assert.match(text, /Plan: 0\/2 done · not ticked \(check passed\): Create api\.test\.js; Run the tests/);
-  assert.doesNotMatch(text, /still open/);
+  assert.match(text, /Completion state: partial/);
+  assert.match(text, /Plan: 0\/2 done · still open: Create api\.test\.js; Run the tests/);
 });
 
 test('summary states the search gap plainly with backends tried', () => {

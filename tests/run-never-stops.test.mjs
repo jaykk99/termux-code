@@ -122,7 +122,7 @@ describe('Job 1: a run never stops half-done waiting for continue', () => {
     assert.equal(d.action, 'continue');
   });
 
-  it('(c2) verified check outranks stale open todos: report says Done, not Not done', () => {
+  it('(c2) passing check with open todos stays Not done and keeps the run going', () => {
     const metrics = {
       stopReason: 'verified_answer', verification: 'passed',
       summaryPlan: [
@@ -134,11 +134,9 @@ describe('Job 1: a run never stops half-done waiting for continue', () => {
       deliverables: ['alpha.txt'],
     };
     const review = buildSelfReview(metrics, { originalPrompt: 'Create alpha.txt and run node --test check.test.mjs' });
-    assert.deepEqual(review.missing, []);
-    assert.match(review.line, /task complete and verified/);
-    assert.equal(review.verdict, 'Done: all items verified');
-    assert.ok(review.checklist.every((i) => i.status === 'done'));
-    assert.equal(autoContinueDecision(metrics, {}).action, 'stop');
+    assert.deepEqual(review.missing, ['Run check.test.mjs', 'Create alpha.txt']);
+    assert.match(review.verdict, /Not done/i);
+    assert.equal(autoContinueDecision(metrics, {}).action, 'continue');
   });
 
   it('ceiling/checkpoint rule has a plain remaining list in the self review', () => {
@@ -291,5 +289,17 @@ describe('Job 4: every run scans its own errors', () => {
     assert.match(report, /Error scan: 2 errors found · 1 fixed by retry · 1 open · 0 harmless warnings\./);
     assert.match(report, /fixed by retry: exit 1: failed first try/);
     assert.match(report, /still open: exit 1: write still failing/);
+  });
+
+  it('a later successful edit on the same file recovers an earlier failed write', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'tc-run-errors-recover-'));
+    try {
+      const log = createRunErrorLog({ root, runId: 'recover-run' });
+      log.observeToolCall({ name: 'write_file', args: { path: 'greeting.txt' }, ok: false, result: 'Error: greeting.txt has not been read' });
+      log.observeToolCall({ name: 'multi_edit', args: { path: 'greeting.txt' }, ok: true, result: 'Edited greeting.txt' });
+      const summary = await log.write();
+      assert.equal(summary.fixed, 1, 'the later edit fixes the failed write on the same target');
+      assert.equal(summary.unresolved, 0);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

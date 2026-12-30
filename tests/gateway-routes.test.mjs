@@ -195,8 +195,15 @@ describe('GET /api/models', () => {
     assert.equal(res.status, 200);
     const data = await bodyOf(res);
     assert.equal(data.ok, true);
-    assert.equal(data.count, data.models.length);
-    assert.equal(data.count, directModels().filter((m) => m.provider !== 'venice-guest').length);
+    assert.equal(data.all, false);
+    assert.equal(data.count, 3);
+    assert.equal(data.models.length, 3);
+    assert.deepEqual(data.models.map((m) => m.label), [
+      'DeepSeek V4.1 Flash (uncensored)',
+      'GLM 5.3 Flash (uncensored)',
+      'Auto (uncensored only)',
+    ]);
+    assert.ok(Array.isArray(data.failover) && data.failover.length > 0);
     for (const m of data.models) {
       assert.equal(typeof m.provider, 'string');
       assert.equal(typeof m.id, 'string');

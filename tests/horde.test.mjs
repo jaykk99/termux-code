@@ -6,7 +6,7 @@
  */
 import { describe, it, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, hordePrompt, hordePromptBudgetChars, hordeRequestedMaxTokens, resetHordeOutputCaps, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
+import { complete, pickHordeUncensoredModels, clearHordeProbeCache, hordeQueueBudgetMs, hordeResumeBudgetMs, hordeShouldAbandon, hordePollDelayMs, hordeSubmitRateDelayMs, hordePrompt, hordePromptBudgetChars, hordeRequestedMaxTokens, resetHordeOutputCaps, hordeQueueTimeoutError, SYSTEM_PROMPT, TEXT_SYSTEM_PROMPT } from '../lib/agent.mjs';
 import { salvageTruncatedWrite } from '../lib/large-write.mjs';
 import { clearHordeWorkerMemory, noteHordeWorkerFailure } from '../lib/models.mjs';
 
@@ -792,22 +792,22 @@ describe('callHorde() via complete()', () => {
     assert.equal(submits, 2);
   });
 
-  it('gives Horde a 180s queue budget separate from transport timeouts', () => {
-    assert.equal(hordeQueueBudgetMs('fast'), 180_000);
-    assert.equal(hordeQueueBudgetMs('balanced'), 180_000);
-    assert.equal(hordeQueueBudgetMs('deep'), 180_000);
+  it('gives Horde a 55s queue budget separate from transport timeouts', () => {
+    assert.equal(hordeQueueBudgetMs('fast'), 55_000);
+    assert.equal(hordeQueueBudgetMs('balanced'), 55_000);
+    assert.equal(hordeQueueBudgetMs('deep'), 55_000);
     assert.equal(hordePollDelayMs({ poll: 0 }), 2_000);
     assert.ok(hordePollDelayMs({ poll: 2 }) > hordePollDelayMs({ poll: 1 }));
     for (let i = 0; i < 40; i++) assert.ok(hordePollDelayMs({ poll: i }) <= 15_000);
   });
 
-  it('extends the Horde queue budget to a longer explicit route timeout, bounded by provider wait', () => {
-    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
-    assert.equal(hordeQueueBudgetMs('balanced', { firstTokenMs: 600_000, providerWaitMs: 300_000 }), 300_000);
-    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 180_000, providerWaitMs: 300_000 }), 180_000);
-    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 120_000 }), 120_000);
-    assert.equal(hordeResumeBudgetMs({ firstTokenMs: 300_000, providerWaitMs: 300_000 }), 300_000);
-    assert.equal(hordeResumeBudgetMs(), 180_000);
+  it('keeps the Horde queue budget at the 55s keyless cap even for a long explicit route timeout', () => {
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('balanced', { firstTokenMs: 600_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 180_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeQueueBudgetMs('fast', { firstTokenMs: 300_000, providerWaitMs: 30_000 }), 30_000);
+    assert.equal(hordeResumeBudgetMs({ firstTokenMs: 300_000, providerWaitMs: 300_000 }), 55_000);
+    assert.equal(hordeResumeBudgetMs(), 55_000);
   });
 
   it('does not abandon a queued job whose Horde ETA still fits the remaining budget', () => {
@@ -818,6 +818,15 @@ describe('callHorde() via complete()', () => {
     assert.equal(hordeShouldAbandon({ waitSeconds: 264, remainingMs: 90_000, moving: true }), false, 'a moving queue is waited on inside the budget');
     assert.equal(hordeShouldAbandon({ processing: true, waitSeconds: 500, remainingMs: 1_000 }), false, 'a generating job is never dropped');
     assert.equal(hordeShouldAbandon({ isPossible: false, processing: false, remainingMs: 90_000 }), true);
+  });
+
+  it('queue timeout text reports the real total wait and the configured budget', () => {
+    const err = hordeQueueTimeoutError('job-long', 89_812, 55_000);
+    assert.match(err.message, /job_id=job-long/);
+    assert.match(err.message, /after 89\.8s \(queue budget 55s per job\)/);
+    assert.equal(err.elapsedMs, 89_812);
+    assert.equal(err.queueBudgetMs, 55_000);
+    assert.equal(err.queueTimeout, true);
   });
 
   it('attaches the submitted job id to a queue timeout', async () => {
@@ -832,7 +841,7 @@ describe('callHorde() via complete()', () => {
     };
     await assert.rejects(
       () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'fast', hordeQueueBudgetMs: 10 }),
-      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false && /job_id=job-timeout-1/.test(err.message) && /after [0-9.]+s/.test(err.message) && Number.isFinite(err.elapsedSeconds),
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-timeout-1' && err.retryable === false && /job_id=job-timeout-1/.test(err.message) && /after [0-9.]+s/.test(err.message) && /queue budget [0-9.]+s per job/.test(err.message) && Number.isFinite(err.elapsedSeconds),
     );
     assert.equal(submits, 1, 'one submit, no resubmit on a queue timeout');
   });
