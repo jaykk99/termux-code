@@ -374,7 +374,10 @@ test('task 3: Horde filler re-admits after transient provider_error and keeps sl
 
 test('task 4: /routes usage and --json count real answers only and print left-to-200 without configured model names', async () => {
   await withTempEnv(async ({ env, dir }) => {
-    const now = Date.parse('2026-12-29T10:00:00Z');
+    // Use today's UTC day: the real CLI below reads the current clock, so a
+    // fixed past date breaks /routes usage once UTC passes midnight.
+    const today = new Date().toISOString().slice(0, 10);
+    const now = Date.parse(`${today}T10:00:00Z`);
     const abGlm = routeModel('abliteratedai', 'glm-5.3-flash-abliterated');
     const abDs = routeModel('abliteratedai', 'deepseek-v4.1-flash-abliterated');
     const gxGlm = routeModel('grexlabs', 'zhipu/glm-5.3:free');
@@ -460,7 +463,7 @@ test('task 4: /routes usage and --json count real answers only and print left-to
     const jsonLine = cli.stdout.split('\n').map((l) => l.trim()).find((l) => l.startsWith('{'));
     assert.ok(jsonLine, 'CLI printed a JSON object for /routes usage --json');
     const cliJson = JSON.parse(jsonLine);
-    assert.equal(cliJson.day, '2026-12-29');
+    assert.equal(cliJson.day, today);
     assert.equal(cliJson.models.glm.used, 2);
     assert.equal(cliJson.models.glm.leftTo200, 198);
     assert.equal(cliJson.models.deepseek.used, 0);
