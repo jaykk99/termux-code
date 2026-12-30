@@ -25,13 +25,25 @@ budget on the Worker egress IP.
 ```
 GET  /   -> { ok, service: "venice-guest", model, default, models: [{ id, label, default? }],
              capStrategy: "park-on-cap", capParkMs, parked, retryAfterMs }
-POST /   { "prompt": "...", "model": "optional id/label/alias", "pinned"?: true }
-         -> { ok, text, model } or { ok: false, error, capped, cappedUntil?, parked? }
+POST /   { "prompt": "...", "model": "optional id/label/alias", "pinned"?: true, "stream"?: true }
+         -> { ok, text, model, ttftMs, elapsedMs }
+            or { ok: false, error, capped, cappedUntil?, parked? }
+            or, with stream:true, SSE `data:` frames: { delta }... then
+            { ok, done, text, model, ttftMs, elapsedMs } or an error frame
 ```
 
 Omitting `model` (or sending an empty value) uses
 `deepseek-v4-1-flash-uncensored`, so existing callers keep working. An
 unsupported model returns 400 with the supported ids.
+
+POSTs are serialized: one shared browser/page and one shared guest
+budget, so a second call queues instead of navigating the page out
+from under a live reply (the venice-two hedge bug, 2026-12-29).
+Pre-submit failures (browser launch, page boot, model select,
+prompt never submitted) retry once; after a submit there is never
+a retry, that would spend a second guest credit. An empty scrape
+at the reply deadline is `502 { ok:false, error:"no reply..." }`,
+never `ok:true` with empty text.
 
 `pinned: true` asks for that one model only. One truth (audit 473): on a cap
 notice the Worker parks the endpoint for `capParkMs` (15 min) and reports
