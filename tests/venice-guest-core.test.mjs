@@ -239,3 +239,35 @@ test('browser launches are paced 20s apart (Workers Free acquisition limit)', as
   assert.equal((await response.json()).ok, true);
   assert.ok(sleeps.some((ms) => ms > 15000 && ms <= 20000), `expected a ~20s launch pace, got ${sleeps.join(',')}`);
 });
+
+test('speed: warm page reuse skips navigation and reports phases', async () => {
+  let navigations = 0;
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser(pageText, { onGoto: async () => { navigations += 1; } }),
+    timing: fastTiming,
+    sleep: async () => {},
+  });
+  const req = () => core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'olafangensan-glm-4.7-flash-heretic', prompt }),
+  }));
+  const first = await (await req()).json();
+  assert.equal(first.ok, true);
+  assert.equal(first.phases.warm, false);
+  assert.equal(typeof first.ttftMs, 'number');
+  assert.equal(typeof first.elapsedMs, 'number');
+  const second = await (await req()).json();
+  assert.equal(second.ok, true);
+  assert.equal(second.phases.warm, true, 'repeat call reuses warm page');
+  assert.equal(second.phases.selectCached, true, 'verified model selection cached in session');
+  assert.equal(navigations, 1, 'warm call must not navigate again');
+});
+
+test('speed: default scrape timing has no 700ms poll or 2.1s stable tail', async () => {
+  const { WORKER_TIMING } = await import('../workers/venice-guest/src/helpers.js');
+  assert.ok(WORKER_TIMING.pollMs <= 150, `pollMs ${WORKER_TIMING.pollMs}`);
+  assert.ok(WORKER_TIMING.pollMs * WORKER_TIMING.stablePolls <= 700,
+    `stable tail ${WORKER_TIMING.pollMs * WORKER_TIMING.stablePolls}ms`);
+  assert.ok(WORKER_TIMING.bootPollMs <= 150);
+  assert.ok(WORKER_TIMING.submitPollMs <= 150);
+});

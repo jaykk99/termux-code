@@ -37,11 +37,20 @@ export function createVeniceGuestCore({
   const REPLY_WAIT_MS = timing.replyWaitMs;
   const POLL_MS = timing.pollMs;
   const STABLE_POLLS = timing.stablePolls;
+  const BOOT_POLL_MS = timing.bootPollMs ?? 100;
+  const SUBMIT_POLL_MS = timing.submitPollMs ?? 120;
+  const SELECT_POLL_MS = timing.selectPollMs ?? 150;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
   let callCount = 0;
   let currentBrowser = null;
   let currentPage = null;
   let parkUntil = 0;
+  // Warm-session caches (legit speed, same single guest identity):
+  // the page URL + verified model selection survive between calls
+  // inside the keep_alive window, so a repeat call skips navigation
+  // and the picker walk. Cleared whenever the browser is disposed.
+  let warmUrl = null;
+  let warmModelId = null;
   let queue = Promise.resolve();
   let lastLaunchAt = 0;
 
@@ -56,6 +65,8 @@ export function createVeniceGuestCore({
     }
     currentBrowser = null;
     currentPage = null;
+    warmUrl = null;
+    warmModelId = null;
   }
 
   async function ensureBrowser(env) {
@@ -74,10 +85,16 @@ export function createVeniceGuestCore({
       currentBrowser = await launchBrowser(env, { keep_alive: KEEP_ALIVE_MS });
     }
     currentPage = await currentBrowser.newPage();
-    await currentPage.setViewport({ width: 1366, height: 768 });
-    await currentPage.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-    try { await currentPage.emulateTimezone("America/Winnipeg"); } catch { /* best effort */ }
-    try { await currentPage.setExtraHTTPHeaders({ "Accept-Language": "en-CA,en;q=0.9" }); } catch { /* best effort */ }
+    warmUrl = null;
+    warmModelId = null;
+    // Page setup in parallel: four sequential CDP round-trips were
+    // pure cold-start overhead.
+    await Promise.allSettled([
+      async () => currentPage.setViewport({ width: 1366, height: 768 }),
+      async () => currentPage.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+      async () => currentPage.emulateTimezone("America/Winnipeg"),
+      async () => currentPage.setExtraHTTPHeaders({ "Accept-Language": "en-CA,en;q=0.9" }),
+    ].map((fn) => fn()));
     return currentPage;
   }
 
@@ -86,7 +103,7 @@ export function createVeniceGuestCore({
     while (now() - start < BOOT_WAIT_MS) {
       const ready = await page.evaluate(() => !!document.querySelector("textarea, [contenteditable], input[type=text]")).catch(() => false);
       if (ready) return true;
-      await sleepImpl(400);
+      await sleepImpl(BOOT_POLL_MS);
     }
     return false;
   }
@@ -132,7 +149,7 @@ export function createVeniceGuestCore({
         return { selected: false, seen: clickables.slice(0, 12).map(textOf) };
       }, { label: model.label, attempt }).catch(() => null);
       if (state?.selected) return true;
-      await sleepImpl(state?.clicked ? 900 : 600);
+      await sleepImpl(state?.clicked ? SELECT_POLL_MS * 2 : SELECT_POLL_MS);
       // After a click, one more pass verifies the picker label; if the
       // menu item vanished and no picker shows it, keep polling a bit
       // (page may still be switching) before giving up.
@@ -189,15 +206,15 @@ export function createVeniceGuestCore({
         return false;
       }
     }
-    await sleepImpl(250);
+    await sleepImpl(60);
     const head = prompt.slice(0, 40);
     const bodyHadHead = await page.evaluate((h) => (document.body?.innerText || "").includes(h), head).catch(() => false);
     await page.keyboard.press("Enter");
     // Submitted = composer cleared. If the text is still sitting
     // there, click the send control once. Never Enter twice blind:
     // a second submit could spend a second guest credit.
-    for (let i = 0; i < 6; i += 1) {
-      await sleepImpl(500);
+    for (let i = 0; i < 25; i += 1) {
+      await sleepImpl(SUBMIT_POLL_MS);
       const state = await page.evaluate((head) => {
         const el = document.querySelector("textarea, [contenteditable], input[type=text]");
         const value = el ? ("value" in el ? el.value : (el.innerText || el.textContent || "")) : "";
@@ -209,7 +226,7 @@ export function createVeniceGuestCore({
         };
       }, head).catch(() => ({ cleared: false, rendered: false, hasBox: false }));
       if (state.cleared || state.capped || (!bodyHadHead && state.rendered)) return true;
-      if (i === 2) {
+      if (i === 8) {
         await page.evaluate(() => {
           const btn = document.querySelector(
             "button[type=submit], button[aria-label*='send' i], button[title*='send' i], [role=button][aria-label*='send' i]",
@@ -233,8 +250,9 @@ export function createVeniceGuestCore({
    * Candidate must differ from the pre-send baseline, then hold
    * stable. Empty at timeout is a failure, never ok:true.
    */
-  async function waitForReply(page, prompt, model, baseline, onDelta) {
-    const start = now();
+  async function waitForReply(page, prompt, model, baseline, onDelta, { submittedAt = null, callStartedAt = null } = {}) {
+    const start = submittedAt ?? now();
+    const totalStart = callStartedAt ?? start;
     let reply = "";
     let stable = 0;
     let ttftMs = null;
@@ -242,10 +260,16 @@ export function createVeniceGuestCore({
       const raw = await pageText(page);
       let candidate = cleanReply(raw, prompt, { classic: model.flow === "classic", modelLabel: model.label });
       if (candidate && candidate.length <= 600 && CAP_RE.test(candidate)) {
-        return { ...cappedResult(), ttftMs, elapsedMs: now() - start };
+        return { ...cappedResult(), ttftMs, elapsedMs: now() - totalStart };
       }
-      if (baseline && candidate.startsWith(baseline)) candidate = candidate.slice(baseline.length).trim();
-      if (candidate === baseline) candidate = "";
+      // Baseline subtraction only when the candidate GREW past the
+      // pre-send reply. An identical repeat reply on a warm page
+      // equals the baseline textually but is positionally new
+      // (cleanReply anchors after the last rendered prompt), and
+      // blanking it hung the call to the full reply wait.
+      if (baseline && candidate.length > baseline.length && candidate.startsWith(baseline)) {
+        candidate = candidate.slice(baseline.length).trim();
+      }
       // A lone echo of the prompt is not a reply.
       if (candidate && prompt.trim() && candidate.trim() === prompt.trim()) candidate = "";
       if (candidate) {
@@ -264,7 +288,7 @@ export function createVeniceGuestCore({
       }
       await sleepImpl(POLL_MS);
     }
-    const elapsedMs = now() - start;
+    const elapsedMs = now() - totalStart;
     if (!reply.trim()) {
       return { ok: false, error: "no reply (slow or empty)", retryable: true, ttftMs, elapsedMs };
     }
@@ -282,26 +306,48 @@ export function createVeniceGuestCore({
     let lastError = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let submitted = false;
+      const callStartedAt = now();
+      const phases = {};
       try {
         const page = await ensureBrowser(env);
+        phases.browserMs = now() - callStartedAt;
         const url = model.flow === "agent" ? AGENT_URL : CLASSIC_URL;
-        try {
-          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
-        } catch (err) {
-          // Navigation timeout with a booted composer is usable;
-          // anything else is a pre-submit failure.
-          if (!(await waitForBoot(page))) throw err;
+        // Warm reuse: same page, same URL, composer already booted =
+        // skip navigation entirely (the serialized queue guarantees
+        // no reply is mid-flight). Baseline scrape below isolates
+        // the new reply from the prior conversation on the page.
+        let warm = warmUrl === url && await waitForBoot(page);
+        phases.warm = warm;
+        if (!warm) {
+          try {
+            await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+          } catch (err) {
+            if (!(await waitForBoot(page))) throw err;
+          }
+          warmUrl = url;
+          warmModelId = null;
+          if (!(await waitForBoot(page))) throw Object.assign(new Error("page did not boot"), { preSubmit: true });
         }
-        if (!(await waitForBoot(page))) throw Object.assign(new Error("page did not boot"), { preSubmit: true });
-        if (!(await selectModel(page, model))) {
+        phases.bootMs = now() - callStartedAt;
+        if (warm && warmModelId === model.id) {
+          phases.selectCached = true;
+        } else if (!(await selectModel(page, model))) {
           throw Object.assign(new Error(`model not selectable: ${model.label}`), { preSubmit: true });
+        } else {
+          warmModelId = model.id;
         }
+        phases.selectMs = now() - callStartedAt;
         const baseline = cleanReply(await pageText(page), prompt, {
           classic: model.flow === "classic", modelLabel: model.label,
         });
+        const submitStartedAt = now();
         submitted = await sendPrompt(page, prompt);
         if (!submitted) throw Object.assign(new Error("prompt not submitted (composer never cleared)"), { preSubmit: true });
-        const result = await waitForReply(page, prompt, model, baseline, onDelta);
+        phases.submitMs = now() - submitStartedAt;
+        const result = await waitForReply(page, prompt, model, baseline, onDelta, {
+          submittedAt: submitStartedAt, callStartedAt,
+        });
+        result.phases = phases;
         if (!result.ok && !result.capped) await disposeBrowser();
         if (result.capped) {
           parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
@@ -387,7 +433,7 @@ export function createVeniceGuestCore({
           }
           return json({
             ok: true, text: result.text, model: modelId, callCount,
-            ttftMs: result.ttftMs, elapsedMs: result.elapsedMs ?? (now() - started),
+            ttftMs: result.ttftMs, elapsedMs: result.elapsedMs ?? (now() - started), phases: result.phases || null,
           });
         } catch (err) {
           const f = failureResponse(err, body);
@@ -411,7 +457,7 @@ export function createVeniceGuestCore({
           } else if (!result.ok) {
             await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
           } else {
-            await send({ ok: true, done: true, text: result.text, model: modelId, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
+            await send({ ok: true, done: true, text: result.text, model: modelId, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
           }
         } catch (err) {
           const f = failureResponse(err, body);
