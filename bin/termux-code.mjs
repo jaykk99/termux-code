@@ -30,7 +30,8 @@ import { listModels, directModels, capabilities, catalogueModels, modelSettingsF
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, buildFailoverPlan, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
-import { runRoutePrecheck, routePrecheckLines, ROUTE_PRECHECK_BUDGET_MS, ROUTE_PRECHECK_PER_ROUTE_MS } from '../lib/route-precheck.mjs';
+import { runRoutePrecheck, routePrecheckLines, ROUTE_GATE_TIMEOUT_MS, ROUTE_GATE_MAX_TOKENS, ROUTE_GATE_PROMPT } from '../lib/route-precheck.mjs';
+import { waitForReset } from '../lib/reset-wait.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createStreamGate } from '../lib/stream-gate.mjs';
@@ -18249,9 +18250,9 @@ async function main(workspaceOverride = null) {
       plan: slicePlan, results: [], countedLines: 0, startedAt: Date.now(),
     } : null;
     if (sliceMode) {
-      // Round 34: route pre-check before slice 1. One 1-token reply per
-      // candidate route, all together, at most 30s. If no route answers,
-      // print the real codes and exit without burning the wall budget.
+      // Round 35: gate on a short real coding call, about 200 output tokens.
+      // A route passes only when the done sentinel arrives within 60s with
+      // no error code. A 1-token probe is never enough to start slice 1.
       const precheckCandidates = [];
       const seenRoutes = new Set();
       let failoverPlan = [];
@@ -18265,13 +18266,24 @@ async function main(workspaceOverride = null) {
         seenRoutes.add(key);
         precheckCandidates.push(m);
       }
-      const precheck = await runRoutePrecheck(precheckCandidates, (m, signal) => complete(m, [
-        { role: 'user', content: 'Reply OK.' },
+      const probeRoute = (m, signal) => complete(m, [
+        { role: 'user', content: ROUTE_GATE_PROMPT },
       ], process.env, [], {
-        maxTokens: 1, baseTools: false, stream: false, verbose: false,
-        timeoutMs: ROUTE_PRECHECK_PER_ROUTE_MS, signal,
-      }), { budgetMs: ROUTE_PRECHECK_BUDGET_MS, perRouteMs: ROUTE_PRECHECK_PER_ROUTE_MS });
+        maxTokens: ROUTE_GATE_MAX_TOKENS, baseTools: false, stream: false, verbose: false,
+        timeoutMs: ROUTE_GATE_TIMEOUT_MS, signal,
+      });
+      const runGate = () => runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS });
+      let precheck = await runGate();
       for (const line of routePrecheckLines(precheck)) console.error(C.dim('  ' + line));
+      if (!precheck.ok && args.waitForReset) {
+        // Round 35 --wait-for-reset: wait until 00:00 UTC plus 0-5 min jitter,
+        // then run the gate once more. The build wall starts after this wait.
+        await waitForReset({
+          onLine: (line) => console.error(C.dim('  [gate] ' + line)),
+        });
+        precheck = await runGate();
+        for (const line of routePrecheckLines(precheck)) console.error(C.dim('  ' + line));
+      }
       if (!precheck.ok) {
         process.exitCode = 1;
         return;
@@ -18280,6 +18292,8 @@ async function main(workspaceOverride = null) {
         model = precheck.chosen.model;
         modelManuallyChosen = false;
       }
+      // The gate and --wait-for-reset wait are outside the build wall.
+      sliceMode.startedAt = Date.now();
       console.error(C.dim('  ' + sliceStartLine(sliceMode)));
       for (const s of slicePlan.slices) {
         console.error(C.dim(`  Plan slice ${s.index}/${s.total}: ${s.title}${s.exports.length ? ' — ' + s.exports.join('; ') : ''} · files: ${s.files.join(', ')}`));
@@ -18323,7 +18337,8 @@ async function main(workspaceOverride = null) {
     const hardWallBudget = Boolean(buildBudgetMs) &&
       (Number.isFinite(args.budgetMs) || (keylessRun && codingPrompt && args.buildBudget === null && !envBudgetSet));
     activeHardWallBudget = hardWallBudget;
-    const buildDeadlineMs = buildBudgetMs ? startedAt + buildBudgetMs : null;
+    const buildAnchorMs = sliceMode ? sliceMode.startedAt : startedAt;
+    const buildDeadlineMs = buildBudgetMs ? buildAnchorMs + buildBudgetMs : null;
     const resetAbortSignalForSlice = (ms) => {
       pauseBuildBudgetTimer();
       const ctl = new AbortController();
@@ -18331,7 +18346,7 @@ async function main(workspaceOverride = null) {
       activeTurnAbort = ctl;
       activeBuildDeadlineMs = Number.isFinite(ms) && ms > 0 ? Date.now() + ms : null;
       if (hardWallBudget && Number.isFinite(activeBuildDeadlineMs)) {
-        activeBuildDeadlineMs = Math.min(activeBuildDeadlineMs, startedAt + buildBudgetMs);
+        activeBuildDeadlineMs = Math.min(activeBuildDeadlineMs, buildAnchorMs + buildBudgetMs);
       }
       armBuildBudgetTimer();
       return ctl.signal;

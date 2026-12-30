@@ -528,6 +528,7 @@
     "tests/round31-green-slices-2026-12-30.test.mjs",
     "tests/round32-repair-green-2026-12-30.test.mjs",
     "tests/round33-deterministic-fixers-2026-12-30.test.mjs",
-    "tests/round34-honest-lines-2026-12-30.test.mjs"
+    "tests/round34-honest-lines-2026-12-30.test.mjs",
+    "tests/round35-real-route-gate-2026-12-30.test.mjs"
   ]
 }

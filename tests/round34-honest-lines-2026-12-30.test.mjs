@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reconcileCountedLines, countedLinesLines } from '../lib/slices.mjs';
-import { runRoutePrecheck, routePrecheckLines, routeFailureText, ROUTE_PRECHECK_BUDGET_MS } from '../lib/route-precheck.mjs';
+import { runRoutePrecheck, routePrecheckLines, routeFailureText, ROUTE_GATE_TIMEOUT_MS } from '../lib/route-precheck.mjs';
 
 test('round34: two slices write the same file and the second rewrites it; counted total equals the final file lines', () => {
   const finalFiles = {
@@ -75,12 +75,12 @@ test('round34: route pre-check reports real codes and exits when every route is 
   const elapsed = Date.now() - started;
   assert.equal(out.ok, false);
   assert.ok(elapsed < 1000, 'bounded pre-check returns fast');
-  assert.ok(elapsed <= ROUTE_PRECHECK_BUDGET_MS);
+  assert.ok(elapsed <= ROUTE_GATE_TIMEOUT_MS);
   const lines = routePrecheckLines(out);
   assert.equal(lines[0], 'All routes unavailable:');
-  assert.match(lines.join('\n'), /abliteratedai\/deepseek-v4\.1-flash-abliterated: .*403.*trial_verification_required/);
-  assert.match(lines.join('\n'), /apiaifree\/free-ai: .*429/);
-  assert.match(lines.join('\n'), /grexlabs\/glm-5\.3-flash: silent \(no reply in 40ms\)/);
+  assert.match(lines.join('\n'), /abliteratedai\/deepseek-v4\.1-flash-abliterated · status HTTP 403: .*trial_verification_required.* · \d+ms · sentinel no/);
+  assert.match(lines.join('\n'), /apiaifree\/free-ai · status .*429.* · \d+ms · sentinel no/);
+  assert.match(lines.join('\n'), /grexlabs\/glm-5\.3-flash · status silent \(no reply in 40ms\) · \d+ms · sentinel no/);
 });
 
 test('round34: route pre-check uses and prints an answering route', async () => {
@@ -90,13 +90,15 @@ test('round34: route pre-check uses and prints an answering route', async () => 
   ];
   const out = await runRoutePrecheck(candidates, async (m) => {
     if (m.provider === 'ovh') throw Object.assign(new Error('rate limited (HTTP 429)'), { status: 429 });
-    return { text: 'O', toolCalls: [] };
+    return { text: 'function sumTo(n) { return n * (n + 1) / 2; }\ndone', toolCalls: [] };
   }, { budgetMs: 200, perRouteMs: 100 });
   assert.equal(out.ok, true);
   assert.equal(out.chosen.name, 'inferway/qwen');
+  assert.equal(out.chosen.sentinel, true);
   const lines = routePrecheckLines(out);
-  assert.match(lines.join('\n'), /Route pre-check: use inferway\/qwen/);
-  assert.match(lines.join('\n'), /ovh\/deepseek · HTTP 429: rate limited/);
+  assert.match(lines.join('\n'), /Route gate: use inferway\/qwen/);
+  assert.match(lines.join('\n'), /ovh\/deepseek · status .*429.*sentinel no/);
+  assert.match(lines.join('\n'), /inferway\/qwen · status 200 · \d+ms · sentinel yes/);
 });
 
 test('round34: route failure text keeps status code and error', () => {
