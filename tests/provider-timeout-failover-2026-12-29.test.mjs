@@ -70,8 +70,8 @@ test('round11 AbliteratedAI budget covers measured 2443ms reasoning answers and 
     assert.ok(routeTimeoutMsFor(opts, 0, model) > 2443 * 8,
       `${id} budget leaves room beyond the 2443ms measured reply`);
     const policy = policyFor({}, {}, model);
-    assert.ok(policy.connectMs >= ABLITERATEDAI_CONNECT_MS,
-      `${id} header wait is not cut to the 15s no-signup default`);
+    assert.ok(policy.connectMs >= 20_000,
+      `${id} header wait covers reasoning and is not cut to the 15s no-signup default`);
   }
   const flm = { provider: 'flm', id: 'flm-auto', auth: 'none', source: 'direct', free: true };
   assert.ok(routeTimeoutMsFor(opts, 0, flm) <= FAST_DIRECT_ROUTE_WAIT_MS,

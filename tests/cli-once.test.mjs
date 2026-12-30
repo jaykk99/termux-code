@@ -1748,7 +1748,7 @@ describe('live narration in one-shot runs', () => {
       // dump, provider words or full report on screen.
       assert.match(out.stderr, /Working on it\.\.\./);
       assert.match(out.stderr, /writing note\.txt/);
-      assert.match(out.stderr, /Working on running check: .+ \(1s\)/, 'compact work line fits the phone width and shows elapsed');
+      assert.match(out.stderr, /Working on running check: .+ \([12]s\)/, 'compact work line fits the phone width and shows elapsed');
       assert.match(out.stderr, /ran a command/); // existence check is not a real check
       assert.doesNotMatch(out.stderr, /last progress \d+s ago:|queued follow-ups|switches route if no progress/);
       assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);

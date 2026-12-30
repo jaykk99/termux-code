@@ -195,6 +195,7 @@ async function timedCheckFinishDeliverables(...args) {
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf, isRelevantProgressWrite } from '../lib/loop-breaker.mjs';
 import { RepeatedActionGuard, NoProgressGuard, NO_PROGRESS_STEPS_DEFAULT, buildTestFailureFeedback, parseTestFailure, callFingerprint } from '../lib/action-guards.mjs';
 import { runFinishRepairPhase, repairStepBudget, buildLocalEvidenceAnswer, extractTestCounts } from '../lib/finish-repair.mjs';
+import { isInLoopTestCommand, isCodeOrTestPath, runInLoopTests, formatInLoopFeedback, buildDoneMeansLine, INLOOP_TEST_TIMEOUT_MS_DEFAULT } from '../lib/inloop-tests.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
@@ -6399,6 +6400,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     }
   }
+  let buildDoneMeansLogged = false;
+  let inLoopNoTestCommandNoted = false;
   for (let window = 0; window <= maxContinuations && spent < budget; window++) {
     let stillWorking = false;
     for (let step = 0; step < windowSize && spent < budget; step++, spent++) {
@@ -6534,6 +6537,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const label = sanitizeNarrationText(cleanStep, { max: 100 }) || `step ${spent + 1}`;
       const fileLabel = sanitizeNarrationText(cleanFile, { max: 80 });
       console.log(C.dim(`  Step ${spent + 1}/${stepBudget}: ${label}${fileLabel ? ` · file ${fileLabel}` : ''}`));
+    }
+    // Round 28 Job 2: one plain target line at the start of a code build.
+    if (!buildDoneMeansLogged && spent === 0 && window === 0 && step === 0 &&
+        progress.coding && !chatIntent.chat && !agent.isSubagent &&
+        /\b(?:build|create|implement|write|make)\b/i.test(String(originalRequest ?? ''))) {
+      buildDoneMeansLogged = true;
+      try {
+        let cmdForDone = String(agent.verify?.command || '').trim();
+        const filesForDone = anchor.deliverables.length ? anchor.deliverables : creationNamedFiles(originalRequest);
+        if (!isInLoopTestCommand(cmdForDone)) {
+          cmdForDone = String(await detectVerifyCommand(root, [...new Set([...filesForDone, ...creationNamedFiles(originalRequest)])]).catch(() => '') || '').trim();
+        }
+        if (!isInLoopTestCommand(cmdForDone)) cmdForDone = '';
+        const doneLine = buildDoneMeansLine({ request: originalRequest, files: filesForDone, command: cmdForDone });
+        if (doneLine) {
+          metrics.buildDoneMeans = doneLine;
+          console.log(C.dim(`  ${doneLine}`));
+          if (agent.stream?.note) agent.stream.note(doneLine);
+          const sysIdx = messages.findIndex((m) => m?.role === 'system');
+          if (sysIdx >= 0) messages[sysIdx] = { ...messages[sysIdx], content: `${messages[sysIdx].content || ''}\n\n${doneLine}` };
+          else messages.unshift({ role: 'system', content: doneLine });
+        }
+      } catch { /* best effort */ }
     }
     if (realTxRequired) {
       const rtx = currentRealTxState();
@@ -11425,6 +11451,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // workspace the harness runs the project's own tests itself
       // after a write/edit and hands the model the verdict.
       if (ok && root && agent.preflightTestCommand && process.env.TERMUX_CODE_NO_VERIFY_AFTER_WRITE !== '1' &&
+          process.env.TERMUX_CODE_LEGACY_VERIFY_AFTER_WRITE === '1' &&
           ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name)) {
         try {
           const { listWorkspaceFiles, discoverTestCommand } = await import('../lib/workspace-preflight.mjs');
@@ -11861,6 +11888,67 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           filesChanged: [...changed].slice(-5),
           label: changed.size > changedBefore ? `step ${spent + 1} done` : '',
         });
+      }
+    }
+    // Round 28 Job 1: after a step that wrote/edited source or test code,
+    // run the project's detected test command once with a short timeout and
+    // put a compact result into the next step. This feedback never marks the
+    // run verified by itself; the round 27 final check still decides finish.
+    if (root && !chatIntent.chat && !agent.isSubagent && !progress.blocked && stepWrittenPaths.size) {
+      const writtenNow = [...stepWrittenPaths];
+      if (writtenNow.some(isCodeOrTestPath)) {
+        try {
+          let inLoopCmd = String(agent.verify?.command || '').trim();
+          if (!isInLoopTestCommand(inLoopCmd)) {
+            inLoopCmd = String(await detectVerifyCommand(root, [...changed]).catch(() => '') || '').trim();
+          }
+          if (!isInLoopTestCommand(inLoopCmd)) {
+            if (!inLoopNoTestCommandNoted) {
+              inLoopNoTestCommandNoted = true;
+              metrics.inLoopNoTestCommand = true;
+              const note = '[In-loop tests] no test command yet. Do not invent one; write real tests and a declared test command when the project has one.';
+              messages.push({ role: 'user', content: note });
+              if (!cleanScreen) console.log(C.dim('  [in-loop] no test command yet'));
+            }
+          } else if (checkRerunAllowed(inLoopCmd)) {
+            let hasTestFile = false;
+            try {
+              const entries = await fs.readdir(root, { recursive: true });
+              hasTestFile = entries.some((entry) => /(?:^|\/)(?:[^/]*\.(?:test|spec)\.[cm]?[jt]sx?|tests?\/[^/]+|__tests__\/[^/]+)$/i.test(String(entry).replace(/\\/g, '/')));
+            } catch { /* no readable test file */ }
+            if (hasTestFile) {
+              const timeoutMs = Math.max(50, Number(agent.inLoopTestTimeoutMs ?? process.env.TERMUX_CODE_INLOOP_TEST_TIMEOUT_MS ?? INLOOP_TEST_TIMEOUT_MS_DEFAULT) || INLOOP_TEST_TIMEOUT_MS_DEFAULT);
+              const run = await runInLoopTests({ root, command: inLoopCmd, timeoutMs, runner: agent.inLoopTestRunner });
+              metrics.inLoopTestRuns = (Number(metrics.inLoopTestRuns) || 0) + 1;
+              const counts = extractTestCounts(run.output);
+              const zeroTests = Number(counts.tests ?? 0) === 0 && Number(counts.pass ?? 0) === 0 && Number(counts.fail ?? 0) === 0;
+              const parsedRun = parseTestFailure(run.output);
+              const passed = !run.timedOut && Number(run.exitCode) === 0 && Number(counts.fail ?? 0) === 0 && !zeroTests && parsedRun.failingTests.length === 0;
+              if (!passed) metrics.inLoopTestFailures = (Number(metrics.inLoopTestFailures) || 0) + 1;
+              const feedback = formatInLoopFeedback({ command: run.command, timedOut: run.timedOut, timeoutMs, exitCode: run.exitCode, output: run.output });
+              metrics.inLoopTestLast = {
+                command: run.command, passed, timedOut: run.timedOut, exitCode: run.exitCode,
+                tests: counts.tests, pass: counts.pass, fail: counts.fail,
+                failingTest: parsedRun.failingTests[0] || '',
+              };
+              messages.push({ role: 'user', content: feedback });
+              if (!cleanScreen) console.log(C.dim('  [in-loop] ' + feedback.split('\n')[0].slice(0, 180)));
+              // Avoid an immediate duplicate run at the next step's final
+              // evidence check when this feedback already failed on the same files.
+              if (!passed) {
+                const sigParts = [];
+                for (const rel of [...changed].sort()) {
+                  try {
+                    const st = await fs.stat(path.join(root, rel));
+                    sigParts.push(`${rel}:${st.size}:${st.mtimeMs}`);
+                  } catch { sigParts.push(`${rel}:missing`); }
+                }
+                lastLocalEvidenceFailSig = `${run.command}|${sigParts.join(',')}`;
+              }
+              if (agent.stream?.toolResult) agent.stream.inLoopTests?.(metrics.inLoopTestLast);
+            }
+          }
+        } catch { /* in-loop feedback is best effort, never blocks the loop */ }
       }
     }
     // A reply can carry valid calls AND an invalid sibling. The valid
