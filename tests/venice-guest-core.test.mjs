@@ -271,3 +271,70 @@ test('speed: default scrape timing has no 700ms poll or 2.1s stable tail', async
   assert.ok(WORKER_TIMING.bootPollMs <= 150);
   assert.ok(WORKER_TIMING.submitPollMs <= 150);
 });
+
+test('reliability: queued sibling parks in-queue after first call caps, no second launch', async () => {
+  let launches = 0;
+  const capText = 'Daily limit reached. Come back tomorrow.';
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => { launches += 1; return fakeBrowser(capText); },
+    timing: fastTiming,
+    now: () => 1000,
+    sleep: async () => {},
+  });
+  const req = () => core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt, pinned: true }),
+  }));
+  // Both pass the pre-queue park check; the sibling must recheck
+  // inside the queue instead of launching into a known cap.
+  const [a, b] = await Promise.all([req(), req()]);
+  const first = await a.json();
+  const second = await b.json();
+  assert.equal(first.capped, true);
+  assert.equal(first.parked, true);
+  assert.ok(first.phases, 'capped mid-call response carries phase timing');
+  assert.equal(second.capped, true);
+  assert.equal(second.parked, true);
+  assert.equal(second.pinned, true);
+  assert.equal(second.retryAfterMs, 900000);
+  assert.equal(launches, 1, 'queued sibling must not launch a fresh browser into the cap');
+  assert.equal(core.health().callCount, 1, 'parked sibling is not counted as a call');
+  assert.equal(core.health().queueDepth, 0);
+});
+
+test('reliability: queued stream sibling gets capped SSE, no second launch', async () => {
+  let launches = 0;
+  const capText = 'Daily limit reached. Come back tomorrow.';
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => { launches += 1; return fakeBrowser(capText); },
+    timing: fastTiming,
+    now: () => 1000,
+    sleep: async () => {},
+  });
+  const req = (stream) => core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt, stream }),
+  }));
+  const [a, b] = await Promise.all([req(false), req(true)]);
+  assert.equal((await a.json()).capped, true);
+  const text = await b.text();
+  assert.match(text, /"capped":true/);
+  assert.match(text, /"parked":true/);
+  assert.match(text, /no rotation/);
+  assert.equal(launches, 1);
+});
+
+test('reliability: GET advertises non-rotation reliability shape and queue depth', async () => {
+  const core = createVeniceGuestCore({ launchBrowser: async () => fakeBrowser() });
+  const body = await (await core.fetch(new Request('https://worker.test/'))).json();
+  assert.equal(body.capStrategy, 'park-on-cap');
+  assert.equal(body.queueDepth, 0);
+  assert.equal(body.reliability.serializedQueue, true);
+  assert.equal(body.reliability.parkRecheckInQueue, true);
+  assert.equal(body.reliability.observerStreaming, true);
+  assert.equal(body.reliability.warmReuse, true);
+  assert.equal(body.reliability.verifiedSubmit, true);
+  assert.equal(body.reliability.verifiedModelSelect, true);
+  assert.equal(body.reliability.emptyReplyIsError, true);
+  assert.equal(body.rotations, undefined, 'no rotation counter is advertised');
+});
