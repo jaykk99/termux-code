@@ -36,7 +36,7 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, parseTestOutput, testResultLabel, slicesSummaryLines } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, testResultLabel, slicesSummaryLines } from '../lib/slices.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -18250,7 +18250,7 @@ async function main(workspaceOverride = null) {
     if (sliceMode) {
       console.error(C.dim('  ' + sliceStartLine(sliceMode)));
       for (const s of slicePlan.slices) {
-        console.error(C.dim(`  Plan slice ${s.index}/${s.total}: ${s.title}${s.exports.length ? ' — ' + s.exports.join('; ') : ''}`));
+        console.error(C.dim(`  Plan slice ${s.index}/${s.total}: ${s.title}${s.exports.length ? ' — ' + s.exports.join('; ') : ''} · files: ${s.files.join(', ')}`));
       }
     }
     messages.push({ role: 'user', content: slicePlan ? slicePlan.slices[0].prompt : oneShotContent });
@@ -18549,17 +18549,29 @@ async function main(workspaceOverride = null) {
           const overallDeadline = sliceMode.startedAt + sliceMode.overallMs;
           const priorFiles = new Map();
           const priorChecks = new Map();
+          const MAX_REPAIR_STEPS = 3;
           let priorPlan = [];
           let lastCountedFiles = workspaceSnapshots(root);
           const recordSlice = (slice, result) => {
-            sliceMode.results.push({ index: slice.index, total: slice.total, title: slice.title, ...result });
+            sliceMode.results.push({ index: slice.index, total: slice.total, title: slice.title, files: slice.files || [], ...result });
             if (result.counted) sliceMode.countedLines += result.lines;
+          };
+          const runSliceTest = (slice, budgetMs) => {
+            const testRun = spawnSync('sh', ['-c', slice.testCommand], {
+              cwd: root, encoding: 'utf8',
+              timeout: Math.max(1000, Math.min(120_000, Number(budgetMs) || 120_000)),
+              env: { ...process.env, TERMUX_CODE_SLICE_TEST: '1' },
+            });
+            const testOutput = `${testRun.stdout || ''}\n${testRun.stderr || ''}`;
+            const test = parseTestOutput(testOutput, testRun.status ?? (testRun.error ? 1 : 0));
+            if (testRun.error?.code === 'ETIMEDOUT') test.timedOut = true;
+            return { test, testOutput };
           };
           for (let si = 0; si < slicePlan.slices.length; si += 1) {
             const slice = slicePlan.slices[si];
             const remainingBefore = overallDeadline - Date.now();
             if (remainingBefore <= 2000) {
-              recordSlice(slice, { counted: false, lines: 0, reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run' });
+              recordSlice(slice, { counted: false, lines: 0, repairs: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
               continue;
             }
             if (si > 0) messages.push({ role: 'user', content: slice.prompt });
@@ -18569,7 +18581,8 @@ async function main(workspaceOverride = null) {
             resetAbortSignalForSlice(sliceBudget);
             const beforeFiles = workspaceSnapshots(root);
             console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} started · budget ${sliceMsLabel(sliceBudget)} · overall left ${sliceMsLabel(Math.max(0, remainingBefore))} · ${slice.title}`));
-            const sliceAnswer = await runTurnSlice({
+            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} will create or change: ${slice.files.join(', ')}`));
+            let sliceAnswer = await runTurnSlice({
               deadlineMs: sliceDeadline,
               buildBudgetMs: sliceBudget,
               hardWallBudget: false,
@@ -18577,30 +18590,64 @@ async function main(workspaceOverride = null) {
               autoContinue: false,
               sliceMode: true,
             });
+            let { test, testOutput } = runSliceTest(slice, sliceBudget);
+            const repairs = [];
+            // Round 32: repair failing independent tests inside this slice,
+            // up to 3 repair steps, while the slice budget remains.
+            for (let attempt = 1; !test.ok && attempt <= MAX_REPAIR_STEPS; attempt += 1) {
+              const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
+              if (budgetLeft <= 2000) break;
+              const failure = parseSliceTestFailure(testOutput, { testFile: slice.testFile, root });
+              messages.push({ role: 'user', content: buildRepairPrompt({ slice, failure, attempt, maxAttempts: MAX_REPAIR_STEPS }) });
+              resetAbortSignalForSlice(budgetLeft);
+              sliceAnswer = await runTurnSlice({
+                deadlineMs: Math.min(sliceDeadline, overallDeadline),
+                buildBudgetMs: budgetLeft,
+                hardWallBudget: false,
+                abortSignal: oneShotCtl.signal,
+                autoContinue: false,
+                sliceMode: true,
+              });
+              const afterRepair = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+              test = afterRepair.test;
+              testOutput = afterRepair.testOutput;
+              const repairResult = test.ok ? 'passed' : 'failed';
+              console.error(C.dim('  ' + repairLine({
+                sliceIndex: slice.index, sliceTotal: slice.total, attempt, maxAttempts: MAX_REPAIR_STEPS,
+                failure, result: testResultLabel(test),
+              })));
+              repairs.push({
+                step: attempt, file: failure.file, line: failure.line, kind: failure.kind,
+                expected: failure.expected, actual: failure.actual, message: failure.message,
+                result: repairResult, testLabel: testResultLabel(test),
+              });
+            }
             const elapsedSliceMs = Date.now() - sliceStartedAt;
             const cs = completionState(metrics || {});
             const afterFiles = workspaceSnapshots(root);
             const linesAdded = addedLinesBetween(beforeFiles, afterFiles);
-            const sourceChanged = beforeFiles[slice.sourceFile] !== afterFiles[slice.sourceFile];
-            const testChanged = beforeFiles[slice.testFile] !== afterFiles[slice.testFile];
-            const touchedCode = (metrics?.summaryFiles || []).some((f) => f && (f.path === slice.sourceFile || f.path === slice.testFile));
-            const codeWritten = sourceChanged || testChanged || touchedCode;
-            const testRun = spawnSync('sh', ['-c', slice.testCommand], {
-              cwd: root, encoding: 'utf8', timeout: Math.min(120_000, Math.max(15_000, sliceBudget)),
-              env: { ...process.env, TERMUX_CODE_SLICE_TEST: '1' },
-            });
-            const test = parseTestOutput(`${testRun.stdout || ''}\n${testRun.stderr || ''}`, testRun.status ?? (testRun.error ? 1 : 0));
-            if (testRun.error?.code === 'ETIMEDOUT') test.timedOut = true;
-            let counted = cs.state === 'verified' && test.ok === true && codeWritten && linesAdded > 0;
+            const codeLinesAdded = addedLinesForFiles(beforeFiles, afterFiles, [slice.sourceFile, slice.testFile]);
+            const changedFiles = changedFilesBetween(beforeFiles, afterFiles);
+            const codeWritten = codeLinesAdded > 0;
+            const emptySlice = codeLinesAdded <= 0;
+            // Round 32: a slice is done/verified when the independent test
+            // passes on the final attempt (after any repair steps) and real
+            // source/test code was written in this slice.
+            let counted = test.ok === true && codeWritten && linesAdded > 0;
             // Net new deliverable lines since the last counted slice: failed
             // slice work is not counted until a later slice is green.
             const countedLines = counted ? addedLinesBetween(lastCountedFiles, afterFiles) : 0;
             if (counted && countedLines <= 0) counted = false;
             let reason = '';
             if (!counted) {
-              if (cs.state !== 'verified') reason = metrics?.phaseBlockedLine || metrics?.reportError || metrics?.stopReason || cs.state || 'not verified';
-              else if (!test.ok) reason = test.timedOut ? 'independent test timed out' : `independent test failed (${testResultLabel(test)})`;
-              else if (!codeWritten) reason = 'no source or test code written in this slice';
+              if (emptySlice) {
+                const real = metrics?.phaseBlockedLine || metrics?.reportError || metrics?.stopReason || cs.state || 'no code written';
+                const testNote = test.ok ? '; test passed' : `; test ${testResultLabel(test)}`;
+                const changedNote = changedFiles.length ? `; changed: ${changedFiles.join(', ')}` : '';
+                reason = `empty slice — no new source or test line written (${oneLine(String(real), 110)}${testNote}${changedNote})`;
+              } else if (!test.ok) reason = test.timedOut ? 'independent test timed out' : `independent test failed (${testResultLabel(test)})`;
+              else if (cs.state !== 'verified') reason = `independent test passed but turn state is ${cs.state}`;
+              else if (!codeWritten) reason = 'empty slice — no new source or test line written';
               else reason = 'no counted lines';
             } else {
               lastCountedFiles = afterFiles;
@@ -18609,6 +18656,8 @@ async function main(workspaceOverride = null) {
               counted,
               lines: counted ? countedLines : 0,
               reason,
+              repairs,
+              files: slice.files,
               test,
               testLabel: testResultLabel(test),
               elapsedMs: elapsedSliceMs,
@@ -18621,10 +18670,10 @@ async function main(workspaceOverride = null) {
             const nextText = si + 1 < slicePlan.slices.length
               ? (remainingAfter > 2000 ? 'state saved; continuing to next slice' : 'overall wall budget reached; no next slice')
               : 'last slice';
-            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} ${counted ? 'done/verified · counted' : `not counted: ${oneLine(String(reason), 140)}`} · lines ${counted ? countedLines : 0} · test ${testResultLabel(test)} · ${(elapsedSliceMs / 1000).toFixed(1)}s · ${nextText}`));
+            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} ${counted ? 'done/verified · counted' : `not counted: ${oneLine(String(reason), 140)}`} · lines ${counted ? countedLines : 0} · repairs ${repairs.length} · test ${testResultLabel(test)} · ${(elapsedSliceMs / 1000).toFixed(1)}s · ${nextText}`));
             if (remainingAfter <= 2000 && si + 1 < slicePlan.slices.length) {
               for (let sj = si + 1; sj < slicePlan.slices.length; sj += 1) {
-                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run' });
+                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, repairs: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
               }
               break;
             }

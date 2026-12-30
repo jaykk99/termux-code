@@ -26,7 +26,7 @@ test('round31 job1: plan time splits a multi-file prompt into 3 green slices', (
   assert.deepEqual(plan.files, ['package.json', 'src/shortener.mjs', 'tests/shortener.test.js', 'README.md']);
   assert.equal(plan.exports.length, 5);
   assert.deepEqual(plan.slices.map((s) => s.exports.length), [2, 2, 1]);
-  assert.match(plan.slices[0].prompt, /Round 31 slice 1 of 3/);
+  assert.match(plan.slices[0].prompt, /Round 32 slice 1 of 3/);
   assert.match(plan.slices[0].prompt, /End it only when code is written and a real test passes/);
   assert.match(plan.slices[0].prompt, /Do not write the README or later exports yet/);
   assert(matchSlice(plan.slices[1], /Extend src\/shortener\.mjs/));
@@ -70,9 +70,9 @@ test('round31 job2: Slices summary has slice, outcome, lines and test result; fa
   ];
   const lines = slicesSummaryLines(results);
   assert.match(lines[0], /^Slices: 3 planned · 2 counted · 200 counted lines/);
-  assert.match(lines[1], /slice 1\/3 \| counted \(done\/verified\) \| lines 80 \| test passed \(2 tests\) \| core/);
-  assert.match(lines[2], /slice 2\/3 \| not counted \(budget — state saved\) \| lines 0 \| test failed \(3 tests, 1 failed\) \| extend/);
-  assert.match(lines[3], /slice 3\/3 \| counted \(done\/verified\) \| lines 120 \| test passed \(4 tests\) \| finish/);
+  assert.match(lines[1], /slice 1\/3 \| counted \(done\/verified\) \| lines 80 \| repairs 0 \| test passed \(2 tests\) \| files none \| core/);
+  assert.match(lines[2], /slice 2\/3 \| not counted \(budget — state saved\) \| lines 0 \| repairs 0 \| test failed \(3 tests, 1 failed\) \| files none \| extend/);
+  assert.match(lines[3], /slice 3\/3 \| counted \(done\/verified\) \| lines 120 \| repairs 0 \| test passed \(4 tests\) \| files none \| finish/);
   assert.equal(testResultLabel({ timedOut: true }), 'timed out');
   assert.equal(testResultLabel(null), 'not run');
   const summary = taskSummaryLines({
