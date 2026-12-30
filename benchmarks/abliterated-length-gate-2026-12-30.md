@@ -1,6 +1,6 @@
 # termux-code round 14: AbliteratedAI 403 is a prompt-length gate — 2026-12-30
 
-Starting main: `41c42de`. Feature commit: `d9f0930`.
+Starting main: `41c42de`. Feature commit: `d9f0930`. Owner main `9ffad1d` was merged in `87a0396` before pushing.
 
 Scope: termux-code app code, tests, and reports under `benchmarks/` only. No files under `workers/` were changed. No refusal/censorship instruction or model/provider safety logic was added, changed, or removed. No provider cap was bypassed.
 
@@ -22,7 +22,8 @@ Scope: termux-code app code, tests, and reports under `benchmarks/` only. No fil
 | Focused served-identity tests | `node scripts/run-tests.mjs tests/abliterated-length-gate-round14-2026-12-30.test.mjs tests/audit-479.test.mjs tests/audit-480.test.mjs tests/audit-481.test.mjs tests/audit-508.test.mjs` | Pass: 23/23. |
 | Full suite, first run | `env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/tmux-hw VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test` | 5077 tests: 5076 pass, 1 fail — existing hard-coded `2026-12-29` UTC day in the round2 test after UTC midnight. Fixed to use the current UTC day; focused rerun passed 5/5. |
 | Full suite, intermediate run | same command | 5077 tests: 5076 pass, 1 fail — unrelated live `owner-status` probe for `apisfreellm`/`apiaifree` returned HTTP 20 during that run. Focused rerun of `tests/owner-status.test.mjs` passed 4/4. |
-| Full suite, final run | same command | **Exit 0: 5077 tests, 635 suites, 5077 pass, 0 fail.** Log: `/tmp/round14-full4.log`. |
+| Full suite, pre-merge final run | same command | **Exit 0: 5077 tests, 635 suites, 5077 pass, 0 fail.** Log: `/tmp/round14-full4.log`. |
+| Full suite, after merging owner main `9ffad1d` | same command | **Exit 0: 5092 tests, 635 suites, 5092 pass, 0 fail.** Log: `/tmp/round14-full5.log`. |
 | Live single-shot probes | temp HOME + temp caps, real AbliteratedAI URL; see below | Compact DS prompt returned HTTP 200; after the shared trial allowance ran out, both models returned 403 `trial_verification_required` even for short bodies. No bypass attempted. |
 | Real HOME isolation | `find "$HOME/.termux-code" -type f -print0 \| sort -z \| xargs -0 sha256sum \| sha256sum` | Matches baseline: `590c6942f4d4fe1053b237b592eaa63d1845294d066e0513b9de654672bb437e`. |
 | Workers untouched | `git diff --stat -- workers/` | Empty; every `workers/` file unchanged. |
