@@ -24,6 +24,7 @@ import {
   HORDE_GLM_STEAM_MODEL_ID,
   AUTO_UNCENSORED_LABEL,
   defaultModelRows,
+  allModelRows,
   isAutoUncensoredModel,
   isAutoUncensoredPin,
 } from '../lib/only-two-models.mjs';
@@ -133,13 +134,13 @@ test('auto row is listed after the two uncensored rows and is pickable as auto',
     clearHordeWorkerMemory();
     const full = directModels(env);
     const rows = modelsListRows(full, { env });
-    assert.equal(rows.length, 4);
+    assert.equal(rows.length, 3);
     assert.deepEqual(rows.map((m) => m.label), [
       'DeepSeek V4.1 Flash (uncensored)',
       'GLM 5.3 Flash (uncensored)',
       AUTO_UNCENSORED_LABEL,
-      'Venice two (GLM + DeepSeek uncensored only)',
     ]);
+    assert.ok(allModelRows(full, { env }).some((m) => m.id === 'venice-two'));
     assert.equal(rows[2].id, 'auto');
     assert.equal(rows[2].provider, 'auto');
     assert.equal(rows[2].autoUncensored, true);
@@ -149,10 +150,11 @@ test('auto row is listed after the two uncensored rows and is pickable as auto',
       assert.ok(!['grexlabs', 'ovh', 'freeseek', 'vireonix', 'venice-guest'].includes(source.provider));
     }
     const def = defaultModelRows(full, { env });
-    assert.deepEqual(def.map((m) => m.id), [DS, GLM, 'auto', 'venice-two']);
+    assert.deepEqual(def.map((m) => m.id), [DS, GLM, 'auto']);
 
     const all = modelsListRows(full, { env, all: true });
     assert.ok(all.length > 3);
+    assert.ok(all.some((m) => m.id === 'venice-two'), 'venice-two stays in /models all');
     const allKeys = all.map((m) => `${m.provider}/${m.id}`);
     assert.ok(allKeys.includes('grexlabs/zhipu/glm-5.3:free'));
     assert.ok(allKeys.includes('ovh/DeepSeek-V4.1-Flash-1017'));
@@ -182,12 +184,11 @@ test('/api/models default shows auto; resolveModel accepts auto and still reject
     }));
     assert.equal(res.status, 200);
     const data = await res.json();
-    assert.equal(data.count, 4);
+    assert.equal(data.count, 3);
     assert.deepEqual(data.models.map((m) => m.label), [
       'DeepSeek V4.1 Flash (uncensored)',
       'GLM 5.3 Flash (uncensored)',
       AUTO_UNCENSORED_LABEL,
-      'Venice two (GLM + DeepSeek uncensored only)',
     ]);
     assert.equal(data.models[2].id, 'auto');
     const failoverKeys = data.failover.map((m) => `${m.provider}/${m.id}`);

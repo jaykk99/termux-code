@@ -21,7 +21,7 @@ import { compactInPlace, needsCompaction, contextChars, compactionBudget, contex
 import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
-import { recordReportStep, recordReportRoute, recordReportSideWork, routeSkipReportReason, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
+import { recordReportStep, recordReportRoute, recordReportSideWork, routeSkipReportReason, hasTaskReport, taskReportText, workspaceFilesSnapshot, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource, testEvidenceWithSource } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs } from '../lib/agent.mjs';
@@ -195,7 +195,7 @@ async function timedCheckFinishDeliverables(...args) {
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf, isRelevantProgressWrite } from '../lib/loop-breaker.mjs';
 import { RepeatedActionGuard, NoProgressGuard, NO_PROGRESS_STEPS_DEFAULT, buildTestFailureFeedback, parseTestFailure, callFingerprint } from '../lib/action-guards.mjs';
 import { runFinishRepairPhase, repairStepBudget, buildLocalEvidenceAnswer, extractTestCounts } from '../lib/finish-repair.mjs';
-import { isInLoopTestCommand, isCodeOrTestPath, runInLoopTests, formatInLoopFeedback, buildDoneMeansLine, INLOOP_TEST_TIMEOUT_MS_DEFAULT } from '../lib/inloop-tests.mjs';
+import { isInLoopTestCommand, isCodeOrTestPath, isJsSyntaxPath, runInLoopTests, runInLoopSyntax, formatInLoopFeedback, formatSyntaxFeedback, buildDoneMeansLine, INLOOP_TEST_TIMEOUT_MS_DEFAULT } from '../lib/inloop-tests.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
@@ -230,9 +230,9 @@ import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
-import { onlyTwoModelRows, onlyTwoRowLine, defaultModelRows, allModelRows, autoUncensoredRow, isAutoUncensoredModel, isAutoUncensoredPin } from '../lib/only-two-models.mjs';
+import { onlyTwoModelRows, onlyTwoRowLine, defaultModelRows, allModelRows, autoUncensoredRow, isAutoUncensoredModel, isAutoUncensoredPin, isStrictUncensoredModel, isNormalRouteModel, isDefaultUncensoredSeat } from '../lib/only-two-models.mjs';
 import { isVeniceTwoModel, isVeniceTwoPin, veniceTwoVirtualModel, veniceTwoPlan, veniceTwoAllOutText, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
-import { autoUncensoredPlan, autoUncensoredAllOutLines, autoUncensoredAllOutText } from '../lib/auto-uncensored.mjs';
+import { autoUncensoredPlan, autoUncensoredAllOutLines, autoUncensoredAllOutText, autoAttemptPlainReason } from '../lib/auto-uncensored.mjs';
 import { recordHordeGlmAnswer } from '../lib/model-daily-plan.mjs';
 import { cloudflareStatus } from '../lib/cloudflare-keys.mjs';
 import {
@@ -1441,6 +1441,10 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     gatewayBadModels: opts.gatewayBadModels,
     autoUncensored: opts.autoUncensored === true,
     autoOrder: opts.autoOrder,
+    uncensoredOnly: opts.uncensoredOnly === true,
+    veniceTwo: opts.veniceTwo === true,
+    veniceTwoOrder: opts.veniceTwoOrder,
+    veniceTwoHedgeMs: opts.veniceTwoHedgeMs,
     viaGateway: opts.viaGateway,
     onPinMismatch: opts.onPinMismatch || ((line) => { pinNotice = line; }),
     onAttempt: (a) => {
@@ -2774,12 +2778,20 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (err) {
       for (const a of Array.isArray(err.attempts) ? err.attempts : []) {
         if (!a || a.ok || a.skipped) continue;
-        add(`${a.provider || 'route'}/${a.modelId || 'model'}`, providerFailureKind(a.error), a.error, '');
+        const why = typeof a.reason === 'string' && a.reason.trim() ? a.reason : '';
+        add(`${a.provider || 'route'}/${a.modelId || 'model'}`, providerFailureKind(a.error), a.error, why);
+      }
+      for (const a of Array.isArray(err.uncensoredPreFailures) ? err.uncensoredPreFailures : []) {
+        if (!a) continue;
+        add(`${a.provider || 'route'}/${a.modelId || 'model'}`, a.reason || 'route not eligible', a.reason || '', a.reason || '');
       }
     }
     if (!rows.length) {
       const last = metrics.lastResponseRoute || model || {};
-      add(`${last.provider || 'route'}/${last.id || 'model'}`, err ? providerFailureKind(err) : 'no reply', err ? renderError(err) : 'no answer', '');
+      const localReason = err
+        ? oneLine(String(err.plainLine || err.message || '').split('\n').find((l) => l && l.trim()) || 'route not eligible', 100)
+        : 'no answer';
+      add(`${last.provider || 'route'}/${last.id || 'model'}`, err ? providerFailureKind(err) : 'route not eligible', err ? renderError(err) : 'no answer', localReason);
     }
     const { step, file } = currentWorkStepFile();
     const cols = process.stdout.columns ? Math.max(20, Math.min(100, width() - 2)) : 0;
@@ -7291,16 +7303,32 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           a.error?.capped === true || a.error?.code === 'NO_SIGNUP_DAILY_CAP'
           || /trial_verification_required|trial verification required/i.test(String(a.error?.message || a.error || ''))));
         const gateRoute = gateAttempt ? `${gateAttempt.provider}/${gateAttempt.modelId}` : null;
+        const noRequest = err.zeroRequests === true || Boolean(err.pinnedUnavailable)
+          || !(Array.isArray(err.attempts) ? err.attempts : []).some((a) => a && !a.ok && !a.skipped);
+        const localNoRequest = noRequest && !err.uncensoredOnly;
+        const localText = localNoRequest
+          ? (err.pinnedUnavailable
+              ? (err.pinnedModel ? `Pinned model ${err.pinnedModel.provider}/${err.pinnedModel.id} ${err.pinnedUnavailable}` : err.pinnedUnavailable)
+              : (err.plainLine || oneLine(String(err.message || '').split('\n').find((l) => l && l.trim()) || 'No route was eligible.')))
+          : '';
         const unavailable = gateAttempt
           ? formatRouteCooldown(gateRoute, { reason: String(gateAttempt.error?.message || gateAttempt.error || '') })
-          : formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
+          : localNoRequest
+            ? { line: localText, plain: localText, category: 'provider_unavailable' }
+            : formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
+        if (err.uncensoredOnly) {
+          const firstLine = chainFailureLines(err, { verbose: false, oneShot: true })[0] || unavailable.line;
+          unavailable.line = firstLine;
+          unavailable.plain = firstLine;
+        }
         metrics.providerFailureLine = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
         const autoLines = err.autoUncensored === true
           ? autoUncensoredAllOutLines({ attempts: err.attempts, preFailures: err.autoPreFailures })
           : null;
         if (autoLines) metrics.reportError = autoLines.join(' ');
-        const lines = [unavailable.plain, ...chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot })]
+        const chainLinesText = chainFailureLines(err, { verbose: agent.verbose, oneShot: agent.statelessOneShot });
+        const lines = (err.uncensoredOnly ? chainLinesText : [unavailable.plain, ...chainLinesText])
           .flatMap((line) => wrap(line, boxWidth - 4));
         if (autoLines) {
           printAutoAllOutBlock(autoLines);
@@ -7317,9 +7345,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } else {
         const directGate = err?.capped === true || err?.code === 'NO_SIGNUP_DAILY_CAP'
           || /trial_verification_required|trial verification required/i.test(String(err?.message || err || ''));
+        const directLocal = err?.zeroRequests === true
+          ? { line: oneLine(String(err?.message || 'No route was eligible.').split('\n')[0], 180), category: 'provider_unavailable' }
+          : null;
+        if (directLocal) directLocal.plain = directLocal.line;
         const unavailable = directGate
           ? formatRouteCooldown(failedRoute, { reason: String(err?.message || err || '') })
-          : formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
+          : directLocal || formatProviderUnavailable(failedRoute, { elapsedMs: providerElapsedMs });
         metrics.reportError = unavailable.line;
         metrics.providerFailureCategory = unavailable.category;
         if (cleanScreen) {
@@ -11890,13 +11922,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         });
       }
     }
-    // Round 28 Job 1: after a step that wrote/edited source or test code,
-    // run the project's detected test command once with a short timeout and
-    // put a compact result into the next step. This feedback never marks the
-    // run verified by itself; the round 27 final check still decides finish.
-    if (root && !chatIntent.chat && !agent.isSubagent && !progress.blocked && stepWrittenPaths.size) {
+    // Round 29 Job 3: always run node --check on every written/edited
+    // .js/.mjs file, feed the result into the next step, and record one
+    // summary line per in-loop check (step, file, syntax, test counts).
+    if (root && stepWrittenPaths.size) {
       const writtenNow = [...stepWrittenPaths];
-      if (writtenNow.some(isCodeOrTestPath)) {
+      const stepNo = spent + 1;
+      const jsFiles = writtenNow.filter(isJsSyntaxPath);
+      if (jsFiles.length) {
+        metrics.inLoopChecks ||= [];
+        const syntaxTimeoutMs = Math.max(50, Number(agent.inLoopSyntaxTimeoutMs ?? process.env.TERMUX_CODE_INLOOP_SYNTAX_TIMEOUT_MS ?? 5000) || 5000);
+        for (const rel of jsFiles) {
+          let syn;
+          try {
+            syn = await runInLoopSyntax({ root, file: rel, timeoutMs: syntaxTimeoutMs, runner: agent.inLoopSyntaxRunner });
+          } catch (err) {
+            syn = { file: rel, ok: false, timedOut: false, output: String(err?.message || err || 'syntax check failed') };
+          }
+          const feedback = formatSyntaxFeedback({ file: rel, ok: syn.ok, timedOut: syn.timedOut, timeoutMs: syntaxTimeoutMs, output: syn.output });
+          const entry = { step: stepNo, file: rel, syntaxOk: syn.ok === true, syntaxError: syn.ok ? '' : (syn.timedOut ? 'timed out' : syn.output || 'syntax error'), tests: null };
+          metrics.inLoopChecks.push(entry);
+          messages.push({ role: 'user', content: feedback });
+          if (!cleanScreen) console.log(C.dim('  [in-loop] ' + feedback.split('\n')[0].slice(0, 180)));
+        }
+      }
+      if (!chatIntent.chat && !agent.isSubagent && !progress.blocked && writtenNow.some(isCodeOrTestPath)) {
         try {
           let inLoopCmd = String(agent.verify?.command || '').trim();
           if (!isInLoopTestCommand(inLoopCmd)) {
@@ -11926,11 +11976,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               const passed = !run.timedOut && Number(run.exitCode) === 0 && Number(counts.fail ?? 0) === 0 && !zeroTests && parsedRun.failingTests.length === 0;
               if (!passed) metrics.inLoopTestFailures = (Number(metrics.inLoopTestFailures) || 0) + 1;
               const feedback = formatInLoopFeedback({ command: run.command, timedOut: run.timedOut, timeoutMs, exitCode: run.exitCode, output: run.output });
-              metrics.inLoopTestLast = {
+              const testInfo = {
                 command: run.command, passed, timedOut: run.timedOut, exitCode: run.exitCode,
-                tests: counts.tests, pass: counts.pass, fail: counts.fail,
+                tests: counts.tests ?? 0, pass: counts.pass ?? 0, fail: counts.fail ?? 0,
                 failingTest: parsedRun.failingTests[0] || '',
               };
+              metrics.inLoopTestLast = testInfo;
+              for (const entry of (metrics.inLoopChecks || [])) {
+                if (entry && entry.step === stepNo) entry.tests = testInfo;
+              }
               messages.push({ role: 'user', content: feedback });
               if (!cleanScreen) console.log(C.dim('  [in-loop] ' + feedback.split('\n')[0].slice(0, 180)));
               // Avoid an immediate duplicate run at the next step's final
@@ -13226,6 +13280,14 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     try {
       if (!hasTaskReport(metrics) && !force) return;
       metrics.summaryPrinted = true;
+      // The task report must read the workspace: if no file was recorded,
+      // list what actually exists there with real line counts.
+      if (root && Array.isArray(metrics.summaryFiles) && metrics.summaryFiles.length === 0) {
+        try {
+          const found = workspaceFilesSnapshot(root);
+          if (found.length) metrics.summaryFiles = found;
+        } catch { /* scan is best effort */ }
+      }
       // Final line counts from disk, so edited files report their
       // real size now, not only what a write tool claimed.
       if (root && Array.isArray(metrics.summaryFiles)) {
@@ -13245,6 +13307,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       const rawReport = taskReportText(metrics, {
         verifyCommand: agent.verify?.command ?? null,
         reportPath,
+        root: root || null,
       });
       const writesLine = activeAuditTrail ? activeAuditTrail.summaryLine() : null;
       const text = redactAllSecrets(activeVault?.unlocked ? activeVault.redact(rawReport) : rawReport);
@@ -16344,14 +16407,26 @@ async function main(workspaceOverride = null) {
       || process.env.TERMUX_CODE_VENICE_TWO === '1');
     let veniceTwo = null;
     if (veniceTwoMode) {
+      const veniceStatus = getVeniceGuestBuildStatus();
+      if (veniceStatus && veniceStatus.ok === false) {
+        throw new FailoverError(veniceStatus.reason || 'venice-guest endpoint not reachable', []);
+      }
       veniceTwo = veniceTwoPlan(models, { tracker, routeHealth: sessionRouteHealth });
-      if (!veniceTwo.eligible.length) throw new FailoverError(veniceTwoAllOutText(veniceTwo), []);
+      if (!veniceTwo.eligible.length) {
+        const veniceReason = getVeniceGuestBuildStatus()?.reason || '';
+        throw new FailoverError(veniceReason || veniceTwoAllOutText(veniceTwo), []);
+      }
       primary = veniceTwo.eligible[0].model;
       pool = veniceTwo.eligible.map((r) => r.model);
     }
+    const strictUncensoredSeat = !autoMode && !veniceTwoMode && (isDefaultUncensoredSeat(primary) || isDefaultUncensoredSeat(model));
+    if (strictUncensoredSeat) {
+      pool = pool.filter((m) => isStrictUncensoredModel(m));
+      if (isStrictUncensoredModel(primary) && !pool.some((m) => sameModel(m, primary))) pool = [primary, ...pool];
+    }
     let chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
     const finishAutoCall = (promise) => Promise.resolve(promise).catch((err) => {
-      if (autoMode && (err instanceof FailoverError || err instanceof ProviderWaitLimitError)) {
+      if (autoMode) {
         err.autoUncensored = true;
         err.autoPreFailures = autoPlan?.attempts || [];
       }
@@ -16433,6 +16508,13 @@ async function main(workspaceOverride = null) {
             const ms = Number(event.latencyMs) || 0;
             const kind = providerFailureKind(event.error) || '';
             const route = `${event.provider || '?'}/${event.modelId || '?'}`;
+            if (autoMode) {
+              const why = autoAttemptPlainReason({
+                provider: event.provider, modelId: event.modelId, error: event.error,
+                capped: event.capped, reason: event.reason,
+              });
+              console.log(C.dim(`  [auto] tried ${route} — ${why}`));
+            }
             if (ms > 0) {
               sessionSwarmTiming.addRouteMs(route, ms);
               sessionSwarmTiming.addPhase(kind === 'queue timeout' ? 'queueMs' : 'streamMs', ms);
@@ -16512,6 +16594,15 @@ async function main(workspaceOverride = null) {
       chainOpts.veniceTwo = true;
       chainOpts.veniceTwoOrder = pool;
       chainOpts.maxAttempts = 2;
+    }
+    if (strictUncensoredSeat) {
+      chainOpts.manualModel = false;
+      chainOpts.pinSilentFallback = false;
+      chainOpts.uncensoredOnly = true;
+      chainOpts.fastRoutePreference = false;
+      chainOpts.seatFirst = undefined;
+      chainOpts.seatFirst = null;
+      chainOpts.manualModel = false;
     }
     // Direct-keyless fallback only: a configured gateway (including local stub
     // gateways in tests) must stay hermetic instead of reaching live routes.

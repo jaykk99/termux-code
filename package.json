@@ -522,6 +522,7 @@
     "tests/finish-repair-round26-2026-12-30.test.mjs",
     "tests/quota-wallclock-2026-12-30.test.mjs",
     "tests/round27-finish-green-2026-12-30.test.mjs",
-    "tests/round28-inloop-tests-2026-12-30.test.mjs"
+    "tests/round28-inloop-tests-2026-12-30.test.mjs",
+    "tests/round29-truth-inloop-2026-12-30.test.mjs"
   ]
 }

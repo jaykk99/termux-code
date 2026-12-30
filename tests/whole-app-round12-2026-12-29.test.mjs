@@ -88,8 +88,8 @@ test('round12 caps are shown as cap reached, not auth/access or quota-only', () 
     provider: 'abliteratedai', modelId: 'glm-5.3-flash-abliterated', status: 403, capped: true,
     error: 'capped: AbliteratedAI trial verification required (HTTP 403); verify in the Playground or use a personal key; route rests until 00:00 UTC',
   };
-  assert.equal(safeFailureLabel(attempt), 'abliteratedai: cap reached (HTTP 403)');
-  assert.equal(plainRouteReason(providerFailureKind(attempt.error), attempt.error), 'cap reached');
+  assert.equal(safeFailureLabel(attempt), 'abliteratedai: trial verification required (HTTP 403)');
+  assert.equal(plainRouteReason(providerFailureKind(attempt.error), attempt.error), 'trial verification required (403)');
 });
 
 test('round12 piped /help, /cwd with a path and /update --check stay commands', async () => {

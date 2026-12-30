@@ -153,13 +153,12 @@ test('/api/models defaults to two uncensored rows plus auto; ?all=1 is complete;
     const data = await res.json();
     assert.equal(data.ok, true);
     assert.equal(data.all, false);
-    assert.equal(data.count, 4);
-    assert.equal(data.models.length, 4);
+    assert.equal(data.count, 3);
+    assert.equal(data.models.length, 3);
     assert.deepEqual(data.models.map((m) => m.label), [
       'DeepSeek V4.1 Flash (uncensored)',
       'GLM 5.3 Flash (uncensored)',
       'Auto (uncensored only)',
-      'Venice two (GLM + DeepSeek uncensored only)',
     ]);
     assert.equal(data.models[2].id, 'auto');
     assert.equal(data.models[0].usage, '1/200 used, 199 left today');
@@ -206,8 +205,8 @@ test('/models helper: default two rows plus auto, all lists everything; --json s
     await seedCounts(env);
     const full = directModels(env);
     const def = modelsListRows(full, { env });
-    assert.equal(def.length, 4);
-    assert.equal(def[3].id, 'venice-two');
+    assert.equal(def.length, 3);
+    assert.ok(!def.some((m) => m.id === 'venice-two'));
     assert.equal(def[0].label, 'DeepSeek V4.1 Flash (uncensored)');
     assert.equal(def[1].label, 'GLM 5.3 Flash (uncensored)');
     assert.equal(def[2].label, 'Auto (uncensored only)');
@@ -218,6 +217,7 @@ test('/models helper: default two rows plus auto, all lists everything; --json s
     assert.ok(allKeys.includes('grexlabs/zhipu/glm-5.3:free'));
     assert.ok(allKeys.includes('ovh/DeepSeek-V4.1-Flash-1017'));
     assert.ok(allKeys.includes('freeseek/deepseek-flash'));
+    assert.ok(allKeys.includes('venice-two/venice-two'));
     const json = await modelsListJson(full, { env });
     assert.equal(json.scope, 'complete');
     assert.equal(json.count, full.length);

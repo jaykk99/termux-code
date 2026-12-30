@@ -2,7 +2,7 @@ import test from 'node:test'; import assert from 'node:assert';
 import { veniceTwoPlan, raceVeniceTwo, isVeniceTwoPin, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
 import { completeWithFailover } from '../lib/failover.mjs';
 import { resolveModel } from '../lib/models.mjs';
-import { defaultModelRows } from '../lib/only-two-models.mjs';
+import { defaultModelRows, allModelRows } from '../lib/only-two-models.mjs';
 const ds={provider:'venice-guest',auth:'venice-guest',id:'deepseek-v4-1-flash-uncensored',label:'DS'};
 const glm={provider:'venice-guest',auth:'venice-guest',id:'olafangensan-glm-4.7-flash-heretic',label:'GLM'};
 const other={provider:'horde',auth:'horde',id:'x',label:'X'};
@@ -13,7 +13,8 @@ test('plan exact two, fastest first, warning cap/no fallback',()=>{
  assert.equal(isVeniceTwoPin('venice-two'),true);
 });
 test('picker + resolve virtual',async()=>{
- assert.ok(defaultModelRows([ds,glm]).some(m=>m.id==='venice-two'));
+ assert.ok(!defaultModelRows([ds,glm]).some(m=>m.id==='venice-two'));
+ assert.ok(allModelRows([ds,glm]).some(m=>m.id==='venice-two'));
  assert.equal((await resolveModel('venice-two')).provider,'venice-two');
 });
 test('sequential: sibling only after lead fails, never concurrent, cap stops sibling',async()=>{
