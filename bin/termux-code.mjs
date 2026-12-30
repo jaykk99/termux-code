@@ -22,7 +22,7 @@ import { turnOutcome, outcomeLine } from '../lib/turn-outcome.mjs';
 import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, routeSkipReportReason, hasTaskReport, taskReportText, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource, testEvidenceWithSource } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities, uncensoredOnlyRoutes } from '../lib/models.mjs';
@@ -193,6 +193,7 @@ async function timedCheckFinishDeliverables(...args) {
   }
 }
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf, isRelevantProgressWrite } from '../lib/loop-breaker.mjs';
+import { RepeatedActionGuard, NoProgressGuard, NO_PROGRESS_STEPS_DEFAULT, buildTestFailureFeedback, parseTestFailure, callFingerprint } from '../lib/action-guards.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
@@ -2682,6 +2683,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         ? Number(process.env.TERMUX_CODE_LOOP_BUDGET_MS) : undefined,
     });
   const repeatedEditGuard = new RepeatedEditGuard();
+  const repeatedActionGuard = new RepeatedActionGuard();
+  const noProgressGuard = new NoProgressGuard({
+    limit: Number(process.env.TERMUX_CODE_NO_PROGRESS_STEPS) > 0
+      ? Number(process.env.TERMUX_CODE_NO_PROGRESS_STEPS) : NO_PROGRESS_STEPS_DEFAULT,
+  });
+  const seenShellCommands = new Set();
   const exemptStepBudget = agent.sharedBudget
     ? (agent.sharedBudget.exemptStepBudget ||= new ExemptStepBudget())
     : new ExemptStepBudget();
@@ -5989,7 +5996,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // skip-majority summaries read null/vacuous here and must not
     // verify. Syntax/existence evidence still counts for the
     // projects that only have it.
-    const evidenceStatus = observedCheckStatus(command, output, { artifactChanged, checkScript });
+    const evidence = await testEvidenceWithSource(root, command, output, { artifactChanged, checkScript });
+    if (evidence.reason) {
+      return { command, output: `${output}\n${evidence.reason}`, passed: false, reason: evidence.reason };
+    }
+    const evidenceStatus = evidence.status;
     // Strict-evidence shapes must produce summary/artifact/count
     // evidence; an arbitrary owner-configured check (e.g.
     // `ls a.txt b.txt`) keeps exit-0 evidence, it is not a detected
@@ -6003,7 +6014,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     for (const fallback of verifyFallbackCommands(command, output, [...changed])) {
       if (agent.verbose) console.log(C.dim(`  [verify] \`${command}\` could not run here; trying fallback \`${fallback}\`.`));
       const fb = await (agent.verifyRunner ?? runCommand)(fallback, root, agent.timeouts?.toolMs ?? VERIFY_TIMEOUT_MS).catch(() => '');
-      if (exitCodeOf(fb) === 0 && ['passed', 'syntax_only'].includes(observedCheckStatus(fallback, fb)) && !isVacuousCheckOutput(fb)) {
+      const fbEvidence = await testEvidenceWithSource(root, fallback, fb);
+      if (exitCodeOf(fb) === 0 && ['passed', 'syntax_only'].includes(fbEvidence.status) && !isVacuousCheckOutput(fb)) {
         recordSummaryCheck(metrics.summaryChecks, fallback, isSyntaxOnlyCommand(fallback) ? 'syntax_only' : 'passed');
         return { command: fallback, output: fb, passed: true };
       }
@@ -7837,11 +7849,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }
         const failed = [...pendingProjectChecks.values()].includes('failed');
         if (failed) metrics.verification = 'failed';
+        const gateReason = failed ? (metrics.testGateReason || '') : '';
         const note = failed
-          ? `Local check still failing: ${remaining}. Fix that failure, then rerun it.`
+          ? (gateReason
+            ? `Not verified: ${gateReason} (${remaining}). Write at least one real test(...) case that exercises the code, then rerun it.`
+            : `Local check still failing: ${remaining}. Fix that failure, then rerun it.`)
           : `Check pending after later edits: ${remaining}. It reruns before finishing; resume to run it now.`;
         noteUnverified(remaining,
-          failed ? 'the check failed and no passing rerun followed'
+          failed ? (gateReason || 'the check failed and no passing rerun followed')
             : checkRerunBlockReason([...pendingProjectChecks.keys()][0]) || 'the check passed before the last edit and has not rerun yet',
           failed ? `fix the failure, then rerun ${remaining}` : `rerun ${remaining} against the final state`);
         if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
@@ -8812,7 +8827,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       await refreshVerifyCommand();
       const v = agent.verify;
       const repairCoversConfiguredCheck = !v?.enabled || !v.command || repairedProjectChecks.has(v.command.trim());
-      const repairedFullCheck = [...repairedProjectChecks].some(command => observedCheckStatus(command, 'exit 0'));
+      let repairedFullCheck = false;
+      for (const command of repairedProjectChecks) {
+        const ev = await testEvidenceWithSource(root, command, 'exit 0').catch(() => ({ status: null }));
+        if (ev.status === 'passed' || ev.status === 'syntax_only' || ev.status === 'existence_only') { repairedFullCheck = true; break; }
+      }
       if (projectRepairPrompted && repairedFullCheck && repairCoversConfiguredCheck &&
           !progress.blocked && hasImplementationChange(changed)) {
         metrics.verification = 'passed';
@@ -10168,6 +10187,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (!cleanScreen) console.log('\n' + toolHeader(sanitizeNarrationText(call.name, { max: 80 }), arg));
       const toolStarted = Date.now();
       let callPendingEffectId = null;
+      if (!heldResults.has(call) && !chatIntent.chat && !['app_spec', 'todo', 'todo_write', 'update_todo', 'plan', 'update_plan'].includes(call.name)) {
+        const repeated = repeatedActionGuard.check(call);
+        if (repeated.blocked) {
+          heldResults.set(call, repeated.note);
+          metrics.repeatedActions = (metrics.repeatedActions || 0) + 1;
+          if (!cleanScreen) console.log(C.amber(`  [action] Held repeated ${call.name} with the same input; no file changed since it ran.`));
+        }
+      }
       if (!heldResults.has(call) && isPendingToolName(call.name)) {
         // Intent record before a mutating/external call (audit 467,
         // coverage 471: http/github/composio/phone/device/make_dir/
@@ -10660,6 +10687,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       turnTools.push({ name: call.name, calls: 1, durationMs: Date.now() - toolStarted });
       let projectCheck = null;
       let sideVerifyNote = '';
+      let emptyTestReason = null;
       if (ok && !hookPre.blocked && root && !progress.recon &&
           /^exit \d+\r?(?:\n|$)/.test(String(result ?? ''))) {
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : '';
@@ -10692,7 +10720,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           : undefined;
         const checkOptsHere = nodeTestSource !== undefined
           ? { ...checkEvidenceOpts, testSource: nodeTestSource } : checkEvidenceOpts;
-        const full = sideScript ? null : observedCheckStatus(command, result, checkOptsHere);
+        const evidenceHere = sideScript ? { status: null, reason: null }
+          : await testEvidenceWithSource(root, command, result, checkOptsHere);
+        emptyTestReason = evidenceHere.reason || null;
+        const full = sideScript ? null : (emptyTestReason ? 'failed' : evidenceHere.status);
         if (full === 'passed' && checkEvidenceOpts.testFileBody !== undefined) {
           const ev = plainNodeTestEvidence(command, result, checkEvidenceOpts);
           if (ev.status === 'passed' && ev.assertCount >= 1 && !cleanScreen) {
@@ -10726,7 +10757,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const pendingEligible = call.name === 'run_tests' || command === configured ||
           command === defaultTestCommand || /^node --test\b/.test(command || '') ||
           Boolean(localCheckStatus(command, result));
-        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) && !wholeProject, pendingEligible };
+        if ((full || focused) && exitCodeOf(result) < 124) projectCheck = { command, status: full || focused, focused: Boolean(focused) && !wholeProject, pendingEligible, reason: emptyTestReason || undefined };
         if (projectCheck) {
           recordSummaryCheck(metrics.summaryChecks, projectCheck.command, projectCheck.status);
           narration.note(checkResultText(projectCheck.command, projectCheck.status === 'passed'));
@@ -10740,9 +10771,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const given = typeof call.args.command === 'string' ? call.args.command.trim() : null;
         const key = call.name === 'run_tests' ? given ?? defaultTestCommand : projectCheck?.command;
         const output = String(result ?? '');
+        const passedEvidence = await testEvidenceWithSource(root, key || given || '', output, checkEvidenceOpts);
         const passedHere = /^exit 0\r?(?:\n|$)/.test(output) &&
-          (observedCheckStatus(key || given || '', output, checkEvidenceOpts) === 'passed' || focusedNodeCheckStatus(key || given || '', output) === 'passed' || projectCheck?.status === 'passed')
-          && !isVacuousCheckOutput(output);
+          (passedEvidence.status === 'passed' || focusedNodeCheckStatus(key || given || '', output) === 'passed' || projectCheck?.status === 'passed')
+          && !isVacuousCheckOutput(output) && !emptyTestReason;
         if (passedHere) {
           incompleteLocalChecks.delete(key);
           if (call.name === 'run_tests' && call.args.command === undefined) incompleteLocalChecks.delete(null);
@@ -11197,20 +11229,34 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           metrics.focusedCheckPassed = checkCommandText.trim();
         }
       }
+      const failedEvidence = (!sideVerifyNote && (call.name === 'bash' || call.name === 'run_tests'))
+        ? await testEvidenceWithSource(root, call.args.command ?? defaultTestCommand, result, checkEvidenceOpts)
+        : { status: null, reason: null };
       const failedCheck = projectCheck?.status === 'failed' ||
-        focusedCheckRun === 'failed' ||
-        (!sideVerifyNote && (call.name === 'bash' || call.name === 'run_tests') &&
-          observedCheckStatus(call.args.command ?? defaultTestCommand, result, checkEvidenceOpts) === 'failed');
+        focusedCheckRun === 'failed' || failedEvidence.status === 'failed' || Boolean(failedEvidence.reason || emptyTestReason);
       if (failedCheck) {
         failingCheckRuns += 1;
         const failingCmd = String(checkCommandText || call.args.command || defaultTestCommand || call.name).trim();
         const commandKey = call.name === 'run_tests' && call.args?.command === undefined ? 'run_tests' : failingCmd;
         const sig = failureSignature(call.args.command ?? defaultTestCommand ?? call.name, result);
         failureRepeat = nextFailureRepeat(failureRepeat, sig, wroteSinceFailure);
-        lastTestFailure = { command: failingCmd, commandKey, tail: stderrTailOf(result), at: Date.now() };
+        const parsedFailure = parseTestFailure(result);
+        const focusFile = [...changed].slice(-1)[0] || '';
+        const reasonLine = emptyTestReason || failedEvidence.reason || projectCheck?.reason || '';
+        lastTestFailure = {
+          command: failingCmd, commandKey, tail: `${stderrTailOf(result)}${reasonLine ? `\n${reasonLine}` : ''}`,
+          failingTests: parsedFailure.failingTests, assertionDiff: parsedFailure.assertionDiff,
+          file: focusFile, reason: reasonLine, at: Date.now(),
+        };
+        if (reasonLine === 'test file has no test cases') {
+          metrics.testGateReason = reasonLine;
+          metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []), reasonLine])];
+        }
+        qualityNotes += await buildTestFailureFeedback({ root, output: result, command: failingCmd, focusFile });
         wroteSinceFailure = false;
       } else if (focusedCheckRun === 'passed' || observedCheck === 'passed') {
         lastTestFailure = null;
+        delete metrics.testGateReason;
       }
       // Deterministic verify-after-write (bench 2026-12-23 t1: correct
       // fix landed, then the route stalled and the task never closed
@@ -11227,8 +11273,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
             const out = spawnSync('sh', ['-c', testCommand], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024, env });
             const tail = `${out.stdout || ''}${out.stderr || ''}`.trim().split('\n').slice(-8).join('\n');
-            const vacuous = /\btests 0\b|Ran 0 tests|0 passing/.test(`${out.stdout || ''}${out.stderr || ''}`);
-            const verifyPassed = out.status === 0 && !vacuous;
+            const preflightOutput = `exit ${out.status ?? 1}\n${out.stdout || ''}${out.stderr || ''}`;
+            const preflightEvidence = await testEvidenceWithSource(root, testCommand, preflightOutput, {});
+            const vacuous = /\btests 0\b|Ran 0 tests|0 passing/.test(preflightOutput) || preflightEvidence.reason === 'test file has no test cases';
+            const verifyPassed = out.status === 0 && !vacuous && !preflightEvidence.reason;
             recordSummaryCheck(metrics.summaryChecks, testCommand, verifyPassed ? 'passed' : 'failed');
             agent.runErrors?.observeToolCall({ name: 'run_tests', args: { command: testCommand }, result: `exit ${verifyPassed ? 0 : (out.status ?? 1)}\n${tail}`, ok: verifyPassed });
             if (verifyPassed) {
@@ -11240,7 +11288,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               qualityNotes += `\n[Local verify: ${testCommand} exit 0, run by the harness after your edit]\n${tail}\nTests pass. If every named deliverable exists, finish NOW with the Done / Not done yet / Next report. Do not re-run checks or re-read files.`;
             } else {
               metrics.harnessVerifyPassed = false;
-              qualityNotes += `\n[Local verify: ${testCommand} exit ${out.status}${vacuous ? ' but 0 tests ran, that is not a pass; write the tests' : ''}, run by the harness after your edit]\n${tail}\nFix exactly this failure next; do not re-list or re-read files you already have.`;
+              qualityNotes += `\n[Local verify: ${testCommand} exit ${out.status}${vacuous ? ` but ${preflightEvidence.reason || '0 tests ran'}, that is not a pass; write real tests that exercise the code` : ''}, run by the harness after your edit]\n${tail}\nFix exactly this failure next; do not re-list or re-read files you already have.`;
             }
           }
         } catch { /* verify is best-effort */ }
@@ -11324,6 +11372,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Returned error strings are failures, not successes: they must
       // keep the retry-nudge slot and tint as errors.
       if (ok && isToolErrorResult(result)) ok = false;
+      if (!heldResults.has(call) && !chatIntent.chat) {
+        if (ok && ['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch', 'move_file', 'delete_file'].includes(call.name)) repeatedActionGuard.noteProgress();
+        else repeatedActionGuard.record(call);
+      }
       if (!ok || heldResults.has(call)) stepIneffectiveCalls.add(call);
       if (/^Error: write gate blocked /.test(String(result ?? ''))) {
         const blockedLine = String(result).split('\n')[0].slice(0, 800);
@@ -12465,6 +12517,40 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (agent.checkpoint) await agent.checkpoint();
       stillWorking = true;
       continue;
+    }
+
+    // No-progress guard (round 25): K steps in a row that change no file and
+    // run no new command end partial with a resumable checkpoint instead of
+    // burning the whole provider wait budget.
+    const stepActionKeys = (reply?.toolCalls || [])
+      .filter((c) => c && !heldResults.has(c) && !chatIntent.chat)
+      .map((c) => callFingerprint(c));
+    const stepNewCommand = stepActionKeys.some((key) => !seenShellCommands.has(key));
+    for (const key of stepActionKeys) seenShellCommands.add(key);
+    const stepFileChanged = stepWrote || stepRelevantWrite || changed.size > changedBefore;
+    const noProg = noProgressGuard.note({
+      fileChanged: stepFileChanged,
+      newCommand: stepNewCommand,
+      checkProgress: checkNowPassed && !checkPassedBeforeStep,
+    });
+    if (noProg.stop && !chatIntent.chat && !agent.isSubagent && metrics.verification !== 'passed' && !bigPlan) {
+      const doneNow = await concludeVerifiedIfDone('instead of stopping on no progress').catch(() => null);
+      if (doneNow) return doneNow;
+      const calls = (reply?.toolCalls || []).map((c) => c?.name).filter(Boolean);
+      const reason = `${noProg.count} steps in a row changed no file and ran no new command`;
+      const line = `I stopped after ${reason}, so the step loop ended partial. I saved the work; type /resume to pick it up.`;
+      if (!cleanScreen) console.log(C.amber(`  [no-progress] ${line}`));
+      metrics.stopReason = 'no_progress';
+      metrics.noProgressSteps = noProg.count;
+      metrics.phaseBlockedLine = line;
+      metrics.reportError = line;
+      metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []),
+        `no progress: ${reason}${calls.length ? ` (last tools: ${calls.join(', ')})` : ''}`])];
+      noteUnverified(agent.verify?.command || 'project check', reason,
+        'resume with a different action: edit a file or run a new command');
+      await reportTaskCheckpoint('no_progress');
+      if (agent.checkpoint) await agent.checkpoint();
+      return line;
     }
 
     // Owner extra progress guard: two steps in a row that add no new file

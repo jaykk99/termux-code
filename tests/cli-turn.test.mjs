@@ -601,7 +601,7 @@ describe('turn() — budget checkpoints keep a multi-step task going', () => {
     const check = { name: 'run_tests', args: { command } };
     try {
       await writeFile(file, "throw new Error('fixture failure');\n");
-      const actions = [check, { name: 'write_file', args: { path: 'fixture.test.mjs', content: 'export const fixture = true;\n' } }, check];
+      const actions = [check, { name: 'write_file', args: { path: 'fixture.test.mjs', content: "import test from 'node:test';\ntest('fixture', () => {});\n" } }, check];
       const { out } = await captureLog(() => turn(
         fakeModel, [{role:'system',content:'sys'},{role:'user',content:'Run the local check'}],
         null, root, async () => {
