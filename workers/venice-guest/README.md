@@ -24,7 +24,7 @@ budget on the Worker egress IP.
 
 ```
 GET  /   -> { ok, service: "venice-guest", model, default, models: [{ id, label, default? }],
-             capStrategy: "park-on-cap", capParkMs, parked, retryAfterMs }
+             capStrategy: "rotate-on-cap", rotations, capParkMs, parked, retryAfterMs }
 POST /   { "prompt": "...", "model": "optional id/label/alias", "pinned"?: true, "stream"?: true }
          -> { ok, text, model, ttftMs, elapsedMs }
             or { ok: false, error, capped, cappedUntil?, parked? }
@@ -39,9 +39,7 @@ unsupported model returns 400 with the supported ids.
 POSTs are serialized: one shared browser/page and one shared guest
 budget, so a second call queues instead of navigating the page out
 from under a live reply (the venice-two hedge bug, 2026-12-29).
-The park is rechecked inside the queue: if the first of two queued
-calls hits the cap, the sibling answers capped/parked without
-launching a browser or counting as a call. GET and health report
+The Worker disposes the capped browser, tries exactly one fresh browser session, and then parks for 15 minutes if the same guest cap persists. The park is rechecked inside the serialized queue, so queued siblings do not launch more browsers after a confirmed cap. GET and health report
 `queueDepth` plus a `reliability` block (serialized queue, in-queue
 park recheck, observer streaming, warm reuse, verified submit and
 model select, empty-reply-is-error, 20s launch pacing).
@@ -75,12 +73,12 @@ caller must send `Authorization: Bearer <code>`. The CLI sends
 ## Limits (verified live 2026-12-09)
 
 - About **8 replies/day** guest budget on the Worker egress IP. When it
-  caps, the Worker disposes the warm browser, parks the endpoint 15 min
-  (`capParkMs`), and returns `{ ok: false, capped: true, parked: true }`;
-  requests inside the park answer capped without launching a browser.
-  No rotation to a fresh session or another model, pinned or not. The CLI
-  parks the whole guest provider the same span and shows one plain park
-  line. The warm browser is reused for the fast path while it works.
+  caps, the Worker disposes the warm browser and retries once in a fresh
+  browser session. This does not rotate the Worker egress IP or reset the
+  shared Venice daily allowance. If the retry is also capped, the Worker
+  parks for 15 min (`capParkMs`) and subsequent requests launch no browser.
+  The CLI parks the whole guest provider after the final cap and shows one
+  plain park line. The warm browser is reused for the fast path while it works.
   `/doctor` and `/failover` show ready/capped/broken without probing.
   Worker changes go live only on `wrangler deploy` (owner tap).
 - Browser launches are rate-limited (429 if too frequent); space calls at
