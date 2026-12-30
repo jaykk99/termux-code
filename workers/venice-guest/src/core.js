@@ -23,6 +23,7 @@ import {
  */
 export function createVeniceGuestCore({
   launchBrowser,
+  browserLimits = null,
   timing = WORKER_TIMING,
   now = () => Date.now(),
   sleep: sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -434,6 +435,12 @@ export function createVeniceGuestCore({
 
   async function handleFetch(request, env) {
     if (request.method === "GET") {
+      // puppeteer.limits() spends no browser time and names the exact
+      // launch blocker (daily minutes vs concurrent vs acquisition).
+      let limits = null;
+      if (typeof browserLimits === "function") {
+        try { limits = await browserLimits(env); } catch (err) { limits = { error: String(err?.message || err).slice(0, 200) }; }
+      }
       return json({
         ok: true,
         service: "venice-guest",
@@ -447,6 +454,7 @@ export function createVeniceGuestCore({
         callCount,
         serialized: true,
         streaming: true,
+        ...(limits ? { browserLimits: limits } : {}),
       });
     }
     if (request.method !== "POST") return json({ ok: false, error: "method not allowed" }, 405);
