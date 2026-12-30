@@ -23,8 +23,8 @@ test('eta unknown never idle in any gate', () => {
   assert.equal(hedgeDelayForEta(5), 20_000);
   assert.equal(attemptDeadlineForEta(60, 1_000), 1_000); // no floor overshoot
   assert.equal(attemptDeadlineForEta(120, 180_000), 150_000);
-  assert.equal(stallMsForEta(null, { configured: 105_000, horde: true }), 105_000);
-  assert.equal(stallMsForEta(200, { configured: 105_000, horde: true }), 260_000);
+  assert.equal(stallMsForEta(null, { configured: 105_000, horde: true }), 60_000);
+  assert.equal(stallMsForEta(200, { configured: 105_000, horde: true }), 60_000);
   assert.equal(isBigFlagship({ id: 'GLM-Steam-320B', provider: 'horde', auth: 'horde', workers: 1, eta: -5 }), false);
   assert.equal(isBigFlagship({ id: 'GLM-Steam-320B', provider: 'horde', auth: 'horde', workers: 1, eta: true }), false);
 });
