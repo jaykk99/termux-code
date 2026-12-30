@@ -152,9 +152,11 @@ OVH AI Endpoints standard last.
    Heretic), ~8 replies/day guest budget, ~1 min
    per reply, text tool protocol only (`tools: false`). Never first, never
    burned by tests or doctor probes. One truth (audit 473): on a cap the
-   guest route PARKS — 15 min provider park in failover plus capped state
-   on disk, a short plain park line shown. No session/model rotation, no
-   fresh-session retry, pinned or not (`pinned: true` only names the model;
+   Worker disposes the capped browser and tries one fresh browser session.
+   This is not an IP rotation and does not reset Venice's shared egress-IP
+   daily allowance. If the retry is also capped, failover parks the provider
+   for 15 min and records capped state on disk. No model fallback is tried;
+   `pinned: true` only names the model;
    a capped pinned pick parks like any other and is never substituted).
    No proxies or visitor-identity changes are used. Audit 475: guest
    identity is provider OR auth (gateway alias rows count), one guest
