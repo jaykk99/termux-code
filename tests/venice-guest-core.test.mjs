@@ -111,3 +111,29 @@ test('agent DeepSeek response is cleaned without classic-page assumptions', asyn
   assert.equal(body.text, 'PONG');
   assert.equal(body.model, 'deepseek-v4-1-flash-uncensored');
 });
+
+
+test('browser acquisition 429 returns a retryable response instead of Worker 1101', async () => {
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => {
+      const error = new Error('Unable to create new browser: code: 429: message: Rate limit exceeded');
+      error.code = 429;
+      throw error;
+    },
+    now: () => 10_000,
+    sleep: async () => {},
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt, pinned: true }),
+  }));
+  const body = await response.json();
+  assert.equal(response.status, 429);
+  assert.equal(body.ok, false);
+  assert.equal(body.rateLimited, true);
+  assert.equal(body.pinned, true);
+  assert.equal(body.retryAfterMs, 20_000);
+  assert.equal(body.rateLimitedUntil, 30_000);
+  assert.equal(body.capped, undefined);
+});
