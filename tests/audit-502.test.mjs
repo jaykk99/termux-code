@@ -273,23 +273,38 @@ test('502 autopilot: sys.exit/require-fs/cat/head/pass0/nonexistent/scriptRuns-x
     assert.equal(verdict.verified, false, JSON.stringify(extra));
     assert.equal(verdict.progressed, false, JSON.stringify(extra));
   }
-  // Bound inline assert/read, grep, ls deliverable, real npm
-  // test (pass>0 and status-only) stay evidence.
+  // Bound inline assert/read, real npm test (pass>0 and
+  // status-only) stay evidence. Audit 504: ls/grep bind to
+  // an existing regular file under root (package.json here),
+  // nonexistent deliverable/out no longer verify.
   for (const check of [
     { command: 'node -e "require(\'node:assert\').ok(1)"', status: 'passed' },
-    { command: 'grep -q TOKEN out.txt', status: 'passed' },
-    { command: 'ls deliverable.txt', status: 'passed' },
     { command: 'npm test', exitCode: 0, output: 'pass 10' },
     { command: 'npm test', status: 'passed' },
   ]) {
     assert.equal(ev({ summaryChecks: [check] }).verified, true, check.command);
   }
-  // Files exist / structured runs verify.
-  // Audit 503: finishCheck binds to root (/tmp here).
+  const evRoot = (extra) => autopilotEvidence({
+    objective: 'fix the parser bug', root: process.cwd(),
+    answer: 'done', stopReason: 'verified_answer', ...extra,
+  });
+  for (const check of [
+    { command: 'grep -q TOKEN package.json', status: 'passed' },
+    { command: 'ls package.json', status: 'passed' },
+  ]) {
+    assert.equal(evRoot({ summaryChecks: [check] }).verified, true, check.command);
+  }
+  // Audit 504 flip: checkedFiles/scriptRuns naming the root
+  // directory itself no longer verify (regular/script-like
+  // file under root required).
   assert.equal(ev({ finishCheck: { ok: true,
-    checkedFiles: ['/tmp'] } }).verified, true);
+    checkedFiles: ['/tmp'] } }).verified, false);
   assert.equal(ev({ finishCheck: { ok: true,
-    scriptRuns: [{ file: '/tmp', exitCode: 0, timedOut: false }] } }).verified, true);
+    scriptRuns: [{ file: '/tmp', exitCode: 0, timedOut: false }] } }).verified, false);
+  assert.equal(evRoot({ finishCheck: { ok: true,
+    checkedFiles: ['package.json'] } }).verified, true);
+  assert.equal(evRoot({ finishCheck: { ok: true,
+    scriptRuns: [{ file: 'lib/models.mjs', exitCode: 0, timedOut: false }] } }).verified, true);
   assert.equal(turnOutcome({ stopReason: 'verified_answer',
     verification: 'passed',
     summaryChecks: [{ command: 'cat out.txt', status: 'passed' }] }).status,

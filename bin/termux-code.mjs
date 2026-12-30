@@ -1747,7 +1747,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   delete metrics.wallBudgetReached;
   delete metrics.budgetResume;
   delete metrics.budgetLimitMs;
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: carriedChecks, summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
+  // Audit 504: thread the turn root so recorded ls/grep checks bind to it.
+  Object.assign(metrics, { root: root || null, completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: carriedChecks, summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
   if (resumedTask?.realTx && typeof resumedTask.realTx === 'object') {
     metrics.realTx = { ...resumedTask.realTx };
   }
