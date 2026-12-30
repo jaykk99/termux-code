@@ -49,7 +49,7 @@ const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
 
 /* ---------------- fake browser / page for the real Worker core ---------------- */
 
-function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
+function makeFakeBrowserFactory({ cap = 8, replyFor = null, sharedQuota = false } = {}) {
   const factory = { launches: 0, totalPrompts: 0, sessions: [], replyFor };
   const textareaProto = {};
   Object.defineProperty(textareaProto, 'value', {
@@ -164,7 +164,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
     });
 
     function refreshBody() {
-      if (!page.reply && session.used >= session.cap) {
+      if (!page.reply && (sharedQuota ? factory.totalPrompts >= cap : session.used >= session.cap)) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
         page.reply = page.bodyText;
         return;
@@ -182,7 +182,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
 
     function send() {
       const prompt = textarea.value || '';
-      if (session.used >= session.cap) {
+      if (sharedQuota ? factory.totalPrompts >= cap : session.used >= session.cap) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
         page.reply = page.bodyText;
         return;
@@ -326,6 +326,34 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
       assert.equal(health.capped, undefined);
       assert.equal(factory.launches, 2, 'one rotation opened one fresh browser session');
     }
+  });
+
+  it('8/day shared guest cap: rotates once, confirms cap persists, then parks', async () => {
+    const factory = makeFakeBrowserFactory({ cap: 8, sharedQuota: true });
+    const core = createVeniceGuestCore({
+      launchBrowser: factory.launchBrowser, timing: fastTiming(), sleep: async () => {},
+    });
+    for (let i = 1; i <= 8; i += 1) {
+      const { data } = await postJson(core, { prompt: `daily prompt ${i}` });
+      assert.equal(data.ok, true, JSON.stringify(data));
+    }
+    assert.equal(factory.totalPrompts, 8);
+    const ninth = await postJson(core, { prompt: 'ninth prompt' });
+    assert.equal(ninth.data.capped, true);
+    assert.equal(ninth.data.rotated, true);
+    assert.equal(ninth.data.parked, true);
+    assert.match(ninth.data.error, /after rotation.*parked/i);
+    assert.equal(factory.launches, 2, 'one initial session plus exactly one fresh-session retry');
+    assert.equal(factory.totalPrompts, 8, 'retry must not count as an accepted guest reply');
+    const launchesAtCap = factory.launches;
+    const tenth = await postJson(core, { prompt: 'tenth prompt' });
+    assert.equal(tenth.data.capped, true);
+    assert.equal(tenth.data.parked, true);
+    assert.equal(factory.launches, launchesAtCap, 'parked requests must not launch more browsers');
+    const health = core.health();
+    assert.equal(health.capStrategy, 'rotate-on-cap');
+    assert.equal(health.rotations, 1);
+    assert.equal(health.capped, true);
   });
 
   it('pinned cap parks with no fresh-session retry', async () => {
