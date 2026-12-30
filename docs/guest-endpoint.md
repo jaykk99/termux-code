@@ -142,8 +142,10 @@ Venice's free guest chat (10 texts/day, no account) and never build
 browser-session rotation, fresh profiles, or any other trick to reset or
 dodge that cap or the API's 402 payment demand. The owner's separate `venice-guest` Worker follows the same rule
 (audit 473, superseding the 2026-12-25 rotation order): on a guest cap
-it parks the endpoint 15 min and reports capped — no session/model
-rotation, no fresh-session retry, pinned or not. No proxies, IP
+it disposes the capped browser and retries once in a fresh browser session.
+This does not rotate IPs or reset Venice's shared egress-IP daily allowance.
+If the retry is also capped, it parks the endpoint for 15 minutes and
+reports capped. No model fallback. No proxies, IP
 rotation, VPN or egress identity change is used. No API keys, no paid fallback, and the
 refusal and censorship logic stays untouched.
 
