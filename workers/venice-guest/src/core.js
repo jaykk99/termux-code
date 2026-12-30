@@ -42,6 +42,7 @@ export function createVeniceGuestCore({
   let currentPage = null;
   let parkUntil = 0;
   let queue = Promise.resolve();
+  let lastLaunchAt = 0;
 
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
     status,
@@ -64,6 +65,11 @@ export function createVeniceGuestCore({
       currentPage = null;
     }
     if (!currentBrowser) {
+      // Workers Free allows 1 new browser per 20s; pace launches
+      // inside the serialized queue instead of eating a 429.
+      const waitMs = lastLaunchAt + 20000 - now();
+      if (lastLaunchAt && waitMs > 0) await sleepImpl(waitMs);
+      lastLaunchAt = now();
       currentBrowser = await launchBrowser(env, { keep_alive: KEEP_ALIVE_MS });
     }
     currentPage = await currentBrowser.newPage();
@@ -295,6 +301,7 @@ export function createVeniceGuestCore({
         submitted = await sendPrompt(page, prompt);
         if (!submitted) throw Object.assign(new Error("prompt not submitted (composer never cleared)"), { preSubmit: true });
         const result = await waitForReply(page, prompt, model, baseline, onDelta);
+        if (!result.ok && !result.capped) await disposeBrowser();
         if (result.capped) {
           parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
           await disposeBrowser();

@@ -96,7 +96,7 @@ describe('venice-guest Worker reply cleaning', () => {
     assert.equal(WORKER_TIMING.replyWaitMs, 150000);
     assert.equal(WORKER_TIMING.pollMs, 700);
     assert.equal(WORKER_TIMING.stablePolls, 3);
-    assert.ok(WORKER_TIMING.keepAliveMs >= 600000);
+    assert.equal(WORKER_TIMING.keepAliveMs, 60000, 'warm browser must not burn the 10min/day free browser budget idle');
     assert.equal(WORKER_TIMING.capParkMs, 900000);
     const now = Date.UTC(2026, 11, 21, 17, 30, 0);
     assert.equal(nextUtcMidnight(now), Date.UTC(2026, 11, 22, 0, 0, 0));
