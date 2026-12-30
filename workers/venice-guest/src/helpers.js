@@ -24,8 +24,17 @@ export const WORKER_TIMING = Object.freeze({
   maxPromptChars: 12000,
   bootWaitMs: 30000,
   replyWaitMs: 150000,
-  pollMs: 700,
-  stablePolls: 3,
+  // Speed (2026-12-30, J wants sub-second): the scrape poll quantizes
+  // TTFT and the stability tail adds straight onto total. 700ms x 3
+  // stable polls was up to 700ms TTFT error + 2.1s dead tail after the
+  // reply finished. 120ms polls, 5 stable = 600ms stability window.
+  // Sub-second TOTAL is still not a guest-scrape property: browser
+  // launch + page boot + Venice generation sit in front of this.
+  pollMs: 120,
+  stablePolls: 5,
+  bootPollMs: 100,
+  submitPollMs: 120,
+  selectPollMs: 150,
   // Workers Free Browser Run: 10 browser-minutes/day total, 3 concurrent,
   // 1 new browser/20s. A 10-min keep_alive warm browser burns the whole
   // day idle and hogs a concurrent slot across isolates (live 429s

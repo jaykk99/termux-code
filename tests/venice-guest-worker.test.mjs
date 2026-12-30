@@ -94,8 +94,8 @@ describe('venice-guest Worker reply cleaning', () => {
   it('uses bounded waits and parks on the shared daily cap', () => {
     assert.equal(WORKER_TIMING.bootWaitMs, 30000);
     assert.equal(WORKER_TIMING.replyWaitMs, 150000);
-    assert.equal(WORKER_TIMING.pollMs, 700);
-    assert.equal(WORKER_TIMING.stablePolls, 3);
+    assert.equal(WORKER_TIMING.pollMs, 120, 'scrape poll quantizes TTFT; 700ms was dead time');
+    assert.equal(WORKER_TIMING.stablePolls, 5, '5x120ms = 600ms stability window, not 2.1s tail');
     assert.equal(WORKER_TIMING.keepAliveMs, 60000, 'warm browser must not burn the 10min/day free browser budget idle');
     assert.equal(WORKER_TIMING.capParkMs, 900000);
     const now = Date.UTC(2026, 11, 21, 17, 30, 0);
