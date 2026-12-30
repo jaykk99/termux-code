@@ -59,9 +59,11 @@ async function runTurn(root, prompt, replies, metrics) {
 // dumps, and the full report is saved, not printed.
 function assertCleanScreen(lines) {
   const text = lines.join('\n').replaceAll(/\x1b\[[0-9;]*m/g, '');
-  assert.match(text, /^\s*Done:/m);
-  assert.match(text, /^\s*Not done yet:/m);
-  assert.match(text, /^\s*Next:.*\/details shows the full report\./m);
+  // Unverified endings are one honest line: no Done claim, no continue hint.
+  assert.doesNotMatch(text, /^\s*Done:/m);
+  assert.match(text, /^\s*Not done yet: .+ · next: .+ \/details shows the full report\.$/m);
+  assert.match(text, /\/resume/);
+  assert.doesNotMatch(text, /type continue/i);
   assert.doesNotMatch(text, /# Full task report|## Not done yet|paused work|Check pending|Turn incomplete|⏺|⎿/);
   assert.doesNotMatch(text, /\[(work|wait|waiting|working|checking|workflow|provider|horde|stall|guard|switch|retrying|checkpoint|fallback|verify|progress|test|models|auto-continue|recovery|interrupt|error|tools|shell)\]/i);
   assert.doesNotMatch(text, /\b(horde|venice-guest|gateway|provider|queue|eta|route|worker|model)\b/i);

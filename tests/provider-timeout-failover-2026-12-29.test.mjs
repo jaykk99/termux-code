@@ -247,6 +247,8 @@ test('round11/round17 provider outage auto-continues with backoff while a route 
   assert.match(next, /^Next: the free service stopped answering/);
   assert.match(next, /\/resume retries/);
   assert.doesNotMatch(next, /type continue/i);
-  // Non-provider endings keep the normal continue hint.
-  assert.match(cleanScreenNextLine({ stopReason: 'verification_failed' }), /^Next: type continue/);
+  // Non-provider endings keep an honest /resume hint and never ask for continue.
+  const verifiedFail = cleanScreenNextLine({ stopReason: 'verification_failed' });
+  assert.match(verifiedFail, /^Next: fix the missing items and rerun the check; \/resume picks it up here/);
+  assert.doesNotMatch(verifiedFail, /type continue/i);
 });

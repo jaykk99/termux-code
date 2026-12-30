@@ -234,9 +234,9 @@ test('unverified scripted ending reports exact check, reason and next step', asy
     // detail lives in the saved report /details shows.
     assert.doesNotMatch(text, /# Full task report/);
     assert.match(text, /writing note\.txt/);
-    assert.match(text, /Done: what landed is saved\./);
-    assert.match(text, /Not done yet: /);
-    assert.match(text, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+    assert.doesNotMatch(text, /Done: what landed is saved\./);
+    assert.match(text, /Not done yet: .+ · next: .*\/resume.*\. \/details shows the full report\./);
+    assert.doesNotMatch(text, /type continue/i);
     assert.doesNotMatch(text, /⏺|⎿|\[step \d+\/\d+\]|\[verify\]|\[recovery\]|Check pending — check:/);
     assert.doesNotMatch(text, /Task is not verified\./);
     const saved = await readFile(path.join(root, '.termux-code', 'last-report.md'), 'utf8');

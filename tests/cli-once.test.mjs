@@ -229,10 +229,9 @@ it('stops at the provider wait limit after a real edit and keeps the named check
     // Clean screen: what landed, an honest not-done ending and the
     // continue/details next step; no provider-wait dump on screen.
     assert.match(out.stderr, /writing result\.txt/);
-    assert.match(out.stderr, /Done: what landed is saved\./);
-    assert.match(out.stderr, /Not done yet: it stopped before finishing\./);
-    assert.match(out.stderr, /Next: the free service stopped answering — stopped here instead of retrying the same outage; \/resume retries when it is back\. \/details shows the full report\./);
-    assert.doesNotMatch(out.stderr, /Next: type continue/);
+    assert.doesNotMatch(out.stderr, /Done: what landed is saved\./);
+    assert.match(out.stderr, /Not done yet: it stopped before finishing\. · next: the free service stopped answering; \/resume retries when it is back\. \/details shows the full report\./);
+    assert.doesNotMatch(out.stderr, /type continue/i);
     assert.doesNotMatch(out.stderr, /Provider wait limit reached|paused work|\[provider\]|# Full task report/);
     assert.doesNotMatch(out.stderr, /no provider answered|this late reply/);
     const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
@@ -1331,8 +1330,8 @@ describe('local test evidence in the real CLI', () => {
       // check, no raw check dump; exact failure stays in the report.
       assert.match(result.stderr, /test failed, fixing it/);
       assert.match(result.stderr, /writing math\.mjs/);
-      assert.match(result.stderr, /Not done yet: the check failed and no passing rerun followed/);
-      assert.match(result.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+      assert.match(result.stderr, /Not done yet: the check failed and no passing rerun followed · next: fix the missing items and rerun the check; \/resume picks it up here\. \/details shows the full report\./);
+      assert.doesNotMatch(result.stderr, /type continue/i);
       assert.doesNotMatch(result.stderr, /still failing:|Command failed|# Full task report/);
       const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
       assert.match(report, /# Full task report/);
@@ -1749,14 +1748,14 @@ describe('live narration in one-shot runs', () => {
       // dump, provider words or full report on screen.
       assert.match(out.stderr, /Working on it\.\.\./);
       assert.match(out.stderr, /writing note\.txt/);
-      assert.match(out.stderr, /Working on running check: sleep 2; test -f note\.txt\.\.\./);
+      assert.match(out.stderr, /Working on running check: .+ \(1s\)/, 'compact work line fits the phone width and shows elapsed');
       assert.match(out.stderr, /ran a command/); // existence check is not a real check
       assert.doesNotMatch(out.stderr, /last progress \d+s ago:|queued follow-ups|switches route if no progress/);
       assert.doesNotMatch(out.stderr, /Waiting on kilo|route limit|queue position/);
       assert.doesNotMatch(out.stderr, /\[work\]|\[checking\]|\[waiting\]|\[step \d+\/\d+\]|Goal: Write note|# Full task report/);
-      assert.match(out.stderr, /Done: what landed is saved\./);
-      assert.match(out.stderr, /Not done yet: no local check was found for the changed files \(note\.txt\)/);
-      assert.match(out.stderr, /Next: type continue and it picks up where it left off\. \/details shows the full report\./);
+      assert.doesNotMatch(out.stderr, /Done: what landed is saved\./);
+      assert.match(out.stderr, /Not done yet: no local check was found for the changed files \(note\.txt\) · next: .*\/resume.*\. \/details shows the full report\./);
+      assert.doesNotMatch(out.stderr, /type continue/i);
       const report = await fs.readFile(path.join(ctx.project, '.termux-code', 'last-report.md'), 'utf8');
       assert.match(report, /# Full task report/);
       assert.match(report, /Write note\.txt, then check it exists\./);

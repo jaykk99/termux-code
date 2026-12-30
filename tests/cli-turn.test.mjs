@@ -722,9 +722,11 @@ describe('turn() — reliability: deadlines, no-change retry, error streak, chec
   const cleanText = (lines) => lines.join('\n').replaceAll(/\x1b\[[0-9;]*m/g, '');
   const assertCleanScreen = (lines) => {
     const text = cleanText(lines);
-    assert.match(text, /^\s*Done:/m);
-    assert.match(text, /^\s*Not done yet:/m);
-    assert.match(text, /^\s*Next:.*\/details shows the full report\./m);
+    // Unverified endings are one honest line: no Done claim, no continue hint.
+    assert.doesNotMatch(text, /^\s*Done:/m);
+    assert.match(text, /^\s*Not done yet: .+ · next: .+ \/details shows the full report\.$/m);
+    assert.match(text, /\/resume/);
+    assert.doesNotMatch(text, /type continue/i);
     assert.doesNotMatch(text, /# Full task report|paused work|Check pending|Task list:|\[missing\]|⏺|⎿/);
     assert.doesNotMatch(text, /\[(work|wait|waiting|working|checking|workflow|provider|horde|stall|guard|switch|retrying|checkpoint|fallback|verify|progress|test|models|auto-continue|recovery|interrupt|error|tools|shell)\]/i);
     // The explicit No answer line names the routes tried and why; the

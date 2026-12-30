@@ -57,10 +57,10 @@ describe('clean screen default', () => {
     assert.equal(plainWaitLine('Editing slug.mjs'), 'Working on editing slug.mjs...');
   });
   it('compact status is one plain line', () => {
-    assert.deepEqual(compactWorkStatusLines({ state: 'waiting', activity: 'asking a free model' }), ['Working on it...']);
-    assert.deepEqual(compactWorkStatusLines({ state: 'working', activity: 'Editing src/app.mjs' }), ['Working on editing src/app.mjs...']);
-    assert.deepEqual(compactWorkStatusLines({ state: 'retrying', activity: 'x' }), ['Continuing on it...']);
-    assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Still working on it...']);
+    assert.deepEqual(compactWorkStatusLines({ state: 'waiting', activity: 'asking a free model' }), ['Working on it... (0s)']);
+    assert.deepEqual(compactWorkStatusLines({ state: 'working', activity: 'Editing src/app.mjs' }), ['Working on editing src/app.mjs... (0s)']);
+    assert.deepEqual(compactWorkStatusLines({ state: 'retrying', activity: 'x' }), ['Continuing... (0s) · switching route']);
+    assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Stalled... (0s)']);
   });
   it('narration clean mode drops plumbing, keeps Did, no [work] tag', () => {
     const out = [];

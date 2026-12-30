@@ -72,7 +72,7 @@ import { createStreamJson, estimateCostUsd, normalizeOutputFormat } from '../lib
 import { createLineEditor } from '../lib/line-editor.mjs';
 import { MessageQueue, parseQueueCommand, applyQueueCommand, formatQueueLines, queuedLine, queuePreview, QUEUE_LIMIT, saveQueue } from '../lib/message-queue.mjs';
 import { prepareQuietStartup } from '../lib/startup.mjs';
-import { parseShellPrompt, expandFileMention, stageBigPrompt, buildWorkOrder, buildFileFocusPrompt, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
+import { parseShellPrompt, expandFileMention, stageBigPrompt, stageChatPrompt, buildWorkOrder, buildFileFocusPrompt, BIG_PROMPT_THRESHOLD } from '../lib/prompt-input.mjs';
 import { attachPromptFiles, renderAttachmentList, renderPdfPages, imageContentBlock } from '../lib/attachments.mjs';
 import { UsageLedger, usageTotals, defaultUsageFile, normalizeUsage } from '../lib/usage-ledger.mjs';
 import { checkForUpdate, formatUpdateLine } from '../lib/update-check.mjs';
@@ -94,7 +94,7 @@ import {
 } from '../lib/permission-modes.mjs';
 import { validateTodos, restoreTodos, renderTodos, todoStatus, todosToPlan, todoFinishGate, todoFinishNudge, openTodosNeedFinishNudge, completeOpenTodos, todoWriteError, requestNeedsTodos } from '../lib/todo.mjs';
 import { writeBeforeCheckToolGate } from '../lib/bench-write-gate.mjs';
-import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, markCheckpointGreen, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPreview } from '../lib/rewind.mjs';
+import { createCheckpoint, listCheckpoints, pruneCheckpoints, rewindTo, markCheckpointGreen, checkpointTurns, checkpointSettings, formatCheckpointList, formatRewindList, formatRewindPicker, resolveRewindPick, formatRewindPreview } from '../lib/rewind.mjs';
 import { runRewindCli } from '../lib/rewind-cli.mjs';
 import { createRunRecord, updateRunRecord, finalizeRun, newRunId, isRunId, startDetachedRun, runDir, runStatusCli, waitRunCli, stopRunCli, tasksCli, listRuns, formatRunLine } from '../lib/runs.mjs';
 import { createAuditTrail, denyRuleView, formatWriteSummary, auditView, parseAuditArgs, runAuditCli } from '../lib/audit-trail.mjs';
@@ -116,7 +116,7 @@ import { discoverChangedDeliverables, captureTurnBaseline } from '../lib/deliver
 import { extractDeliverableText, BINARY_DELIVERABLE_RE } from '../lib/deliverable-text.mjs';
 import { classifyAttemptFailure, attemptMetrics } from '../lib/first-attempt.mjs';
 import { loadRouteHealth, persistRouteHealth, attachProviderParks, attachModelParks, attachSliceParks, attachExactToolStore } from '../lib/route-health-store.mjs';
-import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict, cleanScreenNextLine } from '../lib/not-done.mjs';
+import { buildSelfReview, autoContinueDecision, autoContinueMessage, autoContinueNarration, autoContinueLimits, MAX_AUTO_CONTINUE_WALL_MS, taskChecklistLines, liveTaskChecklistLines, taskVerdict, cleanScreenNextLine, cleanScreenNextText } from '../lib/not-done.mjs';
 import { createRunErrorLog } from '../lib/run-errors.mjs';
 import { promisesAction, actionNudge, runActionFallback } from '../lib/action-fallback.mjs';
 import { checkpointRelates, clearTaskCheckpoint, clearCheckpointsByPromptHash, checkpointFailureLine, checkpointPath, checkpointSnapshot, checkpointProgressLine, isContinuationRequest, isSameTaskPrompt, listOpenCheckpoints, mergeHordeJobEvent, readTaskCheckpoint, recoveryInstruction, recoveryNotice, writeTaskCheckpoint, writeTaskCheckpointDetailed } from '../lib/task-checkpoint.mjs';
@@ -131,7 +131,7 @@ import { formatRouteDecision } from '../lib/fast-routing.mjs';
 import { selectIdleFlagship, selectWorkhorseReviewer, shouldPlanWithFlagship, parseReview, reviewNote, REVIEW_SCHEMA_HINT, FLAGSHIP_PLAN_BUDGET_MS, FLAGSHIP_REVIEW_BUDGET_MS, WORKHORSE_REVIEW_BUDGET_MS } from '../lib/flagship-role.mjs';
 import { PLAN_SCHEMA_HINT, parseStructuredPlan } from '../lib/efficiency.mjs';
 import { classifyChatIntent, isReadOnlyBalanceQuestion, needsLivePriceTool, livePriceCoin, livePriceNote, LIVE_PRICE_CORRECTION, CHAT_ONLY_NOTE, CHAT_TOOL_CORRECTION, PROMISE_ANSWER_CORRECTION } from '../lib/chat-intent.mjs';
-import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, autopilotEvidence, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, runAutopilotLoop, snapshotObjectiveFiles, snapshotWorkspaceEvidence, withAutopilotNote } from '../lib/autopilot.mjs';
+import { AUTOPILOT_DEFAULT_MS, autopilotContinuation, autopilotEvidence, commitMessageFor, createSharedAutopilotBudget, detectAutopilotRequest, flowApproval, formatDuration, isFlowApproval, parseDuration, parseLoopCommand, runAutopilotLoop, snapshotObjectiveFiles, snapshotWorkspaceEvidence, withAutopilotNote } from '../lib/autopilot.mjs';
 import { commitWorkspace } from '../lib/autocommit.mjs';
 import { reasoningPolicy, withReasoningNote, adaptivePanel, withPanelNote, resolvePlanningObjective, planningCategory } from '../lib/reasoning.mjs';
 import { runtimePlanning, supportsLocalPlanning, withRuntimePlanning, designReferencePlan, withDesignReferencePlan, designQuestion } from '../lib/runtime-planning.mjs';
@@ -143,7 +143,7 @@ import {
   parseSplitCommand, readSplitDefault, writeSplitDefault, listSplitRecords, readSplitRecord, writeSplitRecord, allocateSplitNumber,
   pickSplitModel, splitModelText, createTeam, readTeam, listTeams, attachTeamMember, teamBriefFor,
   postTeamNote, buildTeamNote, recordSharedFile, runTeamFinishCheck, waitForTeamHandoff,
-  launchSplitSession, stopSplitSession, closeAllOwnedSplits, formatSplitList, formatTeamBoard,
+  launchSplitSession, stopSplitSession, closeAllOwnedSplits, formatSplitList, formatTeamBoard, formatTeamBriefLine,
   readSplitEnv, updateSplitRecord, updateSplitRecordFromEnv, isSplitRecordAlive, SPLIT_USAGE, splitBackendName, splitLogTail, newSplitId, splitLogRel,
 } from '../lib/split.mjs';
 import { loadAgents, resolveSpawnAgent, toolAllowed, deniedToolMessage, agentTaskDescription } from '../lib/agents.mjs';
@@ -2786,8 +2786,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       add(`${last.provider || 'route'}/${last.id || 'model'}`, err ? providerFailureKind(err) : 'no reply', err ? renderError(err) : 'no answer', '');
     }
     const { step, file } = currentWorkStepFile();
-    const line = noAnswerProgressLine({ routes: rows.slice(0, 6), step, file, next });
-    const printed = (agent._snagDeduper ||= createNarrationDeduper()).note(key, '  ' + line);
+    const cols = process.stdout.columns ? Math.max(20, Math.min(100, width() - 2)) : 0;
+    const line = noAnswerProgressLine({ routes: rows.slice(0, 6), step, file, next, cols });
+    const indented = '  ' + line.replace(/\n/g, '\n  ');
+    const printed = (agent._snagDeduper ||= createNarrationDeduper()).note(key, indented);
     if (printed) console.log(C.amber(printed));
     return true;
   };
@@ -2921,6 +2923,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         }));
       }
       workStatus.failed('that route stalled with no progress, switching route');
+      workStatus.switching?.('switching route');
       startWorkWait();
       narration.refresh?.();
       return;
@@ -2941,6 +2944,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         narration.note(`${what} guarded on ${key}; ${action}`);
       }
       workStatus.failed('that reply was unusable, continuing another way');
+      if (event.action !== 'retry-once') workStatus.switching?.('switching route');
       return;
     }
     if (event.type === 'warmup-window') {
@@ -2956,6 +2960,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         narration.note(`switching away from ${routeLabel(event)} after the first-20% warm-up window`);
       }
       workStatus.failed('no tool result or answer in the first 20% of the slice, switching route');
+      workStatus.switching?.('switching route');
       return;
     }
     // Plain-work state for the live block, whatever the verbosity:
@@ -3014,6 +3019,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
       if (!cleanScreen) if (!compactProgress) console.log(C.dim('  [switch] Previous model failed; switching to the next model and continuing from the saved checkpoint.'));
       workStatus.failed(`that attempt ${plainFailureText(providerFailureKind(event.error))}`, { attempt: event.attempt || attemptRecords.length });
+      workStatus.switching?.('switching route');
     } else if (event.type === 'retry') {
       workStatus.failed(`that attempt ${sanitizeNarrationText(event.reason || 'failed', { max: 60 })}`,
         { attempt: event.attempt || 1 });
@@ -12838,14 +12844,20 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const doneAll = /^Done:/.test(verdictNow);
         const left = metrics.unverified?.reason || metrics.reportError || '';
         console.log('');
-        console.log(C.dim(doneAll ? '  Done: everything asked for, tests passed.' : '  Done: what landed is saved.'));
-        if (!doneAll) console.log(C.dim(`  Not done yet: ${plainReason(left)}`));
-        console.log(C.dim(doneAll ? '  Next: nothing. /details shows the full report.' : '  ' + cleanScreenNextLine(metrics)));
+        if (doneAll) {
+          console.log(C.dim('  Done: everything asked for, tests passed.'));
+          console.log(C.dim('  Next: nothing. /details shows the full report.'));
+        } else {
+          // Honest unverified stop: one plain line, no "Done" claim and no
+          // instruction to type continue. /resume picks it up later.
+          const leftText = plainReason(left, 'it stopped before the task finished');
+          console.log(C.dim(`  Not done yet: ${leftText} · next: ${cleanScreenNextText(metrics)}. /details shows the full report.`));
+        }
         // Flowchart report node, one capped evidence line: changed
         // files + check that actually ran, from recorded facts only.
         const changedNames = (metrics.summaryFiles || []).map((f) => f?.path).filter((f) => f && f !== '(project files)');
         const lastCheck = (metrics.summaryChecks || []).filter((c) => c?.command).at(-1);
-        if (changedNames.length || lastCheck) {
+        if (doneAll && (changedNames.length || lastCheck)) {
           const shown = changedNames.slice(0, 3).join(', ') + (changedNames.length > 3 ? ` +${changedNames.length - 3} more` : '');
           console.log(C.dim(`  Changed: ${shown || 'none'}${lastCheck ? ` · Checked: ${lastCheck.command} ${lastCheck.status}` : ''}`));
         }
@@ -16429,7 +16441,7 @@ async function main(workspaceOverride = null) {
       if (!mainTeam) {
         mainTeam = { teamId: team.id, seat: 1 };
         startTeamWatcher(team.id, 1);
-        console.log(C.dim(`  team ${team.id} · shared job: ${team.brief || '(brief set by the first note)'}`));
+        console.log(C.dim(`  team ${team.id} · shared job: ${formatTeamBriefLine(team)}`));
         for (const line of formatTeamBoard(team).slice(2, 2 + team.plan.length)) console.log(C.dim(line));
       }
     }
@@ -19582,28 +19594,29 @@ async function main(workspaceOverride = null) {
       rawRest = rawRest.replace(/(?:^|\s)--dry-run(?=\s|$)/g, ' ').trim();
       const mode = /^(code|chat|both)(?:\s|$)/.exec(rawRest)?.[1] || 'both';
       rawRest = rawRest.replace(/^(code|chat|both)(?:\s+|$)/, '').trim();
-      const listLines = formatRewindList(manifests.slice(-10));
+      const listLines = formatRewindPicker(manifests.slice(-10), { limit: 10 });
       console.log('\n' + box(listLines, { title: 'rewind checkpoints' }) + '\n');
-      let picked = rawRest;
-      if (!picked && !dryRun) {
+      let choice = null;
+      if (rawRest || dryRun) {
+        const picked = rawRest || manifests[manifests.length - 1].id;
+        choice = resolveRewindPick(manifests, picked);
+        if (!choice) {
+          console.log(C.amber(`  No checkpoint at ${picked}. Type a listed turn number or id; /rewind shows the turns.\n`));
+          continue;
+        }
+      } else {
         if (!process.stdin.isTTY) {
           console.log(C.dim('  Pick one with /rewind <checkpointId|turn>; stdin is not a TTY. Use /rewind --dry-run [id] for a preview.\n'));
           continue;
         }
-        const answer = (await ask(rl, '  rewind to turn (id, turn number, or Enter to cancel): ') ?? '').trim();
-        if (!answer) continue;
-        picked = answer;
-      }
-      if (!picked && dryRun) picked = manifests[manifests.length - 1].id;
-      let choice = manifests.find((m) => m.id === picked) || null;
-      if (!choice && /^\d+$/.test(picked)) {
-        const n = Number(picked);
-        const byTurn = manifests.filter((m) => Number(m.turn) === n);
-        choice = byTurn.length ? byTurn[byTurn.length - 1] : manifests[n - 1] || null;
-      }
-      if (!choice) {
-        console.log(C.amber('  No such rewind checkpoint.\n'));
-        continue;
+        for (let tries = 0; tries < 5; tries++) {
+          const answer = (await ask(rl, '  rewind to turn (number, id, or Enter to cancel): ') ?? '').trim();
+          if (!answer) break;
+          choice = resolveRewindPick(manifests, answer);
+          if (choice) break;
+          console.log(C.amber(`  No checkpoint at turn ${answer}. Pick a listed turn number or id, or press Enter to cancel.`));
+        }
+        if (!choice) continue;
       }
       const restored = await rewindTo(sessionId, choice.id, {
         root, mode, dryRun, runId: activeRunId || null,
@@ -20104,15 +20117,12 @@ async function main(workspaceOverride = null) {
     }
 
     if (input === '/loop' || input.startsWith('/loop ')) {
-      const rest = input.slice('/loop'.length).trim();
-      const [duration, ...words] = rest.split(/\s+/).filter(Boolean);
-      const budgetMs = parseDuration(duration);
-      const objective = words.join(' ').trim();
-      if (!budgetMs || !objective) {
+      const parsedLoop = parseLoopCommand(input.slice('/loop'.length));
+      if (!parsedLoop || !parsedLoop.objective) {
         console.log(C.dim('  Usage: /loop <time> <objective>   e.g. /loop 45m fix the failing tests\n'));
         continue;
       }
-      const run = await startAutopilot(objective, budgetMs);
+      const run = await startAutopilot(parsedLoop.objective, parsedLoop.budgetMs);
       console.log('');
       continue;
     }
@@ -20245,6 +20255,18 @@ async function main(workspaceOverride = null) {
       narration.start(state.verbose ? 'Refreshing the model list' : 'Getting ready', state.verbose ? 'checking which workers are online now' : '');
       await refreshCatalogueIfStale().finally(() => narration.stop());
     }
+    // A long pasted prompt is staged on disk in the interactive chat too, so
+    // the clip marker never points at a file that does not exist.
+    activeBigPrompt = null;
+    try {
+      activeBigPrompt = await stageChatPrompt(input, root);
+    } catch (err) {
+      logFailureDetail(root, 'prompt-staging', err);
+      console.log(C.amber(`  Long prompt could not be saved intact: ${safeFailureLine(err, { action: 'prompt staging failed' })}. No model call was made.`));
+      console.log('');
+      continue;
+    }
+    if (activeBigPrompt) console.log(C.dim(`  [input] ${activeBigPrompt.notice}`));
     // From here this prompt is a running task: typed messages queue for
     // after it instead of sitting invisible in the tty buffer.
     startQueueCapture(input);
@@ -20365,6 +20387,7 @@ async function main(workspaceOverride = null) {
         console.log(C.dim(`  [wait] tool running ${secs}s · ctrl-c to stop${long}`));
       },
       reasoning,
+      promptContext: activeBigPrompt,
       metrics,
       // Per-module swarm: real direct route calls (one module per route, no
       // fallback chain inside a single worker) and health-ordered keyless
@@ -20398,6 +20421,7 @@ async function main(workspaceOverride = null) {
       // its turn, so reports never interleave with the next task.
       stopQueueCapture();
       activeWorkStatus = null;
+      activeBigPrompt = null;
       narration.setStatusProvider?.(null);
     }
     state.lastMetrics = metrics;

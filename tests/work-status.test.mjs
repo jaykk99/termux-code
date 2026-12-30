@@ -224,13 +224,13 @@ it('compact live lines are one plain Working/Continuing line, no model or provid
   const ws = createWorkStatus({ stallMs: 100, now: () => 0 });
   ws.beginStep({ step: 3, budget: 200, plan: [{ content: 'reading project files', status: 'in_progress' }] });
   ws.waiting('skipping model because its queue is too long');
-  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Working on it...']);
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Working on it... (0s)']);
   ws.working('Reading src/app.mjs');
-  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Working on reading src/app.mjs...']);
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Working on reading src/app.mjs... (0s)']);
   ws.failed('command failed (exit 1)');
-  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Continuing on it...']);
+  assert.deepEqual(compactWorkStatusLines(ws.snapshot()), ['Continuing... (0s) · switching route']);
   assert.match(ws.lines()[0], /step 3\/200/, 'explicit status retains detailed snapshot');
-      assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Still working on it...']);
+      assert.deepEqual(compactWorkStatusLines({ state: 'stalled', activity: 'queued' }), ['Stalled... (0s)']);
     const longLine = compactWorkStatusLines({ state: 'working', activity: `running check: ${'x'.repeat(140)}` })[0];
     assert.ok(longLine.length <= 100, 'compact status fits 100 columns without terminal soft-wrap');
     assert.ok(!longLine.includes('…...'), 'truncated activity does not double the ellipsis');

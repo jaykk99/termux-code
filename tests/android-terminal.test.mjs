@@ -345,8 +345,8 @@ test('PTY Ctrl-C stops the task, saves a partial checkpoint with next step, and 
     assert.ok(stub.seen.length >= 1, `the scripted task reached the local stand-in gateway\n${rest.join('').slice(-2000)}`);
     const cleanOut = rest.join('\n').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
     assert.match(cleanOut, /Not done yet:/);
-    assert.match(cleanOut, /Next: type continue/);
-    assert.match(cleanOut, /type continue/i);
+    assert.match(cleanOut, /\/resume/);
+    assert.doesNotMatch(cleanOut, /type continue/i);
     assert.doesNotMatch(cleanOut, /Done: all items verified|task complete and verified|Task complete: verified/i);
     assert.match(cleanOut, /Not done yet:|turn was cancelled before finishing/i);
 
