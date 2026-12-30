@@ -105,16 +105,17 @@ test('a daily cap parks the Worker and the next request launches no browser', as
     assert.equal(launches, 1, 'parked request must not launch another browser');
   } else {
     assert.equal(firstBody.rotated, true);
-    assert.equal(firstBody.parked, undefined);
+    assert.equal(firstBody.parked, true);
     assert.match(firstBody.error, /daily limit reached after rotation/i);
     assert.equal(launches, 2, 'one rotation attempt after the initial capped session');
 
     const second = await core.fetch(request());
     const secondBody = await second.json();
     assert.equal(secondBody.capped, true);
+    assert.equal(secondBody.parked, true);
     assert.equal(secondBody.rotated, true);
     assert.match(secondBody.error, /daily limit reached after rotation/i);
-    assert.equal(launches, 4, 'each capped call rotates once, then reports the cap');
+    assert.equal(launches, 2, 'parked requests must not launch another browser');
   }
 });
 

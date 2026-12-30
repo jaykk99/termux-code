@@ -1,10 +1,8 @@
 /**
- * Venice guest park-on-cap (audit 473, superseding endless-guest).
- *
- * One truth: a cap parks the guest route 15 min in Worker, failover
- * and capped state. No session/model rotation, no fresh-session
- * retry, pinned or not. All tests use fake browsers/fetch; no live
- * Worker and no guest credit is touched.
+ * Venice guest cap handling: one fresh-browser retry, then park if the
+ * shared guest allowance remains exhausted. The retry does not rotate IPs
+ * or reset the provider's daily allowance. Tests use fake browsers/fetch;
+ * no live Worker and no guest credit is touched.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -49,7 +47,7 @@ const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
 
 /* ---------------- fake browser / page for the real Worker core ---------------- */
 
-function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
+function makeFakeBrowserFactory({ cap = 8, replyFor = null, sharedQuota = false } = {}) {
   const factory = { launches: 0, totalPrompts: 0, sessions: [], replyFor };
   const textareaProto = {};
   Object.defineProperty(textareaProto, 'value', {
@@ -164,7 +162,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
     });
 
     function refreshBody() {
-      if (!page.reply && session.used >= session.cap) {
+      if (!page.reply && (sharedQuota ? factory.totalPrompts >= cap : session.used >= session.cap)) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
         page.reply = page.bodyText;
         return;
@@ -182,7 +180,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
 
     function send() {
       const prompt = textarea.value || '';
-      if (session.used >= session.cap) {
+      if (sharedQuota ? factory.totalPrompts >= cap : session.used >= session.cap) {
         page.bodyText = 'Daily limit reached. Come back tomorrow.';
         page.reply = page.bodyText;
         return;
@@ -283,7 +281,7 @@ async function postJson(core, body, env = {}) {
 }
 
 
-describe('venice-guest Worker core — cap parks, never rotates (audit473)', () => {
+describe('venice-guest Worker core — one fresh-browser retry, then park', () => {
   it('serves until the cap, then parks; parked requests launch nothing', async () => {
     const factory = makeFakeBrowserFactory({ cap: 2 });
     const core = createVeniceGuestCore({
@@ -328,7 +326,35 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
     }
   });
 
-  it('pinned cap parks with no fresh-session retry', async () => {
+  it('8/day shared guest cap: rotates once, confirms cap persists, then parks', async () => {
+    const factory = makeFakeBrowserFactory({ cap: 8, sharedQuota: true });
+    const core = createVeniceGuestCore({
+      launchBrowser: factory.launchBrowser, timing: fastTiming(), sleep: async () => {},
+    });
+    for (let i = 1; i <= 8; i += 1) {
+      const { data } = await postJson(core, { prompt: `daily prompt ${i}` });
+      assert.equal(data.ok, true, JSON.stringify(data));
+    }
+    assert.equal(factory.totalPrompts, 8);
+    const ninth = await postJson(core, { prompt: 'ninth prompt' });
+    assert.equal(ninth.data.capped, true);
+    assert.equal(ninth.data.rotated, true);
+    assert.equal(ninth.data.parked, true);
+    assert.match(ninth.data.error, /after rotation.*parked/i);
+    assert.equal(factory.launches, 2, 'one initial session plus exactly one fresh-session retry');
+    assert.equal(factory.totalPrompts, 8, 'retry must not count as an accepted guest reply');
+    const launchesAtCap = factory.launches;
+    const tenth = await postJson(core, { prompt: 'tenth prompt' });
+    assert.equal(tenth.data.capped, true);
+    assert.equal(tenth.data.parked, true);
+    assert.equal(factory.launches, launchesAtCap, 'parked requests must not launch more browsers');
+    const health = core.health();
+    assert.equal(health.capStrategy, 'rotate-on-cap');
+    assert.equal(health.rotations, 1);
+    assert.equal(health.capped, true);
+  });
+
+  it('pinned cap gets one fresh-session retry, then parks if still capped', async () => {
     const factory = makeFakeBrowserFactory({ cap: 0 });
     const core = createVeniceGuestCore({
       launchBrowser: factory.launchBrowser, timing: fastTiming(), sleep: async () => {},
@@ -341,9 +367,9 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
       assert.equal(factory.launches, 1, 'one session only, no retry rotation');
     } else {
       assert.equal(data.rotated, true);
-      assert.equal(data.parked, undefined);
+      assert.equal(data.parked, true);
       assert.match(data.error, /daily limit reached after rotation/i);
-      assert.equal(factory.launches, 2, 'pinned call tries one rotation, then reports the cap');
+      assert.equal(factory.launches, 2, 'pinned call tries one rotation, then parks on the shared cap');
     }
   });
 
@@ -381,7 +407,7 @@ describe('termux-code failover — capped guest parks, no sibling walk', () => {
     assert.equal(parks.length, 1);
     assert.equal(parks[0].toModelId, null);
     assert.match(guestSwitchLine({ fromLabel: parks[0].fromLabel, reason: parks[0].reason }),
-      /venice guest capped on .*; guest route parked 15 min \(no rotation\)/);
+      /venice guest capped on .*; one fresh-browser retry exhausted, guest route parked 15 min/);
   });
 
   it('capped errors are quota-classified and park 15 min', async () => {

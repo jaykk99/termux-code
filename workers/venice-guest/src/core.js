@@ -51,8 +51,10 @@ export function createVeniceGuestCore({
   const SUBMIT_RETRY_WAIT_MS = timing.submitRetryWaitMs ?? 2200;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
   const MAX_ROTATIONS_PER_CALL = 1;
+  const CAP_PARK_MS = timing.capParkMs ?? 900000;
   let callCount = 0;
   let rotationCount = 0;
+  let parkUntil = 0;
   let currentBrowser = null;
   let currentPage = null;
   // Warm-session caches (legit speed, same single guest identity):
@@ -662,6 +664,9 @@ export function createVeniceGuestCore({
 
 
   async function attemptWithRotation(env, model, prompt, onDelta) {
+    if (parkUntil > now()) {
+      return { ok: false, capped: true, parked: true, error: "daily limit reached after rotation; parked", retryAfterMs: parkUntil - now() };
+    }
     let rotationsThisCall = 0;
     let result = await runCall(env, model, prompt, onDelta);
     while (result.capped && rotationsThisCall < MAX_ROTATIONS_PER_CALL) {
@@ -671,6 +676,7 @@ export function createVeniceGuestCore({
       result = await runCall(env, model, prompt, onDelta);
     }
     result.rotationsThisCall = rotationsThisCall;
+    if (result.capped) parkUntil = now() + CAP_PARK_MS;
     return result;
   }
 
@@ -683,6 +689,13 @@ export function createVeniceGuestCore({
     const prompt = String(body.prompt || "").slice(0, MAX_PROMPT_CHARS);
     if (!prompt) return json({ ok: false, error: "prompt required" }, 400);
     const wantStream = body.stream === true;
+    if (parkUntil > now()) {
+      return json({ ok: false, capped: true, parked: true, rotated: true,
+        error: "daily limit reached after rotation; parked until cooldown expires",
+        retryAfterMs: parkUntil - now(), cappedUntil: parkUntil,
+        ...(body?.pinned === true ? { pinned: true } : {}) });
+    }
+    if (parkUntil) parkUntil = 0;
     // Cloudflare Browser quota preflight: 600 browser-sec/day free.
     // Exhausted = park immediately, no queue, no launch, no retry into quota.
     if (typeof browserLimits === "function") {
@@ -716,8 +729,8 @@ export function createVeniceGuestCore({
           if (result.capped) {
             return json({
               ok: false, capped: true,
-              error: "daily limit reached after rotation",
-              rotated: true,
+              error: "daily limit reached after rotation; parked until cooldown expires",
+              rotated: true, parked: true, retryAfterMs: parkUntil - now(), cappedUntil: parkUntil,
               ...(body?.pinned === true ? { pinned: true } : {}),
             });
           }
@@ -750,8 +763,8 @@ export function createVeniceGuestCore({
           if (result.capped) {
             await send({
               ok: false, capped: true,
-              error: "daily limit reached after rotation",
-              rotated: true,
+              error: "daily limit reached after rotation; parked until cooldown expires",
+              rotated: true, parked: true, retryAfterMs: parkUntil - now(), cappedUntil: parkUntil,
             });
           } else if (!result.ok) {
             await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
@@ -793,6 +806,10 @@ export function createVeniceGuestCore({
         model: DEFAULT_MODEL_ID,
         models: modelList(),
         capStrategy: "rotate-on-cap",
+        capParkMs: CAP_PARK_MS,
+        parked: parkUntil > now(),
+        retryAfterMs: Math.max(0, parkUntil - now()),
+        cappedUntil: parkUntil || null,
         rotations: rotationCount,
         callCount,
         queueDepth,
@@ -816,6 +833,9 @@ export function createVeniceGuestCore({
   function health() {
     return {
       capStrategy: "rotate-on-cap",
+      capped: parkUntil > now(),
+      cappedUntil: parkUntil || null,
+      retryAfterMs: Math.max(0, parkUntil - now()),
       rotations: rotationCount,
       callCount,
     };
