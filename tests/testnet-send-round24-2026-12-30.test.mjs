@@ -13,7 +13,7 @@ import {
   signTestnetTx, receiptState, sendTestnetTransaction, formatTestnetSendLines,
   createTestnetKeyFile, resolveTestnetRpc, recoverAddressFromSignature,
 } from '../lib/testnet-tx.mjs';
-import { runMoneyTool } from '../lib/money.mjs';
+import { runMoneyTool, keccak256 } from '../lib/money.mjs';
 
 const KEY = '0x' + '1'.padStart(64, '0');
 const FROM = '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf';
@@ -30,7 +30,7 @@ function fakeRpc(handlers = {}) {
     eth_getBalance: () => '0x2386f26fc10000', // 0.01 ETH
     eth_getTransactionCount: () => '0x5',
     eth_gasPrice: () => '0x3b9aca00',
-    eth_sendRawTransaction: (params) => '0x' + crypto.createHash('keccak-256').update(Buffer.from(String(params[0]).slice(2), 'hex')).digest('hex'),
+    eth_sendRawTransaction: (params) => '0x' + keccak256(Buffer.from(String(params[0]).slice(2), 'hex')),
     eth_getTransactionReceipt: (params) => {
       receiptCalls += 1;
       const hash = String(params[0]);
@@ -123,7 +123,7 @@ test('round24 testnet-tx: fake RPC send builds, signs, broadcasts and polls to c
     assert.match(res.transaction.txHash, /^0x[0-9a-f]{64}$/);
     const sent = fake.calls.find((c) => c.method === 'eth_sendRawTransaction');
     assert.ok(sent, 'raw tx was broadcast');
-    assert.equal(crypto.createHash('keccak-256').update(Buffer.from(sent.params[0].slice(2), 'hex')).digest('hex'), res.transaction.txHash.slice(2));
+    assert.equal(keccak256(Buffer.from(sent.params[0].slice(2), 'hex')), res.transaction.txHash.slice(2));
     assert.ok(!JSON.stringify(res).includes(KEY.slice(2)), 'private key never appears in result');
     const lines = formatTestnetSendLines(res);
     assert.match(lines[0], /^Chain read \(base-sepolia\):/);

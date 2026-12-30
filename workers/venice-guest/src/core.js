@@ -18,8 +18,13 @@ import {
  * route never emitted a token), the sibling navigated the shared
  * page to the other flow, DeepSeek scraped an empty page for the
  * full reply wait and GLM died with a worker I/O 502 (live
- * 2026-12-29). Serializing is also the cap-honest shape: one guest
- * budget, one call at a time, park on cap, no rotation of any kind.
+ * 2026-12-29). Serializing keeps one call at a time.
+ *
+ * On a guest daily cap the Worker now ROTATES: it disposes the
+ * current browser and launches a fresh one (new session) and
+ * retries once. Venice tracks the Worker egress IP, so a fresh
+ * browser on the same IP may still be capped; rotation is
+ * attempted anyway.
  */
 export function createVeniceGuestCore({
   launchBrowser,
@@ -45,10 +50,11 @@ export function createVeniceGuestCore({
   const SUBMIT_WAIT_MS = timing.submitWaitMs ?? 800;
   const SUBMIT_RETRY_WAIT_MS = timing.submitRetryWaitMs ?? 2200;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
+  const MAX_ROTATIONS_PER_CALL = 1;
   let callCount = 0;
+  let rotationCount = 0;
   let currentBrowser = null;
   let currentPage = null;
-  let parkUntil = 0;
   // Warm-session caches (legit speed, same single guest identity):
   // the page URL + verified model selection survive between calls
   // inside the keep_alive window, so a repeat call skips navigation
@@ -57,7 +63,7 @@ export function createVeniceGuestCore({
   let warmModelId = null;
   // MutationObserver push binding: exposed once per page, dispatching
   // to whichever call's watcher is live (serialized queue = at most
-  // one). Same single guest identity, no rotation of any kind.
+  // one). Cleared on dispose; rotation launches a fresh browser on cap.
   const boundPages = new WeakSet();
   let currentWatcher = null;
   let queue = Promise.resolve();
@@ -614,7 +620,7 @@ export function createVeniceGuestCore({
         watcher.stop(); watcher = null;
         if (!result.ok && !result.capped) await disposeBrowser();
         if (result.capped) {
-          parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
+          // Rotate: dispose so the next ensureBrowser launches fresh.
           await disposeBrowser();
         }
         return result;
@@ -651,19 +657,23 @@ export function createVeniceGuestCore({
     return { payload, status: rateLimited ? 429 : 502, headers };
   }
 
+
+  async function attemptWithRotation(env, model, prompt, onDelta) {
+    let rotationsThisCall = 0;
+    let result = await runCall(env, model, prompt, onDelta);
+    while (result.capped && rotationsThisCall < MAX_ROTATIONS_PER_CALL) {
+      rotationsThisCall += 1;
+      rotationCount += 1;
+      await sleepImpl(1500);
+      result = await runCall(env, model, prompt, onDelta);
+    }
+    result.rotationsThisCall = rotationsThisCall;
+    return result;
+  }
+
   async function handlePost(request, env) {
     let body;
     try { body = await request.json(); } catch { body = {}; }
-    if (parkUntil > now()) {
-      return json({
-        ok: false, capped: true, parked: true,
-        error: "daily limit reached; parked 15 min (no rotation)",
-        retryAfterMs: Math.max(0, parkUntil - now()),
-        cappedUntil: parkUntil || null,
-        ...(body?.pinned === true ? { pinned: true } : {}),
-      });
-    }
-    if (parkUntil) parkUntil = 0;
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
     const model = modelMeta(modelId);
@@ -679,13 +689,12 @@ export function createVeniceGuestCore({
       const started = now();
       if (!wantStream) {
         try {
-          const result = await runCall(env, model, prompt, null);
+          const result = await attemptWithRotation(env, model, prompt, null);
           if (result.capped) {
             return json({
-              ok: false, capped: true, parked: parkUntil > now(),
-              error: `${result.error}; parked 15 min (no rotation)`,
-              retryAfterMs: Math.max(0, parkUntil - now()),
-              cappedUntil: parkUntil || null,
+              ok: false, capped: true,
+              error: "daily limit reached after rotation",
+              rotated: true,
               ...(body?.pinned === true ? { pinned: true } : {}),
             });
           }
@@ -712,12 +721,12 @@ export function createVeniceGuestCore({
       const send = (obj) => writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
       const done = (async () => {
         try {
-          const result = await runCall(env, model, prompt, (delta) => { void send({ delta }); });
+          const result = await attemptWithRotation(env, model, prompt, (delta) => { void send({ delta }); });
           if (result.capped) {
             await send({
-              ok: false, capped: true, parked: parkUntil > now(),
-              error: `${result.error}; parked 15 min (no rotation)`,
-              retryAfterMs: Math.max(0, parkUntil - now()), cappedUntil: parkUntil || null,
+              ok: false, capped: true,
+              error: "daily limit reached after rotation",
+              rotated: true,
             });
           } else if (!result.ok) {
             await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
@@ -757,11 +766,8 @@ export function createVeniceGuestCore({
         service: "venice-guest",
         model: DEFAULT_MODEL_ID,
         models: modelList(),
-        capStrategy: "park-on-cap",
-        capParkMs: Math.max(0, Number(timing.capParkMs) || 0),
-        parked: parkUntil > now(),
-        retryAfterMs: Math.max(0, parkUntil - now()),
-        cappedUntil: parkUntil || null,
+        capStrategy: "rotate-on-cap",
+        rotations: rotationCount,
         callCount,
         serialized: true,
         streaming: true,
@@ -782,9 +788,8 @@ export function createVeniceGuestCore({
 
   function health() {
     return {
-      capped: parkUntil > now(),
-      capStrategy: "park-on-cap",
-      cappedUntil: parkUntil || null,
+      capStrategy: "rotate-on-cap",
+      rotations: rotationCount,
       callCount,
     };
   }
