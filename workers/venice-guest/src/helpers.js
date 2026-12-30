@@ -26,7 +26,11 @@ export const WORKER_TIMING = Object.freeze({
   replyWaitMs: 150000,
   pollMs: 700,
   stablePolls: 3,
-  keepAliveMs: 600000,
+  // Workers Free Browser Run: 10 browser-minutes/day total, 3 concurrent,
+  // 1 new browser/20s. A 10-min keep_alive warm browser burns the whole
+  // day idle and hogs a concurrent slot across isolates (live 429s
+  // 2026-12-30). 60s warm window only.
+  keepAliveMs: 60000,
   sessionIdleMs: 0,
   rateLimitCooldownMs: 60000,
   replyRetries: 1,

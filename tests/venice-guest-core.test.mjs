@@ -219,3 +219,23 @@ test('pre-submit browser failure retries once, then succeeds', async () => {
   assert.equal((await response.json()).ok, true);
   assert.equal(launches, 2);
 });
+
+test('browser launches are paced 20s apart (Workers Free acquisition limit)', async () => {
+  const sleeps = [];
+  let launches = 0;
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => {
+      launches += 1;
+      if (launches === 1) throw new Error('worker I/O error');
+      return fakeBrowser();
+    },
+    timing: fastTiming,
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt }),
+  }));
+  assert.equal((await response.json()).ok, true);
+  assert.ok(sleeps.some((ms) => ms > 15000 && ms <= 20000), `expected a ~20s launch pace, got ${sleeps.join(',')}`);
+});
