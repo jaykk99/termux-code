@@ -16,14 +16,20 @@ test('picker + resolve virtual',async()=>{
  assert.ok(defaultModelRows([ds,glm]).some(m=>m.id==='venice-two'));
  assert.equal((await resolveModel('venice-two')).provider,'venice-two');
 });
-test('hedged race first token wins, loser aborted, cap stops sibling',async()=>{
- let aborted=false;
- const out=await raceVeniceTwo([ds,glm],async(m,{signal,onToken})=>{
-   if(m===ds){signal.addEventListener('abort',()=>aborted=true); await new Promise(r=>setTimeout(r,50)); return {text:'ds'};}
+test('sequential: sibling only after lead fails, never concurrent, cap stops sibling',async()=>{
+ const order=[]; let active=0, maxActive=0;
+ const out=await raceVeniceTwo([ds,glm],async(m,{onToken})=>{
+   active++; maxActive=Math.max(maxActive,active); order.push(m.id);
+   await new Promise(r=>setTimeout(r,10)); active--;
+   if(m===ds) throw new Error('empty reply');
    onToken('g'); return {text:'glm'};
- },{hedgeMs:5});
- assert.equal(out.model,glm); assert.equal(aborted,true);
+ },{hedgeMs:1});
+ assert.equal(out.model,glm); assert.deepEqual(order,[ds.id,glm.id]); assert.equal(maxActive,1);
+ // Slow lead success: sibling never starts (shared page/budget).
  let calls=0;
+ const slow=await raceVeniceTwo([ds,glm],async(m)=>{calls++; await new Promise(r=>setTimeout(r,30)); return {text:m.id};},{hedgeMs:1});
+ assert.equal(slow.model,ds); assert.equal(calls,1);
+ calls=0;
  await assert.rejects(raceVeniceTwo([ds,glm],async()=>{calls++; throw new Error('daily cap reached 429');},{hedgeMs:1}),/cap/);
  assert.equal(calls,1);
 });

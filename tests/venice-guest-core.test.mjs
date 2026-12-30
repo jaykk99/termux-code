@@ -10,23 +10,29 @@ const pageText = [
   'Get Pro Access', '', 'GLM 4.7 Flash Heretic',
 ].join('\n');
 
-function fakeBrowser(replyText = pageText) {
+function fakeBrowser(replyText = pageText, opts = {}) {
+  let submitted = false;
+  let navigations = 0;
   const page = {
-    keyboard: { press: async () => {} },
+    keyboard: { press: async () => { submitted = true; }, insertText: async () => {} },
     setViewport: async () => {},
     setUserAgent: async () => {},
     emulateTimezone: async () => {},
     setExtraHTTPHeaders: async () => {},
-    goto: async () => {},
-    evaluate: async (fn) => {
+    goto: async () => { submitted = false; navigations += 1; if (opts.onGoto) await opts.onGoto(navigations); },
+    evaluate: async (fn, arg) => {
       const source = String(fn);
+      if (source.includes('cleared')) return { cleared: submitted, rendered: submitted, hasBox: true };
+      if (source.includes('document.body')) return submitted ? replyText : 'Search\nChats';
+      if (source.includes('aria-haspopup')) return { selected: true };
+      if (source.includes('HTMLTextAreaElement')) return { ok: true, length: String(arg || '').length };
       if (source.includes('querySelector("textarea, [contenteditable], input[type=text]")')) return true;
-      if (source.includes('querySelectorAll("[data-message]')) return replyText;
       return undefined;
     },
   };
   return { newPage: async () => page, close: async () => {} };
 }
+const fastTiming = { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 500, pollMs: 1, stablePolls: 2, keepAliveMs: 600000, capParkMs: 900000 };
 
 test('Worker advertises the current two-model catalogue', async () => {
   const core = createVeniceGuestCore({ launchBrowser: async () => fakeBrowser() });
@@ -44,7 +50,7 @@ test('Worker advertises the current two-model catalogue', async () => {
 test('classic GLM response is cleaned before returning to Termux-Code', async () => {
   const core = createVeniceGuestCore({
     launchBrowser: async () => fakeBrowser(),
-    timing: { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 100, pollMs: 1, stablePolls: 2, keepAliveMs: 600000 },
+    timing: fastTiming,
     sleep: async () => {},
   });
   const response = await core.fetch(new Request('https://worker.test/', {
@@ -65,7 +71,7 @@ test('a daily cap parks the Worker and the next request launches no browser', as
   const capText = 'Daily limit reached. Come back tomorrow.';
   const core = createVeniceGuestCore({
     launchBrowser: async () => { launches += 1; return fakeBrowser(capText); },
-    timing: { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 100, pollMs: 1, stablePolls: 2, keepAliveMs: 600000, capParkMs: 900000 },
+    timing: fastTiming,
     now: () => 1000,
     sleep: async () => {},
   });
@@ -98,7 +104,7 @@ test('agent DeepSeek response is cleaned without classic-page assumptions', asyn
   ].join('\n');
   const core = createVeniceGuestCore({
     launchBrowser: async () => fakeBrowser(deepseekText),
-    timing: { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 100, pollMs: 1, stablePolls: 2, keepAliveMs: 600000, capParkMs: 900000 },
+    timing: fastTiming,
     sleep: async () => {},
   });
   const response = await core.fetch(new Request('https://worker.test/', {
@@ -114,8 +120,10 @@ test('agent DeepSeek response is cleaned without classic-page assumptions', asyn
 
 
 test('browser acquisition 429 returns a retryable response instead of Worker 1101', async () => {
+  let launches = 0;
   const core = createVeniceGuestCore({
     launchBrowser: async () => {
+      launches += 1;
       const error = new Error('Unable to create new browser: code: 429: message: Rate limit exceeded');
       error.code = 429;
       throw error;
@@ -134,6 +142,100 @@ test('browser acquisition 429 returns a retryable response instead of Worker 110
   assert.equal(body.rateLimited, true);
   assert.equal(body.pinned, true);
   assert.equal(body.retryAfterMs, 20_000);
+  assert.match(body.error, /rate limit exceeded/i);
   assert.equal(body.rateLimitedUntil, 30_000);
   assert.equal(body.capped, undefined);
+  assert.equal(launches, 1, 'rate-limited launch must not retry into the limit');
+});
+
+test('empty reply is a 502 failure, never ok:true', async () => {
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser('Search\nChats'),
+    timing: { ...fastTiming, replyWaitMs: 30 },
+    sleep: async () => {},
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt }),
+  }));
+  const body = await response.json();
+  assert.equal(response.status, 502);
+  assert.equal(body.ok, false);
+  assert.match(body.error, /no reply/);
+  assert.equal(body.retryable, true);
+});
+
+test('concurrent POSTs serialize on the shared page (venice-two regression)', async () => {
+  let active = 0; let maxActive = 0;
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser(pageText, {
+      onGoto: async () => { active += 1; maxActive = Math.max(maxActive, active); await new Promise((r) => setTimeout(r, 25)); active -= 1; },
+    }),
+    timing: fastTiming,
+    sleep: async () => {},
+  });
+  const req = (model) => core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model, prompt }),
+  }));
+  const [a, b] = await Promise.all([req('deepseek-v4-1-flash-uncensored'), req('olafangensan-glm-4.7-flash-heretic')]);
+  assert.equal((await a.json()).ok, true);
+  assert.equal((await b.json()).ok, true);
+  assert.equal(maxActive, 1, 'second call must not navigate the shared page mid-reply');
+});
+
+test('stream:true answers SSE deltas then done with ttft', async () => {
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser(),
+    timing: fastTiming,
+    sleep: async () => {},
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'olafangensan-glm-4.7-flash-heretic', prompt, stream: true }),
+  }));
+  assert.match(response.headers.get('content-type'), /text\/event-stream/);
+  const text = await response.text();
+  assert.match(text, /"delta":"PONG"/);
+  assert.match(text, /"done":true/);
+  assert.match(text, /"ttftMs":/);
+});
+
+test('pre-submit browser failure retries once, then succeeds', async () => {
+  let launches = 0;
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => {
+      launches += 1;
+      if (launches === 1) throw new Error('worker I/O error');
+      return fakeBrowser();
+    },
+    timing: fastTiming,
+    sleep: async () => {},
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'olafangensan-glm-4.7-flash-heretic', prompt }),
+  }));
+  assert.equal((await response.json()).ok, true);
+  assert.equal(launches, 2);
+});
+
+test('browser launches are paced 20s apart (Workers Free acquisition limit)', async () => {
+  const sleeps = [];
+  let launches = 0;
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => {
+      launches += 1;
+      if (launches === 1) throw new Error('worker I/O error');
+      return fakeBrowser();
+    },
+    timing: fastTiming,
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt }),
+  }));
+  assert.equal((await response.json()).ok, true);
+  assert.ok(sleeps.some((ms) => ms > 15000 && ms <= 20000), `expected a ~20s launch pace, got ${sleeps.join(',')}`);
 });

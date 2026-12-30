@@ -6,4 +6,5 @@ import { createVeniceGuestCore } from "./core.js";
 // same endpoint can be tested with a fake browser and no guest credit spent.
 export default createVeniceGuestCore({
   launchBrowser: (env, opts) => puppeteer.launch(env.BROWSER, opts),
+  browserLimits: (env) => puppeteer.limits(env.BROWSER),
 });
