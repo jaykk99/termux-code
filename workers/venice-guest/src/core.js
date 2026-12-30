@@ -190,7 +190,7 @@ export function createVeniceGuestCore({
       await disposeBrowser();
       const message = String(err?.message || err || "Worker request failed").slice(0, 400);
       const code = Number(err?.status || err?.code || 0);
-      const rateLimited = code === 429 || /code:\\s*429|rate limit exceeded|browser time limit exceeded/i.test(message);
+      const rateLimited = code === 429 || /code:\s*429|rate limit exceeded|browser time limit exceeded/i.test(message);
       const retryAfterMs = rateLimited
         ? Math.max(1000, Number(err?.retryAfterMs) || 20_000)
         : 0;
