@@ -35,6 +35,21 @@ export const WORKER_TIMING = Object.freeze({
   bootPollMs: 100,
   submitPollMs: 120,
   selectPollMs: 150,
+  // Observer streaming (2026-12-30 round 2): an in-page
+  // MutationObserver pushes body-text deltas the moment Venice
+  // paints them, so TTFT is no longer quantized to the 120ms scrape
+  // poll and the first SSE delta leaves immediately. Polling stays
+  // only as a 1s safety net (missed mutation) and as the fallback
+  // when exposeFunction is unavailable. Once the page stops
+  // showing a generating/stop control, a 350ms stable window ends
+  // the reply instead of the full 600ms tail; while generating (or
+  // in poll fallback) the 600ms window still applies, so a mid-
+  // generation pause is not truncated on a missing indicator alone
+  // beyond that shorter window.
+  safetyPollMs: 1000,
+  stableDoneMs: 350,
+  submitWaitMs: 800,
+  submitRetryWaitMs: 2200,
   // Workers Free Browser Run: 10 browser-minutes/day total, 3 concurrent,
   // 1 new browser/20s. A 10-min keep_alive warm browser burns the whole
   // day idle and hogs a concurrent slot across isolates (live 429s
