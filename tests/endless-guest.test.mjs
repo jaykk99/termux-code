@@ -369,9 +369,9 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
       assert.equal(factory.launches, 1, 'one session only, no retry rotation');
     } else {
       assert.equal(data.rotated, true);
-      assert.equal(data.parked, undefined);
+      assert.equal(data.parked, true);
       assert.match(data.error, /daily limit reached after rotation/i);
-      assert.equal(factory.launches, 2, 'pinned call tries one rotation, then reports the cap');
+      assert.equal(factory.launches, 2, 'pinned call tries one rotation, then parks on the shared cap');
     }
   });
 
