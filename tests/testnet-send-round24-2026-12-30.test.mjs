@@ -11,7 +11,7 @@ import path from 'node:path';
 import {
   TESTNET_CHAINS, addressFromPrivateKey, validateEvmAddress, parseEthToWei,
   signTestnetTx, receiptState, sendTestnetTransaction, formatTestnetSendLines,
-  createTestnetKeyFile, resolveTestnetRpc, recoverAddressFromSignature,
+  createTestnetKeyFile, privateKeyHexFromEcdh, resolveTestnetRpc, recoverAddressFromSignature,
 } from '../lib/testnet-tx.mjs';
 import { runMoneyTool, keccak256 } from '../lib/money.mjs';
 
@@ -183,6 +183,14 @@ test('round24 testnet-tx: pending timeout, reverted, insufficient funds and main
 
     const generated = await createTestnetKeyFile(path.join(dir, 'generated-key'));
     assert.match(generated.address, /^0x[0-9a-fA-F]{40}$/);
+    const shortKey = await createTestnetKeyFile(path.join(dir, 'short-key'), {
+      createEcdh: () => ({ generateKeys() {}, getPrivateKey: () => Buffer.from('11'.repeat(31), 'hex') }),
+    });
+    const shortText = (await fs.readFile(shortKey.file, 'utf8')).trim();
+    assert.equal(shortText.length, 64, '31-byte key is padded to 32 bytes (64 hex chars)');
+    assert.equal(shortText, '11'.repeat(31).padStart(64, '0'));
+    assert.equal(privateKeyHexFromEcdh({ getPrivateKey: () => Buffer.from('11'.repeat(31), 'hex') }), shortText);
+    assert.match(shortKey.address, /^0x[0-9a-fA-F]{40}$/);
     assert.equal(Object.hasOwn(generated, 'privateKey'), false, 'generator never returns key material');
     const stat = await fs.stat(generated.file);
     assert.equal(stat.mode & 0o077, 0, 'generated key file is mode 0600');

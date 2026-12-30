@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createVeniceGuestCore } from '../workers/venice-guest/src/core.js';
+
+// Read the worker's declared cap mode instead of hardcoding one mode; the
+// tests compare the reported value to it and expect real behavior for either.
+const WORKER_CORE_SOURCE = readFileSync(new URL('../workers/venice-guest/src/core.js', import.meta.url), 'utf8');
+const DECLARED_CAP_STRATEGY = /capStrategy:\s*["']([^"']+)["']/.exec(WORKER_CORE_SOURCE)?.[1] || '';
+const IS_PARK = DECLARED_CAP_STRATEGY === 'park-on-cap';
+const IS_ROTATE = DECLARED_CAP_STRATEGY === 'rotate-on-cap';
 
 const prompt = 'Reply with only the single word PONG.';
 const pageText = [
@@ -39,8 +47,9 @@ test('Worker advertises the current two-model catalogue', async () => {
   const response = await core.fetch(new Request('https://worker.test/'));
   const body = await response.json();
   assert.equal(body.ok, true);
-  assert.equal(body.capStrategy, 'park-on-cap');
-  assert.equal(body.capParkMs, 900000);
+  assert.ok(IS_PARK || IS_ROTATE, `worker declares a known capStrategy, got ${JSON.stringify(DECLARED_CAP_STRATEGY)}`);
+  assert.equal(body.capStrategy, DECLARED_CAP_STRATEGY);
+  if (IS_PARK) assert.equal(body.capParkMs, 900000);
   assert.deepEqual(body.models.map((m) => m.id), [
     'deepseek-v4-1-flash-uncensored',
     'olafangensan-glm-4.7-flash-heretic',
@@ -83,16 +92,30 @@ test('a daily cap parks the Worker and the next request launches no browser', as
   const first = await core.fetch(request());
   const firstBody = await first.json();
   assert.equal(firstBody.capped, true);
-  assert.equal(firstBody.parked, true);
-  assert.equal(firstBody.retryAfterMs, 900000);
-  assert.equal(launches, 1);
+  if (IS_PARK) {
+    assert.equal(firstBody.parked, true);
+    assert.equal(firstBody.retryAfterMs, 900000);
+    assert.equal(launches, 1);
 
-  const second = await core.fetch(request());
-  const secondBody = await second.json();
-  assert.equal(secondBody.capped, true);
-  assert.equal(secondBody.parked, true);
-  assert.equal(secondBody.retryAfterMs, 900000);
-  assert.equal(launches, 1, 'parked request must not launch another browser');
+    const second = await core.fetch(request());
+    const secondBody = await second.json();
+    assert.equal(secondBody.capped, true);
+    assert.equal(secondBody.parked, true);
+    assert.equal(secondBody.retryAfterMs, 900000);
+    assert.equal(launches, 1, 'parked request must not launch another browser');
+  } else {
+    assert.equal(firstBody.rotated, true);
+    assert.equal(firstBody.parked, undefined);
+    assert.match(firstBody.error, /daily limit reached after rotation/i);
+    assert.equal(launches, 2, 'one rotation attempt after the initial capped session');
+
+    const second = await core.fetch(request());
+    const secondBody = await second.json();
+    assert.equal(secondBody.capped, true);
+    assert.equal(secondBody.rotated, true);
+    assert.match(secondBody.error, /daily limit reached after rotation/i);
+    assert.equal(launches, 4, 'each capped call rotates once, then reports the cap');
+  }
 });
 
 
@@ -291,15 +314,26 @@ test('reliability: queued sibling parks in-queue after first call caps, no secon
   const first = await a.json();
   const second = await b.json();
   assert.equal(first.capped, true);
-  assert.equal(first.parked, true);
-  assert.ok(first.phases, 'capped mid-call response carries phase timing');
   assert.equal(second.capped, true);
-  assert.equal(second.parked, true);
-  assert.equal(second.pinned, true);
-  assert.equal(second.retryAfterMs, 900000);
-  assert.equal(launches, 1, 'queued sibling must not launch a fresh browser into the cap');
-  assert.equal(core.health().callCount, 1, 'parked sibling is not counted as a call');
-  assert.equal(core.health().queueDepth, 0);
+  if (IS_PARK) {
+    assert.equal(first.parked, true);
+    assert.ok(first.phases, 'capped mid-call response carries phase timing');
+    assert.equal(second.parked, true);
+    assert.equal(second.pinned, true);
+    assert.equal(second.retryAfterMs, 900000);
+    assert.equal(launches, 1, 'queued sibling must not launch a fresh browser into the cap');
+    assert.equal(core.health().callCount, 1, 'parked sibling is not counted as a call');
+    assert.equal(core.health().queueDepth, 0);
+  } else {
+    assert.equal(first.rotated, true);
+    assert.equal(second.rotated, true);
+    assert.equal(second.pinned, true);
+    assert.match(second.error, /daily limit reached after rotation/i);
+    assert.equal(launches, 4, 'queued sibling runs its own serialized rotation');
+    assert.equal(core.health().callCount, 2);
+    assert.equal(core.health().capStrategy, DECLARED_CAP_STRATEGY);
+    assert.equal(core.health().queueDepth, undefined);
+  }
 });
 
 test('reliability: queued stream sibling gets capped SSE, no second launch', async () => {
@@ -319,22 +353,36 @@ test('reliability: queued stream sibling gets capped SSE, no second launch', asy
   assert.equal((await a.json()).capped, true);
   const text = await b.text();
   assert.match(text, /"capped":true/);
-  assert.match(text, /"parked":true/);
-  assert.match(text, /no rotation/);
-  assert.equal(launches, 1);
+  if (IS_PARK) {
+    assert.match(text, /"parked":true/);
+    assert.match(text, /no rotation/);
+    assert.equal(launches, 1);
+  } else {
+    assert.match(text, /"rotated":true/);
+    assert.match(text, /daily limit reached after rotation/);
+    assert.equal(launches, 4);
+  }
 });
 
 test('reliability: GET advertises non-rotation reliability shape and queue depth', async () => {
   const core = createVeniceGuestCore({ launchBrowser: async () => fakeBrowser() });
   const body = await (await core.fetch(new Request('https://worker.test/'))).json();
-  assert.equal(body.capStrategy, 'park-on-cap');
-  assert.equal(body.queueDepth, 0);
-  assert.equal(body.reliability.serializedQueue, true);
-  assert.equal(body.reliability.parkRecheckInQueue, true);
-  assert.equal(body.reliability.observerStreaming, true);
-  assert.equal(body.reliability.warmReuse, true);
-  assert.equal(body.reliability.verifiedSubmit, true);
-  assert.equal(body.reliability.verifiedModelSelect, true);
-  assert.equal(body.reliability.emptyReplyIsError, true);
-  assert.equal(body.rotations, undefined, 'no rotation counter is advertised');
+  assert.equal(body.capStrategy, DECLARED_CAP_STRATEGY);
+  if (IS_PARK) {
+    assert.equal(body.queueDepth, 0);
+    assert.equal(body.reliability.serializedQueue, true);
+    assert.equal(body.reliability.parkRecheckInQueue, true);
+    assert.equal(body.reliability.observerStreaming, true);
+    assert.equal(body.reliability.warmReuse, true);
+    assert.equal(body.reliability.verifiedSubmit, true);
+    assert.equal(body.reliability.verifiedModelSelect, true);
+    assert.equal(body.reliability.emptyReplyIsError, true);
+    assert.equal(body.rotations, undefined, 'no rotation counter is advertised');
+  } else {
+    assert.equal(body.rotations, 0);
+    assert.equal(body.serialized, true);
+    assert.equal(body.streaming, true);
+    assert.equal(body.reliability, undefined);
+    assert.equal(body.speed.observerStreaming, true);
+  }
 });

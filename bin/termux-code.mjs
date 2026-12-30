@@ -194,7 +194,7 @@ async function timedCheckFinishDeliverables(...args) {
 }
 import { LoopBreaker, RepeatedEditGuard, loopBreakerNote, loopPlainLine, repeatedEditHoldNote, stderrTailOf, isRelevantProgressWrite } from '../lib/loop-breaker.mjs';
 import { RepeatedActionGuard, NoProgressGuard, NO_PROGRESS_STEPS_DEFAULT, buildTestFailureFeedback, parseTestFailure, callFingerprint } from '../lib/action-guards.mjs';
-import { runFinishRepairPhase, repairStepBudget } from '../lib/finish-repair.mjs';
+import { runFinishRepairPhase, repairStepBudget, buildLocalEvidenceAnswer, extractTestCounts } from '../lib/finish-repair.mjs';
 import { NOTES_PATH, applySelfCheckToNotes, buildThinkingNotes, evaluateAnswerChecklist, evaluateRequestLines, formatUnmetLines, readThinkingNotes, thinkingNotesPrompt, thinkingNotesSummary, writeThinkingNotes } from '../lib/thinking-system.mjs';
 import { verifyEachItemReminder } from '../lib/turn-quality.mjs';
 import { applyBatchLimits } from '../lib/batch-limit.mjs';
@@ -1760,6 +1760,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   let verifyTimeoutDiagnosed = false;
   let observedCheck = null;
   let observedCheckCommand = null;
+  let lastToolCheckOutput = '';
+  let lastToolCheckCommand = '';
   // Explicit local test requests are independent: an exit 0 on one command
   // does not resolve another command's failed result.
   const incompleteLocalChecks = new Map();
@@ -3907,7 +3909,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const budgetSpent = () =>
     (modelDeadlineMs !== null && now() >= modelDeadlineMs) || agent.abortSignal?.aborted === true;
   const stopForBudget = async () => {
-    if (agent.abortSignal?.aborted && (deadlineMs === null || now() < deadlineMs)) {
+    const budgetAbort = agent.abortSignal?.aborted === true &&
+      (agent.abortSignal?.reason?.code === 'TC_BUILD_BUDGET' || agent.abortSignal?.reason?.message === 'build wall-clock budget reached');
+    if (agent.abortSignal?.aborted && !budgetAbort && (deadlineMs === null || now() < deadlineMs)) {
       metrics.stopReason = 'cancelled';
       if (!cleanScreen) console.log(C.dim('  [interrupt] Turn cancelled; the session is still here.'));
       await reportTaskCheckpoint('cancelled');
@@ -3915,7 +3919,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     // Reserved proof slice: model work stops here; run the independent check
     // on the final files and conclude verified only if it really passes.
-    if (inProofWindow() && !proofSliceRan && (deadlineMs === null || now() < deadlineMs)) {
+    if (!budgetAbort && inProofWindow() && !proofSliceRan && (deadlineMs === null || now() < deadlineMs)) {
       proofSliceRan = true;
       metrics.proofSlice = {
         reserveMs: proofReserveMs,
@@ -3979,11 +3983,14 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const resumePath = agent.oneShot
       ? (agent.sessionId
         ? `termux-code --resume ${agent.sessionId} -p "continue"`
-        : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
+        : 're-run the same prompt in this workspace with a larger --build-budget (or /resume in a session; saved checkpoint)')
       : 'resume in this session, or rerun with a larger --build-budget';
     const carried = agent.carriedFacts || {};
     const budgetFacts = {
       ...metrics,
+      currentStep: metrics.currentStep,
+      stepBudget: metrics.stepBudget,
+      currentStepLabel: metrics.currentStepLabel,
       summaryFiles: [...(carried.summaryFiles || []), ...(metrics.summaryFiles || [])],
       summaryChecks: [...(carried.summaryChecks || []), ...(metrics.summaryChecks || [])],
       summaryPlan: (metrics.summaryPlan || []).length ? metrics.summaryPlan : (carried.summaryPlan || []),
@@ -5675,7 +5682,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (gaps.length) metrics.remainingDeliverables = [...new Set([...(metrics.remainingDeliverables || []), ...gaps])];
     } catch { /* report enrichment only; the stop itself stands */ }
   };
-  const concludeVerifiedIfDone = async (why, { allowOpenTodos = false, trustHarnessVerify = false } = {}) => {
+  const concludeVerifiedIfDone = async (why, { allowOpenTodos = false, trustHarnessVerify = false, summaryOverride = null } = {}) => {
     const finishGatePrompt = Boolean(root && !agent.isSubagent && !chatIntent.chat &&
       hasFinishContract(originalRequest, stagedPromptContext));
     const verifiedNow = verifiedDoneNow(allowOpenTodos);
@@ -5767,9 +5774,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       metrics.verification = 'failed';
       return null;
     }
-    const summary = finishGate && !verifiedNow
+    const summary = summaryOverride || (finishGate && !verifiedNow
       ? `Done. Deterministic finish checks passed for: ${(finishGate.deliverables || []).join(', ') || [...changed].join(', ')}.`
-      : `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
+      : `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`);
     delete metrics.unverified;
     if (trustHarnessVerify) delete metrics.sawUnfinishedReply;
     metrics.verification = 'passed';
@@ -6171,6 +6178,115 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     }
     return null;
   };
+  // Round 27: a green independent check on the final files is enough to end
+  // the turn. Runs the detected/configured test command before another
+  // provider call; when all tests pass and the check is clean, the turn ends
+  // done/verified from local evidence (files, command, counts, what it does)
+  // with zero further model calls. A failed check is cached by file
+  // signature so the loop does not rerun it until an edit lands.
+  let lastLocalEvidenceFailSig = null;
+  let lastLocalEvidencePassSig = null;
+  let lastLocalEvidencePassCommand = '';
+  let lastLocalEvidencePassOutput = '';
+  let lastLocalEvidenceGateSig = null;
+  const finishFromLocalTestEvidence = async (why = 'from passing local tests') => {
+    if (!root || chatIntent.chat || agent.isSubagent || researchOnlyNow() || progress.blocked) return null;
+    if (metrics.stopReason === 'verified_answer' && metrics.verification === 'passed') return null;
+    if (agent.verify?.enabled === false || !changed.size) return null;
+    if (resumedTask || agent.resumedCheckpoint) return null;
+    if (Array.isArray(stagedPromptContext?.phases) && stagedPromptContext.phases.length && currentPendingPhase()) return null;
+    // Leave tasks with an explicit unfinished todo list to the normal plan
+    // flow: a passing test does not mean the remaining planned work is done.
+    if (todoTouchedThisTurn && todoFinishGate(todoItems)?.open?.length) return null;
+    // Only coding/build asks with a real test file on disk are eligible.
+    if (!/\b(?:build|create|implement|fix|write|make|add|edit|update|refactor|develop|repair)\b/i.test(String(originalRequest ?? ''))) return null;
+    const testFileLike = (rel) => /\.(?:test|spec)\.[cm]?js$/i.test(rel) || /(?:^|\/)(?:tests?|__tests__)\//i.test(rel);
+    let hasTestFile = [...changed].some(testFileLike);
+    if (!hasTestFile) {
+      try {
+        const entries = await fs.readdir(root, { recursive: true });
+        hasTestFile = entries.some((entry) => testFileLike(String(entry).replace(/\\/g, '/')));
+      } catch { /* no readable test file */ }
+    }
+    if (!hasTestFile) return null;
+    const testCmdRe = /(?:^|\s)(?:node\s+--test|npm\s+(?:run\s+)?test|pnpm\s+test|yarn\s+test|bun\s+test|pytest|python3?\s+-m\s+pytest|jest|vitest|cargo\s+test|go\s+test)\b/i;
+    if (agent.verify?.command && !testCmdRe.test(String(agent.verify.command))) {
+      const detected = await detectVerifyCommand(root, [...changed]).catch(() => null) || '';
+      if (!detected || !testCmdRe.test(detected)) return null;
+    }
+    const command = String(agent.verify?.command || await detectVerifyCommand(root, [...changed]).catch(() => null) || '').trim();
+    if (!command || !testCmdRe.test(command)) return null;
+    if (!checkRerunAllowed(command)) return null;
+    // Another named repair check (lint/typecheck/static) must also be green.
+    const failedNonTest = (metrics.summaryChecks || []).some((c) => c && c.status === 'failed' && !testCmdRe.test(String(c.command || '')));
+    if (failedNonTest) return null;
+    const sigParts = [];
+    for (const rel of [...changed].sort()) {
+      try {
+        const st = await fs.stat(path.join(root, rel));
+        sigParts.push(`${rel}:${st.size}:${st.mtimeMs}`);
+      } catch { sigParts.push(`${rel}:missing`); }
+    }
+    const sig = `${command}|${sigParts.join(',')}`;
+    let run = null;
+    if (observedCheck === 'passed' && testCmdRe.test(String(observedCheckCommand || command))) {
+      // The approved check already ran and passed on these files: count it
+      // as verification without running the command a second time.
+      run = {
+        command: observedCheckCommand || command,
+        output: lastToolCheckCommand === (observedCheckCommand || command) ? lastToolCheckOutput : '',
+        passed: true,
+      };
+    } else if (lastLocalEvidencePassSig === sig && lastLocalEvidencePassCommand) {
+      run = { command: lastLocalEvidencePassCommand, output: lastLocalEvidencePassOutput, passed: true };
+    } else if (lastLocalEvidenceFailSig === sig) {
+      return null;
+    } else {
+      if (agent.verbose) console.log(C.dim(`  [verify] Running ${command} on the final files before another model call.`));
+      run = await runCheckWithFallback(command);
+      if (!run.passed || isSyntaxOnlyCommand(run.command)) {
+        lastLocalEvidenceFailSig = sig;
+        return null;
+      }
+      const counts = extractTestCounts(run.output);
+      if (!(Number(counts.pass ?? counts.tests ?? 0) > 0)) {
+        lastLocalEvidenceFailSig = sig;
+        return null;
+      }
+      lastLocalEvidencePassSig = sig;
+      lastLocalEvidencePassCommand = run.command;
+      lastLocalEvidencePassOutput = String(run.output ?? '');
+      lastLocalEvidenceFailSig = null;
+      recordSummaryCheck(metrics.summaryChecks, run.command, 'passed');
+      if (!cleanScreen) console.log(C.dim('  test passed'));
+      run.output = lastLocalEvidencePassOutput;
+    }
+    const counts = extractTestCounts(run.output);
+    if (lastLocalEvidencePassSig === sig && !(Number(counts.pass ?? counts.tests ?? 0) > 0) && !observedCheck) return null;
+    if (lastLocalEvidenceGateSig === sig) return null;
+    observedCheck = 'passed';
+    observedCheckCommand = run.command;
+    metrics.observedCheck = 'passed';
+    metrics.verification = 'passed';
+    pendingProjectChecks.delete(command);
+    incompleteLocalChecks.delete(command);
+    lastTestFailure = null;
+    metrics.lastTestFailure = { ...(metrics.lastTestFailure || {}), command: run.command, passed: true, failingTests: [], failingTest: '' };
+    // A passing rerun supersedes stale failed test entries for the same work.
+    for (const c of metrics.summaryChecks || []) {
+      if (c && c.status === 'failed' && testCmdRe.test(String(c.command || ''))) c.status = 'passed';
+    }
+    const summary = await buildLocalEvidenceAnswer({
+      root, files: [...changed], command: run.command, output: run.output, task: originalRequest,
+    });
+    const done = await concludeVerifiedIfDone(why, { allowOpenTodos: true, trustHarnessVerify: true, summaryOverride: summary });
+    if (done) {
+      lastLocalEvidenceGateSig = null;
+      return done;
+    }
+    lastLocalEvidenceGateSig = sig;
+    return null;
+  };
   let lastToolFailure = null;
   // Provider-outage survival (lib/outage.mjs): a task turn whose every
   // route times out checkpoints and re-walks with backoff instead of
@@ -6342,6 +6458,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (stagedDone) return stagedDone;
     if (p7Check?.failed) {
       messages.push({ role: 'user', content: `[P7 SELF-CHECK FAILED] ${p7Check.reason}\n${stagedPromptContext.workOrder || ''}` });
+    } else {
+      // A green local test run on the final files ends the turn here, before
+      // another provider call can strand a finished project (round 27).
+      const localDone = await finishFromLocalTestEvidence('from passing local tests');
+      if (localDone) return localDone;
     }
     if (specPhase.active) {
       specPhase.steps += 1;
@@ -6646,6 +6767,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
               break;
             }
             const walkCallStartedAt = Date.now();
+            if (model) setHiddenMetric(metrics, 'currentRoute', `${model.provider || model.source || '?'}/${model.id || '?'}`);
             const callPromise = completeFn({
               onProviderEvent, onHordeJob, narration, scope: providerScope,
               buildTask: walkBuildTask,
@@ -10654,6 +10776,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const promptReadNote = promptReadNotes.get(call);
       if (promptReadNote) result = `${String(result ?? '')}\n${promptReadNote}`;
       const shownResult = activeVault?.unlocked ? activeVault.redact(result) : String(result ?? '');
+      if ((call.name === 'run_tests' || call.name === 'bash') && /^exit 0\b/.test(shownResult)) {
+        const cmdForEvidence = String(call.args?.command ?? (call.name === 'run_tests' ? defaultTestCommand : '') ?? '').trim();
+        if (cmdForEvidence) {
+          lastToolCheckOutput = shownResult;
+          lastToolCheckCommand = cmdForEvidence;
+        }
+      }
       // Real transaction test: print the after line (hash or real error) and
       // record the separate state. A simulation pass never marks this done.
       {
@@ -13089,6 +13218,33 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
   // auto-continue caps plus the progress check.
   const turnNow = agent.now ?? Date.now;
   const runStartedAt = turnNow();
+  // Round 27: a short stderr progress line every 30s (override with
+  // TERMUX_CODE_PROGRESS_MS or agent.progressIntervalMs) so a long keyless
+  // wait is never silent. Shows step, elapsed, current route and last test.
+  let progressTimer = null;
+  const progressMs = Number(agent.progressIntervalMs ?? process.env.TERMUX_CODE_PROGRESS_MS ?? 30_000);
+  if (Number.isFinite(progressMs) && progressMs > 0) {
+    const progressStartedAt = Date.now();
+    progressTimer = setInterval(() => {
+      const m = agent.metrics || {};
+      const stepNow = Number(m.stepsSpent ?? m.currentStep ?? 0);
+      const stepMax = Number(m.stepBudget ?? m.maxSteps ?? 0);
+      const elapsedS = Math.max(0, Math.floor((Date.now() - progressStartedAt) / 1000));
+      let route = m.currentRoute || null;
+      if (!route && Array.isArray(m.routesUsed) && m.routesUsed.length) route = m.routesUsed[m.routesUsed.length - 1];
+      if (!route && model) route = `${model.provider || model.source || '?'}/${model.id || '?'}`;
+      if (route && typeof route === 'object') route = `${route.provider || route.source || '?'}/${route.id || route.model || '?'}`;
+      const ltf = m.lastTestFailure;
+      let lastTest = 'none yet';
+      if (ltf) lastTest = `${ltf.passed === true ? 'passed' : 'failed'}${ltf.failingTest ? `: ${ltf.failingTest}` : ltf.command ? `: ${ltf.command}` : ''}`;
+      else if (Array.isArray(m.summaryChecks) && m.summaryChecks.length) {
+        const c = m.summaryChecks[m.summaryChecks.length - 1];
+        if (c) lastTest = `${c.status || 'ran'}: ${c.command || 'check'}`;
+      }
+      console.error(`  [progress] step ${stepNow}${stepMax ? `/${stepMax}` : ''} · elapsed ${elapsedS}s · route ${route || 'none'} · last test: ${lastTest}`);
+    }, Math.max(10, Math.round(progressMs)));
+    progressTimer.unref?.();
+  }
   const originalDeadlineMs = Number.isFinite(agent.deadlineMs) ? agent.deadlineMs : null;
   const turnSliceMs = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
     ? agent.buildBudgetMs
@@ -13150,8 +13306,18 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
               command: repairCommand, reason: rep.reason || '',
             };
             if (rep.ok) {
-              const doneText = `Done. The bounded repair phase passed all tests (${rep.attempts}/${rep.budget} step(s), ${rep.testFile || 'test file'}).`;
-              if (typeof answer !== 'string' || !answer.trim() || /still missing|not done|remain/i.test(answer)) answer = doneText;
+              const repairTask = mt.reportPrompt ||
+                [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
+              const repairFiles = [...new Set([
+                ...(mt.summaryFiles || []).map((f) => f?.path),
+                rep.testFile, rep.sourceFile,
+              ].filter(Boolean))];
+              const doneText = await buildLocalEvidenceAnswer({
+                root, files: repairFiles, command: repairCommand, output: rep.output, task: repairTask,
+              });
+              // Round 27: always finish with the local-evidence answer (files,
+              // command, counts, what it does), never a stale model reply.
+              answer = doneText;
               setHiddenMetric(mt, 'finalReply', answer);
               setHiddenMetric(mt, 'lastModelReply', answer);
               delete mt.incompleteReply;
@@ -13619,6 +13785,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
     }
   } catch (err) {
+    if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
     agent.narrationController?.stop();
     if (err?.aborted || err?.terminal || err?.name === 'AbortError') {
       // Ctrl-C / stall-cancel ending: full total report too, never
@@ -13721,6 +13888,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     await printTaskSummary();
     return null;
   }
+  if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
   hotTaskDepth = Math.max(0, hotTaskDepth - 1);
   activeCheckpointFlush = null;
   if (!agent.isSubagent) activePendingToolSink = null;
@@ -15797,6 +15965,7 @@ async function main(workspaceOverride = null) {
   // step ceiling is clamped to the remaining budget so no call or next route
   // can outlive it.
   let activeBuildDeadlineMs = null;
+  let activeHardWallBudget = false;
   let activeRunDeadlineShift = null;
   let rescheduleBudgetExitTimer = null;
   const activeModelTimerControls = new Set();
@@ -15837,14 +16006,18 @@ async function main(workspaceOverride = null) {
     // pauseBuildBudgetTimer on re-arm, provider wait, and in the
     // one-shot finally, so it never outlives the turn.
     buildBudgetTimer = setTimeout(() => {
-      try { oneShotCtl.abort(new Error('build wall-clock budget reached')); } catch { /* already aborted */ }
+      try {
+        const budgetErr = new Error('build wall-clock budget reached');
+        budgetErr.code = 'TC_BUILD_BUDGET';
+        oneShotCtl.abort(budgetErr);
+      } catch { /* already aborted */ }
     }, Math.max(0, activeBuildDeadlineMs - Date.now()));
   };
   // Provider queue wait is not task time: shift the wall deadline, the
   // runTurn deadline/proof-window, and the abort timer by the wait just spent.
   const extendBuildClockBy = (waitMs) => {
     const ms = Math.round(Number(waitMs) || 0);
-    if (ms > 0) {
+    if (!activeHardWallBudget && ms > 0) {
       if (Number.isFinite(activeBuildDeadlineMs)) {
         activeBuildDeadlineMs = shiftDeadlineForProviderWait(activeBuildDeadlineMs, ms);
       }
@@ -16533,9 +16706,12 @@ async function main(workspaceOverride = null) {
       await refreshCatalogueIfStale();
     }
     // The task clock pauses during provider queue wait: clear the abort timer
-    // now and shift the deadline by the wait when this call settles.
+    // now and shift the deadline by the wait when this call settles. A hard
+    // wall-clock budget (--budget-ms / keyless default) never pauses, so an
+    // in-flight provider wait still stops at its own deadline.
     pauseBuildBudgetTimer();
     sessionSwarmTiming.beginProviderWait();
+    if (activeHardWallBudget) armBuildBudgetTimer();
     pauseModelCallTimers();
     // Seed once per step: chain re-walks must not re-poll a seed
     // job the first walk already consumed/faulted/preserved.
@@ -17806,12 +17982,16 @@ async function main(workspaceOverride = null) {
     const keylessRun = Boolean(model && (model.free === true || model.auth === 'none' || model.keyless === true || model.source === 'keyless'));
     const codingPrompt = hasDeliverableContract(prompt) || detectBigBuild(prompt).needed ||
       /\b(?:build|create|implement|write|fix|test|tests|app|cli|module|script|website|service|project)\b/i.test(String(prompt || ''));
+    const envBudgetSet = process.env.TERMUX_CODE_BUILD_BUDGET_MS !== undefined && process.env.TERMUX_CODE_BUILD_BUDGET_MS !== '';
     const buildBudgetMs = args.autopilot ? null : resolveBuildBudgetMs({
-      seconds: args.buildBudget, env: process.env, bigBuild: hasDeliverableContract(prompt) ? false : detectBigBuild(prompt).needed,
+      ms: args.budgetMs, seconds: args.buildBudget, env: process.env, bigBuild: hasDeliverableContract(prompt) ? false : detectBigBuild(prompt).needed,
       hugeInput: Number(inputMeta.receivedChars || 0) >= BIG_PROMPT_THRESHOLD || Boolean(activeBigPrompt),
       chars: Number(inputMeta.promptChars || 0),
       keyless: keylessRun && codingPrompt,
     });
+    const hardWallBudget = Boolean(buildBudgetMs) &&
+      (Number.isFinite(args.budgetMs) || (keylessRun && codingPrompt && args.buildBudget === null && !envBudgetSet));
+    activeHardWallBudget = hardWallBudget;
     const buildDeadlineMs = buildBudgetMs ? startedAt + buildBudgetMs : null;
     const resetAbortSignalForSlice = (ms) => {
       pauseBuildBudgetTimer();
@@ -17819,6 +17999,9 @@ async function main(workspaceOverride = null) {
       oneShotCtl = ctl;
       activeTurnAbort = ctl;
       activeBuildDeadlineMs = Number.isFinite(ms) && ms > 0 ? Date.now() + ms : null;
+      if (hardWallBudget && Number.isFinite(activeBuildDeadlineMs)) {
+        activeBuildDeadlineMs = Math.min(activeBuildDeadlineMs, startedAt + buildBudgetMs);
+      }
       armBuildBudgetTimer();
       return ctl.signal;
     };
@@ -17980,7 +18163,7 @@ async function main(workspaceOverride = null) {
         const resumeLine = oneShot
           ? (session.meta.id
             ? `termux-code --resume ${session.meta.id} -p "continue"`
-            : 're-run the same prompt in this workspace (saved checkpoint) with a larger --build-budget')
+            : 're-run the same prompt in this workspace with a larger --build-budget (or /resume in a session; saved checkpoint)')
           : 'resume in this session, or rerun with a larger --build-budget';
         const plain = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine ||
           metrics.reportError ||
@@ -18054,7 +18237,7 @@ async function main(workspaceOverride = null) {
         answer = await withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),
@@ -18070,6 +18253,7 @@ async function main(workspaceOverride = null) {
       activeRunDeadlineShift = null;
       activeTurnAbort = null;
       activeBuildDeadlineMs = null;
+      activeHardWallBudget = false;
       activeTaskToolScope = null;
       oneShotActive = false;
       activeBigPrompt = null;
@@ -18128,10 +18312,12 @@ async function main(workspaceOverride = null) {
     const stillMissingRejected = metrics?.sawUnfinishedReply === true || replySaysStillMissing(rawAnswer) ||
       (completion.unmet || []).some((u) => /final reply says work is still missing/i.test(String(u)));
     const resultOk = ok && (!runTracking || runExitCode === 0) && !stillMissingRejected;
-    const plainStopLine = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine || '';
+    const plainStopLine = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine ||
+      (metrics.stopReason === 'budget' ? (metrics.reportError || '') : '');
+    if (oneShot && metrics.stopReason === 'budget' && plainStopLine) console.error(C.amber('  ' + plainStopLine));
     const resultError = resultOk ? null
       : !hasShownAnswer ? (plainStopLine || metrics.reportError || 'the run ended without an answer')
-      : (metrics.stopReason || 'the run did not verify');
+      : (metrics.stopReason === 'budget' && plainStopLine ? plainStopLine : (metrics.stopReason || 'the run did not verify'));
     if (headlessStream) {
       headlessStream.phase('finalizing', { completion_state: completion.state });
     }
