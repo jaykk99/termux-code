@@ -92,10 +92,10 @@ describe('venice-guest Worker reply cleaning', () => {
   });
 
   it('uses bounded waits and parks on the shared daily cap', () => {
-    assert.equal(WORKER_TIMING.bootWaitMs, 10000);
-    assert.equal(WORKER_TIMING.replyWaitMs, 75000);
+    assert.equal(WORKER_TIMING.bootWaitMs, 30000);
+    assert.equal(WORKER_TIMING.replyWaitMs, 150000);
     assert.equal(WORKER_TIMING.pollMs, 700);
-    assert.equal(WORKER_TIMING.stablePolls, 2);
+    assert.equal(WORKER_TIMING.stablePolls, 3);
     assert.ok(WORKER_TIMING.keepAliveMs >= 600000);
     assert.equal(WORKER_TIMING.capParkMs, 900000);
     const now = Date.UTC(2026, 11, 21, 17, 30, 0);

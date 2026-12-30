@@ -22,10 +22,10 @@ export const DEFAULT_MODEL_ID = "deepseek-v4-1-flash-uncensored";
 // On a shared guest cap, dispose it and park the Worker; never rotate identities.
 export const WORKER_TIMING = Object.freeze({
   maxPromptChars: 12000,
-  bootWaitMs: 10000,
-  replyWaitMs: 75000,
+  bootWaitMs: 30000,
+  replyWaitMs: 150000,
   pollMs: 700,
-  stablePolls: 2,
+  stablePolls: 3,
   keepAliveMs: 600000,
   sessionIdleMs: 0,
   rateLimitCooldownMs: 60000,
