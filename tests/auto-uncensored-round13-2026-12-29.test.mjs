@@ -351,7 +351,8 @@ test('auto fails over only between uncensored routes and never calls normal rout
         }],
       }).join('\n');
       assert.match(sharedCap, /abliteratedai\/glm-5\.3-flash-abliterated\) — same AbliteratedAI daily cap reached; not tried/);
-      assert.match(sharedCap, /abliteratedai\/deepseek-v4\.1-flash-abliterated\) — daily cap reached; resets 00:00 UTC/);
+      assert.match(sharedCap, /abliteratedai\/deepseek-v4\.1-flash-abliterated\) — trial verification required \(HTTP 403\); verify in the Playground/);
+      assert.doesNotMatch(sharedCap, /rests until 00:00 UTC/);
       assert.doesNotMatch(sharedCap, /glm-5\.3-flash-abliterated\) — no answer this turn/);
     });
   });
