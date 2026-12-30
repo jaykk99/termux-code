@@ -226,6 +226,7 @@ import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
 import { onlyTwoModelRows, onlyTwoRowLine, defaultModelRows, allModelRows, autoUncensoredRow, isAutoUncensoredModel, isAutoUncensoredPin } from '../lib/only-two-models.mjs';
+import { isVeniceTwoModel, isVeniceTwoPin, veniceTwoVirtualModel, veniceTwoPlan, veniceTwoAllOutText, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
 import { autoUncensoredPlan, autoUncensoredAllOutLines, autoUncensoredAllOutText } from '../lib/auto-uncensored.mjs';
 import { recordHordeGlmAnswer } from '../lib/model-daily-plan.mjs';
 import { cloudflareStatus } from '../lib/cloudflare-keys.mjs';
@@ -14566,7 +14567,8 @@ async function main(workspaceOverride = null) {
   const savedAuto = String(cfg.modelId ?? '').trim().toLowerCase() === 'auto'
     && (!cfg.modelSource || String(cfg.modelSource).trim().toLowerCase() === 'auto')
     && (!cfg.modelProvider || String(cfg.modelProvider).trim().toLowerCase() === 'auto');
-  const savedModel = savedAuto
+  const savedVeniceTwo = String(cfg.modelId ?? '').trim().toLowerCase() === 'venice-two';
+  const savedModel = savedVeniceTwo ? veniceTwoVirtualModel() : savedAuto
     ? autoUncensoredRow(models, { env: process.env })
     : models.find((m) => m.id === cfg.modelId && m.source === cfg.modelSource &&
       (!cfg.modelProvider || m.provider === cfg.modelProvider) && !m.disabled && isUncensoredModel(m));
@@ -14579,7 +14581,8 @@ async function main(workspaceOverride = null) {
   // --model wins over the saved /model choice when it names something real;
   // a typo must fail loudly instead of quietly running on another model.
   if (args.model) {
-    const chosen = isAutoUncensoredPin(args.model)
+    const chosen = isVeniceTwoPin(args.model) ? veniceTwoVirtualModel()
+      : isAutoUncensoredPin(args.model)
       ? autoUncensoredRow(models, { env: process.env })
       : pickModel(models, args.model);
     if (!chosen) {
@@ -14617,9 +14620,10 @@ async function main(workspaceOverride = null) {
   const applyCatalogueMerge = (merged) => {
     if (!merged.refreshed) return false;
     const autoSeat = isAutoUncensoredModel(model) || isAutoUncensoredModel(merged.seat);
+    const veniceTwoSeat = isVeniceTwoModel(model) || isVeniceTwoModel(merged.seat);
     models = (uncensoredOnly ? uncensoredOnlyRoutes(merged.models) : merged.models)
       .filter((m) => !isAutoUncensoredModel(m));
-    model = autoSeat
+    model = veniceTwoSeat ? veniceTwoVirtualModel() : autoSeat
       ? autoUncensoredRow(models, { env: process.env })
       : (uncensoredOnly
         ? (uncensoredOnlyRoutes([merged.seat]).find((m) => m.provider === merged.seat?.provider && m.id === merged.seat?.id) || models[0] || merged.seat)
@@ -15671,6 +15675,15 @@ async function main(workspaceOverride = null) {
       primary = autoPlan.eligible[0].model;
       pool = autoPlan.eligible.map((r) => r.model);
     }
+    const veniceTwoMode = !internal && (isVeniceTwoModel(primary) || isVeniceTwoModel(model)
+      || process.env.TERMUX_CODE_VENICE_TWO === '1');
+    let veniceTwo = null;
+    if (veniceTwoMode) {
+      veniceTwo = veniceTwoPlan(models, { tracker, routeHealth: sessionRouteHealth });
+      if (!veniceTwo.eligible.length) throw new FailoverError(veniceTwoAllOutText(veniceTwo), []);
+      primary = veniceTwo.eligible[0].model;
+      pool = veniceTwo.eligible.map((r) => r.model);
+    }
     let chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
     const finishAutoCall = (promise) => Promise.resolve(promise).catch((err) => {
       if (autoMode && (err instanceof FailoverError || err instanceof ProviderWaitLimitError)) {
@@ -15823,6 +15836,14 @@ async function main(workspaceOverride = null) {
       chainOpts.autoUncensored = true;
       chainOpts.autoOrder = autoPlan.eligible.map((r) => r.model);
     }
+    if (veniceTwoMode) {
+      chainOpts.manualModel = false;
+      chainOpts.pinSilentFallback = false;
+      chainOpts.fastRoutePreference = false;
+      chainOpts.veniceTwo = true;
+      chainOpts.veniceTwoOrder = pool;
+      chainOpts.maxAttempts = 2;
+    }
     // Direct-keyless fallback only: a configured gateway (including local stub
     // gateways in tests) must stay hermetic instead of reaching live routes.
     chainOpts.allowTextToolFallback = !internal && !cfg.gateway;
@@ -15844,7 +15865,7 @@ async function main(workspaceOverride = null) {
     // called first, not dropped by race preflight or beaten by a fallback
     // submitted at the same moment. Pinned failure walks the fallback plan
     // sequentially and prints a plain pin-unreachable notice.
-    chainOpts.queueRace = autoMode || cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
+    chainOpts.queueRace = autoMode || veniceTwoMode || cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
       || chainOpts.manualModel ? undefined : {
       // Owner decision 3: race at most two keyless routes on the first step.
       maxConcurrent: 2,
@@ -16518,7 +16539,8 @@ async function main(workspaceOverride = null) {
     if (name === 'model') {
       const query = input.slice('/model'.length).trim();
       if (!query) { console.log(C.dim(`  [model] ${splitModelLabel()} · /model <name> switches this session`)); return; }
-      const next = isAutoUncensoredPin(query)
+      const next = isVeniceTwoPin(query) ? veniceTwoVirtualModel()
+        : isAutoUncensoredPin(query)
         ? autoUncensoredRow(models, { env: process.env })
         : pickModel(models.filter((m) => m && !m.disabled && isUncensoredModel(m)), query);
       if (!next) { console.log(C.dim(`  No model matches "${query}". /models shows choices.`)); return; }
@@ -16527,6 +16549,7 @@ async function main(workspaceOverride = null) {
       Object.assign(cfg, { modelId: model.id, modelSource: model.source, modelProvider: model.provider });
       await saveConfig(cfg);
       console.log(C.dim(`  [model] switched to ${model.label || model.id}`));
+      if (isVeniceTwoModel(model)) console.log(C.dim('  ' + VENICE_TWO_WARNING));
       return;
     }
     if (name === 'cost') {
