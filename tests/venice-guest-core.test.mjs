@@ -60,6 +60,26 @@ test('classic GLM response is cleaned before returning to Termux-Code', async ()
 });
 
 
+test('empty model response is a retryable 502, never a successful blank answer', async () => {
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser(''),
+    timing: { maxPromptChars: 12000, bootWaitMs: 100, replyWaitMs: 100, pollMs: 1, stablePolls: 2, keepAliveMs: 600000 },
+    sleep: async () => {},
+  });
+  const response = await core.fetch(new Request('https://worker.test/', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4-1-flash-uncensored', prompt, pinned: true }),
+  }));
+  const body = await response.json();
+  assert.equal(response.status, 502);
+  assert.equal(body.ok, false);
+  assert.equal(body.retryable, true);
+  assert.equal(body.pinned, true);
+  assert.match(body.error, /no reply.*empty response/i);
+  assert.equal(body.text, undefined);
+});
+
 test('a daily cap parks the Worker and the next request launches no browser', async () => {
   let launches = 0;
   const capText = 'Daily limit reached. Come back tomorrow.';
