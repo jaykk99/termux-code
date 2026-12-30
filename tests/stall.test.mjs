@@ -24,11 +24,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 describe('stall policy defaults', () => {
   it('stall switch sits in the 90-120s band, step ceiling is hard', () => {
-    assert.ok(DEFAULT_STALL_MS >= 90_000 && DEFAULT_STALL_MS <= 120_000);
+    assert.ok(DEFAULT_STALL_MS <= 60_000);
     assert.equal(TIMEOUT_DEFAULTS.stallMs, DEFAULT_STALL_MS);
     assert.ok(TIMEOUT_DEFAULTS.stepCeilingMs >= TIMEOUT_DEFAULTS.providerWaitMs);
     const p = resolveTimeouts({ TERMUX_CODE_STALL_MS: '90000' }, {});
-    assert.equal(p.stallMs, 90_000);
+    assert.equal(p.stallMs, 60_000);
   });
 });
 

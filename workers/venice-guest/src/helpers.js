@@ -22,8 +22,8 @@ export const DEFAULT_MODEL_ID = "deepseek-v4-1-flash-uncensored";
 // On a shared guest cap, dispose it and park the Worker; never rotate identities.
 export const WORKER_TIMING = Object.freeze({
   maxPromptChars: 12000,
-  bootWaitMs: 30000,
-  replyWaitMs: 150000,
+  bootWaitMs: 20000,
+  replyWaitMs: 90000,
   // Speed (2026-12-30, J wants sub-second): the scrape poll quantizes
   // TTFT and the stability tail adds straight onto total. 700ms x 3
   // stable polls was up to 700ms TTFT error + 2.1s dead tail after the

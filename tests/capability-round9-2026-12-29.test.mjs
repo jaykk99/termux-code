@@ -359,18 +359,18 @@ test('round9/round17 Horde GLM Steam queue budget uses model timeout/provider wa
   };
   assert.equal(
     hordeQueueBudgetMs('fast', { providerWaitMs: 240_000, callWaitMs: 60_000 }, { model: glmSteam, pinned: true }),
-    300_000,
-    'pinned GLM Steam keeps at least its 300s model timeout, not the 55s fast budget',
+    120_000,
+    'quota cap: pinned GLM Steam queue hard-capped 120s, then fallback',
   );
   assert.equal(
     hordeQueueBudgetMs('fast', { providerWaitMs: 480_000, callWaitMs: 300_000 }, { model: glmSteam, pinned: true }),
-    480_000,
-    'an explicit larger provider wait extends pinned GLM Steam past the 300s default, capped at 600s',
+    120_000,
+    'quota cap: explicit larger wait cannot recreate 600s silent queue',
   );
   assert.equal(
     hordeQueueBudgetMs('fast', { providerWaitMs: 240_000, callWaitMs: 60_000 }, { model: glmSteam, pinned: false }),
-    300_000,
-    'round17: auto/unpinned GLM Steam gets the real long queue budget',
+    120_000,
+    'quota cap: auto GLM Steam queue hard-capped 120s',
   );
   assert.equal(
     hordeQueueBudgetMs('fast', { providerWaitMs: 240_000, callWaitMs: 60_000 }, { model: { provider: 'horde', id: 'koboldcpp/L3-8B-Stheno-v3.2' }, pinned: true }),
@@ -381,9 +381,9 @@ test('round9/round17 Horde GLM Steam queue budget uses model timeout/provider wa
 
 test('round9 pinned Horde GLM Steam per-call route wait uses provider wait/model timeout; other routes stay 55s', () => {
   const glmSteam = { provider: 'horde', id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', timeoutMs: 300_000 };
-  assert.equal(pinnedHordeCallBudgetMs(glmSteam, 480_000, 55_000), 480_000);
-  assert.equal(pinnedHordeCallBudgetMs(glmSteam, 240_000, 55_000), 300_000, 'explicit smaller provider wait does not cut below model 300s default');
-  assert.equal(pinnedHordeCallBudgetMs(glmSteam, 0, 55_000), 300_000);
+  assert.equal(pinnedHordeCallBudgetMs(glmSteam, 480_000, 55_000), 120_000);
+  assert.equal(pinnedHordeCallBudgetMs(glmSteam, 240_000, 55_000), 120_000, 'quota cap 120s');
+  assert.equal(pinnedHordeCallBudgetMs(glmSteam, 0, 55_000), 120_000);
   assert.equal(pinnedHordeCallBudgetMs({ provider: 'horde', id: 'koboldcpp/L3-8B-Stheno-v3.2' }, 360_000, 55_000), 55_000);
   assert.equal(pinnedHordeCallBudgetMs({ provider: 'abliteratedai', id: 'glm-5.3-flash-abliterated' }, 360_000, 55_000), 55_000);
 });
@@ -393,8 +393,8 @@ test('round9 pinned Horde GLM Steam provider wait uses pinned call budget (+30s 
   // callWaitMs comes from pinnedHordeCallBudgetMs, so the wait cap is 330s.
   const glmSteam = { provider: 'horde', id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3', timeoutMs: 300_000 };
   const perCall = pinnedHordeCallBudgetMs(glmSteam, 480_000, 55_000);
-  assert.equal(Math.min(600_000, perCall + 30_000), 510_000);
-  assert.ok(510_000 > 85_000, 'pinned GLM Steam provider wait is not cut to the old 85s');
+  assert.equal(Math.min(180_000, perCall + 30_000), 150_000);
+  assert.ok(150_000 > 85_000, 'pinned GLM Steam provider wait is not cut to the old 85s');
 });
 
 test('round9 walk-order does not hold bash verification in the same batch that writes the first deliverable', async () => {
@@ -534,8 +534,8 @@ test('round9 Node LTS fast lane registers its written deliverable so auto-contin
 test('round9 long-prompt phase cap and non-test call cap allow a slow pinned Horde queue wait', () => {
   assert.equal(stepBudgetCapMs(0), 90_000, 'default stays 90s for fast routes');
   assert.equal(stepBudgetCapMs(120_000), 90_000, 'small wait allowance keeps the 90s floor');
-  assert.equal(stepBudgetCapMs(1_200_000), 600_000, '20m provider wait allowance raises the phase cap to 10m');
-  assert.ok(stepBudgetCapMs(1_200_000) > 400_000, 'a 250-400s Horde queue wait fits inside the phase budget');
+  assert.equal(stepBudgetCapMs(1_200_000), 120_000, 'quota cap: phase cap 120s');
+  assert.ok(stepBudgetCapMs(1_200_000) <= 120_000, 'no 400s queue wait');
 });
 
 
@@ -550,7 +550,7 @@ test('round9 plain node script named in the prompt counts as a passed execution 
 
 test('round9 staged 60s step wait is raised for a pinned Horde call wait', () => {
   assert.equal(pinnedCallStepWaitMs(60_000, 30_000), 60_000, 'fast route keeps the 60s staged step wait');
-  assert.equal(pinnedCallStepWaitMs(60_000, 600_000), 630_000, 'pinned 10m call wait raises the outer provider wait');
+  assert.equal(pinnedCallStepWaitMs(60_000, 600_000), 180_000, 'quota cap: step wait hard-capped 180s');
   assert.equal(pinnedCallStepWaitMs(60_000, 0), 60_000);
 });
 

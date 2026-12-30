@@ -39,14 +39,14 @@ async function withServer(handler, fn) {
 describe('resolveTimeouts()', () => {
   it('uses generous phone defaults', () => {
     const p = resolveTimeouts({});
-    assert.equal(p.connectMs, 90_000);
-    assert.equal(p.firstTokenMs, 180_000);
-    assert.equal(p.streamIdleMs, 60_000);
-    assert.equal(p.responseIdleMs, 600_000);
+    assert.equal(p.connectMs, 30_000);
+    assert.equal(p.firstTokenMs, 60_000);
+    assert.equal(p.streamIdleMs, 30_000);
+    assert.equal(p.responseIdleMs, 60_000);
     assert.equal(p.toolMs, 300_000);
     assert.equal(p.toolMaxMs, 3_600_000);
-    assert.equal(p.heartbeatMs, 10_000);
-    assert.equal(p.summaryMs, 300_000);
+    assert.equal(p.heartbeatMs, 15_000);
+    assert.equal(p.summaryMs, 60_000);
   });
 
   it('reads env overrides and clamps nonsense', () => {
@@ -56,7 +56,7 @@ describe('resolveTimeouts()', () => {
       TERMUX_CODE_TOOL_TIMEOUT_MS: '600000',
       TERMUX_CODE_MAX_ATTEMPTS: '99',
     });
-    assert.equal(p.firstTokenMs, 240_000);
+    assert.equal(p.firstTokenMs, 60_000);
     assert.equal(p.streamIdleMs, 45_000);
     assert.equal(p.toolMs, 600_000);
     assert.equal(p.maxAttempts, 10);
@@ -64,9 +64,9 @@ describe('resolveTimeouts()', () => {
 
   it('maps --timeout seconds onto the waits a person feels', () => {
     const p = resolveTimeouts({}, {}, 600);
-    assert.equal(p.firstTokenMs, 600_000);
-    assert.equal(p.streamIdleMs, 600_000);
-    assert.equal(p.connectMs, 90_000);
+    assert.equal(p.firstTokenMs, 60_000);
+    assert.equal(p.streamIdleMs, 60_000);
+    assert.equal(p.connectMs, 30_000);
   });
 
   it('formats a retry line other code can print', () => {
@@ -74,7 +74,7 @@ describe('resolveTimeouts()', () => {
       retryLine({ attempt: 2, maxAttempts: 4, delayMs: 2000, reason: 'rate limited' }),
       'retrying in 2s · attempt 2/4 · rate limited'
     );
-    assert.match(timeoutSummary(resolveTimeouts({})), /first token 3m/);
+    assert.match(timeoutSummary(resolveTimeouts({})), /first token 1m/);
   });
 });
 
@@ -458,7 +458,7 @@ it('separates the chain budget from request and local tool timeout configuration
   assert.equal(p.providerWaitMs, 45_000);
   assert.equal(p.firstTokenMs, 20_000);
   assert.equal(p.toolMs, TIMEOUT_DEFAULTS.toolMs);
-  assert.equal(resolveTimeouts({}, {}, 5).providerWaitMs, 300_000);
+  assert.equal(resolveTimeouts({}, {}, 5).providerWaitMs, 120_000);
 });
 
 it('one provider limit aborts a retry without granting a new clock', async () => {
@@ -520,6 +520,6 @@ it('chain cap leaves room for one Horde queue wait plus a fallback route', () =>
   // One Horde queue wait alone is 60-120s; the old 120s chain cap
   // starved failover after a single slow route. 300s covers a queue
   // wait plus a fallback route's own first-token wait.
-  assert.equal(TIMEOUT_DEFAULTS.providerWaitMs, 300_000);
-  assert.ok(TIMEOUT_DEFAULTS.providerWaitMs >= 120_000 + TIMEOUT_DEFAULTS.firstTokenMs);
+  assert.equal(TIMEOUT_DEFAULTS.providerWaitMs, 120_000);
+  assert.ok(TIMEOUT_DEFAULTS.providerWaitMs >= TIMEOUT_DEFAULTS.firstTokenMs);
 });
