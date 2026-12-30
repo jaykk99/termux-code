@@ -174,6 +174,16 @@ export function createVeniceGuestCore({
       }
       await sendPrompt(page, prompt);
       const result = await waitForReply(page, prompt, model);
+      if (!result.capped && !String(result.text ?? '').trim()) {
+        await disposeBrowser();
+        return new Response(JSON.stringify({
+          ok: false,
+          error: 'no reply: Venice page produced an empty response',
+          retryable: true,
+          model: modelId,
+          ...(body?.pinned === true ? { pinned: true } : {}),
+        }), { status: 502, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+      }
       if (result.capped) {
         parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
         await disposeBrowser();
