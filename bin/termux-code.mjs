@@ -141,7 +141,7 @@ import { isUntrackable, setUntrackable, untrackableFromEnv, untrackableStatusLin
 import { loadCommands, expandCommand, commandClashNote } from '../lib/commands.mjs';
 import {
   parseSplitCommand, readSplitDefault, writeSplitDefault, listSplitRecords, readSplitRecord, writeSplitRecord, allocateSplitNumber,
-  pickSplitModel, splitModelText, createTeam, readTeam, listTeams, attachTeamMember, teamBriefFor,
+  pickSplitModel, splitModelText, createTeam, readTeam, listTeams, attachTeamMember, teamBriefFor, teamTaskFor, teamPathAllowed, teamOtherOwnedPaths,
   postTeamNote, buildTeamNote, recordSharedFile, runTeamFinishCheck, waitForTeamHandoff,
   launchSplitSession, stopSplitSession, closeAllOwnedSplits, formatSplitList, formatTeamBoard, formatTeamBriefLine,
   readSplitEnv, updateSplitRecord, updateSplitRecordFromEnv, isSplitRecordAlive, SPLIT_USAGE, splitBackendName, splitLogTail, newSplitId, splitLogRel,
@@ -1614,6 +1614,8 @@ function budgetStopPlainLine({ metrics = {}, agent = {}, resumePath = '' } = {})
   return `Not finished: the ${label} budget ended before verification. Tried routes: ${tried.length ? tried.join(', ') : 'none'}${answered ? `; answered by ${answered}` : ''}. Files written: ${files.length ? files.join(', ') : 'none'}. Still missing: ${gaps.length ? gaps.slice(0, 6).join('; ') : 'the independent check did not pass'}. I saved the work; next: ${resumePath}.`;
 }
 
+let activeTeamGate = null;
+
 async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agent = {}, recoveredCoding = null, resumedTask = null) {
   // A resumed process/slice already landed its checked files in an earlier
   // slice. Completion must credit that continuation, or every harness resume
@@ -1839,6 +1841,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const resumedTaskPrompt = recoveredTaskPrompt || resumedTask?.prompt || '';
   const resumedContinuation = Boolean(resumedTaskPrompt && isContinuationRequest(currentRequest));
   let originalRequest = resumedResearch || resumedContinuation ? resumedTaskPrompt : currentRequest;
+  // Team sessions own only their plan steps: keep the full shared brief in
+  // the user message, but anchor/review gates on this seat's task so a main
+  // session never chases or auto-writes another session's files before handoff.
+  const teamGateEnv = readSplitEnv(process.env) || (activeTeamGate?.teamId ? { teamId: activeTeamGate.teamId, seat: activeTeamGate.seat } : null);
+  if (teamGateEnv?.teamId && root) {
+    const gateTeam = await readTeam(root, teamGateEnv.teamId).catch(() => null);
+    const ownTask = teamTaskFor(gateTeam, Number(teamGateEnv.seat || teamGateEnv.number || 2));
+    if (ownTask) originalRequest = ownTask;
+  }
   const retainedTaskPrompt = isContinuationRequest(currentRequest) && originalRequest && !isContinuationRequest(originalRequest)
     ? originalRequest : '';
   const slowFallbackPromptKey = slowPromptKeyFor({
@@ -2063,7 +2074,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // and check, pinned into the system message every step instead of
   // buried under tool output. The goal line also rides the step
   // counter and narration, so the current task is always visible.
-  const anchor = taskAnchor(scrubSecrets(resumedContinuation || resumedResearch ? originalRequest : String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]), {
+  const anchorSource = teamGateEnv?.teamId ? originalRequest : (resumedContinuation || resumedResearch ? originalRequest : String(currentRequest).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
+  const anchor = taskAnchor(scrubSecrets(anchorSource), {
     outputFile: progress.outputFile,
     checkCommand: agent.verify?.command ?? null,
   });
@@ -10377,7 +10389,31 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                 persistRealTxState({ beforeLine });
                 console.log(C.amber(`  [real-tx] ${beforeLine}`));
               }
-              result = await (agent.toolRunner || runTool)(call.name, call.args, {
+              let teamBlocked = null;
+              if (['write_file', 'append_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(call.name) && call.args?.path) {
+                const tg = readSplitEnv(process.env) || (activeTeamGate?.teamId ? { teamId: activeTeamGate.teamId, seat: activeTeamGate.seat } : null);
+                if (tg?.teamId && root) {
+                  const tm = await readTeam(root, tg.teamId).catch(() => null);
+                  const chk = teamPathAllowed(tm, Number(tg.seat || tg.number || 2), call.args.path);
+                  if (!chk.allowed) {
+                    teamBlocked = `[team] Not written: ${call.args.path} belongs to session ${chk.owners.join('/')} in the shared plan, not your step. Leave it untouched. This block ends your part: reply now with done: <your own files> and no more tool calls so the other session can write it.`;
+                    console.log(C.amber(`  [team] blocked write to another session's file: ${call.args.path}`));
+                  }
+                }
+              } else if (['bash', 'run_tests'].includes(call.name)) {
+                const tg = readSplitEnv(process.env) || (activeTeamGate?.teamId ? { teamId: activeTeamGate.teamId, seat: activeTeamGate.seat } : null);
+                if (tg?.teamId && root) {
+                  const tm = await readTeam(root, tg.teamId).catch(() => null);
+                  const others = teamOtherOwnedPaths(tm, Number(tg.seat || tg.number || 2));
+                  const cmd = String(call.args?.command ?? '');
+                  const hitsOther = others.filter((f) => cmd.toLowerCase().includes(f));
+                  if (hitsOther.length && /(?:>>?|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\brm\b|\btouch\b|writeFile|appendFile)/i.test(cmd)) {
+                    teamBlocked = `[team] Not run: that command writes ${hitsOther.join(', ')}, which belongs to another session in the shared plan. Leave it untouched. This block ends your part: reply now with done: <your own files> and no more tool calls so the other session can write it.`;
+                    console.log(C.amber(`  [team] blocked command writing another session's file: ${hitsOther.join(', ')}`));
+                  }
+                }
+              }
+              result = teamBlocked || await (agent.toolRunner || runTool)(call.name, call.args, {
             root,
             home: HOME_DIR,
             userPrompt: originalRequest,
@@ -12959,7 +12995,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     // No local-lane bypass: a partial/failed lane (long-form partial,
     // CC quote failure, red local tests) auto-continues like any
     // slice; a verified lane stops in the decision (nothing not-done).
-    if (agent.autoContinue !== false && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
+    if (agent.autoContinue !== false && !(readSplitEnv(process.env)?.teamId || activeTeamGate?.teamId) && !agent.isSubagent && agent.qualityGates && !agent.metrics?.plainChat) {
       const originalPrompt = agent.metrics?.reportPrompt ||
         [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
       const limits = autoContinueLimits({
@@ -16509,6 +16545,7 @@ async function main(workspaceOverride = null) {
       }
       if (!mainTeam) {
         mainTeam = { teamId: team.id, seat: 1 };
+        activeTeamGate = mainTeam;
         startTeamWatcher(team.id, 1);
         console.log(C.dim(`  team ${team.id} · shared job: ${formatTeamBriefLine(team)}`));
         for (const line of formatTeamBoard(team).slice(2, 2 + team.plan.length)) console.log(C.dim(line));
