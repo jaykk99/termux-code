@@ -77,8 +77,8 @@ test('100B+ flagship: workhorse drives heavy, flagship escalation behind, busy s
   assert.equal(orderRoutes([qwen, glm], 'heavy')[0].id, qwen.id);
   assert.equal(orderRoutes([qwen, glm], 'heavy')[1].id, glm.id);
   assert.equal(orderRoutes([busy, qwen], 'heavy')[0].id, qwen.id);
-  assert.ok(stallMsForRoute({ ...glm, eta: 30 }, {}) >= 120_000);
-  assert.equal(stallMsForRoute(busy, {}), 300_000);
+  assert.ok(stallMsForRoute({ ...glm, eta: 30 }, {}) <= 60_000);
+  assert.equal(stallMsForRoute(busy, {}), 60_000);
 });
 
 test('cc-to-crypto routes heavy', () => {
