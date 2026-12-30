@@ -513,6 +513,7 @@
     "tests/venice-two-2026-12-29.test.mjs",
     "tests/swarm-round20-2026-12-30.test.mjs",
     "tests/honest-finish-round21-2026-12-30.test.mjs",
-    "tests/live-proof-round22-2026-12-30.test.mjs"
+    "tests/live-proof-round22-2026-12-30.test.mjs",
+    "tests/honest-pass-round23-2026-12-30.test.mjs"
   ]
 }
