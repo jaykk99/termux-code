@@ -8491,7 +8491,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           !hasFailedRecordedCheck(metrics, observedCheck) &&
           !chatIntent.chat && (!progress.coding || (recoveredCoding && String(recoveredCoding.sessionId || '').startsWith('parked-') && !agent.statelessOneShot && !agent.verify?.enabled && !agent.verify?.command)) &&
           !progress.recon && !livePriceAsk &&
-          !agent.statelessOneShot && !taskRequestsCheck(originalRequest) &&
+          (!agent.statelessOneShot || (changed.size === 0 && !agent.verify?.enabled && !agent.verify?.command)) &&
+          !taskRequestsCheck(originalRequest) &&
           !hasFinishContract(originalRequest, stagedPromptContext)) {
         markTerminalComplete(metrics, { noCheck: true });
         delete metrics.unverified;
