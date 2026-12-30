@@ -29,14 +29,15 @@ import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, norma
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities, uncensoredOnlyRoutes } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
-import { FailureTracker, rememberQuotaBackoff, completeWithFailover, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
+import { FailureTracker, rememberQuotaBackoff, completeWithFailover, buildFailoverPlan, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
+import { runRoutePrecheck, routePrecheckLines, ROUTE_PRECHECK_BUDGET_MS, ROUTE_PRECHECK_PER_ROUTE_MS } from '../lib/route-precheck.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines } from '../lib/slices.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -18248,6 +18249,37 @@ async function main(workspaceOverride = null) {
       plan: slicePlan, results: [], countedLines: 0, startedAt: Date.now(),
     } : null;
     if (sliceMode) {
+      // Round 34: route pre-check before slice 1. One 1-token reply per
+      // candidate route, all together, at most 30s. If no route answers,
+      // print the real codes and exit without burning the wall budget.
+      const precheckCandidates = [];
+      const seenRoutes = new Set();
+      let failoverPlan = [];
+      try {
+        failoverPlan = buildFailoverPlan(models, tracker, { includeVeniceGuest: model?.provider === 'venice-guest' });
+      } catch { failoverPlan = []; }
+      for (const m of [model, ...failoverPlan]) {
+        if (!m || isAutoUncensoredModel(m) || isVeniceTwoModel(m)) continue;
+        const key = `${m.provider}/${m.id}`;
+        if (seenRoutes.has(key)) continue;
+        seenRoutes.add(key);
+        precheckCandidates.push(m);
+      }
+      const precheck = await runRoutePrecheck(precheckCandidates, (m, signal) => complete(m, [
+        { role: 'user', content: 'Reply OK.' },
+      ], process.env, [], {
+        maxTokens: 1, baseTools: false, stream: false, verbose: false,
+        timeoutMs: ROUTE_PRECHECK_PER_ROUTE_MS, signal,
+      }), { budgetMs: ROUTE_PRECHECK_BUDGET_MS, perRouteMs: ROUTE_PRECHECK_PER_ROUTE_MS });
+      for (const line of routePrecheckLines(precheck)) console.error(C.dim('  ' + line));
+      if (!precheck.ok) {
+        process.exitCode = 1;
+        return;
+      }
+      if (precheck.chosen?.model && precheck.chosen.model !== model) {
+        model = precheck.chosen.model;
+        modelManuallyChosen = false;
+      }
       console.error(C.dim('  ' + sliceStartLine(sliceMode)));
       for (const s of slicePlan.slices) {
         console.error(C.dim(`  Plan slice ${s.index}/${s.total}: ${s.title}${s.exports.length ? ' — ' + s.exports.join('; ') : ''} · files: ${s.files.join(', ')}`));
@@ -18551,10 +18583,8 @@ async function main(workspaceOverride = null) {
           const priorChecks = new Map();
           const MAX_REPAIR_STEPS = 3;
           let priorPlan = [];
-          let lastCountedFiles = workspaceSnapshots(root);
           const recordSlice = (slice, result) => {
             sliceMode.results.push({ index: slice.index, total: slice.total, title: slice.title, files: slice.files || [], ...result });
-            if (result.counted) sliceMode.countedLines += result.lines;
           };
           const runSliceTest = (slice, budgetMs) => {
             const testRun = spawnSync('sh', ['-c', slice.testCommand], {
@@ -18571,7 +18601,7 @@ async function main(workspaceOverride = null) {
             const slice = slicePlan.slices[si];
             const remainingBefore = overallDeadline - Date.now();
             if (remainingBefore <= 2000) {
-              recordSlice(slice, { counted: false, lines: 0, repairs: [], fixers: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
+              recordSlice(slice, { counted: false, lines: 0, changedFiles: [], repairs: [], fixers: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
               continue;
             }
             if (si > 0) messages.push({ role: 'user', content: slice.prompt });
@@ -18711,11 +18741,9 @@ async function main(workspaceOverride = null) {
             // Round 32: a slice is done/verified when the independent test
             // passes on the final attempt (after any repair steps) and real
             // source/test code was written in this slice.
-            let counted = test.ok === true && codeWritten && linesAdded > 0;
-            // Net new deliverable lines since the last counted slice: failed
-            // slice work is not counted until a later slice is green.
-            const countedLines = counted ? addedLinesBetween(lastCountedFiles, afterFiles) : 0;
-            if (counted && countedLines <= 0) counted = false;
+            // Round 34: line counts are reconciled from final files on disk
+            // after the loop; a rewrite replaces, never adds.
+            const counted = test.ok === true && codeWritten && linesAdded > 0;
             let reason = '';
             if (!counted) {
               if (emptySlice) {
@@ -18727,12 +18755,11 @@ async function main(workspaceOverride = null) {
               else if (cs.state !== 'verified') reason = `independent test passed but turn state is ${cs.state}`;
               else if (!codeWritten) reason = 'empty slice — no new source or test line written';
               else reason = 'no counted lines';
-            } else {
-              lastCountedFiles = afterFiles;
             }
             const result = {
               counted,
-              lines: counted ? countedLines : 0,
+              lines: 0,
+              changedFiles,
               reason,
               repairs,
               fixers,
@@ -18750,10 +18777,10 @@ async function main(workspaceOverride = null) {
               ? (remainingAfter > 2000 ? 'state saved; continuing to next slice' : 'overall wall budget reached; no next slice')
               : 'last slice';
             const fixerNames = fixers.map((f) => f.name);
-            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} ${counted ? 'done/verified · counted' : `not counted: ${oneLine(String(reason), 140)}`} · lines ${counted ? countedLines : 0} · fixers ${fixerNames.length ? fixerNames.join(', ') : 'none'} · repairs ${repairs.length} · test ${testResultLabel(test)} · ${(elapsedSliceMs / 1000).toFixed(1)}s · ${nextText}`));
+            console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} ${counted ? 'done/verified · counted' : `not counted: ${oneLine(String(reason), 140)}`} · lines counted from final files at end · fixers ${fixerNames.length ? fixerNames.join(', ') : 'none'} · repairs ${repairs.length} · test ${testResultLabel(test)} · ${(elapsedSliceMs / 1000).toFixed(1)}s · ${nextText}`));
             if (remainingAfter <= 2000 && si + 1 < slicePlan.slices.length) {
               for (let sj = si + 1; sj < slicePlan.slices.length; sj += 1) {
-                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, repairs: [], fixers: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
+                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, changedFiles: [], repairs: [], fixers: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
               }
               break;
             }
@@ -18762,11 +18789,23 @@ async function main(workspaceOverride = null) {
           if (priorFiles.size) metrics.summaryFiles = [...priorFiles.values()];
           if (priorChecks.size) metrics.summaryChecks = [...priorChecks.values()];
           if (!metrics.summaryPlan?.length && priorPlan.length) metrics.summaryPlan = priorPlan;
+          // Round 34 honest counting: final files on disk, each counted once.
+          const finalFiles = workspaceSnapshots(root);
+          const reconciled = reconcileCountedLines({ results: sliceMode.results, finalFiles });
+          sliceMode.results = reconciled.results;
+          sliceMode.countedLines = reconciled.countedLines;
+          const lineReport = countedLinesLines({
+            files: reconciled.files,
+            countedLines: reconciled.countedLines,
+            workspaceLines: reconciled.workspaceLines,
+            attemptedLines: reconciled.workspaceLines,
+          });
           metrics.sliceResults = sliceMode.results;
           metrics.slices = {
             planned: slicePlan.slices.length,
             countedSlices: sliceMode.results.filter((r) => r.counted).length,
-            countedLines: sliceMode.results.reduce((n, r) => n + (Number(r.lines) || 0), 0),
+            countedLines: reconciled.countedLines,
+            workspaceLines: reconciled.workspaceLines,
             perSliceMs: sliceMode.perSliceMs,
             overallMs: sliceMode.overallMs,
             elapsedMs: Date.now() - sliceMode.startedAt,
@@ -18781,13 +18820,14 @@ async function main(workspaceOverride = null) {
               reason: `${failedCount} of ${slicePlan.slices.length} slice(s) not counted`,
               nextStep: 'run the failed slice again; each green slice counts on its own',
             };
-            answer = slicesSummaryLines(sliceMode.results).join('\n');
+            answer = [...lineReport, ...slicesSummaryLines(sliceMode.results)].join('\n');
           }
           pauseBuildBudgetTimer();
+          for (const line of lineReport) console.log(C.dim('  ' + line));
           const summaryLines = slicesSummaryLines(sliceMode.results);
           for (const line of summaryLines) console.log(C.dim('  ' + line));
           try {
-            if (root) await fs.appendFile(path.join(root, REPORT_REL_PATH), `\n## Slices\n\n${summaryLines.map((l) => '- ' + l.trim()).join('\n')}\n`);
+            if (root) await fs.appendFile(path.join(root, REPORT_REL_PATH), `\n## Counted lines\n\n${lineReport.map((l) => '- ' + l.trim()).join('\n')}\n\n## Slices\n\n${summaryLines.map((l) => '- ' + l.trim()).join('\n')}\n`);
           } catch { /* the slice summary is already printed */ }
         } else {
           answer = await runTurnSlice();

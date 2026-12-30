@@ -166,10 +166,7 @@ deterministic fixers could act on; only unit/integration tests exercised them.
 
 ### Line total toward 20,000
 
-- Prior running total: **7,944 lines** (round 31; round 32 added 0).
-- Round 33 counted lines: **266** (2 green slices, both p2).
-- Running total: **8,210 / 20,000** (**41.1%**; **11,790 short**).
-- Attempted workspace lines this round: **227** (primary run).
+- Corrected (round 34 counting fix): round 33 counted lines are **200** (p2 final workspace files counted once; the earlier 266 double-counted a rewrite); running total: **7,944 + 200 = 8,144 / 20,000** (**40.7%**; **11,856 short**). Attempted workspace lines stay separate at 227.
 
 ## Regression tests and full suite
 
@@ -205,8 +202,7 @@ HOME=/tmp/r33full env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/r33full \
 
 ## Remaining partial work
 
-- **Target not met:** 266 counted lines from 2 green slices vs 1,000 target.
-  Running total is 8,210/20,000 (11,790 short).
+- **Target not met:** 266 reported counted lines (corrected to 200 by final-file counting) from 2 green slices vs 1,000 target. Corrected running total is 8,144/20,000 (11,856 short).
 - **p1, p3, p4, p5:** stopped in slice 1 by a provider outage before any test
   could run; the retry stopped the same way. No fixer could fire without a
   failing test.
