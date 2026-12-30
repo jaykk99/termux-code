@@ -211,7 +211,7 @@ test('round11 403 trial gate prints cooldown wording, not "not a code defect"', 
   assert.equal(cooldown.code, 'PROVIDER_COOLDOWN');
 });
 
-test('round11 provider outage auto-continues once with backoff, then stops with a clear one-line reason (no type-continue stall)', () => {
+test('round11/round17 provider outage auto-continues with backoff while a route can recover and stops plainly when none can', () => {
   const metrics = {
     stopReason: 'provider_error',
     remainingDeliverables: ['Create c.txt'],
@@ -223,13 +223,20 @@ test('round11 provider outage auto-continues once with backoff, then stops with 
     `provider outage retry has bounded backoff: ${first.providerBackoffMs}`);
   assert.match(first.reason, /retrying once after backoff/);
 
-  const second = autoContinueDecision(metrics, {
+  const second = autoContinueDecision({ ...metrics, retryWaitMs: 30_000 }, {
     continuations: 1, failedSlices: 1, lastSignature: first.signature,
+    providerOutageSpentMs: 1_000, providerOutageBudgetMs: 600_000,
   });
-  assert.equal(second.action, 'stop');
-  assert.match(second.reason, /provider route unavailable again after one retry/);
-  assert.match(second.reason, /\/resume/);
-  assert.doesNotMatch(second.reason, /type continue/i);
+  assert.equal(second.action, 'continue', 'round17: a recoverable route gets another retry inside the outage budget');
+
+  const exhausted = autoContinueDecision({ ...metrics, retryWaitMs: 900_000 }, {
+    continuations: 2, failedSlices: 2, lastSignature: first.signature,
+    providerOutageSpentMs: 0, providerOutageBudgetMs: 600_000,
+  });
+  assert.equal(exhausted.action, 'stop');
+  assert.match(exhausted.reason, /no provider route can recover/);
+  assert.match(exhausted.reason, /\/resume/);
+  assert.doesNotMatch(exhausted.reason, /type continue/i);
 
   const parked = autoContinueDecision({ ...metrics, noEligibleRoute: true }, {});
   assert.equal(parked.action, 'stop');

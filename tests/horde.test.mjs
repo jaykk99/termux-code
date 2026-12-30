@@ -880,7 +880,7 @@ describe('callHorde() via complete()', () => {
     assert.equal(polls, 3);
   });
 
-  it('falls back to the next eligible Horde worker on queue timeout', async () => {
+  it('keeps the queued job on queue timeout instead of resubmitting to another worker', async () => {
     const submits = [];
     let polls = 0;
     responder = async (url, options) => {
@@ -893,13 +893,14 @@ describe('callHorde() via complete()', () => {
         return jsonRes({ id: `job-${submits.length}` });
       }
       polls += 1;
-      if (polls === 1) return jsonRes({ done: false, faulted: false, wait_time: 0, queue_position: 0, processing: 0, is_possible: false });
-      return jsonRes({ done: true, generations: [{ text: 'fallback worker answer' }] });
+      return jsonRes({ done: false, faulted: false, wait_time: 0, queue_position: 0, processing: 0, is_possible: false });
     };
-    const reply = await complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 });
-    assert.equal(reply.text, 'fallback worker answer');
-    assert.equal(submits.length, 2, 'one long-queue timeout does not end the task');
-    assert.deepEqual(submits[1].models, ['koboldcpp/Judas-Uncensored-3.2-1B.Q8']);
+    await assert.rejects(
+      () => complete(hordeModel, [{ role: 'user', content: 'hi' }], {}, [], { effort: 'balanced', hordeQueueBudgetMs: 90_000 }),
+      (err) => err.queueTimeout === true && err.hordeJobId === 'job-1',
+    );
+    assert.equal(submits.length, 1, 'round17: one submit; the timeout keeps the original job for resume');
+    assert.equal(polls, 1);
   });
 
   it('never abandons a job a worker is already processing, whatever wait_time says', async () => {

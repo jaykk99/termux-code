@@ -3029,6 +3029,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         workStatus.waiting(cleanScreen ? 'working on this step' : `provider busy, waiting on ${routeLabel(event)}; ${waitSec}s before retrying`);
         if (!cleanScreen) narration.note(`provider busy, waiting on ${routeLabel(event)}; ${waitSec}s before retrying`);
       } else if (event.status === 'queued' || event.status === 'submitted' || event.status === 'resubmitted') {
+        if (event.moving !== false && event.earlyAbandon !== true) stagedQueueMovingAt = now();
         const bits = [];
         if (Number.isFinite(event.queuePosition)) bits.push(`position ${event.queuePosition}`);
         if (Number.isFinite(event.waitSeconds)) bits.push(`about ${Math.max(0, Math.round(event.waitSeconds))}s`);
@@ -3037,6 +3038,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       } else if (event.status === 'processing') {
         noteProviderBusy(event.provider || routeLabel(event), 0);
         workStatus.working(cleanScreen ? 'working on this step' : `provider busy, waiting on ${routeLabel(event)}; worker is writing the reply`);
+        stagedQueueMovingAt = now();
       } else if (event.status === 'checking-workers') {
         workStatus.waiting('checking which free models are online');
       } else if (event.status === 'resuming') {
@@ -4233,7 +4235,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     .map((f) => [String(f.id), f]));
   let lastServerText = '';
   let phaseFlushChain = Promise.resolve(null);
-  let phaseBeganAt = Date.now();
+  let phaseBeganAt = now();
+  let stagedQueueMovingAt = 0;
+  let stagedQueueMovingPhase = '';
+  let stagedQueueMovingExtensions = 0;
   const phaseStarts = new Map(
     phaseSameTask && existingPhaseCheckpoint?.phaseStartedAt && typeof existingPhaseCheckpoint.phaseStartedAt === 'object'
       ? Object.entries(existingPhaseCheckpoint.phaseStartedAt).map(([id, at]) => [String(id), Number(at)]).filter(([, at]) => Number.isFinite(at))
@@ -4254,16 +4259,19 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   // model call and each test run below.
   const STEP_BUDGET_CAP_MS = stepBudgetCapMs(agent.timeouts?.providerWaitMs);
   const STEP_PHASE_CALL_CAP_MS = Math.max(150_000, STEP_BUDGET_CAP_MS);
-  const P2_STEP_BUDGET_CAP_MS = 75_000;
-  const P4_STEP_BUDGET_CAP_MS = 75_000;
-  const P4_CALL_CAP_MS = 60_000;
-  const P6_STEP_BUDGET_CAP_MS = 75_000;
+  // Round-17: staged phases used fixed 75s/60s caps, below the real 151-228s
+  // Horde GLM queue. The long-queue phase budget now covers it (bounded by
+  // the provider wait); small build budgets still cap each phase fairly.
+  const P2_STEP_BUDGET_CAP_MS = STEP_BUDGET_CAP_MS;
+  const P4_STEP_BUDGET_CAP_MS = STEP_BUDGET_CAP_MS;
+  const P4_CALL_CAP_MS = Math.max(60_000, STEP_PHASE_CALL_CAP_MS);
+  const P6_STEP_BUDGET_CAP_MS = STEP_BUDGET_CAP_MS;
   const P4_TEST_TIMEOUT_MS = 20_000;
   const phaseIsTests = (p) => p?.id === 'P4' || /^tests$/i.test(String(p?.title || ''));
   const phaseStepBudgetMs = (p) => {
     if (!p) return 0;
     const phases = Array.isArray(stagedPromptContext?.phases) ? stagedPromptContext.phases : [];
-    const remainingGlobalMs = Number.isFinite(agent.deadlineMs) ? Math.max(0, agent.deadlineMs - Date.now()) : null;
+    const remainingGlobalMs = Number.isFinite(agent.deadlineMs) ? Math.max(0, agent.deadlineMs - now()) : null;
     const configured = Number.isFinite(agent.buildBudgetMs) && agent.buildBudgetMs > 0
       ? agent.buildBudgetMs
       : (remainingGlobalMs ?? 0);
@@ -4280,7 +4288,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (p.id === 'P2' || p.title === 'Server') return Math.min(general, P2_STEP_BUDGET_CAP_MS);
     // P3 writes one long CLI file in chunks; a syntax repair needs room after
     // the first full write, still bounded by the fair share.
-    if (p.id === 'P3' || p.title === 'CLI') return Math.min(general, 75_000);
+    if (p.id === 'P3' || p.title === 'CLI') return Math.min(general, STEP_BUDGET_CAP_MS);
     if (p.id === 'P6' || /readme/i.test(String(p.title || ''))) return Math.min(general, P6_STEP_BUDGET_CAP_MS);
     return general;
   };
@@ -4323,13 +4331,13 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const budget = phaseStepBudgetMs(p);
     if (!(budget > 0)) return Number.POSITIVE_INFINITY;
     let started = phaseStarts.get(p.id);
-    if (!started) { started = Date.now(); phaseStarts.set(p.id, started); }
-    return budget - (Date.now() - started);
+    if (!started) { started = now(); phaseStarts.set(p.id, started); }
+    return budget - (now() - started);
   };
   const recordPhaseTiming = (p, status) => {
     if (!p?.id || phaseTimings.some((t) => t.id === p.id)) return;
     const startedAt = phaseStarts.get(p.id) ?? phaseBeganAt;
-    const durationMs = Math.max(0, Date.now() - startedAt);
+    const durationMs = Math.max(0, now() - startedAt);
     const rec = {
       id: p.id, title: p.title || '', status,
       durationMs, seconds: Number((durationMs / 1000).toFixed(1)),
@@ -4700,7 +4708,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           idx += 1;
         }
         if (!current) current = phases.find((p) => !phaseDone.has(p.id) && !phaseFailed.has(p.id)) || null;
-        if (current && !phaseStarts.has(current.id)) phaseStarts.set(current.id, Date.now());
+        if (current && !phaseStarts.has(current.id)) phaseStarts.set(current.id, now());
       }
       const failedCount = phases.filter((p) => phaseFailed.has(p.id)).length;
       const phaseLabel = current
@@ -4845,9 +4853,22 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     const budgetMs = phaseStepBudgetMs(current);
     if (!(budgetMs > 0)) return null;
     let started = phaseStarts.get(current.id);
-    if (!started) { started = Date.now(); phaseStarts.set(current.id, started); return null; }
-    const elapsedMs = Date.now() - started;
+    if (!started) { started = now(); phaseStarts.set(current.id, started); return null; }
+    if (stagedQueueMovingPhase !== current.id) {
+      stagedQueueMovingPhase = current.id;
+      stagedQueueMovingExtensions = 0;
+    }
+    const elapsedMs = now() - started;
     if (elapsedMs < budgetMs) return null;
+    // Round-17: do not fail a phase only because a moving provider queue is
+    // still inside its wait. Give it bounded 60s extensions while the queue
+    // reported movement recently; a stalled/no-event timeout still fails.
+    if (stagedQueueMovingAt > 0 && (now() - stagedQueueMovingAt) <= 45_000 && stagedQueueMovingExtensions < 2) {
+      stagedQueueMovingExtensions += 1;
+      phaseStarts.set(current.id, now() - Math.max(0, elapsedMs - 60_000));
+      if (!cleanScreen) console.log(C.amber(`  [step-budget] ${current.id} ${current.title} queue is still moving; extending the phase by 60s (${stagedQueueMovingExtensions}/2).`));
+      return { expired: false, extended: true };
+    }
     if (!cleanScreen) {
       console.log(C.amber(`  [step-budget] ${current.id} ${current.title} hit its ${Math.round(budgetMs / 1000)}s budget after ${Math.round(elapsedMs / 1000)}s; stopping model calls and checking disk.`));
     }
@@ -7034,6 +7055,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (verifiedDespiteDeath) return verifiedDespiteDeath;
       await noteRemainingFinishGaps();
       if (err instanceof ProviderWaitLimitError) {
+        const recoveryWait = Number(err.retryWaitMs ?? err.quotaWaitMs ?? 0);
+        if (Number.isFinite(recoveryWait) && recoveryWait > 0) metrics.providerRecoveryMs = recoveryWait;
         // Verified work does not need another model turn to be done. Live
         // 2026-12-11 (fresh stress pass T8): the edit landed and the
         // project check passed, then every provider died before the model
@@ -7159,6 +7182,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       if (err instanceof FailoverError) {
         if (err.zeroRequests === true || err.pinnedUnavailable) metrics.noEligibleRoute = true;
         if (err.guestTurnSpent === true) metrics.guestTurnSpent = true;
+        const recoveryWait = Number(err.retryWaitMs ?? err.quotaWaitMs ?? 0);
+        if (Number.isFinite(recoveryWait) && recoveryWait > 0) metrics.providerRecoveryMs = recoveryWait;
       }
       noteUnverified(observedCheckCommand || agent.verify?.command || 'provider routes',
         'every provider route failed before the task finished',
@@ -12907,6 +12932,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       let lastFingerprint = null;
       let fingerprintHistory = [];
       let failedSlices = 0;
+      let providerOutageSpentMs = 0;
       let passResets = 0;
       let prevRemainingCount = null;
       let bestRemainingCount = null;
@@ -13030,8 +13056,11 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         }
         const didRollback = rollbackIfRegressed();
         if (!didRollback) snapshotGreen(); // never re-green rolled-back state same iteration
+        const outageBudgetRaw = agent.outageWaitMs ?? agent.timeouts?.outageWaitMs ?? 1_800_000;
         const decision = autoContinueDecision(agent.metrics || {}, {
           continuations, cap, hardCap, lastSignature, escalated, escalationLevel, lastFingerprint, fingerprintHistory, failedSlices, passResets, prevRemainingCount, bestRemainingCount,
+          providerOutageSpentMs,
+          providerOutageBudgetMs: Number.isFinite(Number(outageBudgetRaw)) ? Number(outageBudgetRaw) : 1_800_000,
           greenId: greenSnapshot?.id || null, originalPrompt, finalReply: currentReply,
         });
         if (decision.packet) {
@@ -13044,9 +13073,12 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
           prevRemainingCount = decision.remaining.length;
           bestRemainingCount = bestRemainingCount === null ? prevRemainingCount : Math.min(bestRemainingCount, prevRemainingCount);
         }
-        if (decision.failedSlice) { failedSlices += 1; } // passResets survives: alternation cannot farm
+        if (decision.failedSlice) {
+          failedSlices += 1; // passResets survives: alternation cannot farm
+          if (!['provider_error', 'provider_wait_limit'].includes(agent.metrics?.stopReason)) providerOutageSpentMs = 0;
+        }
         else if (decision.passReset) { passResets += 1; } // no failedSlices decrement without shrink
-        else if (agent.metrics?.verification === 'passed') { failedSlices = 0; passResets = 0; }
+        else if (agent.metrics?.verification === 'passed') { failedSlices = 0; passResets = 0; providerOutageSpentMs = 0; }
         // L2: flagship reviewer reviews the packet before next slice.
         if (escalationLevel >= 2 && decision.action === 'continue' && decision.packet
           && !agent.metrics?.flagshipReview?.cause && typeof agent.flagshipReview === 'function' && !agent.isSubagent) {
@@ -13148,8 +13180,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         } else console.log(C.amber(`  [auto-continue] ${autoContinueNarration(decision)} (auto-continue ${continuations}/${cap} · hard ceiling ${hardCap} · slice ${continuations + 1}/${maxTotalSlices})`));
         const providerBackoffMs = Math.max(0, Number(decision.providerBackoffMs) || 0);
         if (providerBackoffMs > 0) {
-          if (!cleanScreenEnabled(agent)) console.log(C.dim(`  [provider] route unavailable; retrying once after ${Math.max(1, Math.round(providerBackoffMs / 1000))}s backoff`));
+          if (!cleanScreenEnabled(agent)) console.log(C.dim(`  [provider] route unavailable; retrying after ${Math.max(1, Math.round(providerBackoffMs / 1000))}s backoff`));
           await sleepAbortable(providerBackoffMs, agent.abortSignal, 'provider outage backoff');
+          providerOutageSpentMs += providerBackoffMs;
         }
         // Snapshot recorded facts: runTurn resets metrics, and the
         // final report must carry every continuation's work.
@@ -13211,6 +13244,8 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         // unexpired route timeout parks (90s TTL): re-probing the same dead
         // Horde queue every slice burned 12s per call (round-8 c2 measurement).
         agent.resetSliceParks?.({ keepRouteParks: true });
+        // Round-17: the slow-fallback cap is per slice, not per whole run.
+        agent.resetSlowFallbackSlice?.();
         answer = await runTurn(model, messages, rl, root, completeFn, gateway, agent, null,
           carryTask);
         const m = agent.metrics;
@@ -15754,6 +15789,11 @@ async function main(workspaceOverride = null) {
     // A pinned uncensored Horde GLM Steam task must be allowed to wait out
     // its real single-worker queue (round 9), not rotate after 55s.
     const autoSeat = isAutoUncensoredModel(model);
+    const autoGlmModel = autoSeat
+      ? models.find((m) => (m?.provider === 'horde' || m?.auth === 'horde')
+        && String(m?.id || '').startsWith('GLM-Steam-320B')) || null
+      : null;
+    const autoGlmCallMs = autoGlmModel ? pinnedHordeCallBudgetMs(autoGlmModel, timeouts.providerWaitMs, 0) : 0;
     const perCallWaitMs = modelManuallyChosen && !autoSeat
       ? pinnedHordeCallBudgetMs(primary, timeouts.providerWaitMs, baseCallWaitMs)
       : baseCallWaitMs;
@@ -16091,20 +16131,30 @@ async function main(workspaceOverride = null) {
     const pinnedHordeCall = modelManuallyChosen && !waitAuto
       ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, 0)
       : 0;
+    const autoGlmModel = waitAuto
+      ? models.find((m) => (m?.provider === 'horde' || m?.auth === 'horde')
+        && String(m?.id || '').startsWith('GLM-Steam-320B')) || null
+      : null;
+    const autoGlmCallMs = autoGlmModel ? pinnedHordeCallBudgetMs(autoGlmModel, timeouts.providerWaitMs, 0) : 0;
     const callWaitMs = modelManuallyChosen && !waitAuto
       ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, stagedWait.perCallWaitMs)
       : stagedWait.perCallWaitMs;
     // A pinned Horde call can legitimately wait its queue (raised callWaitMs),
     // so the staged 60s step wait must not cut the provider timer at 60s. Do
     // not raise unpinned routes: --provider-wait 5 must still end a turn in 5s.
+    // Under auto the uncensored Horde GLM route gets the same real queue wait
+    // without stretching the faster auto routes' own route timeouts.
     const effectiveStepWaitMs = pinnedHordeCall > 0
       ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, callWaitMs)
-      : stagedWait.stepWaitMs;
+      : autoGlmCallMs > 0
+        ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, autoGlmCallMs)
+        : stagedWait.stepWaitMs;
     // Provider queue wait is outside the task clock, so the per-call wait is
     // not clamped to the remaining build deadline. The call's own provider /
     // call-wait limits bound it; extendBuildClockBy shifts the task clock after.
+    const outerCallWaitMs = Math.max(callWaitMs, autoGlmCallMs);
     const waitForCall = () => waitForBuildBudget({
-      providerWaitMs: Math.min(effectiveStepWaitMs, callWaitMs + 30_000),
+      providerWaitMs: Math.min(effectiveStepWaitMs, outerCallWaitMs + 30_000),
       stepCeilingMs: Math.min(timeouts.stepCeilingMs, effectiveStepWaitMs),
       deadlineMs: null,
     });
@@ -17629,7 +17679,7 @@ async function main(workspaceOverride = null) {
         answer = await withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),

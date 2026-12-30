@@ -351,7 +351,7 @@ test('round9 --uncensored-only flag and route scope: only AbliteratedAI GLM/Deep
   }
 });
 
-test('round9 pinned Horde GLM Steam queue budget uses model timeout/provider wait; unpinned fast walks stay 55s', () => {
+test('round9/round17 Horde GLM Steam queue budget uses model timeout/provider wait even when auto-picked; other rungs stay 55s', () => {
   const glmSteam = {
     provider: 'horde',
     id: 'GLM-Steam-320B-A18B-v2-3.14bpw-h6-sc-exl3',
@@ -369,8 +369,8 @@ test('round9 pinned Horde GLM Steam queue budget uses model timeout/provider wai
   );
   assert.equal(
     hordeQueueBudgetMs('fast', { providerWaitMs: 240_000, callWaitMs: 60_000 }, { model: glmSteam, pinned: false }),
-    55_000,
-    'unpinned fast walks keep the fast-rotate budget',
+    300_000,
+    'round17: auto/unpinned GLM Steam gets the real long queue budget',
   );
   assert.equal(
     hordeQueueBudgetMs('fast', { providerWaitMs: 240_000, callWaitMs: 60_000 }, { model: { provider: 'horde', id: 'koboldcpp/L3-8B-Stheno-v3.2' }, pinned: true }),
