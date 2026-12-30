@@ -1,10 +1,8 @@
 /**
- * Venice guest park-on-cap (audit 473, superseding endless-guest).
- *
- * One truth: a cap parks the guest route 15 min in Worker, failover
- * and capped state. No session/model rotation, no fresh-session
- * retry, pinned or not. All tests use fake browsers/fetch; no live
- * Worker and no guest credit is touched.
+ * Venice guest cap handling: one fresh-browser retry, then park if the
+ * shared guest allowance remains exhausted. The retry does not rotate IPs
+ * or reset the provider's daily allowance. Tests use fake browsers/fetch;
+ * no live Worker and no guest credit is touched.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -283,7 +281,7 @@ async function postJson(core, body, env = {}) {
 }
 
 
-describe('venice-guest Worker core — cap parks, never rotates (audit473)', () => {
+describe('venice-guest Worker core — one fresh-browser retry, then park', () => {
   it('serves until the cap, then parks; parked requests launch nothing', async () => {
     const factory = makeFakeBrowserFactory({ cap: 2 });
     const core = createVeniceGuestCore({
@@ -356,7 +354,7 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
     assert.equal(health.capped, true);
   });
 
-  it('pinned cap parks with no fresh-session retry', async () => {
+  it('pinned cap gets one fresh-session retry, then parks if still capped', async () => {
     const factory = makeFakeBrowserFactory({ cap: 0 });
     const core = createVeniceGuestCore({
       launchBrowser: factory.launchBrowser, timing: fastTiming(), sleep: async () => {},
@@ -409,7 +407,7 @@ describe('termux-code failover — capped guest parks, no sibling walk', () => {
     assert.equal(parks.length, 1);
     assert.equal(parks[0].toModelId, null);
     assert.match(guestSwitchLine({ fromLabel: parks[0].fromLabel, reason: parks[0].reason }),
-      /venice guest capped on .*; guest route parked 15 min \(no rotation\)/);
+      /venice guest capped on .*; one fresh-browser retry exhausted, guest route parked 15 min/);
   });
 
   it('capped errors are quota-classified and park 15 min', async () => {
