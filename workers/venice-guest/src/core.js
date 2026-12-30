@@ -61,6 +61,7 @@ export function createVeniceGuestCore({
   const boundPages = new WeakSet();
   let currentWatcher = null;
   let queue = Promise.resolve();
+  let queueDepth = 0;
   let lastLaunchAt = 0;
 
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
@@ -651,18 +652,30 @@ export function createVeniceGuestCore({
     return { payload, status: rateLimited ? 429 : 502, headers };
   }
 
+  // One capped shape everywhere (pre-queue, in-queue recheck, stream
+  // and non-stream): parked, exact retry window, phases when the cap
+  // was hit mid-call. Park only; never a fresh-session retry.
+  function cappedPayload(body, result = null) {
+    return {
+      ok: false, capped: true, parked: parkUntil > now(),
+      error: result?.error
+        ? `${result.error}; parked 15 min (no rotation)`
+        : "daily limit reached; parked 15 min (no rotation)",
+      retryAfterMs: Math.max(0, parkUntil - now()),
+      cappedUntil: parkUntil || null,
+      ...(result ? {
+        ttftMs: result.ttftMs ?? null,
+        elapsedMs: result.elapsedMs ?? null,
+        phases: result.phases || null,
+      } : {}),
+      ...(body?.pinned === true ? { pinned: true } : {}),
+    };
+  }
+
   async function handlePost(request, env) {
     let body;
     try { body = await request.json(); } catch { body = {}; }
-    if (parkUntil > now()) {
-      return json({
-        ok: false, capped: true, parked: true,
-        error: "daily limit reached; parked 15 min (no rotation)",
-        retryAfterMs: Math.max(0, parkUntil - now()),
-        cappedUntil: parkUntil || null,
-        ...(body?.pinned === true ? { pinned: true } : {}),
-      });
-    }
+    if (parkUntil > now()) return json(cappedPayload(body));
     if (parkUntil) parkUntil = 0;
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
@@ -674,25 +687,41 @@ export function createVeniceGuestCore({
     // Serialize: one shared page, one guest budget. The queue holds
     // until the reply (or stream) finishes, so a sibling call can
     // never navigate the page out from under a live reply.
+    queueDepth += 1;
     const job = queue.then(async () => {
+      try {
+      // Recheck the park INSIDE the queue: two POSTs can both pass
+      // the pre-queue check, then the first hits the cap and parks.
+      // Without this, the queued sibling would launch a fresh
+      // browser straight into a known cap. It must park instead,
+      // spend no launch, and not count as a call.
+      if (parkUntil > now()) {
+        if (!wantStream) return json(cappedPayload(body));
+        const stream = new TransformStream();
+        const writer = stream.writable.getWriter();
+        const enc = new TextEncoder();
+        const done = (async () => {
+          try { await writer.write(enc.encode(`data: ${JSON.stringify(cappedPayload(body))}\n\n`)); } catch { /* stream gone */ }
+          try { await writer.close(); } catch { /* already closed */ }
+        })();
+        return {
+          response: new Response(stream.readable, {
+            headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" },
+          }),
+          done,
+        };
+      }
+      if (parkUntil) parkUntil = 0;
       callCount += 1;
       const started = now();
       if (!wantStream) {
         try {
           const result = await runCall(env, model, prompt, null);
-          if (result.capped) {
-            return json({
-              ok: false, capped: true, parked: parkUntil > now(),
-              error: `${result.error}; parked 15 min (no rotation)`,
-              retryAfterMs: Math.max(0, parkUntil - now()),
-              cappedUntil: parkUntil || null,
-              ...(body?.pinned === true ? { pinned: true } : {}),
-            });
-          }
+          if (result.capped) return json(cappedPayload(body, result));
           if (!result.ok) {
             return json({
               ok: false, error: result.error, retryable: true, model: modelId,
-              ttftMs: result.ttftMs, elapsedMs: result.elapsedMs,
+              ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null,
               ...(body?.pinned === true ? { pinned: true } : {}),
             }, 502);
           }
@@ -714,13 +743,9 @@ export function createVeniceGuestCore({
         try {
           const result = await runCall(env, model, prompt, (delta) => { void send({ delta }); });
           if (result.capped) {
-            await send({
-              ok: false, capped: true, parked: parkUntil > now(),
-              error: `${result.error}; parked 15 min (no rotation)`,
-              retryAfterMs: Math.max(0, parkUntil - now()), cappedUntil: parkUntil || null,
-            });
+            await send(cappedPayload(body, result));
           } else if (!result.ok) {
-            await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
+            await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
           } else {
             await send({ ok: true, done: true, text: result.text, model: modelId, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
           }
@@ -737,9 +762,17 @@ export function createVeniceGuestCore({
         }),
         done,
       };
+      } catch (err) {
+        const f = failureResponse(err, body);
+        return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
+      }
     });
-    // Queue waits for the whole job, stream included.
-    queue = job.then(async (out) => { if (out && typeof out === "object" && out.done) await out.done; }).catch(() => {});
+    // Queue waits for the whole job, stream included. queueDepth
+    // drops only then, so GET/health show a live stream as busy.
+    queue = job.then(async (out) => {
+      try { if (out && typeof out === "object" && out.done) await out.done; }
+      finally { queueDepth = Math.max(0, queueDepth - 1); }
+    }).catch(() => { queueDepth = Math.max(0, queueDepth - 1); });
     const out = await job;
     return out && typeof out === "object" && out.response ? out.response : out;
   }
@@ -763,8 +796,19 @@ export function createVeniceGuestCore({
         retryAfterMs: Math.max(0, parkUntil - now()),
         cappedUntil: parkUntil || null,
         callCount,
+        queueDepth,
         serialized: true,
         streaming: true,
+        reliability: {
+          serializedQueue: true,
+          parkRecheckInQueue: true,
+          observerStreaming: true,
+          warmReuse: true,
+          verifiedSubmit: true,
+          verifiedModelSelect: true,
+          emptyReplyIsError: true,
+          launchPacingMs: 20000,
+        },
         speed: {
           observerStreaming: true,
           safetyPollMs: SAFETY_POLL_MS,
@@ -785,7 +829,9 @@ export function createVeniceGuestCore({
       capped: parkUntil > now(),
       capStrategy: "park-on-cap",
       cappedUntil: parkUntil || null,
+      retryAfterMs: Math.max(0, parkUntil - now()),
       callCount,
+      queueDepth,
     };
   }
 

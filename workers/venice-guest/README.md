@@ -39,6 +39,12 @@ unsupported model returns 400 with the supported ids.
 POSTs are serialized: one shared browser/page and one shared guest
 budget, so a second call queues instead of navigating the page out
 from under a live reply (the venice-two hedge bug, 2026-12-29).
+The park is rechecked inside the queue: if the first of two queued
+calls hits the cap, the sibling answers capped/parked without
+launching a browser or counting as a call. GET and health report
+`queueDepth` plus a `reliability` block (serialized queue, in-queue
+park recheck, observer streaming, warm reuse, verified submit and
+model select, empty-reply-is-error, 20s launch pacing).
 Pre-submit failures (browser launch, page boot, model select,
 prompt never submitted) retry once; after a submit there is never
 a retry, that would spend a second guest credit. An empty scrape
