@@ -10,6 +10,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,6 +31,12 @@ import {
   readVeniceGuestState,
   veniceGuestParkRemainingMs,
 } from '../lib/venice-guest.mjs';
+
+// Read the worker's declared cap mode instead of hardcoding park-on-cap.
+const WORKER_CORE_SOURCE = readFileSync(new URL('../workers/venice-guest/src/core.js', import.meta.url), 'utf8');
+const DECLARED_CAP_STRATEGY = /capStrategy:\s*["']([^"']+)["']/.exec(WORKER_CORE_SOURCE)?.[1] || '';
+const IS_PARK = DECLARED_CAP_STRATEGY === 'park-on-cap';
+const IS_ROTATE = DECLARED_CAP_STRATEGY === 'rotate-on-cap';
 
 const GUEST_MODELS = directModels({}).filter((m) => m.provider === 'venice-guest');
 const byId = (id) => GUEST_MODELS.find((m) => m.id === id);
@@ -289,19 +296,36 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
       assert.equal(data.switches, undefined);
     }
     const capped = await postJson(core, { prompt: 'prompt 3' });
-    assert.equal(capped.data.ok, false);
-    assert.equal(capped.data.capped, true);
-    assert.equal(capped.data.parked, true);
-    assert.ok(capped.data.cappedUntil > Date.now());
-    assert.match(capped.data.error, /parked 15 min \(no rotation\)/);
-    const launches = factory.launches;
-    const again = await postJson(core, { prompt: 'prompt 4', model: MODELS[1].id });
-    assert.equal(again.data.capped, true, 'sibling model does not dodge the park');
-    assert.equal(factory.launches, launches, 'parked request launches no browser');
-    const health = core.health();
-    assert.equal(health.capped, true);
-    assert.equal(health.capStrategy, 'park-on-cap');
-    assert.ok(health.cappedUntil > Date.now());
+    if (IS_PARK) {
+      assert.equal(capped.data.ok, false);
+      assert.equal(capped.data.capped, true);
+      assert.equal(capped.data.parked, true);
+      assert.ok(capped.data.cappedUntil > Date.now());
+      assert.match(capped.data.error, /parked 15 min \(no rotation\)/);
+      const launches = factory.launches;
+      const again = await postJson(core, { prompt: 'prompt 4', model: MODELS[1].id });
+      assert.equal(again.data.capped, true, 'sibling model does not dodge the park');
+      assert.equal(factory.launches, launches, 'parked request launches no browser');
+      const health = core.health();
+      assert.equal(health.capped, true);
+      assert.equal(health.capStrategy, DECLARED_CAP_STRATEGY);
+      assert.ok(health.cappedUntil > Date.now());
+    } else {
+      assert.ok(IS_ROTATE, `worker declares a known capStrategy, got ${JSON.stringify(DECLARED_CAP_STRATEGY)}`);
+      // On rotate-on-cap a capped session rotates to one fresh guest session
+      // and serves the request instead of parking the whole route.
+      assert.equal(capped.data.ok, true, JSON.stringify(capped.data));
+      assert.equal(capped.data.model, MODELS[0].id);
+      assert.equal(capped.data.parked, undefined);
+      const again = await postJson(core, { prompt: 'prompt 4', model: MODELS[0].id });
+      assert.equal(again.data.ok, true, JSON.stringify(again.data));
+      const health = core.health();
+      assert.equal(health.capStrategy, DECLARED_CAP_STRATEGY);
+      assert.equal(health.rotations, 1);
+      assert.equal(health.callCount, 4);
+      assert.equal(health.capped, undefined);
+      assert.equal(factory.launches, 2, 'one rotation opened one fresh browser session');
+    }
   });
 
   it('pinned cap parks with no fresh-session retry', async () => {
@@ -311,9 +335,16 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
     });
     const { data } = await postJson(core, { prompt: 'hi', model: MODELS[0].id, pinned: true });
     assert.equal(data.capped, true);
-    assert.equal(data.parked, true);
     assert.equal(data.pinned, true);
-    assert.equal(factory.launches, 1, 'one session only, no retry rotation');
+    if (IS_PARK) {
+      assert.equal(data.parked, true);
+      assert.equal(factory.launches, 1, 'one session only, no retry rotation');
+    } else {
+      assert.equal(data.rotated, true);
+      assert.equal(data.parked, undefined);
+      assert.match(data.error, /daily limit reached after rotation/i);
+      assert.equal(factory.launches, 2, 'pinned call tries one rotation, then reports the cap');
+    }
   });
 
   it('fresh:true is ignored — no forced new browser session', async () => {

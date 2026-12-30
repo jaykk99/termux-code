@@ -158,16 +158,19 @@ test('round26 repair: refuses a write outside the workspace and passes exact fai
   }
 });
 
-test('round26 budget: keyless default 900s sized from rounds 24-25 and --run-budget alias', () => {
-  assert.equal(KEYLESS_RUN_BUDGET_DEFAULT_MS, 900_000);
-  assert.equal(resolveBuildBudgetMs({ keyless: true, env: {} }), 900_000);
+test('round26 budget: keyless default sized to leave room inside timeout 960 and --run-budget alias', () => {
+  assert.equal(KEYLESS_RUN_BUDGET_DEFAULT_MS, 780_000);
+  assert.equal(resolveBuildBudgetMs({ keyless: true, env: {} }), 780_000);
+  assert.ok(KEYLESS_RUN_BUDGET_DEFAULT_MS < 960_000 - 60_000, 'keyless default leaves room before a 960s outer timeout');
   assert.equal(resolveBuildBudgetMs({ keyless: false, bigBuild: true, env: {} }), 420_000);
   assert.equal(resolveBuildBudgetMs({ keyless: true, seconds: 45, env: {} }), 45_000);
+  assert.equal(resolveBuildBudgetMs({ keyless: true, ms: 1234, env: {} }), 1234);
   const parsed = parseArgs(['--run-budget', '90', 'build it']);
   assert.ok(!parsed.error, parsed.error || '');
   assert.equal(parsed.buildBudget, 90);
   assert.match(USAGE, /--run-budget/);
-  assert.match(USAGE, /900s for keyless/);
+  assert.match(USAGE, /780s for keyless/);
+  assert.match(USAGE, /--budget-ms/);
 });
 
 test('round26 budget stop: prints step, disk files, last test result and exact resume line, keeping workspace', { timeout: 20_000 }, async () => {

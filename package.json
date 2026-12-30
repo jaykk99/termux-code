@@ -519,6 +519,7 @@
     "tests/testnet-send-round24-2026-12-30.test.mjs",
     "tests/split-together-round24-2026-12-30.test.mjs",
     "tests/loop-truth-round25-2026-12-30.test.mjs",
-    "tests/finish-repair-round26-2026-12-30.test.mjs"
+    "tests/finish-repair-round26-2026-12-30.test.mjs",
+    "tests/round27-finish-green-2026-12-30.test.mjs"
   ]
 }
