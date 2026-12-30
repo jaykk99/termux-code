@@ -1376,7 +1376,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   if (routed && !opts.routeLineShown && opts.verbose) {
     console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}): ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
   }
-  const { model: winner, reply } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
+  const { model: winner, reply, swarm } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
     pinFirst: opts.manualModel ? model : undefined,
     // An explicit --model / /model pin is exact, never a preference
     // the chain may silently substitute away from.
@@ -1409,6 +1409,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     swarmHealth: opts.swarmHealth,
     maxSwarmRepairs: opts.maxSwarmRepairs,
     queueRace: opts.viaGateway ? undefined : opts.queueRace,
+    swarm: opts.viaGateway ? undefined : opts.swarm,
     taskKind: opts.taskKind,
     sessionBadModels,
     maxAttempts: opts.maxAttempts,
@@ -1489,8 +1490,19 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
           : `${pinNotice} Answered by ${winnerRoute}.`;
         console.log(C.amber(`  [route] ${line}`));
       }
-    } else if (reliableRoute || moved) {
+    } else     if (reliableRoute || moved) {
       console.log(C.dim(`  [route] answered by ${winnerRoute}`));
+    }
+  }
+  if (swarm && (opts.swarm || opts.queueRace)) {
+    const routesText = (swarm.routes || []).join(', ');
+    const abortedText = (swarm.aborted || []).map((a) => a.route).join(', ') || 'none';
+    if (swarm.raced > 0) {
+      const outcome = swarm.winner ? `winner ${swarm.winner}` : `no winner (${swarm.reason || 'all raced routes failed'})`;
+      const failedText = (swarm.failed || []).length ? `; failed ${swarm.failed.map((a) => a.route).join(', ')}` : '';
+      console.log(C.dim(`  [swarm] ${swarm.raced} raced (${routesText}); ${outcome}; aborted ${abortedText}${failedText}`));
+    } else if (swarm.reason) {
+      console.log(C.dim(`  [swarm] not raced: ${swarm.reason}`));
     }
   }
   return { ...reply, responseRoute: { id: winner.id, provider: winner.provider, source: winner.source ?? null }, ...(reliableRoute ? { servedRouteLine: `answered by ${winnerRoute}` } : {}) };
@@ -15895,7 +15907,6 @@ async function main(workspaceOverride = null) {
       chainOpts.manualModel = false;
       chainOpts.pinSilentFallback = false;
       chainOpts.fastRoutePreference = false;
-      chainOpts.queueRace = undefined;
       chainOpts.autoUncensored = true;
       chainOpts.autoOrder = autoPlan.eligible.map((r) => r.model);
     }
@@ -15928,10 +15939,16 @@ async function main(workspaceOverride = null) {
     // called first, not dropped by race preflight or beaten by a fallback
     // submitted at the same moment. Pinned failure walks the fallback plan
     // sequentially and prints a plain pin-unreachable notice.
-    chainOpts.queueRace = autoMode || veniceTwoMode || cfg.gateway || process.env.TERMUX_CODE_QUEUE_RACE === '0'
+    const envSwarmMax = Number(process.env.TERMUX_CODE_SWARM_MAX);
+    const swarmMax = Number.isInteger(Number(args.swarmMax)) && Number(args.swarmMax) >= 1
+      ? Math.min(3, Number(args.swarmMax))
+      : Number.isInteger(envSwarmMax) && envSwarmMax >= 1 ? Math.min(3, envSwarmMax) : 3;
+    chainOpts.queueRace = veniceTwoMode || cfg.gateway || process.env.TERMUX_CODE_SWARM === '0'
+      || process.env.TERMUX_CODE_QUEUE_RACE === '0'
       || chainOpts.manualModel ? undefined : {
-      // Owner decision 3: race at most two keyless routes on the first step.
-      maxConcurrent: 2,
+      // Round 20 bounded swarm: up to three eligible uncensored routes
+      // start together (configurable with --swarm-max or env).
+      maxConcurrent: swarmMax,
       // Start all selected routes together; no hedge wait on a slow lead.
       hedgeDelayMs: 0,
       // Drop any route whose live eta exceeds the per-call wait cap.
