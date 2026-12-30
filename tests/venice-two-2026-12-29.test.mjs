@@ -1,0 +1,35 @@
+import test from 'node:test'; import assert from 'node:assert';
+import { veniceTwoPlan, raceVeniceTwo, isVeniceTwoPin, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
+import { completeWithFailover } from '../lib/failover.mjs';
+import { resolveModel } from '../lib/models.mjs';
+import { defaultModelRows } from '../lib/only-two-models.mjs';
+const ds={provider:'venice-guest',auth:'venice-guest',id:'deepseek-v4-1-flash-uncensored',label:'DS'};
+const glm={provider:'venice-guest',auth:'venice-guest',id:'olafangensan-glm-4.7-flash-heretic',label:'GLM'};
+const other={provider:'horde',auth:'horde',id:'x',label:'X'};
+test('plan exact two, fastest first, warning cap/no fallback',()=>{
+ const p=veniceTwoPlan([other,ds,glm],{routeHealth:{latencyP50Ms:(k)=>k.includes('glm')||k.includes('olaf')?1000:9000}});
+ assert.deepEqual(p.eligible.map(r=>r.model.id),[glm.id,ds.id]);
+ assert.match(VENICE_TWO_WARNING,/cap.*still applies.*dead until reset.*exit/s);
+ assert.equal(isVeniceTwoPin('venice-two'),true);
+});
+test('picker + resolve virtual',async()=>{
+ assert.ok(defaultModelRows([ds,glm]).some(m=>m.id==='venice-two'));
+ assert.equal((await resolveModel('venice-two')).provider,'venice-two');
+});
+test('hedged race first token wins, loser aborted, cap stops sibling',async()=>{
+ let aborted=false;
+ const out=await raceVeniceTwo([ds,glm],async(m,{signal,onToken})=>{
+   if(m===ds){signal.addEventListener('abort',()=>aborted=true); await new Promise(r=>setTimeout(r,50)); return {text:'ds'};}
+   onToken('g'); return {text:'glm'};
+ },{hedgeMs:5});
+ assert.equal(out.model,glm); assert.equal(aborted,true);
+ let calls=0;
+ await assert.rejects(raceVeniceTwo([ds,glm],async()=>{calls++; throw new Error('daily cap reached 429');},{hedgeMs:1}),/cap/);
+ assert.equal(calls,1);
+});
+test('failover veniceTwo never calls other rung',async()=>{
+ const seen=[];
+ const out=await completeWithFailover([other,ds,glm],[{role:'user',content:'hi'}],async(m)=>{seen.push(m.id); return {text:'PONG',servedModel:m.id};},null,
+  {veniceTwo:true,veniceTwoOrder:[glm,ds],veniceTwoHedgeMs:10000,guestAttempted:{attempted:false}});
+ assert.equal(out.model.id,glm.id); assert.deepEqual(seen,[glm.id]);
+});
