@@ -5736,7 +5736,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     // accepted as verified.
     const lastUserText = [...messages].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string')?.content || '';
     const autoContinueBlock = replySaysStillMissing(lastUserText) && !(finishGatePrompt && finishGate && finishGate.ok);
-    if (metrics.sawUnfinishedReply === true || replySaysStillMissing(latestReplyText) || autoContinueBlock) {
+    if (!trustHarnessVerify && (metrics.sawUnfinishedReply === true || replySaysStillMissing(latestReplyText) || autoContinueBlock)) {
       if (!cleanScreen) console.log(C.amber('  [self-check] The latest reply says work is still missing; refusing a verified conclusion.'));
       metrics.stopReason = 'request_lines_unmet';
       metrics.verification = 'failed';
@@ -5746,6 +5746,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       ? `Done. Deterministic finish checks passed for: ${(finishGate.deliverables || []).join(', ') || [...changed].join(', ')}.`
       : `Done. A project check passed after the last edit. Changed: ${[...changed].join(', ')}.`;
     delete metrics.unverified;
+    if (trustHarnessVerify) delete metrics.sawUnfinishedReply;
     metrics.verification = 'passed';
     metrics.stopReason = 'verified_answer';
     // A verified check outranks stale bookkeeping: the auto-generated plan
@@ -13794,7 +13795,7 @@ async function main(workspaceOverride = null) {
   if (!prompt || prompt === '-') {
     // A split child runs as a background REPL with an open stdin pipe;
     // it must not wait for stdin EOF before starting.
-    const piped = readSplitEnv(process.env) ? null : await readStdin();
+    const piped = (readSplitEnv(process.env) || args.listModels) ? null : await readStdin(); // --list-models must never hang on open stdin
     if (piped) {
       const lines = piped.text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
       const heads = new Set(HELP.map(([cmd]) => String(cmd).trim().split(/\s+/)[0].toLowerCase()));

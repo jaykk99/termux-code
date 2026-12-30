@@ -110,16 +110,18 @@ function runTask(task, timeoutS) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), `tc-bench-${task.id}-`));
     task.seed(root);
     const started = Date.now();
-    const child = spawn('node', [BIN, '-p', task.prompt, '-C', root], { encoding: 'utf8' });
+    const child = spawn('node', [BIN, '-p', task.prompt, '-C', root], { env: { ...process.env, HOME: root, VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' }, stdio: ['ignore','pipe','pipe'] });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
-    const killer = setTimeout(() => child.kill('SIGTERM'), timeoutS * 1000);
+    let timedOut=false; const killer = setTimeout(() => { timedOut=true; child.kill('SIGTERM'); setTimeout(()=>{try{child.kill('SIGKILL')}catch{}},5000).unref(); }, timeoutS * 1000);
     child.on('close', (code) => {
       clearTimeout(killer);
       const seconds = Math.round((Date.now() - started) / 100) / 10;
       let pass = false;
       try { pass = Boolean(task.check(root)); } catch { pass = false; }
+      const finishedEarly = /Done:/.test(out.replace(/\x1b\[[0-9;]*m/g,''));
+      pass = pass && code === 0 && finishedEarly && !timedOut;
       const clean = out.replace(/\x1b\[[0-9;]*m/g, '');
       resolve({ id: task.id, kind: task.kind, pass, seconds, exit: code,
         screenLines: clean.split('\n').filter((l) => l.trim()).length,
@@ -134,6 +136,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const get = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
   const only = get('--only', '').split(',').filter(Boolean);
   const timeoutS = Number(get('--timeout', '240'));
+  const unknown = only.filter((id) => !TASKS.some((t) => t.id === id)); if (unknown.length) { console.error(`unknown task id: ${unknown.join(',')}`); process.exit(2); }
   const tasks = TASKS.filter((t) => !only.length || only.includes(t.id));
   const results = [];
   for (const t of tasks) {

@@ -307,7 +307,7 @@ export function runBenchTask(task, { timeoutS, prefix = 'tc-bench-', scanInvente
     let stderr = '';
     let timedOut = false;
     const child = spawn('node', [bin, '-p', task.prompt, '-C', root], {
-      env: { ...process.env, VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' },
+      env: { ...process.env, HOME: root, VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' }, stdio: ['ignore','pipe','pipe'],
     });
     child.stdout.on('data', (d) => { if (firstOutputAt === null) firstOutputAt = Date.now(); stdout += d; });
     child.stderr.on('data', (d) => { if (firstOutputAt === null) firstOutputAt = Date.now(); stderr += d; });
