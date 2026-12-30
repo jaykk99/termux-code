@@ -1,6 +1,6 @@
 # termux-code round 15: AbliteratedAI prompt budget and pinned-route recovery — 2026-12-30
 
-Starting main: `2b34f8c`. Feature commit: `876839a`. Owner main `b1bcdf4` was merged in `87fc148` before pushing.
+Starting main: `2b34f8c`. Feature commit: `876839a`. Owner main `b1bcdf4` was merged in `87fc148`; owner PR #523 (`aea49b0`) was merged in `007576e` before the final push.
 
 Scope: termux-code app code, tests, and reports under `benchmarks/` only. No files under `workers/` were changed. No refusal or censorship instruction was added, changed, or removed. No provider cap, IP, key, or signup rule was bypassed. The user message is never truncated.
 
@@ -43,6 +43,7 @@ Command shape measured with a local fake-fetch capture of the real CLI (no provi
 | Focused round 15 + round 14 + round 11/audit3 | `env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/tmux-hw VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 node scripts/run-tests.mjs tests/abliterated-prompt-budget-round15-2026-12-30.test.mjs tests/abliterated-length-gate-round14-2026-12-30.test.mjs tests/audit3-core.test.mjs tests/provider-timeout-failover-2026-12-29.test.mjs` | Pass: 23/23. |
 | Full suite, pre-merge | `env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/tmux-hw VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test` | **Exit 0: 5100 tests, 635 suites, 5100 pass, 0 fail.** Log: `/tmp/round15-full1.log`. |
 | Full suite, after merging owner main `b1bcdf4` | same command | **Exit 0: 5101 tests, 635 suites, 5101 pass, 0 fail.** Log: `/tmp/round15-full2.log`. Focused round15 + Venice guest test after merge: 8/8 pass. |
+| Focused, after merging owner PR #523 (`aea49b0`) | `env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/tmux-hw VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 node scripts/run-tests.mjs tests/abliterated-prompt-budget-round15-2026-12-30.test.mjs tests/abliterated-length-gate-round14-2026-12-30.test.mjs tests/auto-uncensored-round13-2026-12-29.test.mjs tests/venice-two-2026-12-29.test.mjs tests/gateway-routes.test.mjs tests/only-two-models-2026-12-29.test.mjs tests/audit3-core.test.mjs tests/provider-timeout-failover-2026-12-29.test.mjs` | **Pass: 78/78.** The full suite was not rerun after the final owner merge; the 5101-test run above was on the previous main. |
 | Real HOME isolation | `find "$HOME/.termux-code" -type f -print0 \| sort -z \| xargs -0 sha256sum \| sha256sum` | Matches baseline: `590c6942f4d4fe1053b237b592eaa63d1845294d066e0513b9de654672bb437e`. |
 | Workers untouched | `git diff --stat -- workers/` | Empty; every `workers/` file unchanged. |
 
