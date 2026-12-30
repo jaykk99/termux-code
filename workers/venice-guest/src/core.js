@@ -90,11 +90,11 @@ export function createVeniceGuestCore({
     // Page setup in parallel: four sequential CDP round-trips were
     // pure cold-start overhead.
     await Promise.allSettled([
-      currentPage.setViewport({ width: 1366, height: 768 }),
-      currentPage.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
-      currentPage.emulateTimezone("America/Winnipeg"),
-      currentPage.setExtraHTTPHeaders({ "Accept-Language": "en-CA,en;q=0.9" }),
-    ]);
+      async () => currentPage.setViewport({ width: 1366, height: 768 }),
+      async () => currentPage.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+      async () => currentPage.emulateTimezone("America/Winnipeg"),
+      async () => currentPage.setExtraHTTPHeaders({ "Accept-Language": "en-CA,en;q=0.9" }),
+    ].map((fn) => fn()));
     return currentPage;
   }
 
