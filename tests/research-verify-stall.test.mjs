@@ -132,7 +132,7 @@ describe('stall timer measures real progress only', () => {
     assert.equal(queueStatusIsProgress(a, { status: 'processing', processing: true }), false);
     assert.equal(queueStatusIsProgress(null, { status: 'submitted' }), false);
     assert.equal(queueStatusIsProgress(null, { status: 'resuming' }), false);
-    assert.ok(DEFAULT_STALL_MS >= 90_000 && DEFAULT_STALL_MS <= 120_000);
+    assert.ok(DEFAULT_STALL_MS >= 60_000 && DEFAULT_STALL_MS <= 120_000);
   });
 
   it('queue position dropping step by step still stalls at the window', async () => {

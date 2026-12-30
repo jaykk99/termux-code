@@ -189,5 +189,5 @@ test('stall: processing worker gets generation extension, static queue fires', a
   assert.ok(stallMsForRoute({ id: 'koboldcpp/demigod-goliath-120b', provider: 'horde', eta: 57 }) >= 180_000);
   assert.ok(stallMsForRoute({ id: 'GLM-Steam-320B-A18B', provider: 'horde', eta: 197, params: 320 }) >= 240_000);
   assert.equal(stallMsForRoute({ id: 'koboldcpp/busy-8b', provider: 'horde', eta: 265 }), 300_000, 'Horde stall cap matches the 300s route timeout instead of firing before the queue budget');
-  assert.equal(stallMsForRoute({ id: 'small-8b', provider: 'kilo' }), 90_000);
+  assert.equal(stallMsForRoute({ id: 'small-8b', provider: 'kilo' }), 60_000);
 });

@@ -50,23 +50,23 @@ test('round17 item1: auto-picked Horde GLM Steam resolves to the real long queue
   const timeouts = { providerWaitMs: 300_000, callWaitMs: 60_000 };
   assert.equal(
     hordeQueueBudgetMs('fast', timeouts, { model: glm, pinned: false }),
-    300_000,
-    'auto/unpinned GLM Steam uses its 300s model timeout, not the 55s fast budget',
+    120_000,
+    'auto/unpinned GLM Steam uses the 120s hard cap, not the 55s fast budget',
   );
   assert.equal(
     hordeQueueBudgetMs('fast', { providerWaitMs: 480_000, callWaitMs: 60_000 }, { model: glm, pinned: false }),
-    480_000,
-    'an explicit larger provider wait extends auto GLM Steam',
+    120_000,
+    'an explicit larger provider wait is capped at 120s for auto GLM Steam',
   );
   assert.equal(
     hordeResumeBudgetMs(timeouts, { model: glm }),
-    300_000,
-    'the resume pass keeps the long GLM Steam budget too',
+    120_000,
+    'the resume pass keeps the capped GLM Steam budget too',
   );
   assert.equal(
     routeTimeoutMsFor({ autoUncensored: true, routeTimeoutMs: 55_000, timeouts }, 0, glm),
-    300_000,
-    'the auto route timeout for GLM Steam is not cut to 55s',
+    120_000,
+    'the auto route timeout for GLM Steam keeps the 120s cap',
   );
 });
 
@@ -215,7 +215,7 @@ test('round17 item6: a short park demotes an auto route to last instead of dropp
   }
 });
 
-test('round17 item7: a staged phase survives a fake 200s slow route answer and completes', async () => {
+test('round17 item7: a staged phase survives a fake 60s slow route answer and completes', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-r17-phase-'));
   const realLog = console.log;
   const realDateNow = Date.now;
@@ -249,7 +249,7 @@ test('round17 item7: a staged phase survives a fake 200s slow route answer and c
       async () => {
         calls += 1;
         if (calls === 1) {
-          fakeNow += 200_000; // the route answers after 200s (real queue time)
+          fakeNow += 60_000; // the route answers after 60s (inside the new wall-clock cap)
           return toolReply('write_file', { path: 'hookwatch/alpha.json', content: '{"broken": ' + 'x'.repeat(80) + '\n' });
         }
         if (calls === 2) {
@@ -260,7 +260,7 @@ test('round17 item7: a staged phase survives a fake 200s slow route answer and c
       {},
       agent,
     );
-    assert.ok(calls >= 2, `phase kept going after the 200s answer (calls=${calls})`);
+    assert.ok(calls >= 2, `phase kept going after the 60s answer (calls=${calls})`);
     const timing = (metrics.phaseTimings || []).find((t) => t.id === 'P1');
     assert.equal(timing?.status, 'passed', JSON.stringify(metrics.phaseFailures || []));
     assert.deepEqual((metrics.phaseFailures || []).map((f) => f.id), []);

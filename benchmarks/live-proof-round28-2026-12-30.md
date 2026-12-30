@@ -86,9 +86,18 @@ HOME=/tmp/r28-suite2-home env -u TMUX -u TMUX_PANE \
 TMUX_TMPDIR=/tmp/tmux-hw2 VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test
 ```
 
-Result: **5,230 tests, 5,230 pass, 0 fail, exit 0**. The suite rewrote
+Result: **5,234 tests, 5,234 pass, 0 fail, exit 0**. The suite rewrote
 `benchmarks/pentest-report.md`; it was reverted with
 `git checkout -- benchmarks/pentest-report.md`.
+
+Remote `main` moved during the round (to `79d7eb5`, a hard-wall-clock/quota
+change). It was merged with a conflict only in the `package.json` test list
+(both the upstream `quota-wallclock` test and the round 28 test are kept).
+That upstream commit left 10 test expectations at the old generous caps; this
+round adapted them to the new caps (60 s default stall, 120 s provider wait,
+20 s worker boot wait, sparse non-TTY wait lines) without editing `workers/`.
+Focused runs on the merged tree: 124/124 pass and 94/94 pass; the full suite
+above is the final green run.
 
 ## Job 3 and Job 4 — 5 keyless round 26 prompts with the default budget
 

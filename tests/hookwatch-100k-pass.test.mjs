@@ -45,7 +45,7 @@ test('staged wait policy caps per-call and step waits even when maxCallMs is lar
 
   const plain = stagedWaitPolicy({ timeouts: policy, callCapMs: 0, hasStagedPrompt: false });
   assert.equal(plain.perCallWaitMs, 55_000, 'non-staged keyless calls use the owner 45-60s per-step wait');
-  assert.equal(plain.stepWaitMs, 900_000, 'non-staged provider wait is unchanged');
+  assert.equal(plain.stepWaitMs, 120_000, 'non-staged provider wait uses the 120s hard cap');
   assert.equal(plain.maxAttempts, undefined);
   assert.ok(TIMEOUT_DEFAULTS.firstTokenMs >= 30_000);
 });
