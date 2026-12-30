@@ -303,7 +303,11 @@ export function createVeniceGuestCore({
       } catch (err) {
         lastError = err;
         await disposeBrowser();
-        const preSubmit = !submitted && (err?.preSubmit === true || attempt === 0);
+        // A Browser Rendering 429 must NOT retry: an immediate second
+        // launch only deepens the launch rate limit. Park and report.
+        const launchLimited = Number(err?.status || err?.code || 0) === 429
+          || /code:\s*429|rate limit exceeded|browser time limit exceeded/i.test(String(err?.message || err));
+        const preSubmit = !submitted && !launchLimited && (err?.preSubmit === true || attempt === 0);
         if (!preSubmit || attempt === 1) throw err;
         await sleepImpl(1200);
       }
@@ -318,7 +322,7 @@ export function createVeniceGuestCore({
     const retryAfterMs = rateLimited ? Math.max(1000, Number(err?.retryAfterMs) || 20_000) : 0;
     const payload = {
       ok: false,
-      error: rateLimited ? "Browser Rendering rate-limited; retry after cooldown" : message,
+      error: rateLimited ? `Browser Rendering rate-limited; retry after cooldown (${message})` : message,
       ...(rateLimited ? { rateLimited: true, retryAfterMs, rateLimitedUntil: now() + retryAfterMs } : { retryable: true }),
       ...(err?.browserLimits ? { browserLimits: err.browserLimits } : {}),
       ...(body?.pinned === true ? { pinned: true } : {}),

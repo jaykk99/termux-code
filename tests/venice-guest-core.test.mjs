@@ -120,8 +120,10 @@ test('agent DeepSeek response is cleaned without classic-page assumptions', asyn
 
 
 test('browser acquisition 429 returns a retryable response instead of Worker 1101', async () => {
+  let launches = 0;
   const core = createVeniceGuestCore({
     launchBrowser: async () => {
+      launches += 1;
       const error = new Error('Unable to create new browser: code: 429: message: Rate limit exceeded');
       error.code = 429;
       throw error;
@@ -140,8 +142,10 @@ test('browser acquisition 429 returns a retryable response instead of Worker 110
   assert.equal(body.rateLimited, true);
   assert.equal(body.pinned, true);
   assert.equal(body.retryAfterMs, 20_000);
+  assert.match(body.error, /rate limit exceeded/i);
   assert.equal(body.rateLimitedUntil, 30_000);
   assert.equal(body.capped, undefined);
+  assert.equal(launches, 1, 'rate-limited launch must not retry into the limit');
 });
 
 test('empty reply is a 502 failure, never ok:true', async () => {
