@@ -97,9 +97,15 @@ HOME=/tmp/r29basehome VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 \
 HOME=/tmp/r29full3 env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/tmp/r29full3 \
   VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test
 # 5,240 tests, 5,240 pass, 0 fail, exit 0 (546s)
+# after merging remote main 63bc895: 5,240 tests, 5,240 pass, 0 fail, exit 0 (534s)
 ```
 
-`benchmarks/pentest-report.md` was reverted after the suite rewrote it.
+`benchmarks/pentest-report.md` was reverted after each suite run rewrote it.
+
+Remote `main` moved during this round to `63bc895` (PR #535, quota/stall CI
+fixes and test expectation updates). It was merged into this branch as
+`9d49f5e`; focused tests after the merge (timeouts, narration, round29) gave 68
+pass, 0 fail, and the full suite stayed 5,240 pass, 0 fail.
 
 ## Job 4 — same five prompts, fresh temp HOMEs and workspaces
 
