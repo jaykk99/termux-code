@@ -1,0 +1,283 @@
+{
+  "app": {
+    "name": "recipe-box-cli",
+    "title": "Recipe Box CLI",
+    "currency": "CAD",
+    "version": 1
+  },
+  "collections": [
+    {
+      "name": "recipes",
+      "singular": "recipe",
+      "idPrefix": "rec",
+      "searchFields": [
+        "title",
+        "cuisine",
+        "instructions"
+      ],
+      "sortFields": [
+        "title",
+        "cuisine",
+        "servings"
+      ],
+      "fields": [
+        {
+          "name": "title",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "cuisine",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "servings",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "prepMinutes",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "instructions",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "status",
+          "type": "enum",
+          "required": true,
+          "values": [
+            "draft",
+            "published",
+            "archived"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ingredients",
+      "singular": "ingredient",
+      "idPrefix": "ing",
+      "searchFields": [
+        "name",
+        "unit",
+        "category",
+        "wholeFoodBoolean"
+      ],
+      "sortFields": [
+        "name",
+        "calories",
+        "unit"
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "calories",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "unit",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "category",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "wholeFoodBoolean",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "meal-plans",
+      "singular": "mealPlan",
+      "idPrefix": "mea",
+      "searchFields": [
+        "name",
+        "recipeId",
+        "notes"
+      ],
+      "sortFields": [
+        "name",
+        "day",
+        "recipeId"
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "day",
+          "type": "date",
+          "required": true
+        },
+        {
+          "name": "recipeId",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "servings",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "notes",
+          "type": "string",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "domain": {
+    "primary": "recipes",
+    "taxRateBps": 0,
+    "statusField": "status",
+    "transitions": {
+      "draft": [
+        "published"
+      ],
+      "published": [
+        "archived"
+      ],
+      "archived": []
+    },
+    "closedStatuses": [
+      "archived"
+    ],
+    "overdueStatuses": [
+      "draft"
+    ],
+    "priceField": "servings"
+  },
+  "commands": [
+    {
+      "name": "add",
+      "action": "create",
+      "collection": "recipes",
+      "help": "Add a recipe"
+    },
+    {
+      "name": "list",
+      "action": "list",
+      "collection": "recipes",
+      "help": "List recipes"
+    },
+    {
+      "name": "show",
+      "action": "get",
+      "collection": "recipes",
+      "help": "Show one by id"
+    },
+    {
+      "name": "update",
+      "action": "update",
+      "collection": "recipes",
+      "help": "Update fields"
+    },
+    {
+      "name": "remove",
+      "action": "remove",
+      "collection": "recipes",
+      "help": "Remove by id"
+    },
+    {
+      "name": "search",
+      "action": "search",
+      "collection": "recipes",
+      "help": "Search recipes"
+    },
+    {
+      "name": "transition",
+      "action": "transition",
+      "collection": "recipes",
+      "help": "Move to a new status"
+    },
+    {
+      "name": "ingredients",
+      "action": "list",
+      "collection": "ingredients",
+      "help": "List ingredients"
+    },
+    {
+      "name": "report",
+      "action": "summary",
+      "help": "Summary report"
+    },
+    {
+      "name": "export",
+      "action": "export",
+      "help": "Export all data as JSON"
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "action": "health"
+    },
+    {
+      "method": "GET",
+      "path": "/recipes",
+      "action": "list",
+      "collection": "recipes"
+    },
+    {
+      "method": "POST",
+      "path": "/recipes",
+      "action": "create",
+      "collection": "recipes"
+    },
+    {
+      "method": "GET",
+      "path": "/recipes/search",
+      "action": "search",
+      "collection": "recipes"
+    },
+    {
+      "method": "GET",
+      "path": "/recipes/:id",
+      "action": "get",
+      "collection": "recipes"
+    },
+    {
+      "method": "PATCH",
+      "path": "/recipes/:id",
+      "action": "update",
+      "collection": "recipes"
+    },
+    {
+      "method": "DELETE",
+      "path": "/recipes/:id",
+      "action": "remove",
+      "collection": "recipes"
+    },
+    {
+      "method": "POST",
+      "path": "/recipes/:id/transition",
+      "action": "transition",
+      "collection": "recipes"
+    },
+    {
+      "method": "GET",
+      "path": "/reports/summary",
+      "action": "summary"
+    }
+  ],
+  "layout": {}
+}

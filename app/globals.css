@@ -1,0 +1,321 @@
+:root {
+  --bg: #0a0a0b;
+  --surface: #141416;
+  --surface-lift: #1d1d20;
+  --line: #2a2a2f;
+  --text: #f5f5f6;
+  --dim: #a7a7b0;
+  --red: #e5322d;
+  --red-dark: #c22420;
+  --red-soft: rgba(229, 50, 45, 0.12);
+
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 17px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--text);
+  text-decoration-color: var(--red);
+  text-underline-offset: 3px;
+}
+
+.shell {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+
+/* Masthead: red caret, product name, one link. Nothing else competes. */
+.masthead {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 3rem;
+}
+
+.masthead .caret {
+  color: var(--red);
+  font-family: var(--mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.masthead h1 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  margin: 0;
+  letter-spacing: 0.01em;
+}
+
+.masthead nav {
+  margin-left: auto;
+  font-size: 0.95rem;
+}
+
+.masthead nav a {
+  color: var(--dim);
+  text-decoration: none;
+}
+
+.masthead nav a:hover {
+  color: var(--text);
+}
+
+.lede {
+  font-size: 2rem;
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  margin: 0 0 1rem;
+}
+
+.lede .accent {
+  color: var(--red);
+}
+
+.sub {
+  color: var(--dim);
+  font-size: 1.05rem;
+  max-width: 56ch;
+  margin: 0 0 2.25rem;
+}
+
+.note {
+  color: var(--dim);
+  font-size: 0.92rem;
+  margin: 0 0 2rem;
+}
+
+.note code,
+.sub code,
+.block code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--surface-lift);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.05em 0.35em;
+}
+
+/* Buttons: one loud primary, quiet ghosts for the rest. */
+.btn {
+  display: inline-block;
+  background: var(--surface-lift);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  padding: 0.7rem 1.2rem;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--dim);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn.primary {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--red-dark);
+  border-color: var(--red-dark);
+}
+
+.btn.big {
+  font-size: 1.1rem;
+  padding: 0.85rem 1.6rem;
+}
+
+.signin {
+  display: inline-block;
+  background: var(--red);
+  border: 1px solid var(--red);
+  border-radius: 8px;
+  color: #fff;
+  font-size: 1.1rem;
+  font-weight: 700;
+  padding: 0.85rem 1.6rem;
+  text-decoration: none;
+}
+
+.signin:hover {
+  background: var(--red-dark);
+}
+
+.signout {
+  background: none;
+  border: 1px solid var(--line);
+  color: var(--dim);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.95rem;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+  margin-top: 1.5rem;
+}
+
+.signout:hover {
+  color: var(--text);
+  border-color: var(--dim);
+}
+
+/* Sections on the command page. */
+.block {
+  margin-bottom: 2.75rem;
+}
+
+.block h2 {
+  font-size: 1.15rem;
+  font-weight: 700;
+  margin: 0 0 0.75rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 2px solid var(--red);
+}
+
+.block p {
+  color: var(--dim);
+  margin: 0 0 0.9rem;
+}
+
+/* Numbered steps: big red numerals, short lines. */
+.steps {
+  list-style: none;
+  margin: 0 0 2.5rem;
+  padding: 0;
+  counter-reset: step;
+}
+
+.steps li {
+  counter-increment: step;
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+  margin-bottom: 1.1rem;
+  color: var(--dim);
+  font-size: 1.02rem;
+}
+
+.steps li::before {
+  content: counter(step);
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--red-soft);
+  border: 1px solid var(--red);
+  color: var(--red);
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.steps li strong {
+  color: var(--text);
+}
+
+/* Install block: the hero. The command, a frame, and a loud copy button. */
+.install {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--red);
+  border-radius: 8px;
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+  margin-bottom: 0.75rem;
+}
+
+.install code {
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.copyrow {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.copied {
+  color: var(--red);
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.btnrow {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.tokenline {
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+
+:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  body {
+    font-size: 16px;
+  }
+  .shell {
+    padding: 1.5rem 1rem 3rem;
+  }
+  .lede {
+    font-size: 1.7rem;
+  }
+  .btnrow .btn,
+  .copyrow .btn {
+    flex: 1;
+    text-align: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

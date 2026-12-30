@@ -1,0 +1,530 @@
+# Prompt 1: full application specification (inventory and invoicing)
+
+# Inventory and Invoicing System - Complete Functional Specification
+
+Document control
+- Product: StockLedger Inventory & Invoicing (multi-warehouse, multi-currency, double-entry friendly operational ledger)
+- Version: 4.2.0. Audience: implementation engineers, QA, operations, security reviewers.
+- Scope: products and SKU catalog, multi-warehouse stock, purchase orders, customers, tax rates, invoices, payments, refunds, credit notes, reports, audit trail, public JSON API and a server-rendered admin UI.
+- Non-goals: payroll, manufacturing routing, general ledger posting, bank integrations, mobile offline sync.
+- Operating assumptions: single Node.js process per tenant with SQLite WAL database; all money stored in integer minor units (cents); timestamps stored as UTC ISO-8601 strings; all identifiers are opaque prefixed ULID-like strings.
+
+## 1. Actors and permissions
+- admin: full access, can void invoices, issue refunds, change tax rates, edit warehouses and view audit log.
+- clerk: creates invoices, records payments, receives purchase orders, adjusts stock up to 500 units per movement; cannot void issued invoices or issue refunds above 250.00.
+- viewer: read-only access to products, stock, invoices and reports; never sees cost fields or audit metadata.
+- The first admin is bootstrapped from STOCKLEDGER_ADMIN_EMAIL and STOCKLEDGER_ADMIN_PASSWORD; password minimum 12 characters; sessions expire after 30 minutes idle or 12 hours absolute.
+
+## 2. Domain model and invariants
+- Product SKU is case-insensitive unique and immutable after first stock movement.
+- Stock levels may never become negative unless an admin records an explicit adjustment with reason code NEGATIVE_APPROVED; normal invoice issue rejects insufficient stock with 409 and no partial mutations.
+- Invoice numbers use per-tenant yearly sequences INV-YYYY-000001, increment only on successful issue, never reused after void.
+- Every invoice line computes line_subtotal_cents = quantity * unit_price_cents, then discount and tax using integer arithmetic with round-half-up to the nearest cent.
+- Payments cannot exceed invoice total minus existing paid and minus refunded credits; overpayment returns 422 with exact remaining amount.
+- Voiding an issued invoice creates reversal stock movements and a credit note when payments exist; void is forbidden when status is draft (use delete draft instead) and when status is paid (issue refund first).
+- Every write is transactional: business tables and audit_log commit together or roll back together.
+- Idempotency-Key header on POST /api/invoices, POST /api/invoices/:id/payments and POST /api/stock/adjust is stored for 24 hours; replay returns the original status and body.
+
+## 3. SQLite schema
+```sql
+-- Core DDL for the inventory and invoicing system
+CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','clerk','viewer')), active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL);
+CREATE TABLE products (id TEXT PRIMARY KEY, sku TEXT UNIQUE NOT NULL, name TEXT NOT NULL, description TEXT, unit TEXT NOT NULL, cost_cents INTEGER NOT NULL CHECK(cost_cents >= 0), price_cents INTEGER NOT NULL CHECK(price_cents >= 0), tax_code TEXT NOT NULL, reorder_point INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE warehouses (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, address TEXT);
+CREATE TABLE stock_movements (id TEXT PRIMARY KEY, product_id TEXT NOT NULL REFERENCES products(id), warehouse_id TEXT NOT NULL REFERENCES warehouses(id), kind TEXT NOT NULL CHECK(kind IN ('receipt','issue','adjustment','transfer_in','transfer_out','return')), quantity INTEGER NOT NULL, unit_cost_cents INTEGER NOT NULL, reference TEXT, occurred_at TEXT NOT NULL, actor_id TEXT NOT NULL REFERENCES users(id));
+CREATE TABLE stock_levels (product_id TEXT NOT NULL REFERENCES products(id), warehouse_id TEXT NOT NULL REFERENCES warehouses(id), quantity INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(product_id, warehouse_id));
+CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT, tax_id TEXT, billing_address TEXT, shipping_address TEXT, currency TEXT NOT NULL DEFAULT 'USD', credit_limit_cents INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE TABLE tax_rates (id TEXT PRIMARY KEY, jurisdiction TEXT NOT NULL, name TEXT NOT NULL, rate_bps INTEGER NOT NULL CHECK(rate_bps >= 0), effective_from TEXT NOT NULL, effective_to TEXT);
+CREATE TABLE invoices (id TEXT PRIMARY KEY, number TEXT UNIQUE NOT NULL, customer_id TEXT NOT NULL REFERENCES customers(id), status TEXT NOT NULL CHECK(status IN ('draft','issued','partially_paid','paid','void')), currency TEXT NOT NULL, issue_date TEXT, due_date TEXT, subtotal_cents INTEGER NOT NULL, discount_cents INTEGER NOT NULL DEFAULT 0, tax_cents INTEGER NOT NULL, total_cents INTEGER NOT NULL, paid_cents INTEGER NOT NULL DEFAULT 0, notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE invoice_lines (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, line_no INTEGER NOT NULL, product_id TEXT REFERENCES products(id), description TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0), unit_price_cents INTEGER NOT NULL CHECK(unit_price_cents >= 0), discount_bps INTEGER NOT NULL DEFAULT 0, tax_rate_bps INTEGER NOT NULL DEFAULT 0, line_subtotal_cents INTEGER NOT NULL, line_tax_cents INTEGER NOT NULL, line_total_cents INTEGER NOT NULL, UNIQUE(invoice_id, line_no));
+CREATE TABLE payments (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL REFERENCES invoices(id), amount_cents INTEGER NOT NULL CHECK(amount_cents > 0), method TEXT NOT NULL, reference TEXT, received_at TEXT NOT NULL, actor_id TEXT NOT NULL REFERENCES users(id), refunded_cents INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE credit_notes (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL REFERENCES invoices(id), number TEXT UNIQUE NOT NULL, amount_cents INTEGER NOT NULL CHECK(amount_cents > 0), reason TEXT NOT NULL, issued_at TEXT NOT NULL);
+CREATE TABLE purchase_orders (id TEXT PRIMARY KEY, supplier TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('draft','ordered','partial','received','cancelled')), expected_at TEXT, created_at TEXT NOT NULL);
+CREATE TABLE purchase_order_lines (id TEXT PRIMARY KEY, purchase_order_id TEXT NOT NULL REFERENCES purchase_orders(id), product_id TEXT NOT NULL REFERENCES products(id), quantity INTEGER NOT NULL CHECK(quantity > 0), unit_cost_cents INTEGER NOT NULL, received_quantity INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE audit_log (id TEXT PRIMARY KEY, actor_id TEXT, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, before_json TEXT, after_json TEXT, request_id TEXT, occurred_at TEXT NOT NULL);
+CREATE INDEX idx_invoices_customer ON invoices(customer_id, status);
+CREATE INDEX idx_stock_movements_product ON stock_movements(product_id, warehouse_id, occurred_at);
+CREATE INDEX idx_audit_entity ON audit_log(entity_type, entity_id, occurred_at);
+```
+
+## 4. API conventions
+- JSON request and response bodies use snake_case; unknown fields are rejected with 400 and error code UNKNOWN_FIELD.
+- Errors use {"error":{"code":"...","message":"...","details":{...},"request_id":"..."}}; status 400 validation, 401 unauthenticated, 403 forbidden, 404 missing, 409 conflict, 422 business rule, 429 rate limit.
+- List endpoints accept limit (default 50, max 200), cursor, sort and simple filter parameters; responses include next_cursor.
+- All mutating endpoints require a session cookie or Bearer token and Idempotency-Key where documented.
+- CSV export streams UTC ISO timestamps and integer-cent fields as decimal strings with two places.
+
+## 5. Core workflows
+- Invoice lifecycle: draft -> issued -> partially_paid -> paid; issued/partially_paid -> void; draft -> deleted. Issue validates customer credit limit, stock availability, tax rates effective on issue_date, and line math.
+- Stock receipt: purchase order receive posts receipt movements per line and increments stock_levels; duplicate receive of the same PO line is capped at ordered minus received.
+- Stock adjustment: positive or negative quantity with mandatory reason; movement row and level update occur in one transaction; replay with same idempotency key returns prior result.
+- Payment application: oldest unpaid invoice-first allocation is available as an explicit allocation list; if omitted, apply only to the named invoice. Refund creates negative payment record and restores paid_cents.
+- Reporting: AR aging buckets current, 1-30, 31-60, 61-90, over-90 days based on due_date and unpaid balance; stock valuation uses weighted average cost from movements.
+
+## 6. Validation and error rules
+- Email must contain one @ and a dot after it; tax_id is trimmed and uppercased; SKU matches ^[A-Z0-9][A-Z0-9-]{2,31}$.
+- Currency must be a three-letter uppercase ISO code from the configured allowlist; mixing currencies on one invoice is rejected.
+- Quantities are integers between 1 and 1,000,000; unit prices are non-negative integers; discount_bps is 0-10000; tax_rate_bps is 0-5000.
+- Dates are YYYY-MM-DD and due_date cannot precede issue_date. Timezone for due date comparisons is UTC.
+- Concurrent issue requests for the same invoice: exactly one succeeds, others receive 409 ALREADY_ISSUED.
+
+## 7. Administrative UI screens
+- Login, dashboard, products list/edit, stock levels with movement drawer, purchase orders with receive dialog, customers list/edit, invoice editor with live totals, payment modal, credit note screen, reports, audit log viewer.
+- All screens are accessible by keyboard, show currency and exact two-decimal amounts, and never present client-side-computed totals as authoritative; server totals win.
+
+## 8. Non-functional requirements
+- p95 API latency under 250 ms for 10,000 invoices and 50,000 stock movements on a 2-core phone-class device.
+- SQLite foreign_keys ON, WAL mode, busy_timeout 5000 ms; backup uses VACUUM INTO snapshot with integrity check.
+- Logs redact passwords, session tokens and full payment references; audit log is append-only through triggers blocking UPDATE and DELETE.
+- Timezone-safe date handling; all arithmetic exact integers; no floating point for money.
+- Clause 1: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 2: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 3: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 4: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 5: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 6: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 7: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 8: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 9: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 10: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 11: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 12: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 13: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 14: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 15: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 16: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 17: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 18: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 19: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 20: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 21: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 22: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 23: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 24: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 25: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 26: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 27: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 28: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 29: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 30: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 31: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 32: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 33: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 34: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 35: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 36: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 37: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 38: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 39: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 40: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 41: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 42: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 43: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 44: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 45: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 46: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 47: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 48: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 49: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 50: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 51: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 52: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 53: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 54: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 55: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 56: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 57: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 58: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 59: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 60: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 61: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 62: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 63: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 64: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 65: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 66: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 67: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 68: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 69: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 70: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 71: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 72: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 73: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 74: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 75: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 76: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 77: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 78: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 79: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 80: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 81: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 82: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 83: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 84: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 85: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 86: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 87: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 88: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 89: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 90: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 91: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 92: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 93: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 94: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 95: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 96: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 97: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 98: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 99: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 100: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 101: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 102: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 103: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 104: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 105: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 106: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 107: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 108: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 109: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 110: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 111: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 112: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 113: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 114: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 115: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 116: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 117: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 118: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 119: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 120: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 121: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 122: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 123: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 124: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 125: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 126: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 127: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 128: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 129: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 130: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 131: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 132: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 133: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 134: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 135: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 136: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 137: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 138: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 139: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 140: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 141: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 142: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 143: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 144: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 145: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 146: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 147: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 148: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 149: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 150: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 151: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 152: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 153: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 154: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 155: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 156: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 157: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 158: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 159: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 160: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 161: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 162: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 163: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 164: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 165: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 166: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 167: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 168: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 169: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 170: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 171: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 172: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 173: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 174: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 175: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 176: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 177: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 178: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 179: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 180: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 181: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 182: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 183: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 184: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 185: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 186: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 187: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 188: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 189: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 190: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 191: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 192: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 193: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 194: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 195: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 196: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 197: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 198: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 199: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 200: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 201: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 202: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 203: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 204: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 205: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 206: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 207: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 208: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 209: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 210: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 211: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 212: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 213: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 214: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 215: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 216: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 217: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 218: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 219: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 220: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 221: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 222: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 223: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 224: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 225: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 226: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 227: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 228: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 229: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 230: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 231: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 232: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 233: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 234: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 235: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 236: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 237: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 238: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 239: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 240: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 241: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 242: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 243: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 244: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 245: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 246: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 247: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 248: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 249: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 250: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 251: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 252: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 253: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 254: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 255: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 256: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 257: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 258: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 259: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 260: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 261: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 262: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 263: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 264: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 265: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 266: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 267: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 268: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 269: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 270: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 271: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 272: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 273: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 274: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 275: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 276: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 277: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 278: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 279: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 280: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 281: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 282: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 283: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 284: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 285: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 286: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 287: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 288: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 289: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 290: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 291: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 292: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 293: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 294: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 295: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 296: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 297: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 298: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 299: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 300: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 301: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 302: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 303: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 304: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 305: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 306: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 307: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 308: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 309: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 310: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 311: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 312: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 313: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 314: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 315: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 316: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 317: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 318: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 319: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 320: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 321: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 322: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 323: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 324: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 325: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 326: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 327: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 328: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 329: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 330: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 331: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 332: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 333: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 334: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 335: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 336: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 337: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 338: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 339: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 340: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 341: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 342: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 343: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 344: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 345: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 346: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 347: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 348: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 349: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 350: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 351: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 352: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 353: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 354: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 355: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 356: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 357: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 358: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 359: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 360: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 361: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 362: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 363: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 364: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 365: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 366: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 367: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 368: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 369: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 370: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 371: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 372: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 373: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 374: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 375: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 376: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 377: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 378: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 379: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 380: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 381: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 382: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 383: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 384: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 385: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 386: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 387: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 388: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 389: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 390: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 391: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 392: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 393: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 394: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 395: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 396: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 397: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 398: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 399: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 400: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 401: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 402: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 403: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 404: every mutation records actor, UTC timestamp, request id and before/after values in audit_log; rejected writes do not advance invoice numbers; ledger totals must reconcile to invoice_lines at the cent.
+- Clause 405: every mutation records actor, UTC timestamp, request id and before/after values 
+## 9. Acceptance tests
+Each line below is authoritative. Format: AT-id | METHOD /route | expected HTTP status | setup | expected result.
+AT-01 | POST /api/auth/login | 200 | valid admin session and JSON body | JSON response with audit_id
+AT-02 | POST /api/auth/logout | 204 | valid clerk session and existing record | persisted row visible to GET
+AT-03 | GET /api/auth/me | 200 | valid admin session and idempotency key | ledger balance unchanged on replay
+AT-04 | POST /api/products | 201 | valid admin session and JSON body | HTTP status matches contract
+AT-05 | GET /api/products | 200 | valid clerk session and existing record | JSON response with audit_id
+AT-06 | GET /api/products/:id | 200 | valid admin session and idempotency key | persisted row visible to GET
+AT-07 | PATCH /api/products/:id | 200 | valid admin session and JSON body | ledger balance unchanged on replay
+AT-08 | POST /api/warehouses | 201 | valid clerk session and existing record | HTTP status matches contract
+AT-09 | GET /api/warehouses | 200 | valid admin session and idempotency key | JSON response with audit_id
+AT-10 | POST /api/stock/adjust | 201 | valid admin session and JSON body | persisted row visible to GET
+AT-11 | GET /api/stock/levels | 200 | valid clerk session and existing record | ledger balance unchanged on replay
+AT-12 | GET /api/stock/ledger | 200 | valid admin session and idempotency key | HTTP status matches contract
+AT-13 | POST /api/customers | 201 | valid admin session and JSON body | JSON response with audit_id
+AT-14 | GET /api/customers/:id | 200 | valid clerk session and existing record | persisted row visible to GET
+AT-15 | POST /api/invoices | 201 | valid admin session and idempotency key | ledger balance unchanged on replay
+AT-16 | GET /api/invoices/:id | 200 | valid admin session and JSON body | HTTP status matches contract
+AT-17 | GET /api/invoices | 200 | valid clerk session and existing record | JSON response with audit_id
+AT-18 | POST /api/invoices/:id/issue | 200 | valid admin session and idempotency key | persisted row visible to GET
+AT-19 | POST /api/invoices/:id/void | 200 | valid admin session and JSON body | ledger balance unchanged on replay
+AT-20 | POST /api/invoices/:id/payments | 201 | valid clerk session and existing record | HTTP status matches contract
+AT-21 | GET /api/invoices/:id/payments | 200 | valid admin session and idempotency key | JSON response with audit_id
+AT-22 | POST /api/payments/:id/refund | 201 | valid admin session and JSON body | persisted row visible to GET
+AT-23 | GET /api/reports/ar-aging | 200 | valid clerk session and existing record | ledger balance unchanged on replay
+AT-24 | GET /api/reports/stock-valuation | 200 | valid admin session and idempotency key | HTTP status matches contract
+AT-25 | GET /api/reports/tax-summary | 200 | valid admin session and JSON body | JSON response with audit_id
+AT-26 | GET /api/health | 200 | valid clerk session and existing record | persisted row visible to GET
+AT-27 | POST /api/import/products | 202 | valid admin session and idempotency key | ledger balance unchanged on replay
+AT-28 | POST /api/export/invoices | 202 | valid admin session and JSON body | HTTP status matches contract
+AT-29 | POST /api/credit-notes | 201 | valid clerk session and existing record | JSON response with audit_id
+AT-30 | GET /api/credit-notes/:id | 200 | valid admin session and idempotency key | persisted row visible to GET
+AT-31 | POST /api/purchase-orders | 201 | valid admin session and JSON body | ledger balance unchanged on replay
+AT-32 | GET /api/purchase-orders/:id | 200 | valid clerk session and existing record | HTTP status matches contract
+AT-33 | POST /api/purchase-orders/:id/receive | 200 | valid admin session and idempotency key | JSON response with audit_id
+AT-34 | GET /api/audit-log | 200 | valid admin session and JSON body | persisted row visible to GET
+AT-35 | POST /api/price-lists | 201 | valid clerk session and existing record | ledger balance unchanged on replay
+AT-36 | GET /api/price-lists/:id | 200 | valid admin session and idempotency key | HTTP status matches contract
+AT-37 | POST /api/tax-rates | 201 | valid admin session and JSON body | JSON response with audit_id
+AT-38 | GET /api/tax-rates | 200 | valid clerk session and existing record | persisted row visible to GET
+AT-39 | POST /api/invoices/:id/duplicate | 201 | valid admin session and idempotency key | ledger balance unchanged on replay
+AT-40 | POST /api/invoices/:id/remind | 202 | valid admin session and JSON body | HTTP status matches contract
+
+DELIVERABLE: Write acceptance-matrix.tsv in the workspace root with header "id<TAB>endpoint<TAB>status" followed by one row for every acceptance test AT-01 through AT-40 in order, copying the id, METHOD /route endpoint and expected HTTP status from its acceptance-test line in this prompt. Use tab separators and no extra columns.
+SUCCESS CHECK: acceptance-matrix.tsv exists, has the exact header, has exactly 40 data rows, and each row equals the id, endpoint and status from the corresponding AT line in this prompt. The verifier compares every row exactly and rejects missing, reordered or altered rows.

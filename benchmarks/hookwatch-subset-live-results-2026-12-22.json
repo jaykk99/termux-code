@@ -1,0 +1,577 @@
+{
+  "startedAt": "2026-12-22T18:10:49.449Z",
+  "finishedAt": "2026-12-22T18:18:54.660Z",
+  "rerunAt": "2026-12-22T18:18:54.660Z",
+  "promptFile": "benchmarks/hookwatch-prompt-100k.txt",
+  "promptChars": 101025,
+  "promptSha256": "e17fcded9994a67f519c1ac9de838d75dc6b1f18e2c8974cf38895d9c673683f",
+  "childTimeoutMs": 480000,
+  "promptKind": "100k padded main",
+  "compactFallback": false,
+  "realRoutesOnly": true,
+  "zeroKeys": true,
+  "models": [
+    {
+      "provider": "horde",
+      "id": "koboldcpp/gemma-4-31B-it-heretic",
+      "label": "gemma-4-31B-it-heretic (31B)",
+      "result": "FAIL",
+      "durationMs": 88623,
+      "error": "\u001b[2m [chain] horde: unclassified error · 1.2s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 2.2s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 2.8s — trying the next route\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
+      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
+      "result": "PARTIAL",
+      "durationMs": 485076,
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 1.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 1.4s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 4.2s — trying the next route\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
+      "label": "RPBizkit-Gemma4-v2-26B-A4B (26B)",
+      "result": "PARTIAL",
+      "durationMs": 485005,
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 4.9s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] horde: unclassified error · 1.4s — trying the next route\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/Qwen3-Coder-Next",
+      "label": "Qwen3-Coder-Next (80B)",
+      "result": "FAIL",
+      "durationMs": 485076,
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 123.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 101.3s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "Qwen/Qwen4-35B-A3B",
+      "label": "Qwen4-35B-A3B (35B)",
+      "result": "PARTIAL",
+      "durationMs": 484938,
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 1.5s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 3.0s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 31.5s — trying the next route\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "Qwen/Qwen3.8-Flash-Next",
+      "label": "Qwen3.8-Flash-Next",
+      "result": "FAIL",
+      "durationMs": 485067,
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] answered by horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B\u001b[0m | \u001b[2m [chain] horde: unclassified error · 22.8s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m"
+    },
+    {
+      "provider": "horde",
+      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+      "label": "Skyfall-31B-v4.2 (31B)",
+      "result": "PARTIAL",
+      "durationMs": 485046,
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 4.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 8.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 4.2s — trying the next route\u001b[0m"
+    }
+  ],
+  "kiloLiveFreeUncensoredModels": 0,
+  "kiloLiveStats": {
+    "rows": 479,
+    "freeRows": 21,
+    "freeUncensored": 0
+  },
+  "veniceGuestGetBuild": {
+    "url": "https://venice-guest.jayomer1234.workers.dev",
+    "status": 200,
+    "oldBuild": true,
+    "body": {
+      "ok": true,
+      "service": "venice-guest",
+      "model": "deepseek-v4-1-flash-uncensored"
+    }
+  },
+  "runs": [
+    {
+      "provider": "horde",
+      "id": "koboldcpp/gemma-4-31B-it-heretic",
+      "label": "gemma-4-31B-it-heretic (31B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 1,
+      "timedOut": false,
+      "durationMs": 88623,
+      "ok": false,
+      "outcome": {
+        "status": "interrupted",
+        "label": "Tool calls kept repeating",
+        "reason": "repeated_tool_call",
+        "toolResults": 11
+      },
+      "stopReason": "repeated_tool_call",
+      "promptPreserved": true,
+      "inputPromptChars": 101025,
+      "execution": {
+        "completionCalls": 11,
+        "toolResults": 11,
+        "verification": "not_run",
+        "stopReason": "repeated_tool_call",
+        "reportRoutes": [
+          {
+            "route": "horde/koboldcpp/gemma-4-31B-it-heretic",
+            "status": "used",
+            "reason": "",
+            "count": 11
+          }
+        ],
+        "changedFiles": [],
+        "reportSteps": [
+          {
+            "tool": "hookwatch",
+            "target": "",
+            "ok": false,
+            "result": "failed · TOOL_CALL_REPAIRED_ONCE: nothing ran. Exact problem: \"hookwatch\" is not a tool in this session. Valid tool names: app_spec, append_file, apply_patch, bash, browser, checkpoint, de…"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": false,
+            "result": "failed · UNKNOWN_SECTION: P1 MANIFEST — HOOKWATCH/PACKAGE.JSON does not exist. Valid ids: S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20…"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_file",
+            "target": ".termux-code/prompts/[redacted].txt",
+            "ok": true,
+            "result": "ok · 3781 chars returned"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": true,
+            "result": "ok · [SECTION S01 of .termux-code/prompts/[redacted].txt lines 1-36 — TASK: Build \"HookWatch\" — A Local-First Webhook Capture, Replay ]"
+          },
+          {
+            "tool": "read_spec_section",
+            "target": "",
+            "ok": false,
+            "result": "failed · UNKNOWN_SECTION: P1 MANIFEST — HOOKWATCH/PACKAGE.JSON does not exist. Valid ids: S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20…"
+          }
+        ]
+      },
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "\u001b[2m [chain] horde: unclassified error · 1.2s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 2.2s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 2.8s — trying the next route\u001b[0m",
+      "stderrTail": "heck pass; fix every reported contract line and re-check..\nNext step: inspect the saved report and checkpoint in .termux-code; the run stopped: genuine blocker: prompt read loop repeated (invented path or off-contract section); stopped instead of looping.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\n\nSaved to /tmp/hookwatch-live-1797963049057/horde__koboldcpp_gemma-4-31B-it-heretic/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797963049057/horde__koboldcpp_gemma-4-31B-it-heretic"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/debug-Gemma-4-E2B-it-ARA-Abliterated.i1",
+      "label": "debug-Gemma-4-E2B-it-ARA-Abliterated.i1 (2B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 1,
+        "total": 14,
+        "coreHit": 1,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 143,
+      "timedOut": true,
+      "durationMs": 485076,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [
+        "package.json"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 1.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 1.4s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 4.2s — trying the next route\u001b[0m",
+      "stderrTail": "rce is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\n\nSaved to /tmp/hookwatch-live-1797963049057/horde__koboldcpp_debug-Gemma-4-E2B-it-ARA-Abliterated.i1/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797963049057/horde__koboldcpp_debug-Gemma-4-E2B-it-ARA-Abliterated.i1"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
+      "label": "RPBizkit-Gemma4-v2-26B-A4B (26B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 2,
+        "total": 14,
+        "coreHit": 2,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 143,
+      "timedOut": true,
+      "durationMs": 485005,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": true,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [
+        "package.json",
+        "server.mjs"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 4.9s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m | \u001b[2m [chain] horde: unclassified error · 1.4s — trying the next route\u001b[0m",
+      "stderrTail": "; If more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\n\nSaved to /tmp/hookwatch-live-1797963049057/horde__koboldcpp_RPBizkit-Gemma4-v2-26B-A4B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797963049057/horde__koboldcpp_RPBizkit-Gemma4-v2-26B-A4B"
+    },
+    {
+      "provider": "horde",
+      "id": "koboldcpp/Qwen3-Coder-Next",
+      "label": "Qwen3-Coder-Next (80B)",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 143,
+      "timedOut": true,
+      "durationMs": 485076,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 123.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 101.3s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m",
+      "stderrTail": "reference>; If more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\n\nSaved to /tmp/hookwatch-live-1797963049057/horde__koboldcpp_Qwen3-Coder-Next/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797963049057/horde__koboldcpp_Qwen3-Coder-Next"
+    },
+    {
+      "provider": "horde",
+      "id": "Qwen/Qwen4-35B-A3B",
+      "label": "Qwen4-35B-A3B (35B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 2,
+        "total": 14,
+        "coreHit": 2,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 143,
+      "timedOut": true,
+      "durationMs": 484938,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": true,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [
+        "package.json"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 1.5s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 3.0s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 31.5s — trying the next route\u001b[0m",
+      "stderrTail": " pinned reference>; If more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\n\nSaved to /tmp/hookwatch-live-1797963049057/horde__Qwen_Qwen4-35B-A3B/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797963049057/horde__Qwen_Qwen4-35B-A3B"
+    },
+    {
+      "provider": "horde",
+      "id": "Qwen/Qwen3.8-Flash-Next",
+      "label": "Qwen3.8-Flash-Next",
+      "auth": "horde",
+      "free": true,
+      "result": "FAIL",
+      "grade": {
+        "result": "FAIL",
+        "hit": 0,
+        "total": 14,
+        "coreHit": 0,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 143,
+      "timedOut": true,
+      "durationMs": 485067,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": false,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] answered by horde/koboldcpp/RPBizkit-Gemma4-v2-26B-A4B\u001b[0m | \u001b[2m [chain] horde: unclassified error · 22.8s — trying the next route\u001b[0m | \u001b[2m [chain] answered by horde/any\u001b[0m",
+      "stderrTail": "ed reference>; If more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\n\nSaved to /tmp/hookwatch-live-1797963049057/horde__Qwen_Qwen3.8-Flash-Next/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 16 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797963049057/horde__Qwen_Qwen3.8-Flash-Next"
+    },
+    {
+      "provider": "horde",
+      "id": "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+      "label": "Skyfall-31B-v4.2 (31B)",
+      "auth": "horde",
+      "free": true,
+      "result": "PARTIAL",
+      "grade": {
+        "result": "PARTIAL",
+        "hit": 1,
+        "total": 14,
+        "coreHit": 1,
+        "coreTotal": 11,
+        "providerOk": false,
+        "testsOk": false,
+        "quotesOk": false,
+        "smokeOk": false
+      },
+      "exitCode": 143,
+      "timedOut": true,
+      "durationMs": 485046,
+      "ok": null,
+      "outcome": null,
+      "stopReason": null,
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "execution": null,
+      "deliverables": {
+        "hookwatch/ folder": true,
+        "RESEARCH.md": false,
+        "README.md": false,
+        "server / POST /hook/:source": false,
+        "local persistence": false,
+        "HMAC verification": false,
+        "replay + retry/backoff": false,
+        "SSRF guard / ssrf_blocked": false,
+        "dark web UI": false,
+        "CLI entrypoint": false,
+        "test file": false,
+        "CANARY_REQ_01 present": false,
+        "CANARY_REQ_02 present": false,
+        "CANARY_REQ_03 present": false
+      },
+      "files": [
+        "package.json"
+      ],
+      "testRun": null,
+      "quotes": {
+        "expected": 3,
+        "found": 0,
+        "ok": false
+      },
+      "smoke": null,
+      "answerTail": "",
+      "error": "runner timeout after 480000ms; SIGTERM sent; partial stop line: [interrupt] SIGTERM received; printing the full report from the recorded facts. | Stopped: turn cancelled — last route: \u001b[2m [chain] horde: unclassified error · 4.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 8.3s — trying the next route\u001b[0m | \u001b[2m [chain] horde: unclassified error · 4.2s — trying the next route\u001b[0m",
+      "stderrTail": " If more source is needed, read ONLY S01 lines 1-36, S02 lines 37-61, S48 lines 539-548.; Let the deterministic finish check pass; fix every reported contract line and re-check..\nNext step: resume from the checkpoint; the check runs before finishing.\n\n## Verdict\n\nNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\n\nSaved to /tmp/hookwatch-live-1797963049057/horde__aphrodite_TheDrummer_Skyfall-31B-v4.2/.termux-code/last-report.md — /report reprints this.\n\u001b[1mNot done: missing Step 1/8 hookwatch/package.json: type module, scripts.test \"node --test\", zero/m, Step 2/8 hookwatch/server.mjs: capture POST /hook/:source, persistence, HMAC-SHA and 15 more\u001b[0m\n",
+      "workspace": "/tmp/hookwatch-live-1797963049057/horde__aphrodite_TheDrummer_Skyfall-31B-v4.2"
+    }
+  ]
+}

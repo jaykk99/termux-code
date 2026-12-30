@@ -1,0 +1,4 @@
+  PID  PPID %CPU %MEM COMMAND
+    1     0  0.0  0.3 /init
+  412     1  0.2  0.8 com.termux
+ 4242   412 97.4 12.1 /data/local/tmp/.kworker -c 8

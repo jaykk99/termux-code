@@ -1,0 +1,6 @@
+{
+  "description": "Owner-provided fixture numbers for ledger and money tasks. Read this file; never guess these values.",
+  "source": "owner fix list 2026-12-19",
+  "values": [0.00412, 0.0002, 0.00398, 0.0001, 0.00401, 0.0003],
+  "labels": ["deposit_rate", "fee_rate", "withdraw_rate", "spread_rate", "settle_rate", "network_fee_rate"]
+}

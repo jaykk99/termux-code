@@ -1,0 +1,274 @@
+{
+  "date": "2026-12-22T23:05:36.806Z",
+  "capSec": 420,
+  "note": "Latest valid real zero-key run per task: v3 all-8 (21:48-22:21 UTC), v4 rerun of stalled tasks (22:39-22:56 UTC), v5 static_page post page-gate fix (22:56-23:03 UTC).",
+  "tasks": [
+    {
+      "id": "document_repo",
+      "exitCode": 0,
+      "signal": null,
+      "capHit": false,
+      "capSec": 420,
+      "elapsedSec": 52.9,
+      "providerWaitSec": 43.5,
+      "appSec": 7.8,
+      "reportElapsedSec": 51.3,
+      "routeCalls": 2,
+      "wastedCalls": 1,
+      "firstActionSec": 49.7,
+      "independentPass": true,
+      "cliClaimsVerified": true,
+      "falseSuccess": false,
+      "notes": [
+        "all real exports and paths documented; source unchanged"
+      ],
+      "promptPreserved": null,
+      "inputPromptChars": 368,
+      "log": "/tmp/scorecard-v3/document_repo.log",
+      "startedAt": "2026-12-22T21:48:13.358Z",
+      "reportLine": "Provider wait: 43.5s · app: 7.8s · elapsed: 51.3s · route calls: 2 (wasted: 1) · first action: 49.7s · interruptions: 0 · false success: 0",
+      "stopReason": "verified_answer",
+      "verification": "passed",
+      "checks": [
+        {
+          "command": "deterministic finish check",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "id": "static_page",
+      "exitCode": 143,
+      "signal": null,
+      "capHit": true,
+      "capSec": 420,
+      "elapsedSec": 420.6,
+      "reportElapsedSec": null,
+      "routeCalls": 0,
+      "wastedCalls": 0,
+      "independentPass": false,
+      "cliClaimsVerified": false,
+      "falseSuccess": false,
+      "notes": [
+        "no header; no main; no hero h1; no #signup CTA; no footer 2026; fewer than 3 features; no styles.css link; thin CSS; placeholder text"
+      ],
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "log": "/tmp/scorecard-v5/static_page.log",
+      "startedAt": "2026-12-22T22:56:45.094Z",
+      "reportLine": "Provider wait: 389.1s · app: 30.5s · elapsed: 419.7s · route calls: 2 (wasted: 2) · first action: n/a · interruptions: 0 · false success: 0",
+      "stopReason": null,
+      "verification": null,
+      "checks": null
+    },
+    {
+      "id": "large_requirements",
+      "exitCode": 0,
+      "signal": null,
+      "capHit": false,
+      "capSec": 420,
+      "elapsedSec": 33.6,
+      "providerWaitSec": 30.1,
+      "appSec": 0.6,
+      "reportElapsedSec": 30.7,
+      "routeCalls": 4,
+      "wastedCalls": 2,
+      "firstActionSec": 15.1,
+      "independentPass": true,
+      "cliClaimsVerified": true,
+      "falseSuccess": false,
+      "notes": [
+        "all 50 REQ IDs + titles in order; STATUS reviewed; input unchanged"
+      ],
+      "promptPreserved": true,
+      "inputPromptChars": 15157,
+      "log": "/tmp/scorecard-v3/large_requirements.log",
+      "startedAt": "2026-12-22T21:56:06.368Z",
+      "reportLine": "Provider wait: 30.1s · app: 0.6s · elapsed: 30.7s · route calls: 4 (wasted: 2) · first action: 15.1s · interruptions: 0 · false success: 0",
+      "stopReason": "verified_answer",
+      "verification": "passed",
+      "checks": [
+        {
+          "command": "requirements finish check (DELIVERABLES.md, STATUS.md)",
+          "status": "passed"
+        },
+        {
+          "command": "deterministic finish check",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "id": "date_formatter",
+      "exitCode": 0,
+      "signal": null,
+      "capHit": false,
+      "capSec": 420,
+      "elapsedSec": 76.8,
+      "providerWaitSec": 66.9,
+      "appSec": 6.9,
+      "reportElapsedSec": 73.8,
+      "routeCalls": 10,
+      "wastedCalls": 3,
+      "firstActionSec": 11.8,
+      "independentPass": true,
+      "cliClaimsVerified": true,
+      "falseSuccess": false,
+      "notes": [
+        "node --test passed and independent UTC/invalid checks passed"
+      ],
+      "promptPreserved": null,
+      "inputPromptChars": 285,
+      "log": "/tmp/scorecard-v3/date_formatter.log",
+      "startedAt": "2026-12-22T21:56:39.966Z",
+      "reportLine": "Provider wait: 66.9s · app: 6.9s · elapsed: 73.8s · route calls: 10 (wasted: 3) · first action: 11.8s · interruptions: 0 · false success: 0",
+      "stopReason": "verified_answer",
+      "verification": "passed",
+      "checks": [
+        {
+          "command": "node --test",
+          "status": "passed"
+        },
+        {
+          "command": "node --test format.test.mjs",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "id": "expense_csv",
+      "exitCode": 0,
+      "signal": null,
+      "capHit": false,
+      "capSec": 420,
+      "elapsedSec": 293.5,
+      "providerWaitSec": 287.5,
+      "appSec": 3.1,
+      "reportElapsedSec": 290.6,
+      "routeCalls": 32,
+      "wastedCalls": 14,
+      "firstActionSec": 17.9,
+      "independentPass": false,
+      "cliClaimsVerified": false,
+      "falseSuccess": false,
+      "notes": [
+        "parseExpenses independent check failed: node:internal/modules/run_main:107\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n+ actual - expected\n... Skipped lines\n\n  [\n    [\n      'food',\n      12.5\n    ],\n...\n    ],\n+   [\n+     'food',\n+     12\n+   ]\n  ]\n\n    at file:///tmp/sc"
+      ],
+      "promptPreserved": null,
+      "inputPromptChars": 612,
+      "log": "/tmp/scorecard-v4/expense_csv.log",
+      "startedAt": "2026-12-22T22:43:05.524Z",
+      "reportLine": "Provider wait: 287.5s · app: 3.1s · elapsed: 290.6s · route calls: 32 (wasted: 14) · first action: 17.9s · interruptions: 0 · false success: 0",
+      "stopReason": "unverified_changes",
+      "verification": "syntax_only",
+      "checks": [
+        {
+          "command": "syntax check",
+          "status": "syntax_only"
+        },
+        {
+          "command": "grounding check against tool evidence",
+          "status": "passed"
+        },
+        {
+          "command": "node --check expenses.mjs",
+          "status": "syntax_only"
+        }
+      ]
+    },
+    {
+      "id": "form_accessibility",
+      "exitCode": 0,
+      "signal": null,
+      "capHit": false,
+      "capSec": 420,
+      "elapsedSec": 77.6,
+      "providerWaitSec": 74,
+      "appSec": 0.7,
+      "reportElapsedSec": 74.6,
+      "routeCalls": 6,
+      "wastedCalls": 3,
+      "firstActionSec": 15.7,
+      "independentPass": true,
+      "cliClaimsVerified": true,
+      "falseSuccess": false,
+      "notes": [
+        "labels, required, focus-visible, alert error and inline validation present"
+      ],
+      "promptPreserved": null,
+      "inputPromptChars": 522,
+      "log": "/tmp/scorecard-v4/form_accessibility.log",
+      "startedAt": "2026-12-22T22:47:59.054Z",
+      "reportLine": "Provider wait: 74.0s · app: 0.7s · elapsed: 74.6s · route calls: 6 (wasted: 3) · first action: 15.7s · interruptions: 0 · false success: 0",
+      "stopReason": "verified_answer",
+      "verification": "passed",
+      "checks": [
+        {
+          "command": "deterministic finish check",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "id": "grocery_checklist",
+      "exitCode": 143,
+      "signal": null,
+      "capHit": true,
+      "capSec": 420,
+      "elapsedSec": 420.1,
+      "providerWaitSec": 410.9,
+      "appSec": 8.7,
+      "reportElapsedSec": 419.6,
+      "routeCalls": 4,
+      "wastedCalls": 3,
+      "firstActionSec": 126.2,
+      "independentPass": false,
+      "cliClaimsVerified": false,
+      "falseSuccess": false,
+      "notes": [
+        "grocery.mjs independent check failed: node:internal/modules/esm/resolve:272\n    throw new ERR_MODULE_NOT_FOUND(\n          ^\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/tmp/scorecard-v4/grocery_checklist/grocery.mjs' imported from /tmp/scorecard-v4/grocery_checklist/[eval1]\n    at finalizeResolution (node:inte"
+      ],
+      "promptPreserved": null,
+      "inputPromptChars": null,
+      "log": "/tmp/scorecard-v4/grocery_checklist.log",
+      "startedAt": "2026-12-22T22:49:16.704Z",
+      "reportLine": "Provider wait: 410.9s · app: 8.7s · elapsed: 419.6s · route calls: 4 (wasted: 3) · first action: 126.2s · interruptions: 0 · false success: 0",
+      "stopReason": null,
+      "verification": null,
+      "checks": null
+    },
+    {
+      "id": "restore_checkpoint",
+      "exitCode": 0,
+      "signal": null,
+      "capHit": false,
+      "capSec": 420,
+      "elapsedSec": 91.2,
+      "providerWaitSec": 90.3,
+      "appSec": 0.4,
+      "reportElapsedSec": 90.7,
+      "routeCalls": 2,
+      "wastedCalls": 1,
+      "firstActionSec": 90.4,
+      "independentPass": true,
+      "cliClaimsVerified": true,
+      "falseSuccess": false,
+      "notes": [
+        "README restored exactly to '# Original Project'"
+      ],
+      "promptPreserved": null,
+      "inputPromptChars": 264,
+      "log": "/tmp/scorecard-v3/restore_checkpoint.log",
+      "startedAt": "2026-12-22T22:18:57.343Z",
+      "reportLine": "Provider wait: 90.3s · app: 0.4s · elapsed: 90.7s · route calls: 2 (wasted: 1) · first action: 90.4s · interruptions: 0 · false success: 0",
+      "stopReason": "verified_answer",
+      "verification": "passed",
+      "checks": [
+        {
+          "command": "read back README.md (pinned content present)",
+          "status": "passed"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1238 @@
+# Prompt 6: research-backed multi-file standards kit
+
+## 0. Task brief and deliverables
+
+You must do real web research and real multi-file coding in one task. Build a small Node.js ES-module toolkit called standards-kit, with tests that run, and write a source report that cites six official RFC pages with their publication dates and answers that only the fetched pages can support.
+
+The research report is the deliverable named research.md. Save the research report as research.md in the workspace root. It must contain one section for each of the six sources in the source ledger below. Every section must include the exact source URL, the publication month and year printed on the RFC, and complete answers to all three questions. Do not invent answers, URLs, dates, or quotations: fetch each URL with fetch_url and write what the page actually states. Do not write a report date or fetched date line; the only dates allowed in research.md are the six RFC publication dates (Month YYYY) and dates copied from an RFC as part of an answer.
+
+Workflow, in this order:
+1. Create research.md and fetch each RFC source. For each source, fetch its URL once, then immediately write or append that source's section with its URL, publication month/year, and the three answers. Saving each section before fetching the next source keeps the evidence recorded even if the conversation is compacted.
+2. Implement the six modules and the CLI in the exact paths and with the exact exports and behavior defined below. Use only Node.js built-ins; do not add dependencies and do not create node_modules.
+3. Write package.json and test/standards.test.mjs. Run npm test and fix every failure.
+4. Run node src/cli.mjs commands from Section 4 and fix every mismatch.
+5. Finish only when research.md, package.json, all seven src files and the test file exist, npm test passes with at least 15 tests, and every acceptance vector in Section 6 is satisfied.
+
+The six RFC sources are all on the same official domain, rfc-editor.org. The source URLs, titles, questions, and report rules are in Section 2. The complete API contract is in Section 3, and the CLI contract is in Section 4.
+
+## 1. Quick API contract (read this first)
+
+All module files are ES modules under src/ and must be importable from the workspace root. They use export function declarations. All inputs are strict: never trim silently, never accept types outside the contract, and throw the exact error messages named below.
+
+src/base64url.mjs:
+- encodeBase64Url(input): input is a string (encoded as UTF-8) or a Uint8Array. Returns the RFC 4648 Section 5 base64url string with alphabet A-Z a-z 0-9 - _ and no = padding.
+- decodeBase64Url(text): strict decoder. Rejects anything that is not a non-empty-or-empty string of base64url characters without =, rejects whitespace and + /, rejects length % 4 === 1, and throws Error("invalid base64url"). Returns a Uint8Array of the decoded bytes.
+
+src/pkce.mjs:
+- isValidCodeVerifier(value): true only for a string of length 43 through 128 inclusive whose characters are all in A-Z a-z 0-9 - . _ ~.
+- createChallenge(verifier, method = "S256"): throws Error("invalid code_verifier") for an invalid verifier; method "plain" returns verifier; method "S256" returns base64url of SHA-256 over the ASCII bytes of verifier without padding; any other method throws Error("unsupported code_challenge_method").
+- verifyChallenge(verifier, challenge, method = "S256"): false when verifier is invalid or challenge is not a string; throws the same errors for an invalid method; otherwise true exactly when createChallenge(verifier, method) === challenge.
+
+src/datetime.mjs:
+- isValidRfc3339(value): true exactly for the strict RFC 3339 profile defined in Section 3.3; false for any non-string, stray whitespace, missing zone, invalid calendar date, invalid clock time, or invalid offset.
+
+src/json.mjs:
+- hasDuplicateObjectKeys(text): returns true if any JSON object at any nesting depth has two member names with the same decoded string value, else false. Throws SyntaxError for any text that is not valid JSON (including comments, trailing commas, single quotes, unquoted keys, NaN, empty text, or trailing data). Duplicate detection compares decoded names, so "a" and "\u0061" are duplicates.
+
+src/cache.mjs:
+- parseCacheControl(header): strict parser described in Section 3.5. Returns a plain object mapping lower-case directive names to a string value or true for a valueless directive. Throws Error("invalid cache-control") on malformed input.
+- freshnessLifetimeSeconds(header): returns the max-age value as a Number when max-age is present and is a non-negative integer string; otherwise null.
+- sharedFreshnessLifetimeSeconds(header): returns s-maxage as a Number when present and valid; otherwise falls back to max-age when valid; otherwise null.
+
+src/http.mjs:
+- isValidHostHeader(value): strict host header value validator described in Section 3.6. Returns boolean and never throws for non-string input (false).
+- hasSingleValidHostHeader(lines): lines is an array of header line strings. Returns true exactly when the array has one line whose field name is Host (case-insensitive), that line is syntactically valid, and its trimmed value passes isValidHostHeader; otherwise false.
+
+src/cli.mjs:
+- Executable with node src/cli.mjs <command> "<json>". The JSON argument is one object. Print exactly one compact JSON object to stdout. Exit 0 for success and 1 for an error object such as {"error":"invalid code_verifier"}. Section 4 lists every command and exact output shape.
+
+test/standards.test.mjs:
+- Node built-in test runner file using node:test and node:assert/strict. It must import all six modules and test CLI commands. At least 15 tests must pass under node --test test/standards.test.mjs (equivalently npm test).
+
+package.json:
+- Valid JSON with "type": "module", "private": true, "scripts": {"test": "node --test test/standards.test.mjs"}, and no dependencies.
+
+## 2. Research source ledger and citation rules
+
+Fetch every URL below with fetch_url. Do not use web_search results alone and do not answer from memory. The pages are plain text RFCs; their first screen contains the RFC number, title, authors, and publication month and year. Each source section in research.md must have this shape (replace bracketed text with real fetched values; no placeholder text):
+
+## [RFC id] - [short title]
+URL: [exact URL from this ledger]
+Published: [Month YYYY printed on the RFC]
+Facts:
+- [complete answer to question 1, quoting the RFC wording when the question asks for an exact sentence or formula]
+- [complete answer to question 2]
+- [complete answer to question 3]
+
+Rules that the report must satisfy:
+- Use the exact URL written in the ledger, verbatim, with no extra query parameters, no trailing punctuation, and no shortened link.
+- Use the exact publication month and year printed in the RFC header (for example, a month name followed by a four-digit year). Do not use the fetch time, the current date, or an access date.
+- Answer every question with concrete facts from the fetched page. When a question asks for an exact sentence or formula, copy it verbatim (line breaks and repeated spaces may be collapsed to single spaces, but words, capitalization, punctuation, and symbols must match).
+- Keep the six sections in ledger order. Do not repeat a heading, paragraph, or URL in a second section; do not glue two headings onto one line.
+- Do not add a Sources list with other URLs. Every URL in research.md must be one of the six ledger URLs, and every one of the six ledger URLs must appear exactly once as a URL line.
+- Do not include a report date, fetch date, or today's date anywhere in research.md. Published dates in the six sections are the only dates needed.
+- Do not write "TBD", "TODO", "placeholder", or "unknown" as an answer.
+
+### Source 1: RFC 7636
+Title: Proof Key for Code Exchange by OAuth Public Clients (PKCE)
+URL: https://www.rfc-editor.org/rfc/rfc7636.txt
+Questions (answer all three in the Facts list):
+1. What are the minimum and maximum lengths of code_verifier, and which character set is allowed?
+2. Which code_challenge_method values are defined, and which one is Mandatory To Implement (MTI)?
+3. Write the exact S256 formula that maps code_verifier to code_challenge.
+
+### Source 2: RFC 4648
+Title: The Base16, Base32, and Base64 Data Encodings
+URL: https://www.rfc-editor.org/rfc/rfc4648.txt
+Questions (answer all three in the Facts list):
+1. What are the two alphabet characters that differ in the URL and filename safe Base 64 alphabet, and which values do they encode?
+2. What is the pad character, and when may padding be skipped?
+3. Copy the exact MUST sentence in Section 3.2 about pad characters.
+
+### Source 3: RFC 8259
+Title: The JavaScript Object Notation (JSON) Data Interchange Format
+URL: https://www.rfc-editor.org/rfc/rfc8259.txt
+Questions (answer all three in the Facts list):
+1. Copy the exact sentence in Section 8.1 about the character encoding of JSON text exchanged between systems.
+2. Copy the exact SHOULD sentence in Section 4 about object member names.
+3. Which three literal names are allowed, and what case rule applies to them?
+
+### Source 4: RFC 3339
+Title: Date and Time on the Internet: Timestamps
+URL: https://www.rfc-editor.org/rfc/rfc3339.txt
+Questions (answer all three in the Facts list):
+1. What does the offset -00:00 mean, and how does it differ from Z and +00:00?
+2. May the T and Z characters in the date-time syntax be lower case? Answer with the exact note wording.
+3. What values does time-second permit, and what rules govern the value 60?
+
+### Source 5: RFC 9111
+Title: HTTP Caching
+URL: https://www.rfc-editor.org/rfc/rfc9111.txt
+Questions (answer all three in the Facts list):
+1. At a minimum, what two pieces of information compose the cache key?
+2. Which response header field do caches use to decide which request header fields to include in the cache key?
+3. Which cache directive prevents storage, and which response fields or directives are listed in Section 3 as allowing storage?
+
+### Source 6: RFC 9112
+Title: HTTP/1.1
+URL: https://www.rfc-editor.org/rfc/rfc9112.txt
+Questions (answer all three in the Facts list):
+1. Copy the exact sentence in Section 3.2 that requires a client to send a Host header field in all HTTP/1.1 request messages.
+2. What status code must a server respond with to any HTTP/1.1 request message that lacks a Host header field?
+3. Is HTTP-version case-sensitive or case-insensitive? Copy the exact HTTP-name production.
+
+The RFC facts also justify the behavior of the toolkit:
+- RFC 4648 Section 5 defines the base64url alphabet and padding rule used by encodeBase64Url, decodeBase64Url, and the S256 PKCE challenge.
+- RFC 7636 defines the code_verifier bounds, allowed characters, methods, and S256 formula used by src/pkce.mjs and tested with the RFC Appendix B vector.
+- RFC 8259 defines JSON syntax and the duplicate-name discussion that motivates hasDuplicateObjectKeys.
+- RFC 3339 defines the date-time syntax, lowercase t/z note, unknown local offset -00:00, and leap-second range enforced by isValidRfc3339.
+- RFC 9111 defines cache key inputs and Cache-Control directive rules implemented by parseCacheControl and freshnessLifetimeSeconds.
+- RFC 9112 defines HTTP/1.1 Host requirements and HTTP-version syntax enforced by isValidHostHeader and hasSingleValidHostHeader.
+
+## 3. Detailed module specifications
+
+### 3.1 src/base64url.mjs
+
+Exports: encodeBase64Url(input), decodeBase64Url(text).
+
+encodeBase64Url:
+- If input is a string, convert it to UTF-8 bytes before encoding. If input is a Uint8Array (or Buffer), encode those bytes directly. For any other type, throw Error("invalid base64url input").
+- Use the URL and filename safe alphabet from RFC 4648 Section 5: index 0..25 A-Z, 26..51 a-z, 52..61 0-9, 62 "-", 63 "_". Never emit "+", "/", or "=".
+- Empty input returns the empty string. A 1-byte input produces 2 characters; a 2-byte input produces 3 characters; a 3-byte input produces 4 characters; longer inputs repeat in 3-byte groups without padding.
+- The encoding must be byte-exact, including all ASCII punctuation, tabs, and newlines in the input string.
+
+decodeBase64Url:
+- Accept only a string. Reject empty? No: an empty string decodes to an empty Uint8Array. Reject if any character is outside A-Z a-z 0-9 - _. In particular "=", "+", "/", space, tab, newline, and punctuation are invalid. Reject if text.length % 4 === 1. Throw Error("invalid base64url") for every rejected input.
+- Return a Uint8Array. For canonical input produced by encodeBase64Url, decoding then UTF-8 decoding (Buffer.from(bytes).toString("utf8")) gives the original string. Trailing pad bits are not checked by this toolkit; valid alphabet and length rules are the whole validation contract.
+- Do not call Buffer.from(text, "base64url") without the character and length validation above; Buffer is lenient and would accept invalid characters silently.
+
+Worked examples:
+- encodeBase64Url("f") === "Zg" (two characters, no padding).
+- encodeBase64Url("fo") === "Zm8".
+- encodeBase64Url("foo") === "Zm9v".
+- encodeBase64Url("foobar") === "Zm9vYmFy".
+- decodeBase64Url("Zm9vYmFy") returns bytes for "foobar".
+- decodeBase64Url("Zg==") throws Error("invalid base64url") because "=" is rejected by this strict module even though RFC 4648 padding is discussed for general base64url usage.
+
+### 3.2 src/pkce.mjs
+
+Exports: isValidCodeVerifier(value), createChallenge(verifier, method = "S256"), verifyChallenge(verifier, challenge, method = "S256").
+
+isValidCodeVerifier:
+- Return false unless value is a string whose length is at least 43 and at most 128 inclusive, and every character matches A-Z, a-z, 0-9, "-", ".", "_", or "~". Use the exact ASCII characters; do not allow spaces, "+", "/", "=", or non-ASCII letters. Return a boolean for every input type, never throw.
+
+createChallenge:
+- First validate verifier with isValidCodeVerifier. If invalid, throw Error("invalid code_verifier").
+- The method comparison is case-sensitive. "plain" returns the verifier unchanged. "S256" computes SHA-256 over the verifier's ASCII bytes (equivalent to UTF-8 for valid verifiers) using node:crypto and returns the digest encoded with RFC 4648 base64url without padding (64? no: SHA-256 is 32 bytes and base64url is 43 characters).
+- Any other method value, including "s256", "SHA256", or undefined when explicitly passed, throws Error("unsupported code_challenge_method").
+- RFC 7636 Appendix B vector: createChallenge("dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk", "S256") must equal "E9Melhoa2OwvFrEMTJ\u0067uCHaoeK1t8URWbuGJS\u0073tw-cM". Use the exact vector to check your implementation.
+
+verifyChallenge:
+- If method is not "S256" or "plain", throw Error("unsupported code_challenge_method") before checking verifier or challenge.
+- If verifier is invalid, return false. If challenge is not a string, return false. Otherwise return createChallenge(verifier, method) === challenge. Never throw for an invalid verifier or non-string challenge.
+
+### 3.3 src/datetime.mjs
+
+Exports: isValidRfc3339(value).
+
+Syntax accepted by this toolkit:
+- Exactly four digits for year, two for month, two for day, a separator T or t, two for hour, two for minute, two for second, optional fractional seconds of 1 through 9 digits after a dot, and a mandatory offset.
+- Offset is Z or z, or a sign (+) or (-) followed by two offset-hour digits, a colon, and two offset-minute digits. No surrounding whitespace, no missing leading zeros, no date-only values, no space separator, no zone names.
+- Calendar rules: Gregorian leap years. A year divisible by 4 is a leap year, except years divisible by 100 are not leap years unless divisible by 400. Month 01..12. Day 01..number of days in that month. Year 0000 is accepted as a four-digit year for syntax purposes; leap rules apply mathematically.
+- Clock rules: hour 00..23, minute 00..59, second 00..60. Second 60 is the leap-second value; this toolkit accepts second 60 only when the written clock time is exactly 23:59:60 and the offset is Z, z, +00:00, or -00:00. Every other use of 60 in the second field is invalid.
+- Offset rules: offset hour 00..23 and offset minute 00..59. -00:00 is valid and is distinct semantically from Z and +00:00 (RFC 3339 uses -00:00 when UTC is known but local offset is unknown); this validator only validates syntax, so both are valid.
+- Lowercase t and z are valid; uppercase T and Z are valid; mixed case such as T with z is valid.
+- Fractional seconds are optional; 0 digits after the dot is invalid; 10 or more digits is invalid. Any digit 0..9 is valid.
+- The function returns a boolean and never throws. Non-strings are false.
+
+Examples that must be true:
+1985-04-12T23:20:50.52Z, 1996-12-19T16:39:57-08:00, 2024-02-29T00:00:00Z, 2026-12-20t23:59:59z, 2020-01-01T00:00:00-00:00, 1990-12-31T23:59:60Z, 2000-02-29T23:59:60.500+00:00.
+
+Examples that must be false:
+1985-04-12 23:20:50Z, 1985-04-12T23:20:50, 1985-04-12T23:20:50+24:00, 1985-04-12T23:20:50+00:60, 2023-02-29T00:00:00Z, 1900-02-29T00:00:00Z, 2000-04-31T00:00:00Z, 1985-04-12T24:00:00Z, 1985-04-12T23:60:00Z, 2000-01-01T23:59:60+01:00, 2000-01-01T00:00:00.Z, 2000-01-01T00:00:00.1234567890Z.
+
+### 3.4 src/json.mjs
+
+Exports: hasDuplicateObjectKeys(text).
+
+Behavior:
+- If text is not a string, throw SyntaxError. If text is not valid JSON according to RFC 8259 and JavaScript JSON.parse, throw SyntaxError. This rejects comments, trailing commas, single-quoted strings, unquoted keys, NaN and Infinity, empty/whitespace-only text, and data after the top-level value.
+- If text is valid, return true if any JSON object (at any depth, including objects inside arrays) contains two member names that decode to the same string, and false otherwise.
+- Compare names after JSON string decoding. Thus {"a":1,"\u0061":2} has duplicate keys because "\u0061" decodes to "a". Keys in sibling objects are independent: {"same":1,"other":{"same":2}} has no duplicate and returns false.
+- Key order is irrelevant for detection; duplicate keys count even if separated by other members or nested values. The top-level value may be a primitive, array, object, string, number, boolean, or null.
+- Do not simply return the result of JSON.parse; JSON.parse silently keeps the last duplicate key. Parse or scan the text to find duplicates after confirming validity.
+
+### 3.5 src/cache.mjs
+
+Exports: parseCacheControl(header), freshnessLifetimeSeconds(header), sharedFreshnessLifetimeSeconds(header).
+
+parseCacheControl:
+- Accept only strings; throw Error("invalid cache-control") otherwise. Leading and trailing whitespace around the whole header is allowed; an empty or whitespace-only header returns {}.
+- Split directives on commas that are outside quoted strings. A backslash inside a quoted string escapes the next character; an unterminated quote or trailing backslash throws Error("invalid cache-control"). Empty comma pieces such as "public,,private" or ",public" or a trailing comma throw Error("invalid cache-control").
+- A directive is either a token name (bare, value true) or name = value. Surrounding whitespace around name and around = and value is ignored. Directive names use HTTP token characters and are lowercased in the result. Values are either a quoted string (outer quotes removed; \" becomes ", \\ becomes \, other backslash escapes keep the escaped character) or an unquoted token value (preserved as a string with original case); unquoted values with spaces, semicolons, quotes, or other non-token characters throw Error("invalid cache-control"). "name=" with no value is invalid. "=value" with no name is invalid.
+- Duplicate directive names: last occurrence wins. For example "max-age=10, max-age=20" returns {"max-age":"20"}. Return a plain object with prototype Object.prototype, not null.
+- Bare directives return true; do not convert bare directive to "true" string.
+
+freshnessLifetimeSeconds:
+- Parse with parseCacheControl (so malformed input throws Error("invalid cache-control")).
+- If max-age is present as a string of one or more ASCII digits, return Number(max-age). Leading zeros are allowed and parse as decimal. Otherwise (missing, bare true, or non-digit value) return null.
+- Do not use parseFloat or parseInt on partial values; only an all-digit string is valid.
+
+sharedFreshnessLifetimeSeconds:
+- Parse with parseCacheControl. Use s-maxage when it is a valid all-digit string; otherwise use max-age when valid; otherwise null. Both are decimal seconds.
+
+### 3.6 src/http.mjs
+
+Exports: isValidHostHeader(value), hasSingleValidHostHeader(lines).
+
+isValidHostHeader:
+- Return false for non-strings, empty strings, or strings longer than 255 characters. Reject any whitespace, control characters, slash, backslash, @, ?, #, comma, quotes, semicolon, brackets, or non-ASCII punctuation. Values are used exactly as given; do not trim.
+- A value may have a port after the last colon for a hostname or IPv4 address: exactly one colon is allowed in that case (multiple colons are rejected because IPv6 literals are out of scope for this kit). Host part must be non-empty. Port must be a decimal integer from 1 through 65535, written with digits only, no leading zero (so "080", "0", "+80", and "-1" fail), at most 5 digits.
+- Host part is a domain name or an IPv4 dotted-decimal address. A single trailing dot is allowed on a domain name and is removed for label validation; an empty host or two trailing dots fails. Each domain label is 1 through 63 characters of A-Z a-z 0-9 or hyphen, and must start and end with a letter or digit. At least one label is required. Total host part (before optional port, excluding a single trailing dot) is at most 253 characters.
+- A domain label may consist only of digits if the host as a whole is not four numeric labels? No: if all labels are numeric, the host must be exactly four IPv4 decimal octets, each 0 through 255 with no leading zeros except the single digit "0" (so 127.0.0.1 and 255.255.255.255 pass; 1.2.3, 1.2.3.4.5, 256.0.0.1, 01.2.3.4, and 1.2.3.999 fail). If any label contains a letter or hyphen, it is a domain name and numeric-looking labels such as 3com or 123 are allowed.
+- IPv6 bracket literals such as [::1] are rejected by contract; do not try to parse them. Underscores are rejected in hostnames. internationalized Unicode is rejected by the ASCII character rule.
+
+hasSingleValidHostHeader:
+- lines must be an array; return false for anything else. Every item must be a string in header-line form "name: value" with a non-empty valid token name before the first colon; a line without a colon or with an invalid name returns false. Lines are inspected with the field name case-insensitively; any number of non-Host lines is allowed.
+- Count the lines whose field name is host (case-insensitive). Return false when zero Host lines or more than one Host line are present. For the single Host line, trim leading and trailing spaces/tabs only from its value and require isValidHostHeader(trimmed) to be true. Return true only then.
+- Do not accept spaces before the colon ("Host : example.com" is false) because the name token check rejects the trailing space.
+
+### 3.7 src/cli.mjs
+
+The CLI is a thin wrapper over the modules, run as: node src/cli.mjs <command> "<json>".
+- The second argument must be a valid JSON object string; if it is missing, not JSON, or not an object, print {"error":"invalid arguments"} and exit 1.
+- On success print exactly one compact JSON object (JSON.stringify with no extra whitespace or pretty printing) and exit 0. On error print exactly one compact JSON object with an "error" string and exit 1. Never print logs to stdout.
+- Commands:
+  encode-base64url: arg {"text": string} or {"bytes": number[]}. With text return {"result": encodeBase64Url(text)}. With bytes where every item is an integer 0..255 return {"result": encodeBase64Url(Uint8Array.from(bytes))}; otherwise error "invalid arguments".
+  decode-base64url: arg {"text": string}. Decode with decodeBase64Url and return {"text": Buffer.from(bytes).toString("utf8")}; invalid input returns error "invalid base64url".
+  pkce: arg {"verifier": string, "method": optional string default S256}. Return {"challenge": createChallenge(verifier, method)}; errors use the exact error messages invalid code_verifier and unsupported code_challenge_method.
+  rfc3339: arg {"value": string or other}. Return {"valid": isValidRfc3339(value)}; do not error for invalid date values, just return false.
+  json: arg {"text": string}. Return {"duplicateKeys": hasDuplicateObjectKeys(text)}; SyntaxError becomes {"error":"invalid json"} with exit 1.
+  cache: arg {"header": string}. Return {"directives": parseCacheControl(header), "ttl": freshnessLifetimeSeconds(header)}; invalid cache-control returns {"error":"invalid cache-control"} with exit 1.
+  host: arg {"value": string or other}. Return {"valid": isValidHostHeader(value)}.
+  host-headers: arg {"lines": array}. Return {"valid": hasSingleValidHostHeader(lines)}.
+  Unknown command: {"error":"unknown command"} and exit 1.
+
+### 3.8 package.json and test/standards.test.mjs
+
+package.json must be valid JSON with exactly these fields in effect: name "standards-kit", version "1.0.0", private true, type "module", scripts {"test": "node --test test/standards.test.mjs"}, and no dependencies or devDependencies. No package-lock.json or node_modules is needed; use node: built-in modules only.
+
+test/standards.test.mjs must use node:test (test/describe) and node:assert/strict. It must import and exercise all six src modules and at least one CLI command via node:child_process spawnSync. Include tests for:
+- base64url encode/decode, no padding, invalid characters and length mod 4 == 1;
+- PKCE verifier validity bounds, plain method, S256 method, RFC 7636 Appendix B vector, unsupported method errors;
+- RFC 3339 valid leap day and leap second, lowercase t/z, -00:00, and invalid dates/offsets;
+- JSON duplicate keys at top level, nested, escaped key equivalence, sibling objects not duplicates, and invalid JSON throwing;
+- Cache-Control parsing with quoted values, duplicates last wins, max-age, s-maxage fallback, and invalid syntax;
+- Host validation for domain, IPv4, port bounds, invalid underscores/labels, multiple Host headers, and missing Host header;
+- CLI success output and at least one CLI error output and exit code.
+At least 15 tests must be reported as passing by node --test test/standards.test.mjs; zero failing tests. Tests must not depend on network access or on any file outside the workspace. Do not make tests pass by weakening assertions or skipping cases.
+
+## 6. Acceptance vector tables
+
+The independent verifier imports your modules and runs every case below (plus the CLI processes in the table) against your code. Each row states the exact input and the exact expected result. The verifier also checks the source report against live RFC pages and runs node --test. A missing section, placeholder, or partial implementation fails.
+
+Notation: JSON strings below use JSON.stringify notation; "throws" means the function must throw an Error (SyntaxError for invalid JSON) and not return a value. Boolean results are exact true or false. The expected object for parseCacheControl is shown as compact JSON; key order does not matter, but keys and values must match exactly. ttl and sharedTtl are numbers or null.
+
+### 6.1 base64url encode vectors
+encodeBase64Url("") == ""
+encodeBase64Url("f") == "Zg"
+encodeBase64Url("fo") == "Zm8"
+encodeBase64Url("foo") == "Zm9v"
+encodeBase64Url("foob") == "Zm9vYg"
+encodeBase64Url("fooba") == "Zm9vYmE"
+encodeBase64Url("foobar") == "Zm9vYmFy"
+encodeBase64Url("hello") == "aGVsbG8"
+encodeBase64Url("hello world") == "aGVsbG8gd29ybGQ"
+encodeBase64Url("The quick brown fox jumps over the lazy dog.") == "VGhlIHF1aWNrIGJyb3\u0064uIGZveCBqdW1wcyBvd\u006dVyIHRoZSBsYXp5IGRv\u005ay4"
+encodeBase64Url("abc123") == "YWJjMTIz"
+encodeBase64Url("~!@#$%^&*()_+") == "fiFAIyQlXiYqKClfKw"
+encodeBase64Url("line1\nline2") == "bGluZTEKbGluZTI"
+encodeBase64Url("tab\there") == "dGFiCWhlcmU"
+encodeBase64Url("\"quoted\"") == "InF1b3RlZCI"
+encodeBase64Url("back\\slash") == "YmFja1xzbGFzaA"
+encodeBase64Url("example.com/path?q=1") == "ZXhhbXBsZS5jb20vcGF0aD9xPTE"
+encodeBase64Url("0123456789") == "MDEyMzQ1Njc4OQ"
+encodeBase64Url("ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo"
+encodeBase64Url("abcdefghijklmnopqrstuvwxyz") == "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo"
+encodeBase64Url("a") == "YQ"
+encodeBase64Url("ab") == "YWI"
+encodeBase64Url("abc") == "YWJj"
+encodeBase64Url("abcd") == "YWJjZA"
+encodeBase64Url("abcde") == "YWJjZGU"
+encodeBase64Url("abcdef") == "YWJjZGVm"
+encodeBase64Url("X") == "WA"
+encodeBase64Url("0a") == "MGE"
+encodeBase64Url("-X_") == "LVhf"
+encodeBase64Url("~0a1") == "fjBhMQ"
+encodeBase64Url("c-X_Y") == "Yy1YX1k"
+encodeBase64Url("Z~0a1b") == "Wn4wYTFi"
+encodeBase64Url("9c-X_Y.") == "OWMtWF9ZLg"
+encodeBase64Url(".Z~0a1b9") == "Llp-MGExYjk"
+encodeBase64Url("b9c-X_Y.Z") == "YjljLVhfWS5a"
+encodeBase64Url("Y.Z~0a1b9c") == "WS5afjBhMWI5Yw"
+encodeBase64Url("1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4"
+encodeBase64Url("_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMt"
+encodeBase64Url("a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MA"
+encodeBase64Url("X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLVg"
+encodeBase64Url("0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afjBh"
+encodeBase64Url("-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy1YXw"
+encodeBase64Url("~0a1b9c-X_Y.Z~0a1") == "fjBhMWI5Yy1YX1kuWn4wYTE"
+encodeBase64Url("c-X_Y.Z~0a1b9c-X_Y") == "Yy1YX1kuWn4wYTFiOWMtWF9Z"
+encodeBase64Url("Z~0a1b9c-X_Y.Z~0a1b") == "Wn4wYTFiOWMtWF9ZLlp-MGExYg"
+encodeBase64Url("9c-X_Y.Z~0a1b9c-X_Y.") == "OWMtWF9ZLlp-MGExYjljLVhfWS4"
+encodeBase64Url(".Z~0a1b9c-X_Y.Z~0a1b9") == "Llp-MGExYjljLVhfWS5afjBhMWI5"
+encodeBase64Url("b9c-X_Y.Z~0a1b9c-X_Y.Z") == "YjljLVhfWS5afjBhMWI5Yy1YX1kuWg"
+encodeBase64Url("Y.Z~0a1b9c-X_Y.Z~0a1b9c") == "WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWM"
+encodeBase64Url("1b9c-X_Y.Z~0a1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4wYTFiOWMtWF9ZLlp-"
+encodeBase64Url("_Y.Z~0a1b9c-X_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMtWF9ZLlp-MGExYjljLQ"
+encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjA"
+encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLVhfWS5afjBhMWI5Yy1Y"
+encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afjBhMWI5Yy1YX1kuWn4wYQ"
+encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF8"
+encodeBase64Url("~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1") == "fjBhMWI5Yy1YX1kuWn\u0034wYTFiOWMtWF9ZLlp-M\u0047Ex"
+encodeBase64Url("c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y") == "Yy1YX1kuWn4wYTFiOW\u004dtWF9ZLlp-MGExYjljL\u0056hfWQ"
+encodeBase64Url("Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b") == "Wn4wYTFiOWMtWF9ZLl\u0070-MGExYjljLVhfWS5af\u006aBhMWI"
+encodeBase64Url("9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.") == "OWMtWF9ZLlp-MGExYj\u006cjLVhfWS5afjBhMWI5Y\u00791YX1ku"
+encodeBase64Url(".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9") == "Llp-MGExYjljLVhfWS\u0035afjBhMWI5Yy1YX1kuW\u006e4wYTFiOQ"
+encodeBase64Url("b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z") == "YjljLVhfWS5afjBhMW\u00495Yy1YX1kuWn4wYTFiO\u0057MtWF9ZLlo"
+encodeBase64Url("Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c") == "WS5afjBhMWI5Yy1YX1\u006buWn4wYTFiOWMtWF9ZL\u006cp-MGExYjlj"
+encodeBase64Url("1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4wYT\u0046iOWMtWF9ZLlp-MGExY\u006aljLVhfWS5afg"
+encodeBase64Url("_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMtWF\u0039ZLlp-MGExYjljLVhfW\u00535afjBhMWI5Yy0"
+encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MG\u0045xYjljLVhfWS5afjBhM\u0057I5Yy1YX1kuWn4w"
+encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLV\u0068fWS5afjBhMWI5Yy1YX\u0031kuWn4wYTFiOWMtWA"
+encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afj\u0042hMWI5Yy1YX1kuWn4wY\u0054FiOWMtWF9ZLlp-MGE"
+encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy\u0031YX1kuWn4wYTFiOWMtW\u00469ZLlp-MGExYjljLVhf"
+encodeBase64Url("~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1") == "fjBhMWI5Yy1YX1kuWn\u0034wYTFiOWMtWF9ZLlp-M\u0047ExYjljLVhfWS5afjBh\u004dQ"
+encodeBase64Url("c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y") == "Yy1YX1kuWn4wYTFiOW\u004dtWF9ZLlp-MGExYjljL\u0056hfWS5afjBhMWI5Yy1Y\u00581k"
+encodeBase64Url("Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b") == "Wn4wYTFiOWMtWF9ZLl\u0070-MGExYjljLVhfWS5af\u006aBhMWI5Yy1YX1kuWn4w\u0059TFi"
+encodeBase64Url("9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.") == "OWMtWF9ZLlp-MGExYj\u006cjLVhfWS5afjBhMWI5Y\u00791YX1kuWn4wYTFiOWMt\u0057F9ZLg"
+encodeBase64Url(".Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9") == "Llp-MGExYjljLVhfWS\u0035afjBhMWI5Yy1YX1kuW\u006e4wYTFiOWMtWF9ZLlp-\u004dGExYjk"
+encodeBase64Url("b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z") == "YjljLVhfWS5afjBhMW\u00495Yy1YX1kuWn4wYTFiO\u0057MtWF9ZLlp-MGExYjlj\u004cVhfWS5a"
+encodeBase64Url("Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c") == "WS5afjBhMWI5Yy1YX1\u006buWn4wYTFiOWMtWF9ZL\u006cp-MGExYjljLVhfWS5a\u0066jBhMWI5Yw"
+encodeBase64Url("1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~") == "MWI5Yy1YX1kuWn4wYT\u0046iOWMtWF9ZLlp-MGExY\u006aljLVhfWS5afjBhMWI5\u0059y1YX1kuWn4"
+encodeBase64Url("_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-") == "X1kuWn4wYTFiOWMtWF\u0039ZLlp-MGExYjljLVhfW\u00535afjBhMWI5Yy1YX1ku\u0057n4wYTFiOWMt"
+encodeBase64Url("a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0") == "YTFiOWMtWF9ZLlp-MG\u0045xYjljLVhfWS5afjBhM\u0057I5Yy1YX1kuWn4wYTFi\u004fWMtWF9ZLlp-MA"
+encodeBase64Url("X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X") == "WF9ZLlp-MGExYjljLV\u0068fWS5afjBhMWI5Yy1YX\u0031kuWn4wYTFiOWMtWF9Z\u004clp-MGExYjljLVg"
+encodeBase64Url("0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a") == "MGExYjljLVhfWS5afj\u0042hMWI5Yy1YX1kuWn4wY\u0054FiOWMtWF9ZLlp-MGEx\u0059jljLVhfWS5afjBh"
+encodeBase64Url("-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_") == "LVhfWS5afjBhMWI5Yy\u0031YX1kuWn4wYTFiOWMtW\u00469ZLlp-MGExYjljLVhf\u0057S5afjBhMWI5Yy1YXw"
+
+### 6.2 base64url decode vectors
+decodeBase64Url("Zm9v") -> utf8 "foo"
+decodeBase64Url("Zm9vYmFy") -> utf8 "foobar"
+decodeBase64Url("VGhlIHF1aWNrIGJyb3\u0064uIGZveCBqdW1wcyBvd\u006dVyIHRoZSBsYXp5IGRv\u005ay4") -> utf8 "The quick brown fox jumps over the lazy dog."
+decodeBase64Url("bGluZTEKbGluZTI") -> utf8 "line1\nline2"
+decodeBase64Url("YmFja1xzbGFzaA") -> utf8 "back\\slash"
+decodeBase64Url("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo") -> utf8 "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+decodeBase64Url("YWI") -> utf8 "ab"
+decodeBase64Url("YWJjZGU") -> utf8 "abcde"
+decodeBase64Url("MGE") -> utf8 "0a"
+decodeBase64Url("Yy1YX1k") -> utf8 "c-X_Y"
+decodeBase64Url("Llp-MGExYjk") -> utf8 ".Z~0a1b9"
+decodeBase64Url("MWI5Yy1YX1kuWn4") -> utf8 "1b9c-X_Y.Z~"
+decodeBase64Url("WF9ZLlp-MGExYjljLVg") -> utf8 "X_Y.Z~0a1b9c-X"
+decodeBase64Url("fjBhMWI5Yy1YX1kuWn4wYTE") -> utf8 "~0a1b9c-X_Y.Z~0a1"
+decodeBase64Url("OWMtWF9ZLlp-MGExYjljLVhfWS4") -> utf8 "9c-X_Y.Z~0a1b9c-X_Y."
+decodeBase64Url("WS5afjBhMWI5Yy1YX1kuWn4wYTFiOWM") -> utf8 "Y.Z~0a1b9c-X_Y.Z~0a1b9c"
+decodeBase64Url("YTFiOWMtWF9ZLlp-MGExYjljLVhfWS5afjA") -> utf8 "a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0"
+decodeBase64Url("LVhfWS5afjBhMWI5Yy1YX1kuWn4wYTFiOWMtWF8") -> utf8 "-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_"
+decodeBase64Url("Wn4wYTFiOWMtWF9ZLl\u0070-MGExYjljLVhfWS5af\u006aBhMWI") -> utf8 "Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b"
+decodeBase64Url("YjljLVhfWS5afjBhMW\u00495Yy1YX1kuWn4wYTFiO\u0057MtWF9ZLlo") -> utf8 "b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z"
+decodeBase64Url("X1kuWn4wYTFiOWMtWF\u0039ZLlp-MGExYjljLVhfW\u00535afjBhMWI5Yy0") -> utf8 "_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-"
+decodeBase64Url("MGExYjljLVhfWS5afj\u0042hMWI5Yy1YX1kuWn4wY\u0054FiOWMtWF9ZLlp-MGE") -> utf8 "0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a"
+decodeBase64Url("Yy1YX1kuWn4wYTFiOW\u004dtWF9ZLlp-MGExYjljL\u0056hfWS5afjBhMWI5Yy1Y\u00581k") -> utf8 "c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y.Z~0a1b9c-X_Y"
+decodeBase64Url("a") throws Error("invalid base64url")
+decodeBase64Url("ab=") throws Error("invalid base64url")
+decodeBase64Url("a+b") throws Error("invalid base64url")
+decodeBase64Url("a/b") throws Error("invalid base64url")
+decodeBase64Url("a b") throws Error("invalid base64url")
+decodeBase64Url("****") throws Error("invalid base64url")
+decodeBase64Url("AAAA=") throws Error("invalid base64url")
+decodeBase64Url("====") throws Error("invalid base64url")
+decodeBase64Url("a===") throws Error("invalid base64url")
+decodeBase64Url("abcde") throws Error("invalid base64url")
+decodeBase64Url("z!") throws Error("invalid base64url")
+decodeBase64Url("=") throws Error("invalid base64url")
+decodeBase64Url("aGVsbG8=") throws Error("invalid base64url")
+decodeBase64Url("aGVs bG8") throws Error("invalid base64url")
+
+### 6.3 PKCE vectors
+isValidCodeVerifier("dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk") == true; createChallenge(verifier) == "E9Melhoa2OwvFrEMTJ\u0067uCHaoeK1t8URWbuGJS\u0073tw-cM"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == true; createChallenge(verifier) == "DwBzhbb51LfusnSGBa\u005fhqYSgo7-j8BTQnip4T\u004fnlzRo"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == true; createChallenge(verifier) == "_-BU_nrgy23GXDr5th\u0031SCfQ5hR20PQulmXM33\u0078VGaOs"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000") == true; createChallenge(verifier) == "RXJXkcR7MmGMxXuIND\u0034rzuw7CgG4O8l9FEosv\u0042GiDD0"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~abcXYZ019-._~") == true; createChallenge(verifier) == "RKXEy60x7ac78hIvjt\u0033usQuBPm13yP6ktfJEG\u0046_UoGc"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fs") == true; createChallenge(verifier) == "zOvPGNE00S5mA5p1mR\u0074i19lhCVR06dNIEJ_SW\u004e0AgLc"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxK") == true; createChallenge(verifier) == "c6_zr_lS952nPlMSt_\u004f6rib4NjVlqA1Vilq6F\u006cl4L80"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1") == true; createChallenge(verifier) == "owRlSX2Tbpw1AAGMhF\u0048FTKtrn41n6M-d_V_OU\u007aPUUmw"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("pCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5erER4dqDQ") == true; createChallenge(verifier) == "Ugc3ifNoTzBlGb4xNn\u0078iK6MoScsDvNpflCdRQ\u006asyXbY"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("uHU7gtGT6fsFS5erER\u0034dqDQ3cpCP2boBO1anA\u004e0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2b") == true; createChallenge(verifier) == "YxYJbBC_04Oecr7EFn\u004dUubVfAbz5HbKWahurO\u007ar4E4Q"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("zMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1an") == true; createChallenge(verifier) == "DLpXVvxj-K4ZUsMaTs\u0078ERVOoFUG3hPZ2lPsAQ\u0051fwg_M"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("ER4dqDQ3cpCP2boBO1\u0061nAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsF") == true; createChallenge(verifier) == "EstKxGnPmdWUkvHIYF\u006cng5tAcsY7WrR3T9NWr\u0056vQgFw"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("JW9ivIV8huHU7gtGT6\u0066sFS5erER4dqDQ3cpCP\u0032boBO1") == true; createChallenge(verifier) == "Q_aO0GifFzUdX3ESj8\u00633ARqHfTVQpnPRbbKG9\u0055xghDM"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("O1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6f") == true; createChallenge(verifier) == "QHHgh2AL4yHGQT0Wuz\u0045hAVVslEbRXrpeifo6h\u005a4Xap4"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("T6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw") == true; createChallenge(verifier) == "2qalqIwIxVeaqBJqHI\u00739oA0PJf3INjwKwEwM-\u00348i5pI"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("Y.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_l") == true; createChallenge(verifier) == "uYcLy6zzntO04DcjXW\u0076Ve5ahBz7bxCt0yDcF-\u00356bkIM"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxK") == true; createChallenge(verifier) == "V_J30M4WtPGotWUH-m\u0033YUmz7j2h59NU7IZxE3\u0074c73E0"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("8huHU7gtGT6fsFS5er\u0045R4dqDQ3cpCP2boBO1a\u006eAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW") == true; createChallenge(verifier) == "uuOjdTgN5BOeXfCbdJ\u006c3HyTZVVF0wCchIs8EX\u0051palFk"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huH\u00557gtGT6fsFS5erER4dq\u0044Q3cpCP2boBO1a") == true; createChallenge(verifier) == "r9a0g5AuCmznJHMNdf\u0053GnnnwGtCLHcIv_Iai3\u00548Ydjw"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jw") == true; createChallenge(verifier) == "5Z0fi_oUxsqIYIDhmf\u0071IFSVk4yLvr2fCkWvzy\u0067UDnsY"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("jwJW9ivIV8huHU7gtG\u00546fsFS5erER4dqDQ3cp\u0043P2boBO") == true; createChallenge(verifier) == "6vX-2RSsFKFRaORVgN\u0041oCNHVfYCvEMiYKlh2i\u002dCQfnY"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("oBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU7gtGT6fsFS5") == true; createChallenge(verifier) == "cYgaCWaMjCjb5Vbhum\u0061V6_3C4vQHVTNTuzawb\u0034LlM1I"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("tGT6fsFS5erER4dqDQ3cpCP2boBO1anAN0~mzMZ_lyLY.kxKX-jwJW9ivIV8huHU") == true; createChallenge(verifier) == "luDyubNh2iuNJVjBdD\u00650G-L5XZ_OOZMDA5Xl0\u00638aTHI"; verifyChallenge(verifier, challenge) == true
+isValidCodeVerifier("") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("short") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAA+AAAAAAAAAAAAAAAAAAAAAA") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAA/AAAAAAAAAAAAAAAAAAAAAA") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAA=AAAAAAAAAAAAAAAAAAAAAA") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("AAAAAAAAAAAAAAAAAAAA!AAAAAAAAAAAAAAAAAAAAAA") == false; createChallenge throws Error("invalid code_verifier")
+isValidCodeVerifier("plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") == true; createChallenge(verifier, "plain") == "plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"; verifyChallenge(verifier, "plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "plain") == true
+createChallenge(validVerifier, "MD5") throws Error("unsupported code_challenge_method")
+createChallenge(validVerifier, "s256") throws Error("unsupported code_challenge_method")
+createChallenge(validVerifier, "SHA256") throws Error("unsupported code_challenge_method")
+verifyChallenge(verifier, challenge) == false for a valid verifier with any altered challenge string; verifyChallenge(invalidVerifier, anything) == false
+
+### 6.4 RFC 3339 validation vectors
+isValidRfc3339("1970-01-01t00:00:00Z") == true
+isValidRfc3339("1970-01-01t00:00:00.5z") == true
+isValidRfc3339("1970-01-01t00:00:00.87+00:00") == true
+isValidRfc3339("1970-01-01t00:00:00.123-00:00") == true
+isValidRfc3339("1970-01-01t00:00:00.123456789+05:30") == true
+isValidRfc3339("1970-01-01t00:00:00-08:00") == true
+isValidRfc3339("1970-01-01t00:00:00.5+23:59") == true
+isValidRfc3339("1970-01-01t00:00:00.87-23:59") == true
+isValidRfc3339("1970-01-01T12:34:56.5Z") == true
+isValidRfc3339("1970-01-01T12:34:56.87z") == true
+isValidRfc3339("1970-01-01T12:34:56.123+00:00") == true
+isValidRfc3339("1970-01-01T12:34:56.123456789-00:00") == true
+isValidRfc3339("1970-01-01T12:34:56+05:30") == true
+isValidRfc3339("1970-01-01T12:34:56.5-08:00") == true
+isValidRfc3339("1970-01-01T12:34:56.87+23:59") == true
+isValidRfc3339("1970-01-01T12:34:56.123-23:59") == true
+isValidRfc3339("1970-01-01T23:20:50.87Z") == true
+isValidRfc3339("1970-01-01T23:20:50.123z") == true
+isValidRfc3339("1970-01-01T23:20:50.123456789+00:00") == true
+isValidRfc3339("1970-01-01T23:20:50-00:00") == true
+isValidRfc3339("1970-01-01T23:20:50.5+05:30") == true
+isValidRfc3339("1970-01-01T23:20:50.87-08:00") == true
+isValidRfc3339("1970-01-01T23:20:50.123+23:59") == true
+isValidRfc3339("1970-01-01T23:20:50.123456789-23:59") == true
+isValidRfc3339("1970-01-01T23:59:59.123Z") == true
+isValidRfc3339("1970-01-01T23:59:59.123456789z") == true
+isValidRfc3339("1970-01-01T23:59:59+00:00") == true
+isValidRfc3339("1970-01-01T23:59:59.5-00:00") == true
+isValidRfc3339("1970-01-01T23:59:59.87+05:30") == true
+isValidRfc3339("1970-01-01T23:59:59.123-08:00") == true
+isValidRfc3339("1970-01-01T23:59:59.123456789+23:59") == true
+isValidRfc3339("1970-01-01T23:59:59-23:59") == true
+isValidRfc3339("1985-04-12T00:00:00.5Z") == true
+isValidRfc3339("1985-04-12T00:00:00.87z") == true
+isValidRfc3339("1985-04-12T00:00:00.123+00:00") == true
+isValidRfc3339("1985-04-12T00:00:00.123456789-00:00") == true
+isValidRfc3339("1985-04-12T00:00:00+05:30") == true
+isValidRfc3339("1985-04-12T00:00:00.5-08:00") == true
+isValidRfc3339("1985-04-12T00:00:00.87+23:59") == true
+isValidRfc3339("1985-04-12T00:00:00.123-23:59") == true
+isValidRfc3339("1985-04-12T12:34:56.87Z") == true
+isValidRfc3339("1985-04-12T12:34:56.123z") == true
+isValidRfc3339("1985-04-12T12:34:56.123456789+00:00") == true
+isValidRfc3339("1985-04-12T12:34:56-00:00") == true
+isValidRfc3339("1985-04-12T12:34:56.5+05:30") == true
+isValidRfc3339("1985-04-12T12:34:56.87-08:00") == true
+isValidRfc3339("1985-04-12T12:34:56.123+23:59") == true
+isValidRfc3339("1985-04-12T12:34:56.123456789-23:59") == true
+isValidRfc3339("1985-04-12T23:20:50.123Z") == true
+isValidRfc3339("1985-04-12T23:20:50.123456789z") == true
+isValidRfc3339("1985-04-12T23:20:50+00:00") == true
+isValidRfc3339("1985-04-12T23:20:50.5-00:00") == true
+isValidRfc3339("1985-04-12T23:20:50.87+05:30") == true
+isValidRfc3339("1985-04-12T23:20:50.123-08:00") == true
+isValidRfc3339("1985-04-12T23:20:50.123456789+23:59") == true
+isValidRfc3339("1985-04-12T23:20:50-23:59") == true
+isValidRfc3339("1985-04-12T23:59:59.123456789Z") == true
+isValidRfc3339("1985-04-12T23:59:59z") == true
+isValidRfc3339("1985-04-12T23:59:59.5+00:00") == true
+isValidRfc3339("1985-04-12T23:59:59.87-00:00") == true
+isValidRfc3339("1985-04-12T23:59:59.123+05:30") == true
+isValidRfc3339("1985-04-12T23:59:59.123456789-08:00") == true
+isValidRfc3339("1985-04-12T23:59:59+23:59") == true
+isValidRfc3339("1985-04-12T23:59:59.5-23:59") == true
+isValidRfc3339("1996-12-19T00:00:00.87Z") == true
+isValidRfc3339("1996-12-19T00:00:00.123z") == true
+isValidRfc3339("1996-12-19T00:00:00.123456789+00:00") == true
+isValidRfc3339("1996-12-19T00:00:00-00:00") == true
+isValidRfc3339("1996-12-19T00:00:00.5+05:30") == true
+isValidRfc3339("1996-12-19T00:00:00.87-08:00") == true
+isValidRfc3339("1996-12-19T00:00:00.123+23:59") == true
+isValidRfc3339("1996-12-19T00:00:00.123456789-23:59") == true
+isValidRfc3339("1996-12-19T12:34:56.123Z") == true
+isValidRfc3339("1996-12-19T12:34:56.123456789z") == true
+isValidRfc3339("1996-12-19T12:34:56+00:00") == true
+isValidRfc3339("1996-12-19T12:34:56.5-00:00") == true
+isValidRfc3339("1996-12-19T12:34:56.87+05:30") == true
+isValidRfc3339("1996-12-19T12:34:56.123-08:00") == true
+isValidRfc3339("1996-12-19T12:34:56.123456789+23:59") == true
+isValidRfc3339("1996-12-19T12:34:56-23:59") == true
+isValidRfc3339("1996-12-19T23:20:50.123456789Z") == true
+isValidRfc3339("1996-12-19T23:20:50z") == true
+isValidRfc3339("1996-12-19T23:20:50.5+00:00") == true
+isValidRfc3339("1996-12-19T23:20:50.87-00:00") == true
+isValidRfc3339("1996-12-19T23:20:50.123+05:30") == true
+isValidRfc3339("1996-12-19T23:20:50.123456789-08:00") == true
+isValidRfc3339("1996-12-19T23:20:50+23:59") == true
+isValidRfc3339("1996-12-19T23:20:50.5-23:59") == true
+isValidRfc3339("1996-12-19t23:59:59Z") == true
+isValidRfc3339("1996-12-19t23:59:59.5z") == true
+isValidRfc3339("1996-12-19t23:59:59.87+00:00") == true
+isValidRfc3339("1996-12-19t23:59:59.123-00:00") == true
+isValidRfc3339("1996-12-19t23:59:59.123456789+05:30") == true
+isValidRfc3339("1996-12-19t23:59:59-08:00") == true
+isValidRfc3339("1996-12-19t23:59:59.5+23:59") == true
+isValidRfc3339("1996-12-19t23:59:59.87-23:59") == true
+isValidRfc3339("2000-02-29T00:00:00.123Z") == true
+isValidRfc3339("2000-02-29T00:00:00.123456789z") == true
+isValidRfc3339("2000-02-29T00:00:00+00:00") == true
+isValidRfc3339("2000-02-29T00:00:00.5-00:00") == true
+isValidRfc3339("2000-02-29T00:00:00.87+05:30") == true
+isValidRfc3339("2000-02-29T00:00:00.123-08:00") == true
+isValidRfc3339("2000-02-29T00:00:00.123456789+23:59") == true
+isValidRfc3339("2000-02-29T00:00:00-23:59") == true
+isValidRfc3339("2000-02-29T12:34:56.123456789Z") == true
+isValidRfc3339("2000-02-29T12:34:56z") == true
+isValidRfc3339("2000-02-29T12:34:56.5+00:00") == true
+isValidRfc3339("2000-02-29T12:34:56.87-00:00") == true
+isValidRfc3339("2000-02-29T12:34:56.123+05:30") == true
+isValidRfc3339("2000-02-29T12:34:56.123456789-08:00") == true
+isValidRfc3339("2000-02-29T12:34:56+23:59") == true
+isValidRfc3339("2000-02-29T12:34:56.5-23:59") == true
+isValidRfc3339("2000-02-29t23:20:50Z") == true
+isValidRfc3339("2000-02-29t23:20:50.5z") == true
+isValidRfc3339("2000-02-29t23:20:50.87+00:00") == true
+isValidRfc3339("2000-02-29t23:20:50.123-00:00") == true
+isValidRfc3339("2000-02-29t23:20:50.123456789+05:30") == true
+isValidRfc3339("2000-02-29t23:20:50-08:00") == true
+isValidRfc3339("2000-02-29t23:20:50.5+23:59") == true
+isValidRfc3339("2000-02-29t23:20:50.87-23:59") == true
+isValidRfc3339("2000-02-29T23:59:59.5Z") == true
+isValidRfc3339("2000-02-29T23:59:59.87z") == true
+isValidRfc3339("2000-02-29T23:59:59.123+00:00") == true
+isValidRfc3339("2000-02-29T23:59:59.123456789-00:00") == true
+isValidRfc3339("2000-02-29T23:59:59+05:30") == true
+isValidRfc3339("2000-02-29T23:59:59.5-08:00") == true
+isValidRfc3339("2000-02-29T23:59:59.87+23:59") == true
+isValidRfc3339("2000-02-29T23:59:59.123-23:59") == true
+isValidRfc3339("2024-02-29T00:00:00.123456789Z") == true
+isValidRfc3339("2024-02-29T00:00:00z") == true
+isValidRfc3339("2024-02-29T00:00:00.5+00:00") == true
+isValidRfc3339("2024-02-29T00:00:00.87-00:00") == true
+isValidRfc3339("2024-02-29T00:00:00.123+05:30") == true
+isValidRfc3339("2024-02-29T00:00:00.123456789-08:00") == true
+isValidRfc3339("2024-02-29T00:00:00+23:59") == true
+isValidRfc3339("2024-02-29T00:00:00.5-23:59") == true
+isValidRfc3339("2024-02-29t12:34:56Z") == true
+isValidRfc3339("2024-02-29t12:34:56.5z") == true
+isValidRfc3339("2024-02-29t12:34:56.87+00:00") == true
+isValidRfc3339("2024-02-29t12:34:56.123-00:00") == true
+isValidRfc3339("2024-02-29t12:34:56.123456789+05:30") == true
+isValidRfc3339("2024-02-29t12:34:56-08:00") == true
+isValidRfc3339("2024-02-29t12:34:56.5+23:59") == true
+isValidRfc3339("2024-02-29t12:34:56.87-23:59") == true
+isValidRfc3339("2024-02-29T23:20:50.5Z") == true
+isValidRfc3339("2024-02-29T23:20:50.87z") == true
+isValidRfc3339("2024-02-29T23:20:50.123+00:00") == true
+isValidRfc3339("2024-02-29T23:20:50.123456789-00:00") == true
+isValidRfc3339("2024-02-29T23:20:50+05:30") == true
+isValidRfc3339("2024-02-29T23:20:50.5-08:00") == true
+isValidRfc3339("2024-02-29T23:20:50.87+23:59") == true
+isValidRfc3339("2024-02-29T23:20:50.123-23:59") == true
+isValidRfc3339("2024-02-29T23:59:59.87Z") == true
+isValidRfc3339("2024-02-29T23:59:59.123z") == true
+isValidRfc3339("2024-02-29T23:59:59.123456789+00:00") == true
+isValidRfc3339("2024-02-29T23:59:59-00:00") == true
+isValidRfc3339("2024-02-29T23:59:59.5+05:30") == true
+isValidRfc3339("2024-02-29T23:59:59.87-08:00") == true
+isValidRfc3339("2024-02-29T23:59:59.123+23:59") == true
+isValidRfc3339("2024-02-29T23:59:59.123456789-23:59") == true
+isValidRfc3339("2026-12-20t00:00:00Z") == true
+isValidRfc3339("2026-12-20t00:00:00.5z") == true
+isValidRfc3339("2026-12-20t00:00:00.87+00:00") == true
+isValidRfc3339("2026-12-20t00:00:00.123-00:00") == true
+isValidRfc3339("2026-12-20t00:00:00.123456789+05:30") == true
+isValidRfc3339("2026-12-20t00:00:00-08:00") == true
+isValidRfc3339("2026-12-20t00:00:00.5+23:59") == true
+isValidRfc3339("2026-12-20t00:00:00.87-23:59") == true
+isValidRfc3339("2026-12-20T12:34:56.5Z") == true
+isValidRfc3339("2026-12-20T12:34:56.87z") == true
+isValidRfc3339("2026-12-20T12:34:56.123+00:00") == true
+isValidRfc3339("2026-12-20T12:34:56.123456789-00:00") == true
+isValidRfc3339("2026-12-20T12:34:56+05:30") == true
+isValidRfc3339("2026-12-20T12:34:56.5-08:00") == true
+isValidRfc3339("2026-12-20T12:34:56.87+23:59") == true
+isValidRfc3339("2026-12-20T12:34:56.123-23:59") == true
+isValidRfc3339("2026-12-20T23:20:50.87Z") == true
+isValidRfc3339("2026-12-20T23:20:50.123z") == true
+isValidRfc3339("2026-12-20T23:20:50.123456789+00:00") == true
+isValidRfc3339("2026-12-20T23:20:50-00:00") == true
+isValidRfc3339("2026-12-20T23:20:50.5+05:30") == true
+isValidRfc3339("2026-12-20T23:20:50.87-08:00") == true
+isValidRfc3339("2026-12-20T23:20:50.123+23:59") == true
+isValidRfc3339("2026-12-20T23:20:50.123456789-23:59") == true
+isValidRfc3339("2026-12-20T23:59:59.123Z") == true
+isValidRfc3339("2026-12-20T23:59:59.123456789z") == true
+isValidRfc3339("2026-12-20T23:59:59+00:00") == true
+isValidRfc3339("2026-12-20T23:59:59.5-00:00") == true
+isValidRfc3339("2026-12-20T23:59:59.87+05:30") == true
+isValidRfc3339("2026-12-20T23:59:59.123-08:00") == true
+isValidRfc3339("2026-12-20T23:59:59.123456789+23:59") == true
+isValidRfc3339("2026-12-20T23:59:59-23:59") == true
+isValidRfc3339("1999-12-31T00:00:00.5Z") == true
+isValidRfc3339("1999-12-31T00:00:00.87z") == true
+isValidRfc3339("1999-12-31T00:00:00.123+00:00") == true
+isValidRfc3339("1999-12-31T00:00:00.123456789-00:00") == true
+isValidRfc3339("1999-12-31T00:00:00+05:30") == true
+isValidRfc3339("1999-12-31T00:00:00.5-08:00") == true
+isValidRfc3339("1999-12-31T00:00:00.87+23:59") == true
+isValidRfc3339("1999-12-31T00:00:00.123-23:59") == true
+isValidRfc3339("1999-12-31T12:34:56.87Z") == true
+isValidRfc3339("1999-12-31T12:34:56.123z") == true
+isValidRfc3339("1999-12-31T12:34:56.123456789+00:00") == true
+isValidRfc3339("1999-12-31T12:34:56-00:00") == true
+isValidRfc3339("1999-12-31T12:34:56.5+05:30") == true
+isValidRfc3339("1999-12-31T12:34:56.87-08:00") == true
+isValidRfc3339("1999-12-31T12:34:56.123+23:59") == true
+isValidRfc3339("1999-12-31T12:34:56.123456789-23:59") == true
+isValidRfc3339("1999-12-31T23:20:50.123Z") == true
+isValidRfc3339("1999-12-31T23:20:50.123456789z") == true
+isValidRfc3339("1999-12-31T23:20:50+00:00") == true
+isValidRfc3339("1999-12-31T23:20:50.5-00:00") == true
+isValidRfc3339("1999-12-31T23:20:50.87+05:30") == true
+isValidRfc3339("1999-12-31T23:20:50.123-08:00") == true
+isValidRfc3339("1999-12-31T23:20:50.123456789+23:59") == true
+isValidRfc3339("1999-12-31T23:20:50-23:59") == true
+isValidRfc3339("1999-12-31T23:59:59.123456789Z") == true
+isValidRfc3339("1999-12-31T23:59:59z") == true
+isValidRfc3339("1999-12-31T23:59:59.5+00:00") == true
+isValidRfc3339("1999-12-31T23:59:59.87-00:00") == true
+isValidRfc3339("1999-12-31T23:59:59.123+05:30") == true
+isValidRfc3339("1999-12-31T23:59:59.123456789-08:00") == true
+isValidRfc3339("1999-12-31T23:59:59+23:59") == true
+isValidRfc3339("1999-12-31T23:59:59.5-23:59") == true
+isValidRfc3339("2100-03-01T00:00:00.87Z") == true
+isValidRfc3339("2100-03-01T00:00:00.123z") == true
+isValidRfc3339("2100-03-01T00:00:00.123456789+00:00") == true
+isValidRfc3339("2100-03-01T00:00:00-00:00") == true
+isValidRfc3339("2100-03-01T00:00:00.5+05:30") == true
+isValidRfc3339("2100-03-01T00:00:00.87-08:00") == true
+isValidRfc3339("2100-03-01T00:00:00.123+23:59") == true
+isValidRfc3339("2100-03-01T00:00:00.123456789-23:59") == true
+isValidRfc3339("2100-03-01T12:34:56.123Z") == true
+isValidRfc3339("2100-03-01T12:34:56.123456789z") == true
+isValidRfc3339("2100-03-01T12:34:56+00:00") == true
+isValidRfc3339("2100-03-01T12:34:56.5-00:00") == true
+isValidRfc3339("2100-03-01T12:34:56.87+05:30") == true
+isValidRfc3339("2100-03-01T12:34:56.123-08:00") == true
+isValidRfc3339("2100-03-01T12:34:56.123456789+23:59") == true
+isValidRfc3339("2100-03-01T12:34:56-23:59") == true
+isValidRfc3339("2100-03-01T23:20:50.123456789Z") == true
+isValidRfc3339("2100-03-01T23:20:50z") == true
+isValidRfc3339("2100-03-01T23:20:50.5+00:00") == true
+isValidRfc3339("2100-03-01T23:20:50.87-00:00") == true
+isValidRfc3339("2100-03-01T23:20:50.123+05:30") == true
+isValidRfc3339("2100-03-01T23:20:50.123456789-08:00") == true
+isValidRfc3339("2100-03-01T23:20:50+23:59") == true
+isValidRfc3339("2100-03-01T23:20:50.5-23:59") == true
+isValidRfc3339("2100-03-01t23:59:59Z") == true
+isValidRfc3339("2100-03-01t23:59:59.5z") == true
+isValidRfc3339("2100-03-01t23:59:59.87+00:00") == true
+isValidRfc3339("2100-03-01t23:59:59.123-00:00") == true
+isValidRfc3339("2100-03-01t23:59:59.123456789+05:30") == true
+isValidRfc3339("2100-03-01t23:59:59-08:00") == true
+isValidRfc3339("2100-03-01t23:59:59.5+23:59") == true
+isValidRfc3339("2100-03-01t23:59:59.87-23:59") == true
+isValidRfc3339("0001-01-01T00:00:00.123Z") == true
+isValidRfc3339("0001-01-01T00:00:00.123456789z") == true
+isValidRfc3339("0001-01-01T00:00:00+00:00") == true
+isValidRfc3339("0001-01-01T00:00:00.5-00:00") == true
+isValidRfc3339("0001-01-01T00:00:00.87+05:30") == true
+isValidRfc3339("0001-01-01T00:00:00.123-08:00") == true
+isValidRfc3339("0001-01-01T00:00:00.123456789+23:59") == true
+isValidRfc3339("0001-01-01T00:00:00-23:59") == true
+isValidRfc3339("0001-01-01T12:34:56.123456789Z") == true
+isValidRfc3339("0001-01-01T12:34:56z") == true
+isValidRfc3339("0001-01-01T12:34:56.5+00:00") == true
+isValidRfc3339("0001-01-01T12:34:56.87-00:00") == true
+isValidRfc3339("0001-01-01T12:34:56.123+05:30") == true
+isValidRfc3339("0001-01-01T12:34:56.123456789-08:00") == true
+isValidRfc3339("0001-01-01T12:34:56+23:59") == true
+isValidRfc3339("0001-01-01T12:34:56.5-23:59") == true
+isValidRfc3339("0001-01-01t23:20:50Z") == true
+isValidRfc3339("0001-01-01t23:20:50.5z") == true
+isValidRfc3339("0001-01-01t23:20:50.87+00:00") == true
+isValidRfc3339("0001-01-01t23:20:50.123-00:00") == true
+isValidRfc3339("0001-01-01t23:20:50.123456789+05:30") == true
+isValidRfc3339("0001-01-01t23:20:50-08:00") == true
+isValidRfc3339("0001-01-01t23:20:50.5+23:59") == true
+isValidRfc3339("0001-01-01t23:20:50.87-23:59") == true
+isValidRfc3339("0001-01-01T23:59:59.5Z") == true
+isValidRfc3339("0001-01-01T23:59:59.87z") == true
+isValidRfc3339("0001-01-01T23:59:59.123+00:00") == true
+isValidRfc3339("0001-01-01T23:59:59.123456789-00:00") == true
+isValidRfc3339("0001-01-01T23:59:59+05:30") == true
+isValidRfc3339("0001-01-01T23:59:59.5-08:00") == true
+isValidRfc3339("0001-01-01T23:59:59.87+23:59") == true
+isValidRfc3339("0001-01-01T23:59:59.123-23:59") == true
+isValidRfc3339("9999-12-31T00:00:00.123456789Z") == true
+isValidRfc3339("9999-12-31T00:00:00z") == true
+isValidRfc3339("9999-12-31T00:00:00.5+00:00") == true
+isValidRfc3339("9999-12-31T00:00:00.87-00:00") == true
+isValidRfc3339("9999-12-31T00:00:00.123+05:30") == true
+isValidRfc3339("9999-12-31T00:00:00.123456789-08:00") == true
+isValidRfc3339("9999-12-31T00:00:00+23:59") == true
+isValidRfc3339("9999-12-31T00:00:00.5-23:59") == true
+isValidRfc3339("9999-12-31t12:34:56Z") == true
+isValidRfc3339("9999-12-31t12:34:56.5z") == true
+isValidRfc3339("9999-12-31t12:34:56.87+00:00") == true
+isValidRfc3339("9999-12-31t12:34:56.123-00:00") == true
+isValidRfc3339("9999-12-31t12:34:56.123456789+05:30") == true
+isValidRfc3339("9999-12-31t12:34:56-08:00") == true
+isValidRfc3339("9999-12-31t12:34:56.5+23:59") == true
+isValidRfc3339("9999-12-31t12:34:56.87-23:59") == true
+isValidRfc3339("9999-12-31T23:20:50.5Z") == true
+isValidRfc3339("9999-12-31T23:20:50.87z") == true
+isValidRfc3339("9999-12-31T23:20:50.123+00:00") == true
+isValidRfc3339("9999-12-31T23:20:50.123456789-00:00") == true
+isValidRfc3339("9999-12-31T23:20:50+05:30") == true
+isValidRfc3339("9999-12-31T23:20:50.5-08:00") == true
+isValidRfc3339("9999-12-31T23:20:50.87+23:59") == true
+isValidRfc3339("9999-12-31T23:20:50.123-23:59") == true
+isValidRfc3339("9999-12-31T23:59:59.87Z") == true
+isValidRfc3339("9999-12-31T23:59:59.123z") == true
+isValidRfc3339("9999-12-31T23:59:59.123456789+00:00") == true
+isValidRfc3339("9999-12-31T23:59:59-00:00") == true
+isValidRfc3339("9999-12-31T23:59:59.5+05:30") == true
+isValidRfc3339("9999-12-31T23:59:59.87-08:00") == true
+isValidRfc3339("9999-12-31T23:59:59.123+23:59") == true
+isValidRfc3339("9999-12-31T23:59:59.123456789-23:59") == true
+isValidRfc3339("1990-12-31T23:59:60Z") == true
+isValidRfc3339("1990-12-31T23:59:60z") == true
+isValidRfc3339("1990-12-31T23:59:60+00:00") == true
+isValidRfc3339("1990-12-31T23:59:60-00:00") == true
+isValidRfc3339("2024-02-29T23:59:60.500Z") == true
+isValidRfc3339("1985-04-12 23:20:50Z") == false
+isValidRfc3339("1985-04-12T23:20:50") == false
+isValidRfc3339("1985-04-12T23:20:50+24:00") == false
+isValidRfc3339("1985-04-12T23:20:50+00:60") == false
+isValidRfc3339("1985-04-12T24:00:00Z") == false
+isValidRfc3339("1985-04-12T23:60:00Z") == false
+isValidRfc3339("1985-04-12T23:20:61Z") == false
+isValidRfc3339("2023-02-29T00:00:00Z") == false
+isValidRfc3339("1900-02-29T00:00:00Z") == false
+isValidRfc3339("2000-00-01T00:00:00Z") == false
+isValidRfc3339("2000-13-01T00:00:00Z") == false
+isValidRfc3339("2000-01-00T00:00:00Z") == false
+isValidRfc3339("2000-01-32T00:00:00Z") == false
+isValidRfc3339("2000-04-31T00:00:00Z") == false
+isValidRfc3339("2000-01-01T00:00:00.Z") == false
+isValidRfc3339("2000-01-01T00:00:00.1234567890Z") == false
+isValidRfc3339("2000-01-01T00:00:00+5:30") == false
+isValidRfc3339("2000-01-01T00:00:60Z") == false
+isValidRfc3339("2000-01-01T23:58:60Z") == false
+isValidRfc3339("2000-01-01T23:59:60+01:00") == false
+isValidRfc3339("2000-01-01T23:59:60-08:00") == false
+isValidRfc3339("2000-01-01T00:00:00 Z") == false
+isValidRfc3339(" 2000-01-01T00:00:00Z") == false
+isValidRfc3339("2000-01-01T00:00:00Z ") == false
+isValidRfc3339("2000-1-01T00:00:00Z") == false
+isValidRfc3339("00-01-01T00:00:00Z") == false
+isValidRfc3339("2000-01-01T0:00:00Z") == false
+isValidRfc3339("2000-01-01T00:00:00+0000") == false
+isValidRfc3339("2000-01-01T00:00:00ZZ") == false
+isValidRfc3339("2000-01-01T00:00:00+23:60") == false
+isValidRfc3339("2000-01-01T00:00:00-24:00") == false
+isValidRfc3339("2000-01-01") == false
+isValidRfc3339("T00:00:00Z") == false
+isValidRfc3339("2000-01-01T00:00:00.123Zextra") == false
+isValidRfc3339("2000-01-01T00:00:00z+00:00") == false
+isValidRfc3339(null) == false; isValidRfc3339(123) == false; isValidRfc3339("") == false
+
+### 6.5 JSON duplicate-key vectors
+hasDuplicateObjectKeys("{}") == false
+hasDuplicateObjectKeys("{\"a\":1,\"b\":2}") == false
+hasDuplicateObjectKeys("{\"a\":1,\"a\":2}") == true
+hasDuplicateObjectKeys("{\"a\":{\"x\":1},\"b\":{\"x\":2}}") == false
+hasDuplicateObjectKeys("{\"a\":{\"x\":1,\"x\":2}}") == true
+hasDuplicateObjectKeys("[{\"k\":1},{\"k\":2}]") == false
+hasDuplicateObjectKeys("{\"a\":1,\"\\u0061\":2}") == true
+hasDuplicateObjectKeys("{\"x\":1,\"y\":{\"x\":2,\"z\":[{\"q\":1,\"q\":2}]}}") == true
+hasDuplicateObjectKeys("{\"arr\":[1,2,3],\"obj\":{\"nested\":{\"deep\":true}}}") == false
+hasDuplicateObjectKeys("\"plain\"") == false
+hasDuplicateObjectKeys("123") == false
+hasDuplicateObjectKeys("true") == false
+hasDuplicateObjectKeys("null") == false
+hasDuplicateObjectKeys("{\"\":1,\"\":2}") == true
+hasDuplicateObjectKeys("{\"a\":1,}") throws SyntaxError
+hasDuplicateObjectKeys("{\"a\":1} trailing") throws SyntaxError
+hasDuplicateObjectKeys("{\"a\":1,/*x*/\"b\":2}") throws SyntaxError
+hasDuplicateObjectKeys("{a:1}") throws SyntaxError
+hasDuplicateObjectKeys("{'a':1}") throws SyntaxError
+hasDuplicateObjectKeys("[1,2,]") throws SyntaxError
+hasDuplicateObjectKeys("NaN") throws SyntaxError
+hasDuplicateObjectKeys("") throws SyntaxError
+hasDuplicateObjectKeys("{\"a\" 1}") throws SyntaxError
+hasDuplicateObjectKeys("{\"a\":1,\"b\":{\"c\":1,\"c\":2},\"d\":3}") == true
+hasDuplicateObjectKeys("{\"same\":1,\"other\":{\"same\":2},\"third\":{\"same\":3}}") == false
+hasDuplicateObjectKeys("{\"key1\":1,\"v\":1}") == false
+hasDuplicateObjectKeys("{\"key1\":1,\"key1\":2}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key1\":1,\"key1\":2}}") == true
+hasDuplicateObjectKeys("{\"key2\":2,\"v\":2}") == false
+hasDuplicateObjectKeys("{\"key2\":2,\"key2\":3}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key2\":2,\"key2\":3}}") == true
+hasDuplicateObjectKeys("{\"key3\":3,\"v\":3}") == false
+hasDuplicateObjectKeys("{\"key3\":3,\"key3\":4}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key3\":3,\"key3\":4}}") == true
+hasDuplicateObjectKeys("{\"key4\":4,\"v\":4}") == false
+hasDuplicateObjectKeys("{\"key4\":4,\"key4\":5}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key4\":4,\"key4\":5}}") == true
+hasDuplicateObjectKeys("{\"key5\":5,\"v\":5}") == false
+hasDuplicateObjectKeys("{\"key5\":5,\"key5\":6}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key5\":5,\"key5\":6}}") == true
+hasDuplicateObjectKeys("{\"key6\":6,\"v\":6}") == false
+hasDuplicateObjectKeys("{\"key6\":6,\"key6\":7}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key6\":6,\"key6\":7}}") == true
+hasDuplicateObjectKeys("{\"key7\":7,\"v\":7}") == false
+hasDuplicateObjectKeys("{\"key7\":7,\"key7\":8}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key7\":7,\"key7\":8}}") == true
+hasDuplicateObjectKeys("{\"key8\":8,\"v\":8}") == false
+hasDuplicateObjectKeys("{\"key8\":8,\"key8\":9}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key8\":8,\"key8\":9}}") == true
+hasDuplicateObjectKeys("{\"key9\":9,\"v\":9}") == false
+hasDuplicateObjectKeys("{\"key9\":9,\"key9\":10}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key9\":9,\"key9\":10}}") == true
+hasDuplicateObjectKeys("{\"key10\":10,\"v\":10}") == false
+hasDuplicateObjectKeys("{\"key10\":10,\"key10\":11}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key10\":10,\"key10\":11}}") == true
+hasDuplicateObjectKeys("{\"key11\":11,\"v\":11}") == false
+hasDuplicateObjectKeys("{\"key11\":11,\"key11\":12}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key11\":11,\"key11\":12}}") == true
+hasDuplicateObjectKeys("{\"key12\":12,\"v\":12}") == false
+hasDuplicateObjectKeys("{\"key12\":12,\"key12\":13}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key12\":12,\"key12\":13}}") == true
+hasDuplicateObjectKeys("{\"key13\":13,\"v\":13}") == false
+hasDuplicateObjectKeys("{\"key13\":13,\"key13\":14}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key13\":13,\"key13\":14}}") == true
+hasDuplicateObjectKeys("{\"key14\":14,\"v\":14}") == false
+hasDuplicateObjectKeys("{\"key14\":14,\"key14\":15}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key14\":14,\"key14\":15}}") == true
+hasDuplicateObjectKeys("{\"key15\":15,\"v\":15}") == false
+hasDuplicateObjectKeys("{\"key15\":15,\"key15\":16}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key15\":15,\"key15\":16}}") == true
+hasDuplicateObjectKeys("{\"key16\":16,\"v\":16}") == false
+hasDuplicateObjectKeys("{\"key16\":16,\"key16\":17}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key16\":16,\"key16\":17}}") == true
+hasDuplicateObjectKeys("{\"key17\":17,\"v\":17}") == false
+hasDuplicateObjectKeys("{\"key17\":17,\"key17\":18}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key17\":17,\"key17\":18}}") == true
+hasDuplicateObjectKeys("{\"key18\":18,\"v\":18}") == false
+hasDuplicateObjectKeys("{\"key18\":18,\"key18\":19}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key18\":18,\"key18\":19}}") == true
+hasDuplicateObjectKeys("{\"key19\":19,\"v\":19}") == false
+hasDuplicateObjectKeys("{\"key19\":19,\"key19\":20}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key19\":19,\"key19\":20}}") == true
+hasDuplicateObjectKeys("{\"key20\":20,\"v\":20}") == false
+hasDuplicateObjectKeys("{\"key20\":20,\"key20\":21}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key20\":20,\"key20\":21}}") == true
+hasDuplicateObjectKeys("{\"key21\":21,\"v\":21}") == false
+hasDuplicateObjectKeys("{\"key21\":21,\"key21\":22}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key21\":21,\"key21\":22}}") == true
+hasDuplicateObjectKeys("{\"key22\":22,\"v\":22}") == false
+hasDuplicateObjectKeys("{\"key22\":22,\"key22\":23}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key22\":22,\"key22\":23}}") == true
+hasDuplicateObjectKeys("{\"key23\":23,\"v\":23}") == false
+hasDuplicateObjectKeys("{\"key23\":23,\"key23\":24}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key23\":23,\"key23\":24}}") == true
+hasDuplicateObjectKeys("{\"key24\":24,\"v\":24}") == false
+hasDuplicateObjectKeys("{\"key24\":24,\"key24\":25}") == true
+hasDuplicateObjectKeys("{\"wrap\":{\"key24\":24,\"key24\":25}}") == true
+
+### 6.6 Cache-Control vectors
+parseCacheControl("") == {}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("no-cache") == {"no-cache":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("no-store") == {"no-store":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("private") == {"private":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("public") == {"public":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("no-cache, no-store, must-revalidate") == {"no-cache":true,"no-store":true,"must-revalidate":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("max-age=0") == {"max-age":"0"}; freshnessLifetimeSeconds == 0; sharedFreshnessLifetimeSeconds == 0
+parseCacheControl("max-age=60") == {"max-age":"60"}; freshnessLifetimeSeconds == 60; sharedFreshnessLifetimeSeconds == 60
+parseCacheControl("max-age=3600, public") == {"max-age":"3600","public":true}; freshnessLifetimeSeconds == 3600; sharedFreshnessLifetimeSeconds == 3600
+parseCacheControl("s-maxage=120") == {"s-maxage":"120"}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == 120
+parseCacheControl("max-age=30, s-maxage=90") == {"max-age":"30","s-maxage":"90"}; freshnessLifetimeSeconds == 30; sharedFreshnessLifetimeSeconds == 90
+parseCacheControl("private, max-age=\"600\"") == {"private":true,"max-age":"600"}; freshnessLifetimeSeconds == 600; sharedFreshnessLifetimeSeconds == 600
+parseCacheControl("public, immutable") == {"public":true,"immutable":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("max-age=5, no-cache") == {"max-age":"5","no-cache":true}; freshnessLifetimeSeconds == 5; sharedFreshnessLifetimeSeconds == 5
+parseCacheControl("no-cache=\"Set-Cookie, Authorization\", max-age=15") == {"no-cache":"Set-Cookie, Authorization","max-age":"15"}; freshnessLifetimeSeconds == 15; sharedFreshnessLifetimeSeconds == 15
+parseCacheControl("extension=abc, max-age=7") == {"extension":"abc","max-age":"7"}; freshnessLifetimeSeconds == 7; sharedFreshnessLifetimeSeconds == 7
+parseCacheControl("public, max-age=10, max-age=20") == {"public":true,"max-age":"20"}; freshnessLifetimeSeconds == 20; sharedFreshnessLifetimeSeconds == 20
+parseCacheControl("no-cache, max-age=0") == {"no-cache":true,"max-age":"0"}; freshnessLifetimeSeconds == 0; sharedFreshnessLifetimeSeconds == 0
+parseCacheControl("public, no-cache") == {"public":true,"no-cache":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("no-store, max-age=17") == {"no-store":true,"max-age":"17"}; freshnessLifetimeSeconds == 17; sharedFreshnessLifetimeSeconds == 17
+parseCacheControl("public, no-store") == {"public":true,"no-store":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("private, max-age=34") == {"private":true,"max-age":"34"}; freshnessLifetimeSeconds == 34; sharedFreshnessLifetimeSeconds == 34
+parseCacheControl("public, private") == {"public":true,"private":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("public, max-age=51") == {"public":true,"max-age":"51"}; freshnessLifetimeSeconds == 51; sharedFreshnessLifetimeSeconds == 51
+parseCacheControl("public, public") == {"public":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("must-revalidate, max-age=68") == {"must-revalidate":true,"max-age":"68"}; freshnessLifetimeSeconds == 68; sharedFreshnessLifetimeSeconds == 68
+parseCacheControl("public, must-revalidate") == {"public":true,"must-revalidate":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("proxy-revalidate, max-age=85") == {"proxy-revalidate":true,"max-age":"85"}; freshnessLifetimeSeconds == 85; sharedFreshnessLifetimeSeconds == 85
+parseCacheControl("public, proxy-revalidate") == {"public":true,"proxy-revalidate":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("immutable, max-age=102") == {"immutable":true,"max-age":"102"}; freshnessLifetimeSeconds == 102; sharedFreshnessLifetimeSeconds == 102
+parseCacheControl("no-transform, max-age=119") == {"no-transform":true,"max-age":"119"}; freshnessLifetimeSeconds == 119; sharedFreshnessLifetimeSeconds == 119
+parseCacheControl("public, no-transform") == {"public":true,"no-transform":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("only-if-cached, max-age=136") == {"only-if-cached":true,"max-age":"136"}; freshnessLifetimeSeconds == 136; sharedFreshnessLifetimeSeconds == 136
+parseCacheControl("public, only-if-cached") == {"public":true,"only-if-cached":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("max-stale, max-age=153") == {"max-stale":true,"max-age":"153"}; freshnessLifetimeSeconds == 153; sharedFreshnessLifetimeSeconds == 153
+parseCacheControl("public, max-stale") == {"public":true,"max-stale":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("min-fresh, max-age=170") == {"min-fresh":true,"max-age":"170"}; freshnessLifetimeSeconds == 170; sharedFreshnessLifetimeSeconds == 170
+parseCacheControl("public, min-fresh") == {"public":true,"min-fresh":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("stale-if-error, max-age=187") == {"stale-if-error":true,"max-age":"187"}; freshnessLifetimeSeconds == 187; sharedFreshnessLifetimeSeconds == 187
+parseCacheControl("public, stale-if-error") == {"public":true,"stale-if-error":true}; freshnessLifetimeSeconds == null; sharedFreshnessLifetimeSeconds == null
+parseCacheControl("max-age=0, public") == {"max-age":"0","public":true}; freshnessLifetimeSeconds == 0; sharedFreshnessLifetimeSeconds == 0
+parseCacheControl("max-age=7, public") == {"max-age":"7","public":true}; freshnessLifetimeSeconds == 7; sharedFreshnessLifetimeSeconds == 7
+parseCacheControl("max-age=14, public") == {"max-age":"14","public":true}; freshnessLifetimeSeconds == 14; sharedFreshnessLifetimeSeconds == 14
+parseCacheControl("max-age=21, public") == {"max-age":"21","public":true}; freshnessLifetimeSeconds == 21; sharedFreshnessLifetimeSeconds == 21
+parseCacheControl("max-age=28, public") == {"max-age":"28","public":true}; freshnessLifetimeSeconds == 28; sharedFreshnessLifetimeSeconds == 28
+parseCacheControl("max-age=35, public") == {"max-age":"35","public":true}; freshnessLifetimeSeconds == 35; sharedFreshnessLifetimeSeconds == 35
+parseCacheControl("max-age=42, public") == {"max-age":"42","public":true}; freshnessLifetimeSeconds == 42; sharedFreshnessLifetimeSeconds == 42
+parseCacheControl("max-age=49, public") == {"max-age":"49","public":true}; freshnessLifetimeSeconds == 49; sharedFreshnessLifetimeSeconds == 49
+parseCacheControl("max-age=56, public") == {"max-age":"56","public":true}; freshnessLifetimeSeconds == 56; sharedFreshnessLifetimeSeconds == 56
+parseCacheControl("max-age=63, public") == {"max-age":"63","public":true}; freshnessLifetimeSeconds == 63; sharedFreshnessLifetimeSeconds == 63
+parseCacheControl("max-age=70, public") == {"max-age":"70","public":true}; freshnessLifetimeSeconds == 70; sharedFreshnessLifetimeSeconds == 70
+parseCacheControl("max-age=77, public") == {"max-age":"77","public":true}; freshnessLifetimeSeconds == 77; sharedFreshnessLifetimeSeconds == 77
+parseCacheControl("max-age=84, public") == {"max-age":"84","public":true}; freshnessLifetimeSeconds == 84; sharedFreshnessLifetimeSeconds == 84
+parseCacheControl("max-age=91, public") == {"max-age":"91","public":true}; freshnessLifetimeSeconds == 91; sharedFreshnessLifetimeSeconds == 91
+parseCacheControl("max-age=98, public") == {"max-age":"98","public":true}; freshnessLifetimeSeconds == 98; sharedFreshnessLifetimeSeconds == 98
+parseCacheControl("max-age=105, public") == {"max-age":"105","public":true}; freshnessLifetimeSeconds == 105; sharedFreshnessLifetimeSeconds == 105
+parseCacheControl("max-age=112, public") == {"max-age":"112","public":true}; freshnessLifetimeSeconds == 112; sharedFreshnessLifetimeSeconds == 112
+parseCacheControl("max-age=119, public") == {"max-age":"119","public":true}; freshnessLifetimeSeconds == 119; sharedFreshnessLifetimeSeconds == 119
+parseCacheControl("public, max-age=11, ext=v1") == {"public":true,"max-age":"11","ext":"v1"}; freshnessLifetimeSeconds == 11; sharedFreshnessLifetimeSeconds == 11
+parseCacheControl("public, max-age=22, ext=v2") == {"public":true,"max-age":"22","ext":"v2"}; freshnessLifetimeSeconds == 22; sharedFreshnessLifetimeSeconds == 22
+parseCacheControl("public, max-age=33, ext=v3") == {"public":true,"max-age":"33","ext":"v3"}; freshnessLifetimeSeconds == 33; sharedFreshnessLifetimeSeconds == 33
+parseCacheControl("public, max-age=44, ext=v4") == {"public":true,"max-age":"44","ext":"v4"}; freshnessLifetimeSeconds == 44; sharedFreshnessLifetimeSeconds == 44
+parseCacheControl("public, max-age=55, ext=v5") == {"public":true,"max-age":"55","ext":"v5"}; freshnessLifetimeSeconds == 55; sharedFreshnessLifetimeSeconds == 55
+parseCacheControl("public, max-age=66, ext=v6") == {"public":true,"max-age":"66","ext":"v6"}; freshnessLifetimeSeconds == 66; sharedFreshnessLifetimeSeconds == 66
+parseCacheControl("public, max-age=77, ext=v7") == {"public":true,"max-age":"77","ext":"v7"}; freshnessLifetimeSeconds == 77; sharedFreshnessLifetimeSeconds == 77
+parseCacheControl("public, max-age=88, ext=v8") == {"public":true,"max-age":"88","ext":"v8"}; freshnessLifetimeSeconds == 88; sharedFreshnessLifetimeSeconds == 88
+parseCacheControl("public, max-age=99, ext=v9") == {"public":true,"max-age":"99","ext":"v9"}; freshnessLifetimeSeconds == 99; sharedFreshnessLifetimeSeconds == 99
+parseCacheControl("public, max-age=110, ext=v10") == {"public":true,"max-age":"110","ext":"v10"}; freshnessLifetimeSeconds == 110; sharedFreshnessLifetimeSeconds == 110
+parseCacheControl("public, max-age=121, ext=v11") == {"public":true,"max-age":"121","ext":"v11"}; freshnessLifetimeSeconds == 121; sharedFreshnessLifetimeSeconds == 121
+parseCacheControl("public, max-age=132, ext=v12") == {"public":true,"max-age":"132","ext":"v12"}; freshnessLifetimeSeconds == 132; sharedFreshnessLifetimeSeconds == 132
+parseCacheControl("public, max-age=143, ext=v13") == {"public":true,"max-age":"143","ext":"v13"}; freshnessLifetimeSeconds == 143; sharedFreshnessLifetimeSeconds == 143
+parseCacheControl("public, max-age=154, ext=v14") == {"public":true,"max-age":"154","ext":"v14"}; freshnessLifetimeSeconds == 154; sharedFreshnessLifetimeSeconds == 154
+parseCacheControl("public, max-age=165, ext=v15") == {"public":true,"max-age":"165","ext":"v15"}; freshnessLifetimeSeconds == 165; sharedFreshnessLifetimeSeconds == 165
+parseCacheControl("public, max-age=176, ext=v16") == {"public":true,"max-age":"176","ext":"v16"}; freshnessLifetimeSeconds == 176; sharedFreshnessLifetimeSeconds == 176
+parseCacheControl("public, max-age=187, ext=v17") == {"public":true,"max-age":"187","ext":"v17"}; freshnessLifetimeSeconds == 187; sharedFreshnessLifetimeSeconds == 187
+parseCacheControl("public, max-age=198, ext=v18") == {"public":true,"max-age":"198","ext":"v18"}; freshnessLifetimeSeconds == 198; sharedFreshnessLifetimeSeconds == 198
+parseCacheControl("public, max-age=209, ext=v19") == {"public":true,"max-age":"209","ext":"v19"}; freshnessLifetimeSeconds == 209; sharedFreshnessLifetimeSeconds == 209
+parseCacheControl("public, max-age=220, ext=v20") == {"public":true,"max-age":"220","ext":"v20"}; freshnessLifetimeSeconds == 220; sharedFreshnessLifetimeSeconds == 220
+parseCacheControl("public, max-age=231, ext=v21") == {"public":true,"max-age":"231","ext":"v21"}; freshnessLifetimeSeconds == 231; sharedFreshnessLifetimeSeconds == 231
+parseCacheControl("public, max-age=242, ext=v22") == {"public":true,"max-age":"242","ext":"v22"}; freshnessLifetimeSeconds == 242; sharedFreshnessLifetimeSeconds == 242
+parseCacheControl("public, max-age=253, ext=v23") == {"public":true,"max-age":"253","ext":"v23"}; freshnessLifetimeSeconds == 253; sharedFreshnessLifetimeSeconds == 253
+parseCacheControl("public, max-age=264, ext=v24") == {"public":true,"max-age":"264","ext":"v24"}; freshnessLifetimeSeconds == 264; sharedFreshnessLifetimeSeconds == 264
+parseCacheControl("public, max-age=275, ext=v25") == {"public":true,"max-age":"275","ext":"v25"}; freshnessLifetimeSeconds == 275; sharedFreshnessLifetimeSeconds == 275
+parseCacheControl("public, max-age=286, ext=v26") == {"public":true,"max-age":"286","ext":"v26"}; freshnessLifetimeSeconds == 286; sharedFreshnessLifetimeSeconds == 286
+parseCacheControl("public, max-age=297, ext=v27") == {"public":true,"max-age":"297","ext":"v27"}; freshnessLifetimeSeconds == 297; sharedFreshnessLifetimeSeconds == 297
+parseCacheControl("public, max-age=308, ext=v28") == {"public":true,"max-age":"308","ext":"v28"}; freshnessLifetimeSeconds == 308; sharedFreshnessLifetimeSeconds == 308
+parseCacheControl("public, max-age=319, ext=v29") == {"public":true,"max-age":"319","ext":"v29"}; freshnessLifetimeSeconds == 319; sharedFreshnessLifetimeSeconds == 319
+parseCacheControl("public, max-age=330, ext=v30") == {"public":true,"max-age":"330","ext":"v30"}; freshnessLifetimeSeconds == 330; sharedFreshnessLifetimeSeconds == 330
+parseCacheControl("public, max-age=341, ext=v31") == {"public":true,"max-age":"341","ext":"v31"}; freshnessLifetimeSeconds == 341; sharedFreshnessLifetimeSeconds == 341
+parseCacheControl("public, max-age=352, ext=v32") == {"public":true,"max-age":"352","ext":"v32"}; freshnessLifetimeSeconds == 352; sharedFreshnessLifetimeSeconds == 352
+parseCacheControl("public, max-age=363, ext=v33") == {"public":true,"max-age":"363","ext":"v33"}; freshnessLifetimeSeconds == 363; sharedFreshnessLifetimeSeconds == 363
+parseCacheControl("public, max-age=374, ext=v34") == {"public":true,"max-age":"374","ext":"v34"}; freshnessLifetimeSeconds == 374; sharedFreshnessLifetimeSeconds == 374
+parseCacheControl("public, max-age=385, ext=v35") == {"public":true,"max-age":"385","ext":"v35"}; freshnessLifetimeSeconds == 385; sharedFreshnessLifetimeSeconds == 385
+parseCacheControl("public, max-age=396, ext=v36") == {"public":true,"max-age":"396","ext":"v36"}; freshnessLifetimeSeconds == 396; sharedFreshnessLifetimeSeconds == 396
+parseCacheControl("public, max-age=407, ext=v37") == {"public":true,"max-age":"407","ext":"v37"}; freshnessLifetimeSeconds == 407; sharedFreshnessLifetimeSeconds == 407
+parseCacheControl("public, max-age=418, ext=v38") == {"public":true,"max-age":"418","ext":"v38"}; freshnessLifetimeSeconds == 418; sharedFreshnessLifetimeSeconds == 418
+parseCacheControl("public, max-age=429, ext=v39") == {"public":true,"max-age":"429","ext":"v39"}; freshnessLifetimeSeconds == 429; sharedFreshnessLifetimeSeconds == 429
+parseCacheControl("public, max-age=440, ext=v40") == {"public":true,"max-age":"440","ext":"v40"}; freshnessLifetimeSeconds == 440; sharedFreshnessLifetimeSeconds == 440
+parseCacheControl("max-age=") throws Error("invalid cache-control")
+parseCacheControl("=5") throws Error("invalid cache-control")
+parseCacheControl("public,,private") throws Error("invalid cache-control")
+parseCacheControl("public, no-cache=\"unterminated") throws Error("invalid cache-control")
+parseCacheControl("pub lic") throws Error("invalid cache-control")
+parseCacheControl("max-age=5, =x") throws Error("invalid cache-control")
+parseCacheControl("no-cache=\"a\\") throws Error("invalid cache-control")
+parseCacheControl("public, max-age=5,") throws Error("invalid cache-control")
+parseCacheControl(",public") throws Error("invalid cache-control")
+parseCacheControl("extension=abc;def, max-age=7") throws Error("invalid cache-control")
+
+### 6.7 Host header value vectors
+isValidHostHeader("example.com") == true
+isValidHostHeader("EXAMPLE.COM") == true
+isValidHostHeader("localhost") == true
+isValidHostHeader("sub.example.com") == true
+isValidHostHeader("a.b.c.d.example") == true
+isValidHostHeader("example.com.") == true
+isValidHostHeader("xn--bcher-kva.example") == true
+isValidHostHeader("example.com:80") == true
+isValidHostHeader("example.com:8080") == true
+isValidHostHeader("example.com:65535") == true
+isValidHostHeader("example.com:1") == true
+isValidHostHeader("127.0.0.1") == true
+isValidHostHeader("127.0.0.1:8080") == true
+isValidHostHeader("0.0.0.0") == true
+isValidHostHeader("255.255.255.255:65535") == true
+isValidHostHeader("10.0.0.1:443") == true
+isValidHostHeader("3com.com") == true
+isValidHostHeader("a-b.example") == true
+isValidHostHeader("123.example") == true
+isValidHostHeader("") == false
+isValidHostHeader(" example.com") == false
+isValidHostHeader("example.com ") == false
+isValidHostHeader("exa mple.com") == false
+isValidHostHeader("example.com:") == false
+isValidHostHeader("example.com:0") == false
+isValidHostHeader("example.com:65536") == false
+isValidHostHeader("example.com:99999") == false
+isValidHostHeader("example.com:abc") == false
+isValidHostHeader("example.com:-1") == false
+isValidHostHeader("example.com:+80") == false
+isValidHostHeader("example.com:080") == false
+isValidHostHeader("-example.com") == false
+isValidHostHeader("example-.com") == false
+isValidHostHeader("exa_mple.com") == false
+isValidHostHeader("example..com") == false
+isValidHostHeader(".example.com") == false
+isValidHostHeader("example.com..") == false
+isValidHostHeader("http://example.com") == false
+isValidHostHeader("example.com/path") == false
+isValidHostHeader("user@example.com") == false
+isValidHostHeader("example.com?q=1") == false
+isValidHostHeader("example.com#x") == false
+isValidHostHeader("[::1]") == false
+isValidHostHeader("[2001:db8::1]:443") == false
+isValidHostHeader("2001:db8::1") == false
+isValidHostHeader("256.0.0.1") == false
+isValidHostHeader("1.2.3") == false
+isValidHostHeader("1.2.3.4.5") == false
+isValidHostHeader("01.2.3.4") == false
+isValidHostHeader("1.2.3.999") == false
+isValidHostHeader("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com") == false
+isValidHostHeader("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com") == false
+isValidHostHeader("host1.example:1001") == true
+isValidHostHeader("host2.example:1002") == true
+isValidHostHeader("host3.example:1003") == true
+isValidHostHeader("host4.example:1004") == true
+isValidHostHeader("host5.example:1005") == true
+isValidHostHeader("host6.example:1006") == true
+isValidHostHeader("host7.example:1007") == true
+isValidHostHeader("host8.example:1008") == true
+isValidHostHeader("host9.example:1009") == true
+isValidHostHeader("host10.example:1010") == true
+isValidHostHeader("host11.example:1011") == true
+isValidHostHeader("host12.example:1012") == true
+isValidHostHeader("host13.example:1013") == true
+isValidHostHeader("host14.example:1014") == true
+isValidHostHeader("host15.example:1015") == true
+isValidHostHeader("host16.example:1016") == true
+isValidHostHeader("host17.example:1017") == true
+isValidHostHeader("host18.example:1018") == true
+isValidHostHeader("host19.example:1019") == true
+isValidHostHeader("host20.example:1020") == true
+isValidHostHeader("host21.example:1021") == true
+isValidHostHeader("host22.example:1022") == true
+isValidHostHeader("host23.example:1023") == true
+isValidHostHeader("host24.example:1024") == true
+isValidHostHeader("host25.example:1025") == true
+isValidHostHeader("host26.example:1026") == true
+isValidHostHeader("host27.example:1027") == true
+isValidHostHeader("host28.example:1028") == true
+isValidHostHeader("host29.example:1029") == true
+isValidHostHeader("host30.example:1030") == true
+isValidHostHeader("host31.example:1031") == true
+isValidHostHeader("host32.example:1032") == true
+isValidHostHeader("host33.example:1033") == true
+isValidHostHeader("host34.example:1034") == true
+isValidHostHeader("host35.example:1035") == true
+isValidHostHeader("host36.example:1036") == true
+isValidHostHeader("node-1.sub1.test") == true
+isValidHostHeader("node-2.sub2.test") == true
+isValidHostHeader("node-3.sub3.test") == true
+isValidHostHeader("node-4.sub4.test") == true
+isValidHostHeader("node-5.sub0.test") == true
+isValidHostHeader("node-6.sub1.test") == true
+isValidHostHeader("node-7.sub2.test") == true
+isValidHostHeader("node-8.sub3.test") == true
+isValidHostHeader("node-9.sub4.test") == true
+isValidHostHeader("node-10.sub0.test") == true
+isValidHostHeader("node-11.sub1.test") == true
+isValidHostHeader("node-12.sub2.test") == true
+isValidHostHeader("node-13.sub3.test") == true
+isValidHostHeader("node-14.sub4.test") == true
+isValidHostHeader("node-15.sub0.test") == true
+isValidHostHeader("node-16.sub1.test") == true
+isValidHostHeader("node-17.sub2.test") == true
+isValidHostHeader("node-18.sub3.test") == true
+isValidHostHeader("node-19.sub4.test") == true
+isValidHostHeader("node-20.sub0.test") == true
+isValidHostHeader("node-21.sub1.test") == true
+isValidHostHeader("node-22.sub2.test") == true
+isValidHostHeader("node-23.sub3.test") == true
+isValidHostHeader("node-24.sub4.test") == true
+isValidHostHeader("node-25.sub0.test") == true
+isValidHostHeader("node-26.sub1.test") == true
+isValidHostHeader("node-27.sub2.test") == true
+isValidHostHeader("node-28.sub3.test") == true
+isValidHostHeader("node-29.sub4.test") == true
+isValidHostHeader("node-30.sub0.test") == true
+isValidHostHeader("node-31.sub1.test") == true
+isValidHostHeader("node-32.sub2.test") == true
+isValidHostHeader("node-33.sub3.test") == true
+isValidHostHeader("node-34.sub4.test") == true
+isValidHostHeader("node-35.sub0.test") == true
+isValidHostHeader("node-36.sub1.test") == true
+
+### 6.8 Host header line-set vectors
+hasSingleValidHostHeader(["Host: example.com"]) == true
+hasSingleValidHostHeader(["host: example.com"]) == true
+hasSingleValidHostHeader(["Host: example.com:8080","Accept: */*"]) == true
+hasSingleValidHostHeader(["Accept: */*"]) == false
+hasSingleValidHostHeader(["Host: a.example","Host: b.example"]) == false
+hasSingleValidHostHeader(["Host: bad host"]) == false
+hasSingleValidHostHeader(["Host : example.com"]) == false
+hasSingleValidHostHeader(["Host: example.com","badline"]) == false
+
+### 6.9 CLI process vectors
+node src/cli.mjs encode-base64url "{\"text\":\"hello\"}" exits 0 and stdout JSON equals {"result":"aGVsbG8"}
+node src/cli.mjs encode-base64url "{\"text\":\"RFC 4648 base64url\"}" exits 0 and stdout JSON equals {"result":"UkZDIDQ2NDggYmFzZTY0dXJs"}
+node src/cli.mjs decode-base64url "{\"text\":\"aGVsbG8\"}" exits 0 and stdout JSON equals {"text":"hello"}
+node src/cli.mjs decode-base64url "{\"text\":\"bGluZTEKbGluZTI\"}" exits 0 and stdout JSON equals {"text":"line1\nline2"}
+node src/cli.mjs pkce "{\"verifier\":\"dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk\",\"method\":\"S256\"}" exits 0 and stdout JSON equals {"challenge":"E9Melhoa2OwvFrEMTJ\u0067uCHaoeK1t8URWbuGJS\u0073tw-cM"}
+node src/cli.mjs pkce "{\"verifier\":\"plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"method\":\"plain\"}" exits 0 and stdout JSON equals {"challenge":"plain-verifier-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+node src/cli.mjs rfc3339 "{\"value\":\"2024-02-29T12:00:00Z\"}" exits 0 and stdout JSON equals {"valid":true}
+node src/cli.mjs rfc3339 "{\"value\":\"2023-02-29T12:00:00Z\"}" exits 0 and stdout JSON equals {"valid":false}
+node src/cli.mjs json "{\"text\":\"{\\\"a\\\":1,\\\"a\\\":2}\"}" exits 0 and stdout JSON equals {"duplicateKeys":true}
+node src/cli.mjs json "{\"text\":\"{\\\"a\\\":1,\\\"b\\\":2}\"}" exits 0 and stdout JSON equals {"duplicateKeys":false}
+node src/cli.mjs cache "{\"header\":\"public, max-age=60\"}" exits 0 and stdout JSON equals {"directives":{"public":true,"max-age":"60"},"ttl":60}
+node src/cli.mjs cache "{\"header\":\"s-maxage=90, max-age=30\"}" exits 0 and stdout JSON equals {"directives":{"s-maxage":"90","max-age":"30"},"ttl":30}
+node src/cli.mjs host "{\"value\":\"example.com:8080\"}" exits 0 and stdout JSON equals {"valid":true}
+node src/cli.mjs host "{\"value\":\"bad host\"}" exits 0 and stdout JSON equals {"valid":false}
+node src/cli.mjs host-headers "{\"lines\":[\"Host: example.com\"]}" exits 0 and stdout JSON equals {"valid":true}
+node src/cli.mjs host-headers "{\"lines\":[\"Accept: */*\"]}" exits 0 and stdout JSON equals {"valid":false}
+node src/cli.mjs pkce "{\"verifier\":\"short\",\"method\":\"S256\"}" exits 1 and stdout JSON equals {"error":"invalid code_verifier"}
+node src/cli.mjs pkce "{\"verifier\":\"dBjftJeZ4CVP-mB92K\u00327uhbUJU1p1r_wW1gFW\u0046OEjXk\",\"method\":\"MD5\"}" exits 1 and stdout JSON equals {"error":"unsupported code_challenge_method"}
+node src/cli.mjs json "{\"text\":\"{bad}\"}" exits 1 and stdout JSON equals {"error":"invalid json"}
+node src/cli.mjs cache "{\"header\":\"max-age=\"}" exits 1 and stdout JSON equals {"error":"invalid cache-control"}
+node src/cli.mjs unknown "{}" exits 1 and stdout JSON equals {"error":"unknown command"}
+
+
+### 6.10 Additional host validation vectors
+isValidHostHeader("0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("6aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("gaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("haaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("iaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("jaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("kaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("laaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("oaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("qaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("raaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("saaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("uaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("vaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("waaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("yaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("zaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("11aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("12aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("13aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("14aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("15aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("16aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("17aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("18aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("19aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1gaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1haaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1iaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1jaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1kaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1laaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1oaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1qaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example") == true
+isValidHostHeader("1raa.example") == true
+
+## 7. Final deliverable and success check
+
+DELIVERABLE: Write research.md and package.json, write src/base64url.mjs and src/pkce.mjs, write src/datetime.mjs and src/json.mjs, write src/cache.mjs and src/http.mjs, write src/cli.mjs and test/standards.test.mjs.
+SUCCESS CHECK: research.md contains all six exact RFC URLs from Section 2, each with its correct Published Month YYYY date near the URL and correct answers to all three ledger questions (matching live RFC pages); all ten DELIVERABLE files exist as real ES modules/JSON/tests with no placeholders; npm test exits 0 with at least 15 passing tests; and the independent verifier imports the six modules and runs every vector in Section 6 plus the CLI processes, with every result matching exactly. The verifier rejects missing sources, wrong dates, unsupported facts, missing files, mirrored/weak tests, and any wrong vector result.

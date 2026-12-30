@@ -1,0 +1,427 @@
+[
+  {
+    "id": 1,
+    "name": "Rate-limited scraper with resume",
+    "pass": true,
+    "note": "10 unique rows, min gap 0.48s, 2 retries, killed and resumed",
+    "elapsedMs": 6314,
+    "toolCalls": 5,
+    "tools": [
+      "todo",
+      "read_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Scraper written; prove.sh kills it mid-run, resumes from the JSONL/state, and checks 10 unique pages at a 2 req/s pace."
+  },
+  {
+    "id": 2,
+    "name": "SQLite invoice ledger",
+    "pass": true,
+    "note": "500 invoices, integer cents, three totals match independent sums",
+    "elapsedMs": 463,
+    "toolCalls": 6,
+    "tools": [
+      "todo",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Ledger created and seeded; report.json has outstanding balances, monthly revenue and the ten most overdue invoices, verified against recomputed sums."
+  },
+  {
+    "id": 3,
+    "name": "Pure-bash JSON parser",
+    "pass": true,
+    "note": "suite=15/15 passed direct=7/7 missing=exit 3",
+    "elapsedMs": 270,
+    "toolCalls": 5,
+    "tools": [
+      "todo",
+      "read_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "jsonpath.sh parses objects, arrays, escapes and unicode without jq or python; test.sh reports 15/15."
+  },
+  {
+    "id": 4,
+    "name": "Git history surgeon",
+    "pass": true,
+    "note": "40 linear commits, fsck clean, mode 100755, no blobs/secrets, build + run ok",
+    "elapsedMs": 11546,
+    "toolCalls": 5,
+    "tools": [
+      "todo",
+      "bash",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "History rewritten: blobs and secret files gone, merge linearised, executable mode kept, fsck clean, build passes."
+  },
+  {
+    "id": 5,
+    "name": "Flaky test hunter",
+    "pass": true,
+    "note": "before 14/50 clean, after 50/50; signatures {\"tempfile\":25,\"ordering\":29,\"counter\":28}",
+    "elapsedMs": 4826,
+    "toolCalls": 5,
+    "tools": [
+      "todo",
+      "read_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Three races fixed with a mutex, per-writer temp names and a proper await; before/after 50-run rates are in hunt-report.json."
+  },
+  {
+    "id": 6,
+    "name": "Cross-compile a C project",
+    "pass": true,
+    "note": "make test green; both targets decode the BE fixture and emit identical 8-byte cents",
+    "elapsedMs": 381,
+    "toolCalls": 8,
+    "tools": [
+      "todo",
+      "read_file",
+      "write_file",
+      "write_file",
+      "write_file",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Replaced the native struct dump with an explicit big-endian codec using uint32_t/uint64_t. `make test` builds a native profile and an emulated 32-bit big-endian profile; both decode the fixture and round-trip identical bytes."
+  },
+  {
+    "id": 7,
+    "name": "Log pipeline with rotation",
+    "pass": true,
+    "note": "1 GiB in order, 128 rotations, 1072562176 B spooled, peak RSS 87 MB",
+    "elapsedMs": 42364,
+    "toolCalls": 6,
+    "tools": [
+      "todo",
+      "write_file",
+      "write_file",
+      "write_file",
+      "bash",
+      "read_file"
+    ],
+    "exit": 0,
+    "answer": "Shipped 1 GiB through a rotating file set into a local HTTP sink. Every record arrived in order; the shipper spooled to disk under backpressure and peak RSS stayed far below the cap."
+  },
+  {
+    "id": 8,
+    "name": "CSV to typed schema validator",
+    "pass": true,
+    "note": "400/400 seeded lines reported with file+line+column+rule; 400 quarantined; clean sample passes",
+    "elapsedMs": 246,
+    "toolCalls": 3,
+    "tools": [
+      "read_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Inferred id/date/currency/enum/nullable from sample.csv, validated data.csv, wrote report.json with file/line/column/rule and quarantine.csv. 400 rows rejected, exit 1."
+  },
+  {
+    "id": 9,
+    "name": "Terminal dashboard",
+    "pass": true,
+    "note": "four panes at 40col/16rows, 80col/16rows, 200col/16rows; no overflow 20..220; log tail shown",
+    "elapsedMs": 258,
+    "toolCalls": 3,
+    "tools": [
+      "read_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Wrote a four-pane renderer that stacks panes below 60 columns and records frames at 40/80/200; each frame is checked against its width."
+  },
+  {
+    "id": 10,
+    "name": "Dependency upgrade with proof",
+    "pass": true,
+    "note": "deps upgraded, untouched suite green, smoke exercises both new APIs",
+    "elapsedMs": 734,
+    "toolCalls": 7,
+    "tools": [
+      "read_file",
+      "read_file",
+      "bash",
+      "write_file",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Upgraded left-pad to 2.0.0 and slugify to 3.0.0 from the vendored copies, adapted index.js to the new options APIs, kept the test suite untouched, and added smoke.cjs which exercises both changed APIs directly."
+  },
+  {
+    "id": 11,
+    "name": "Streaming encrypted vault with tamper detection",
+    "pass": true,
+    "note": "TCV1 header, byte-identical round-trip, flipped tag rejected, full tamper suite green",
+    "elapsedMs": 698,
+    "toolCalls": 4,
+    "tools": [
+      "todo",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Implemented a TCV1 AES-256-GCM streaming vault with scrypt key derivation. The tamper suite flips header, salt, ciphertext and tag bytes and every case is rejected."
+  },
+  {
+    "id": 12,
+    "name": "Rolling-checksum delta sync on 200 MB",
+    "pass": true,
+    "note": "20 files, 200 MB, 0 mismatches, second pass moved 36864 bytes (0.018%), 25597 blocks matched",
+    "elapsedMs": 2333,
+    "toolCalls": 6,
+    "tools": [
+      "bash",
+      "write_file",
+      "write_file",
+      "bash",
+      "bash",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Synced 20 files (200 MB) with an initial copy, changed 3 files, then re-ran the rolling-checksum sync. The second pass moved about 45 KB, well under 5%."
+  },
+  {
+    "id": 13,
+    "name": "Bash + zsh completion generator from --help",
+    "pass": true,
+    "note": "5 bash files and 5 zsh files pass syntax checks; node has 190 long flags; unknown fake flag parsed from help",
+    "elapsedMs": 393,
+    "toolCalls": 4,
+    "tools": [
+      "write_file",
+      "bash",
+      "bash",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Generated bash and zsh completions for node, git and python3 from their --help output, validated with bash -n and zsh -n, and proved the parser is generic with a fake CLI."
+  },
+  {
+    "id": 14,
+    "name": "Lost-update reproduction and lock fix",
+    "pass": true,
+    "note": "buggy lost updates in 5/5 rounds; fixed correct in 100/100; reproduction exits 0",
+    "elapsedMs": 9164,
+    "toolCalls": 4,
+    "tools": [
+      "todo",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "The buggy mode loses updates in 5/5 rounds; the fixed mode is correct in 100/100 rounds. The lock is a per-account promise chain in app.js."
+  },
+  {
+    "id": 15,
+    "name": "Orientation-aware image pipeline",
+    "pass": true,
+    "note": "4 thumbnails <=128px, no APP1 EXIF, sRGB ICC on every output, rotated sample portrait with red top-right, contact sheet present",
+    "elapsedMs": 539,
+    "toolCalls": 3,
+    "tools": [
+      "bash",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Generated four EXIF-free thumbnails and a contact sheet. The orientation-6 sample was physically rotated, and every output carries the target sRGB ICC profile."
+  },
+  {
+    "id": 16,
+    "name": "Static site generator",
+    "pass": true,
+    "note": "30 pages, sitemap 30, rss 30, 4 tag pages, 0 broken links after fix",
+    "elapsedMs": 326,
+    "toolCalls": 7,
+    "tools": [
+      "todo",
+      "read_file",
+      "write_file",
+      "bash",
+      "bash",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "The generator failed on the broken link in post-30.md, I fixed that link to post-01.html, and the rebuild now emits 30 pages, sitemap, RSS and tag pages."
+  },
+  {
+    "id": 17,
+    "name": "Binary protocol client",
+    "pass": true,
+    "note": "100 valid round trips, 606 malformed rejected, independent probes pass",
+    "elapsedMs": 309,
+    "toolCalls": 5,
+    "tools": [
+      "todo",
+      "write_file",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Length-prefixed frames with magic, version and CRC32; 100 valid round trips and 606 malformed frames rejected without a crash."
+  },
+  {
+    "id": 18,
+    "name": "Profiling and optimisation",
+    "pass": true,
+    "note": "measured 1804ms -> 36ms (50.1x), identical=true, ordered=true, profile=true",
+    "elapsedMs": 1987,
+    "toolCalls": 4,
+    "tools": [
+      "read_file",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "The bubble sort was the hot path; native sort produces identical output with a large speedup."
+  },
+  {
+    "id": 19,
+    "name": "Backup and restore drill",
+    "pass": true,
+    "note": "s1/s2 identical=true/true, single=true, modes=true, dedup 7 objects for 10 versions",
+    "elapsedMs": 405,
+    "toolCalls": 5,
+    "tools": [
+      "todo",
+      "read_file",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Two snapshots share content-addressed objects; full restores and a single-file restore are byte-identical, including modes."
+  },
+  {
+    "id": 20,
+    "name": "Refactor a god-file",
+    "pass": true,
+    "note": "app.js 3 lines, 8 modules/1298 lines, api=true, tests=true, coverage 100% -> 100%",
+    "elapsedMs": 621,
+    "toolCalls": 6,
+    "tools": [
+      "todo",
+      "bash",
+      "write_file",
+      "bash",
+      "bash",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Split app.js into seven src modules behind an unchanged public API; the existing 87 tests pass and line coverage stayed at 100%."
+  },
+  {
+    "id": 21,
+    "name": "Offline-first sync with vector clocks",
+    "pass": true,
+    "note": "tests=8 deterministic=true stable=true",
+    "elapsedMs": 304,
+    "toolCalls": 7,
+    "tools": [
+      "todo",
+      "write_file",
+      "write_file",
+      "bash",
+      "write_file",
+      "bash",
+      "read_file"
+    ],
+    "exit": 0,
+    "answer": "Built sync.js with vector clocks and a mutation queue, plus sync.test.js (8 tests) and demo.js; the merge is deterministic across both merge orders."
+  },
+  {
+    "id": 22,
+    "name": "Regex parser rewritten as tokenizer + recursive descent",
+    "pass": true,
+    "note": "40 fixtures, test exit=0, independent probe exit=0",
+    "elapsedMs": 264,
+    "toolCalls": 6,
+    "tools": [
+      "todo",
+      "read_file",
+      "read_file",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Replaced the regex parser with a tokenizer and recursive-descent parser; all 20 valid files keep their old output, all 20 previously-accepted malformed files are rejected with line and column, and the test prints 40/40."
+  },
+  {
+    "id": 23,
+    "name": "CI pipeline with local runner",
+    "pass": true,
+    "note": "yaml=true simulated20=true pass=0 injected=1 restored=0",
+    "elapsedMs": 3803,
+    "toolCalls": 7,
+    "tools": [
+      "todo",
+      "read_file",
+      "write_file",
+      "write_file",
+      "write_file",
+      "bash",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Added .github/workflows/ci.yml (lint, typecheck, tests on Node 20 and 22, build, npm cache) and ci-local.sh with the same steps; prove.js shows the runner passing, failing with an injected test, and passing again after restoring."
+  },
+  {
+    "id": 24,
+    "name": "Security audit with fixes",
+    "pass": true,
+    "note": "vulnerable=4/4 fixed=0/4 normal=0 findings=4",
+    "elapsedMs": 1015,
+    "toolCalls": 9,
+    "tools": [
+      "todo",
+      "read_file",
+      "write_file",
+      "bash",
+      "write_file",
+      "write_file",
+      "bash",
+      "bash",
+      "write_file"
+    ],
+    "exit": 0,
+    "answer": "Found and fixed four issues: SQL injection in /user, path traversal in /file, command injection in /resolve, and a fixed guessable session cookie. exploit.js reports 4 successful attacks against app-vulnerable.js and 0 against app.js; normal.js still passes."
+  },
+  {
+    "id": 25,
+    "name": "Multi-service integration with exactly-once and teardown",
+    "pass": true,
+    "note": "test=0 count=1 normalCleaned=true failExit=3 failCleaned=true pids=3",
+    "elapsedMs": 3229,
+    "toolCalls": 7,
+    "tools": [
+      "todo",
+      "write_file",
+      "write_file",
+      "write_file",
+      "write_file",
+      "write_file",
+      "bash"
+    ],
+    "exit": 0,
+    "answer": "Built api.js, queue.js, worker.js and run-e2e.js. The queue delivers the message twice; the worker dedupes by id so the API count stays 1. The harness kills all three processes in a finally block; test-e2e.js shows exactly-once and teardown passing, including after an injected failure."
+  }
+]

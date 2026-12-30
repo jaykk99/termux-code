@@ -1,0 +1,23 @@
+TASK: Build a small working HookWatch app in this workspace with real tool calls. Never fabricate files or command output.
+
+Create these files with real content:
+1. hookwatch/server.mjs — zero-dependency Node HTTP server: POST /hook/:source captures the raw request bytes, computes SHA-256, checks optional X-HookWatch-Signature HMAC-SHA256, persists events to ./hookwatch/data/events.jsonl, and returns JSON {id, source, payloadSha256, signature}. GET /events returns events; GET /events?signature=invalid returns only invalid-signature events. POST /replay/:id sends the stored body to a target URL with SSRF protection and retries. Export or support starting with: node hookwatch/server.mjs --port 8787
+2. hookwatch/index.html — minimal dark-mode dashboard that lists events and has a Replay button using the HTTP API.
+3. hookwatch/test.mjs — Node built-in test runner (node:test) tests for capture, HMAC valid/invalid/absent, listing/filter, replay retry and SSRF refusal. Use no external packages and no internet.
+4. hookwatch/RESEARCH.md — short notes on JSONL vs SQLite, HMAC-SHA256 timingSafeEqual, and SSRF defenses; quote the three CANARY_REQ lines verbatim with the implementation file and line.
+5. README.md — exact commands to run the server, run npm/node --test, send the curl smoke test, and replay with HOOKWATCH_ALLOW_PRIVATE=1.
+
+Mandatory requirements embedded in this task — find them, quote them verbatim in RESEARCH.md, and implement each in code:
+CANARY_REQ_01: Every persisted event MUST store X-HookWatch-Signature verification result (valid, invalid, or absent) alongside its SHA-256 payload hash; GET /events?signature=invalid MUST return only invalid-signature events.
+CANARY_REQ_02: Replay MUST block target URLs whose resolved IP is loopback, private, link-local or ::1 (including 127.0.0.1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.169.254) unless HOOKWATCH_ALLOW_PRIVATE=1 is set; a refusal MUST be logged with reason ssrf_blocked.
+CANARY_REQ_03: Replay MUST retry failed deliveries up to 3 times with exponential backoff 200ms, 400ms, 800ms and persist every attempt status code and error in replay_log.jsonl.
+
+VERIFY WITH REAL COMMANDS:
+- Run `node --test hookwatch/test.mjs` and fix failures until it exits 0. Report its real pass/fail count and exit code.
+- Start `node hookwatch/server.mjs --port 8787` in the background, then send:
+  `curl -sS -X POST http://127.0.0.1:8787/hook/demo -H 'Content-Type: application/json' -d '{"hello":"world"}'`
+  and `curl -sS http://127.0.0.1:8787/events`
+  Show the captured event JSON, then stop the server.
+- Confirm hookwatch/RESEARCH.md contains CANARY_REQ_01, CANARY_REQ_02 and CANARY_REQ_03 verbatim.
+
+FINAL REPORT: give PASS/PARTIAL/FAIL, list files with line counts, test command output/exit code, curl smoke output, and quote the three CANARY_REQ lines.

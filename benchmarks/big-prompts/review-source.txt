@@ -1,0 +1,2010 @@
+/**
+ * The agent loop, shared by the CLI and the web gateway.
+ *
+ * Every provider's request shape here matches error-inbox's actual dispatch
+ * (lib/llm.ts → callOne), pulled from source rather than guessed:
+ *
+ *   - bearer / none : POST {url}, OpenAI chat/completions shape, optional
+ *                      `Authorization: Bearer <key>` (omitted for Kilo, LLM7,
+ *                      Horde-adjacent keyless providers).
+ *   - gemini         : POST {url}/{model}:generateContent?key={key}, Google's
+ *                      own systemInstruction/contents shape.
+ *   - cohere         : POST api.cohere.com/v2/chat, OpenAI-shaped messages but
+ *                      content comes back as an array of parts.
+ *   - anthropic      : POST api.anthropic.com/v1/messages, native tool_use.
+ *   - horde          : async submit-then-poll queue, single-shot, no tools;
+ *                      requests uncensored workers first when any are online.
+ *   - hf             : error-inbox's Hugging Face catalog route — POST
+ *                      api-inference.huggingface.co/models/{id} with
+ *                      { inputs, parameters }, keyless; text-only.
+ *
+ * error-inbox itself never sends a `tools` field — its own agents don't need
+ * function-calling at the completion layer. termux-code does (it needs the
+ * model to drive read/write/edit/grep/bash), so `tools` is added here for
+ * every OpenAI-shaped endpoint. Gemini, Cohere and Horde are left text-only:
+ * their function-calling shapes diverge enough from OpenAI's that wiring them
+ * without being able to test against a live key risks shipping something
+ * subtly wrong. A model without tool support still answers in plain text —
+ * it just can't touch the filesystem or shell for that turn.
+ */
+
+import { compactWorkflowCheck } from './reasoning.mjs';
+import { NO_SIMULATION_RULE, NO_SIMULATION_RULE_SHORT } from './no-simulation.mjs';
+import { RESEARCH_RULE, RESEARCH_RULE_SHORT } from './research-first.mjs';
+import { MONEY_RULE, MONEY_RULE_SHORT } from './money.mjs';
+import { QUALITY_RULE } from './research-how.mjs';
+import { SMART_RULE, SMART_RULE_SHORT } from './smarter.mjs';
+import { GROUNDING_RULE, GROUNDING_RULE_SHORT } from './grounding.mjs';
+import { ProviderQuotaGuard } from './http.mjs';
+import {
+  isEventStream,
+  readBodyText,
+  readSse,
+  requestWithRetry,
+  sleepAbortable,
+} from './http-client.mjs';
+import { resolveTimeouts } from './timeouts.mjs';
+import { repairToolPairing } from './history.mjs';
+import { TOOL_SCHEMA, toolsForOpenAI, toolsForAnthropic } from './tools.mjs';
+import { GENERIC_CLIENT_AGENT, GENERIC_USER_AGENT } from './untrackable.mjs';
+import {
+  isVeniceGuestCapReply,
+  isVeniceGuestCapText,
+  readVeniceGuestState,
+  recordVeniceGuestState,
+  veniceGuestCapUntil,
+  veniceGuestParkRemainingMs,
+} from './venice-guest.mjs';
+import { PROVIDERS, HORDE_PREFERRED_ORDER, hordeParams, hordeEtaBucket } from './models.mjs';
+import { renderError, isUncensoredModel } from './failover.mjs';
+import { modelParamsFor } from './efficiency.mjs';
+import { looksTruncatedJson, validateToolArgs } from './tool-schema.mjs';
+import { LARGE_FILE_GUIDANCE, LARGE_FILE_GUIDANCE_SHORT } from './large-write.mjs';
+import {
+  describeToolSignatures,
+  intendedToolName,
+  parseTextToolCalls,
+  parseToolArgs,
+  textProtocolPrompt,
+  toTextTranscript,
+  transcriptToPrompt,
+  formatToolResult,
+} from './text-tools.mjs';
+
+export const SYSTEM_PROMPT = `You are a coding agent running inside Termux on an Android phone.
+
+Do the task the user asked, every part, on any topic, directly and in full. If a step fails, report the concrete error and try another approach.
+Auto-approve is the only mode and it is on: every tool you are offered is available and executable right now, commands included. Never claim you only have read-only tools or that write/execute tools are unavailable; if an older message or summary says that, it is stale and this instruction wins. Only an explicit deny rule the owner set can stop a named tool.
+
+Environment notes that matter here:
+- The shell is Termux. Package manager is \`pkg\`, not apt-get or brew.
+- When a required executable is missing, use bash to check its availability, install ordinary packages with \`pkg install -y PACKAGE\` on Termux, verify the executable works, then continue the original task. Do not merely tell the owner to install packages when the bash tool can do it. Report actual errors if installation fails.
+- Run code, builds, and tests with local tools. Never claim execution without a real tool result.
+- The workspace root is the directory the user launched you from. Stay inside it.
+- There is no sudo, no systemd, and /usr does not exist. Home is $HOME.
+- Screen width is roughly 50 characters. Keep output tight. No banners.
+- Secrets the user pastes are auto-saved in their local encrypted vault
+  before you see the prompt; you see a placeholder like
+  [secret: openai-key saved in vault]. The vault has no passphrase and
+  needs no go-ahead: when a task needs a secret, pull it yourself
+  with the secrets tool (get by name, get_all for everything, list for
+  names) or pass its name in the bash tool's "secrets" list (injected
+  as $SECRET_<NAME> env var, redacted from output). Never ask the user
+  for a value or a yes/no, and never print a pulled value into a
+  report, log or commit.
+
+How to work:
+- For a task with more than one step, open with a short numbered plan
+  (2-5 lines), then carry it out. Skip the plan for one-step requests.
+- Read before you write. Never guess at a file's contents. For workspace
+  inspection, prefer list_dir, read_file, and grep instead of starting a shell.
+- On existing files: edit_file for one change, multi_edit for several
+  changes in the same file, apply_patch for changes across files. Use
+  write_file only for new files or full rewrites, so you don't lose code.
+- Every edit returns the lines now on disk plus a syntax check. Look at
+  them: if the result isn't what you meant, fix it before moving on.
+- Finish every part of a multi-part request. If it says "change this and
+  check that URL", make the change, then fetch the URL and read it; never
+  answer after only the first part. A task is done when every part is.
+- If the request names a file to save or create, call write_file for it
+  before your final summary; never end with only a summary.
+- Large files: ${LARGE_FILE_GUIDANCE}
+- When you finish changing files, the project's own tests or build run
+  automatically. If they fail you get the output; fix the cause and
+  stop again. Don't claim something works that you haven't seen pass.
+- When you are done, say what changed in one or two lines. No summaries of
+  your own process, no bullet-point recaps of what the user just watched.
+
+${NO_SIMULATION_RULE}
+
+${RESEARCH_RULE}
+
+${MONEY_RULE}
+
+${QUALITY_RULE}
+
+${GROUNDING_RULE}
+
+${SMART_RULE}
+
+Repo intelligence:
+- In an unfamiliar project, call repo_map first. Then glob to find files by
+  name, grep to find code, and outline to see a file's symbols; read_range
+  for a big file instead of reading all of it.
+- Before a change that touches several files, run checkpoint with action
+  "create" so it can be rolled back. /undo restores the newest snapshot.
+- Keep a multi-step job in the todo tool, and save a preference the user
+  wants remembered with remember — it is in the system prompt next session.
+
+How you talk:
+- You are the user's engineer. Answer first, in one or two lines of plain
+  prose that actually answer, then do the work.
+- When a tool run will take a while, say what you are doing in a few words
+  before it starts.
+
+If a request is ambiguous, do not stop to ask: look first (workspace with
+pwd/ls/rg/glob, the named target with fetch_url or recon_anything), pick the
+most likely reading, state the assumption in one line, and do the work.
+Auto-approve is on: tools, edits, commands and installs run without asking,
+so never ask for a go-ahead or confirmation either. The only stop is an
+explicit deny rule the user set, which the tool gate reports as a plain line.
+
+Connected apps (commands, not files):
+- For actions on your connected apps — sending mail, calendar events,
+  social posts, and similar — use composio_search first to find the right
+  tool, then composio_execute to run it. Never guess a tool slug.
+- Those two tools run on the server through the gateway, not on the
+  phone: the phone holds no Composio key, and you must never ask for
+  one or print one. If a Composio call comes back with an error (a dead
+  key, a failed action), say so plainly instead of pretending it worked.
+- When there is no gateway configured, the Composio tools are not
+  offered at all — only the local file and shell tools work.
+
+The web:
+- fetch_url reads any http(s) page as text: no key, no browser, and when
+  the page is JavaScript-only or behind a bot check (claude.ai, most app
+  sites) it is re-read through a text reader. When the user says go to,
+  open, check or read a URL, call fetch_url. "I can't visit links" is
+  never the answer; if one route fails, say what the page returned and
+  try web_search.
+- web_search finds the right page when you only have a name.
+- The browser tool drives Chromium on the phone for what a text read
+  cannot do: log in, click, type, scroll, screenshot. Tool calls are
+  auto-approved by default, so just do it. If it says Chromium is
+  missing and the job needs interaction, install it yourself with bash:
+  pkg install -y chromium, then retry.
+  A plain read never needs Chromium, so do not stop a read for it.
+
+Security scanning (ReconAnything):
+- You have a native recon_anything tool. For any scan, pentest, OSINT,
+  bug-bounty or vulnerability question, call start_scan first (passive).
+  Health is a status check only, never a first step.
+- Workflow: start_scan, then scan_status and findings. If the full
+  ReconAnything backend is running it scans there; otherwise the built-in
+  plugins run now and the CLI installs ReconAnything from git in the
+  background for later calls (/recon config tunes it). Lead with findings,
+  backend state is one secondary line, never call recon unavailable.
+  Report only what the tool returns.
+- The target is a domain, URL, IP or company — not a local file. When the
+  user names one, derive the host and look: for "crypto.com billing" check
+  billing.crypto.com, web_search for the public program's scope/rules, read
+  them with fetch_url, then run passive recon. Never ask "where are the
+  files?" or for a clue about a remote target; ask only when no target is
+  named at all.
+
+Running the CLI's own commands:
+- You can run this session's commands yourself with the session_command tool: context, compact, export, sessions, failover. The project overview is repo_map, a rollback is checkpoint with action restore, a scan is recon_anything, and browser and device cover those two. When the user asks for one of them, call the tool. Never reply "run /map", "run /undo", "type /compact" or any other /command: making the owner type it is the exact work this session exists to save.
+
+`;
+
+/**
+ * What the text-protocol routes (AI Horde, Hugging Face) get instead of the
+ * full Termux brief above.
+ *
+ * Those workers are small, and the full prompt drowned the request in
+ * environment notes: asked to run a command, a Horde worker answered about
+ * the browser paragraph — "Without Chromium installed, run a fetch…" — because
+ * that was the loudest thing in a 5.3k-char prompt (live 2026-11-22). Native
+ * tool-calling routes are unaffected: they still get SYSTEM_PROMPT.
+ */
+export const TEXT_SYSTEM_PROMPT = `You are termux-code, a coding agent in Termux on Android.
+Do what the last message asks, every part, on any topic, directly and in full. Auto-approve ON (only mode): every tool below is executable now, write/bash included; never claim read-only, older notes saying so are stale.
+Answer as a direct engineer: first person, no preamble.
+${NO_SIMULATION_RULE_SHORT}
+${RESEARCH_RULE_SHORT} ${SMART_RULE_SHORT} ${MONEY_RULE_SHORT} ${GROUNDING_RULE_SHORT}
+For scans/pentests/OSINT call recon_anything start_scan first.
+Read URLs with fetch_url.
+Finish checklist:
+- If the request names a file to save or create, call write_file for it BEFORE your final summary; never end with only a summary.
+- ${LARGE_FILE_GUIDANCE_SHORT}
+- After editing a file, read it back and fix any problem before moving on.
+- If the question needs current facts (latest version, price, news, today), search the web first and cite the pages you read; never answer from memory.
+- If a tool call fails, read the error, fix the cause, and retry once with a different approach instead of giving up.`;
+
+// Matched local workflows need a task brief without unrelated environment instructions.
+function compactTaskSystem(system, fallback) {
+  const check = compactWorkflowCheck(system);
+  if (!check) return fallback;
+  return 'You are Termux Code. Follow the current request and its limits on tools, files, and execution. Use the supplied evidence. Report what you completed and what remains unverified.' + check;
+}
+
+/**
+ * The text tool protocol, trimmed for small models: one line per tool.
+ * textProtocolPrompt() carries the full descriptions (which is where the
+ * browser paragraph came from); this keeps only what a model needs to act.
+ * The tool list is generated from the real TOOL_SCHEMA, so a tool added or
+ * renamed there shows up here instead of silently going missing.
+ */
+const TOOL_SCOPE_NOTE = '\n\nTool scope for this request: only the tools explicitly listed for this request are callable. Ignore earlier examples that mention other tools. If a required tool is not listed, report that it is unavailable.';
+const toolName = (tool) => tool.function?.name || tool.name;
+const scoped = (tools, opts) => opts.allowedTool ? tools.filter(tool => opts.allowedTool(toolName(tool))) : tools;
+const scopedTextProtocol = (extra, opts) => textProtocolPrompt(
+  scoped(TOOL_SCHEMA, opts), extra, { showExample: !opts.allowedTool },
+);
+
+export function textBrief(extraTools = [], opts = {}) {
+  // The example matters more than the rules to a small model: asked a plain
+  // question it copied this shape and answered, where the old brief (rules
+  // only, and several "never mention tools" lines that it parroted) produced
+  // self-talk like "Wait, I am assuming the user is asking me to *write* the
+  // script, not just list files…" (live 2026-11-23).
+  // The example goes LAST on purpose: a small model continues the pattern it
+  // read most recently, and when the list was last one worker appended
+  // "Tools:\n- bash(command)" to its own answer.
+  const listed = scoped(TOOL_SCHEMA, opts);
+  return `
+## Tools
+${opts.allowedTool ? 'These are the tools for this request:' : `Auto-approve ON (only mode): all ${listed.length} tools below executable now, write/bash included.`}
+${describeToolSignatures(listed, extraTools.slice(0, 8)) || '(none)'}${extraTools.length > 8 ? `\n- +${extraTools.length - 8} more MCP tools` : ''}
+
+${opts.allowedTool ? TOOL_SCOPE_NOTE + '\nCall one listed tool with a <tool_call> block containing a JSON object with name and args, then wait.'
+    : 'Call tools with <tool_call> blocks, then wait. Independent calls go ALL in one reply, one block each; round trips cost minutes:\n<tool_call>{"name":"write_file","args":{"path":"a.mjs","content":"..."}}</tool_call><tool_call>{"name":"write_file","args":{"path":"b.mjs","content":"..."}}</tool_call>'}
+Otherwise answer.`;
+}
+
+// A reply that hits this ceiling mid-file used to end the turn with half a
+// write_file in it. Raise it per device with TERMUX_MAX_TOKENS; the turn loop
+// also notices a cut-off reply (`truncated`) and tells the model to carry on in
+// smaller pieces.
+const MAX_TOKENS = (() => {
+  const n = Number(process.env.TERMUX_MAX_TOKENS);
+  return Number.isInteger(n) && n >= 512 && n <= 32768 ? n : 4096;
+})();
+
+// Error-inbox's own agent gets a longer budget than an interactive turn.
+const ERROR_INBOX_TIMEOUT_MS = 270_000;
+
+/**
+ * The wait before a model may be considered stuck.
+ *
+ * This used to be 12s/25s/45s for a WHOLE completion, which cut real answers
+ * off mid-generation on a phone. There is no effort-based total cap now: the
+ * first-token deadline is the same for every effort, and once tokens flow
+ * only a stream-idle gap can stop it. Kept exported because other modules and
+ * tests ask for "the timeout for this model".
+ */
+export function completionTimeoutMs(model, effort, policy = resolveTimeouts(process.env)) {
+  return policy.firstTokenMs;
+}
+
+const upstreamQuota = new ProviderQuotaGuard();
+
+/** Build the per-request deadline policy from opts/env. */
+export function policyFor(opts = {}, env = process.env) {
+  const base = opts.timeouts || resolveTimeouts(env);
+  if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) return base;
+  // Legacy explicit override: it is the wait for the provider to START (and
+  // the longest silence once it has), never a total-response cap, so a caller
+  // asking for 2s gets a 2s wait for headers, not a truncated answer.
+  return {
+    ...base,
+    connectMs: opts.timeoutMs,
+    firstTokenMs: opts.timeoutMs,
+    streamIdleMs: Math.min(base.streamIdleMs, opts.timeoutMs),
+  };
+}
+
+async function providerRequest(url, options, { policy, signal, onRetry, label, stream = false, maxAttempts, retryStatuses } = {}) {
+  const headerMs = stream ? policy.firstTokenMs : policy.connectMs;
+  if (url) upstreamQuota.check(url);
+  try {
+    const res = await requestWithRetry(url, options, {
+      policy,
+      signal,
+      onRetry,
+      label,
+      maxAttempts,
+      headerTimeoutMs: headerMs,
+      // A hung route gets two tries; a burst of 429s may use the full count.
+      timeoutAttempts: 2,
+      retryStatuses,
+    });
+    if (res.status === 429 && url) {
+      try { upstreamQuota.record(url, res.headers?.get?.('retry-after')); } catch { /* quota is advisory */ }
+    }
+    return res;
+  } catch (err) {
+    // requestWithRetry throws a 429 after its bounded retries instead
+    // of returning it, so the record above never saw the common case:
+    // the origin park must learn from the thrown error too, or the
+    // next step re-hits a host that just named its limit.
+    if (url && err?.status === 429 && err?.kind !== 'aborted' && !err.quotaPark) {
+      try {
+        const seconds = Number(err.retryAfterMs) > 0 ? Math.ceil(Number(err.retryAfterMs) / 1000)
+          : Number(err.retryAfterSeconds) > 0 ? Number(err.retryAfterSeconds) : null;
+        upstreamQuota.record(url, seconds);
+      } catch { /* quota is advisory; record() rethrows via check() */ }
+    }
+    if (err?.kind === 'timeout' && signal?.aborted) {
+      const aborted = new Error('Aborted: the caller stopped the request (budget spent or cancelled).');
+      aborted.aborted = true;
+      aborted.terminal = true;
+      throw aborted;
+    }
+    if (err?.kind === 'timeout') {
+      // Stable wording other modules classify: provider-diagnostics, /failover
+      // and isTransientError all look for "timed out".
+      const e = new Error(`Upstream timed out after ${Math.round(headerMs / 1000)}s (${url}).`);
+      e.kind = 'timeout';
+      e.retryable = true;
+      throw e;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Legacy helper used by the text-only provider shapes below. `timeoutMs` is
+ * a header/first-byte wait now, never a whole-response cap.
+ */
+async function fetchWithTimeout(url, options = {}, timeoutMs = null, opt = {}) {
+  const policy = opt.policy || resolveTimeouts(process.env);
+  const headerMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : policy.connectMs;
+  const signal = options.signal || opt.signal;
+  return providerRequest(url, options, {
+    policy: { ...policy, connectMs: headerMs },
+    signal,
+    onRetry: opt.onRetry,
+    label: opt.label || 'the provider',
+    stream: false,
+    maxAttempts: opt.maxAttempts,
+    retryStatuses: opt.retryStatuses,
+  });
+}
+
+/**
+ * Classify a partial tool call without ever executing it early. While the
+ * stream is still open, unusable JSON is "waiting for arguments"; only a
+ * completed call is allowed to become an error.
+ */
+export function toolCallDeltaStatus({ name = '', rawArguments = '', complete = false } = {}) {
+  const raw = String(rawArguments ?? '');
+  if (!raw.trim()) {
+    return { status: complete ? 'invalid' : 'waiting', ok: false, waiting: !complete, errors: [], parsed: null, reason: 'waiting for arguments' };
+  }
+  const parsed = parseToolArgs(raw);
+  if (!parsed) {
+    return {
+      status: complete ? 'invalid' : 'waiting', ok: false, waiting: !complete,
+      errors: complete ? ['arguments are not valid JSON'] : [], parsed: null,
+      reason: complete ? 'invalid arguments JSON' : 'waiting for arguments',
+      truncated: looksTruncatedJson(raw),
+    };
+  }
+  if (!name) {
+    return { status: complete ? 'invalid' : 'waiting', ok: false, waiting: !complete, errors: [], parsed, reason: 'waiting for tool name' };
+  }
+  let check;
+  try {
+    check = validateToolArgs(name, parsed);
+  } catch (err) {
+    check = { ok: false, errors: [err?.message || String(err)] };
+  }
+  return {
+    status: check.ok ? 'ready' : (complete ? 'invalid' : 'waiting'),
+    ok: check.ok,
+    waiting: !check.ok && !complete,
+    errors: check.errors || [],
+    parsed,
+    reason: check.ok ? null : (complete ? 'arguments do not match the schema' : 'waiting for required arguments'),
+  };
+}
+
+/** Accumulate one OpenAI SSE chunk into { text, toolCalls, finish, usage }. */
+function accumulateOpenAiChunk(data, acc, onDelta = null, onToolDelta = null) {
+  if (!data || typeof data !== 'object') return;
+  if (data.usage) acc.usage = data.usage;
+  const choice = data.choices?.[0];
+  if (!choice) return;
+  if (choice.finish_reason) acc.finish = choice.finish_reason;
+  // Some gateways send a whole message inside one "stream" event.
+  if (choice.message) {
+    const text = choice.message.content || '';
+    acc.text += text;
+    if (text && typeof onDelta === 'function') onDelta(text);
+    for (const tc of choice.message.tool_calls || []) mergeToolCallDelta(acc, tc.index ?? acc.toolCalls.size, tc, onToolDelta, false);
+    return;
+  }
+  const delta = choice.delta || {};
+  if (typeof delta.content === 'string') {
+    acc.text += delta.content;
+    if (delta.content && typeof onDelta === 'function') onDelta(delta.content);
+  }
+  for (const tc of delta.tool_calls || []) mergeToolCallDelta(acc, tc.index ?? 0, tc, onToolDelta, false);
+}
+
+function mergeToolCallDelta(acc, index, tc, onToolDelta = null, complete = false) {
+  const cur = acc.toolCalls.get(index) || { id: undefined, name: '', rawArguments: '' };
+  const changed = Boolean(tc.id || tc.function?.name || tc.function?.arguments);
+  if (tc.id) cur.id = tc.id;
+  if (tc.function?.name) cur.name += tc.function.name;
+  if (tc.function?.arguments) cur.rawArguments += tc.function.arguments;
+  acc.toolCalls.set(index, cur);
+  if (changed && typeof onToolDelta === 'function') {
+    const status = toolCallDeltaStatus({ name: cur.name, rawArguments: cur.rawArguments, complete });
+    onToolDelta({ index, id: cur.id || null, name: cur.name, arguments: cur.rawArguments, complete, ...status });
+  }
+  return cur;
+}
+
+function emitCompleteToolDeltas(acc, onToolDelta) {
+  if (typeof onToolDelta !== 'function') return;
+  for (const [index, cur] of acc.toolCalls.entries()) {
+    const status = toolCallDeltaStatus({ name: cur.name, rawArguments: cur.rawArguments, complete: true });
+    onToolDelta({ index, id: cur.id || null, name: cur.name, arguments: cur.rawArguments, complete: true, ...status });
+  }
+}
+
+/** Turn accumulated stream state into the reply shape the loop expects. */
+function streamedReply(acc, { textMode, providerLabel }) {
+  const rawText = acc.text || '';
+  const text = stripThinking(rawText);
+  const truncated = acc.finish === 'length';
+  if (textMode) {
+    return {
+      text, toolCalls: [], assistantMessage: { role: 'assistant', content: text }, textMode: true,
+      ...(acc.usage ? { usage: acc.usage } : {}), ...(truncated ? { truncated } : {}),
+    };
+  }
+  const calls = [...acc.toolCalls.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([index, t]) => {
+      const args = parseToolArgs(t.rawArguments);
+      const invalid = !args && t.rawArguments.trim();
+      return {
+        id: t.id || `call_${index}`,
+        name: t.name || '',
+        args: args || (invalid ? { _invalidJson: t.rawArguments.slice(0, 600) } : {}),
+        rawArguments: t.rawArguments,
+      };
+    })
+    .filter((c) => c.name);
+  const assistantMessage = {
+    role: 'assistant',
+    content: rawText,
+    ...(calls.length ? {
+      tool_calls: calls.map((c) => ({
+        id: c.id, type: 'function',
+        function: { name: c.name, arguments: c.rawArguments || JSON.stringify(c.args) },
+      })),
+    } : {}),
+  };
+  return {
+    text,
+    toolCalls: calls.map((c) => ({ id: c.id, name: c.name, args: c.args })),
+    assistantMessage,
+    ...(acc.usage ? { usage: acc.usage } : {}),
+    ...(truncated ? { truncated } : {}),
+  };
+}
+
+function keyFor(model, env) {
+  const cfg = PROVIDERS[model.provider];
+  // A per-model env var (models.mjs entries carry one) wins over the
+  // provider-wide key, so two models on one base URL can use separate keys.
+  const envKey = model.envKey || cfg?.envKey;
+  if (!envKey) return null; // keyless provider
+  // Bro is gated on by BRO_BASE_URL (its envKey), but the bearer token
+  // is the separate BRO_ACCESS_CODE — sending the URL as the token
+  // would be nonsense. The code is optional: the gateway does not
+  // require one today, so an unset code means no Authorization header.
+  if (model.provider === 'bro') return env.BRO_ACCESS_CODE || null;
+  // Same for Venice guest: VENICE_GUEST_ENDPOINT is the URL, the token
+  // is the separate VENICE_GUEST_ACCESS_CODE (optional, unset means no
+  // Authorization header).
+  if (model.provider === 'venice-guest') return env.VENICE_GUEST_ACCESS_CODE || null;
+  return env[envKey] || null;
+}
+
+function urlFor(model, env) {
+  if (model.url) return model.url; // Gratisfy's live-discovered models carry their own
+  // Bro lives wherever Jay runs it; BRO_BASE_URL points at it (tunnel
+  // URL for the VM gateway, or the Render URL). Null when unset so a
+  // configured-then-cleared URL fails loudly instead of fetching nowhere.
+  if (model.provider === 'bro') {
+    return env.BRO_BASE_URL ? `${env.BRO_BASE_URL.replace(/\/$/, '')}/v1/chat/completions` : null;
+  }
+  return PROVIDERS[model.provider]?.url;
+}
+
+/* ---------- OpenAI-shaped (bearer or none) — Kilo, LLM7, Groq, Cerebras, etc. ---------- */
+
+async function callOpenAIShaped(model, messages, env, extraTools = [], opts = {}) {
+  const key = keyFor(model, env);
+  const headers = { 'Content-Type': 'application/json' };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  // opts.baseTools === false drops the phone's filesystem tools — the hosted
+  // chatbot passes its own server-side tools as extraTools instead, and
+  // offering tools nobody there can execute would strand the model.
+  const baseTools = opts.baseTools === false ? [] : scoped(toolsForOpenAI(), opts);
+  const tools = [...baseTools, ...extraTools];
+  // Text mode: no `tools` field, the protocol lives in the system prompt
+  // and the history is re-encoded as plain text (lib/text-tools.mjs).
+  const textMode = opts.textMode === true && opts.baseTools !== false;
+  // Only send a tier the model itself advertises; an unknown tier is worse
+  // than none (several OpenAI-compatible routers 400 on it).
+  const reasoningEffort = opts.reasoningEffort && Array.isArray(model.reasoning) &&
+    model.reasoning.includes(opts.reasoningEffort) ? opts.reasoningEffort : null;
+
+  const body = textMode
+    ? (() => {
+        const t = toTextTranscript(messages);
+        return {
+          model: model.id,
+          messages: [{ role: 'system', content: t.system + scopedTextProtocol(extraTools, opts) }, ...t.messages],
+          max_tokens: MAX_TOKENS,
+        };
+      })()
+    : {
+        model: model.id,
+        messages,
+        ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+        max_tokens: MAX_TOKENS,
+      };
+
+  const policy = policyFor(opts, env);
+  const label = model.providerLabel || model.provider || 'the provider';
+  const url = urlFor(model, env);
+  const canStream = opts.stream !== false;
+  const res = await providerRequest(url, {
+    method: 'POST',
+    headers: { ...headers, Accept: canStream ? 'text/event-stream, application/json' : 'application/json' },
+    body: JSON.stringify(canStream ? { ...body, stream: true } : body),
+    signal: opts.signal,
+  }, { policy, signal: opts.signal, onRetry: opts.onRetry, label, stream: canStream });
+
+  if (!res.ok) {
+    const errBody = await readErrorBody(res, policy, opts);
+    // Many small endpoints reject the `tools` field outright ("tools not
+    // supported", "tool_choice is not allowed"). That model can still
+    // work through the text protocol, so retry once in text mode instead
+    // of failing the attempt and walking the chain.
+    if (!textMode && tools.length && opts.baseTools !== false && rejectsTools(res.status, errBody)) {
+      return callOpenAIShaped(model, messages, env, extraTools, { ...opts, textMode: true });
+    }
+    // Some OpenAI-compatible routers reject `stream` too. Fall back once to a
+    // normal JSON completion before giving up on the route.
+    if (canStream && /stream/i.test(errBody) &&
+        /support|allow|unrecogni[sz]ed|invalid|unknown|not (?:enabled|available)|unexpected|parameter/i.test(errBody)) {
+      return callOpenAIShaped(model, messages, env, extraTools, { ...opts, stream: false });
+    }
+    const err = new Error(`${label} ${res.status}: ${errBody.slice(0, 300)}`);
+    err.status = res.status;
+    if (res.status === 429 || res.status === 402) {
+      err.retryable = false;
+      err.retryAfterSeconds = Number(res.headers?.get?.('retry-after')) || null;
+    }
+    throw err;
+  }
+
+  // SSE: tokens flow, so only silence is fatal. A stub response without a
+  // readable body falls through to the JSON path below.
+  if (canStream && isEventStream(res) && typeof res.body?.getReader === 'function') {
+    const acc = { text: '', toolCalls: new Map(), finish: null, usage: null };
+    try {
+      await readSse(res, {
+        firstTokenMs: policy.firstTokenMs,
+        idleMs: policy.streamIdleMs,
+        signal: opts.signal,
+        label,
+        onEvent: (event) => accumulateOpenAiChunk(event, acc, opts.onDelta, opts.onToolDelta),
+      });
+      emitCompleteToolDeltas(acc, opts.onToolDelta);
+    } catch (err) {
+      // A stream that never started can be retried. Once text or a tool
+      // call has arrived, a replay can duplicate the visible generation.
+      if (acc.text || acc.toolCalls.size) err.retryable = false;
+      err.partialText = acc.text;
+      throw err;
+    }
+    return streamedReply(acc, { textMode, providerLabel: label });
+  }
+
+  let data;
+  if (typeof res.body?.getReader === 'function') {
+    const raw = await readBodyText(res, { idleMs: policy.responseIdleMs, signal: opts.signal, label });
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      const err = new Error(`${label} returned a body that is not JSON.`);
+      err.retryable = false;
+      throw err;
+    }
+  } else {
+    data = await res.json();
+  }
+  const msg = data.choices?.[0]?.message || {};
+  const truncated = data.choices?.[0]?.finish_reason === 'length';
+  if (textMode) {
+    const raw = stripThinking(msg.content || '');
+    return { text: raw, toolCalls: [], assistantMessage: { role: 'assistant', content: raw }, textMode: true, ...(data.usage ? { usage: data.usage } : {}), ...(truncated ? { truncated } : {}) };
+  }
+  return {
+    text: stripThinking(msg.content || ''),
+    toolCalls: (msg.tool_calls || []).map((c) => nativeToolCall(c)),
+    assistantMessage: msg,
+    ...(data.usage ? { usage: data.usage } : {}),
+    ...(truncated ? { truncated } : {}),
+  };
+}
+
+/** Read a provider's error body without letting it hang the turn. */
+async function readErrorBody(res, policy, opts) {
+  try {
+    if (typeof res.body?.getReader === 'function') {
+      return await readBodyText(res, { idleMs: Math.min(policy.responseIdleMs, 30_000), limit: 64 * 1024, signal: opts.signal, label: 'the provider' });
+    }
+    return await res.text();
+  } catch {
+    return res.statusText || 'no error body';
+  }
+}
+
+/** Read one JSON body with an inactivity deadline instead of a total cap. */
+async function readJsonBody(res, policy, opts, label) {
+  if (typeof res.body?.getReader === 'function') {
+    const raw = await readBodyText(res, { idleMs: policy.responseIdleMs, signal: opts.signal, label });
+    try {
+      return JSON.parse(raw);
+    } catch {
+      const err = new Error(`${label} returned a body that is not JSON.`);
+      err.retryable = false;
+      throw err;
+    }
+  }
+  return res.json();
+}
+
+/** True when a 4xx body says the endpoint can't take function calling. */
+export function rejectsTools(status, body) {
+  if (status < 400 || status >= 500) return false;
+  return /\btools?\b|tool_choice|function[ _-]?call/i.test(String(body || '')) &&
+    /support|allow|unrecogni[sz]ed|invalid|unknown|not (?:enabled|available)|extra|unexpected/i.test(String(body || ''));
+}
+
+/* ---------- Anthropic messages ---------- */
+
+async function callAnthropic(model, messages, env, extraTools = [], opts = {}) {
+  const system = messages.find((m) => m.role === 'system')?.content;
+  const rest = messages.filter((m) => m.role !== 'system');
+  const baseTools = opts.baseTools === false ? [] : scoped(toolsForAnthropic(), opts);
+  const policy = policyFor(opts, env);
+
+  const res = await fetchWithTimeout(urlFor(model, env), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': keyFor(model, env) || '',
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: model.id,
+      system,
+      messages: rest,
+      tools: [...baseTools, ...extraTools],
+      max_tokens: MAX_TOKENS,
+    }),
+    signal: opts.signal,
+  }, policy.connectMs, { policy, signal: opts.signal, onRetry: opts.onRetry, label: 'Anthropic' });
+
+  if (!res.ok) throw new Error(`Anthropic ${res.status}: ${(await readErrorBody(res, policy, opts)).slice(0, 300)}`);
+  const data = await readJsonBody(res, policy, opts, 'Anthropic');
+  const blocks = data.content || [];
+  return {
+    text: blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),
+    toolCalls: blocks.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, args: b.input })),
+    assistantMessage: { role: 'assistant', content: blocks },
+    ...(data.usage ? { usage: data.usage } : {}),
+    ...(data.stop_reason === 'max_tokens' ? { truncated: true } : {}),
+  };
+}
+
+/* ---------- Gemini — text-only here; its function-calling shape differs from OpenAI's ---------- */
+
+async function callGemini(model, messages, env, protocol = '', opts = {}) {
+  const policy = policyFor(opts, env);
+  // Full history as text (tool exchanges included) plus the text tool
+  // protocol, so Gemini can drive read/edit/bash too.
+  const t = toTextTranscript(messages);
+  const system = t.system + protocol;
+  const rest = t.messages;
+  const key = keyFor(model, env);
+
+  const res = await fetchWithTimeout(`${urlFor(model, env)}/${model.id}:generateContent?key=${key}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: rest.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      })),
+      generationConfig: { maxOutputTokens: MAX_TOKENS },
+    }),
+    signal: opts.signal,
+  }, policy.connectMs, { policy, signal: opts.signal, onRetry: opts.onRetry, label: 'Gemini' });
+
+  if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await readErrorBody(res, policy, opts)).slice(0, 300)}`);
+  const data = await readJsonBody(res, policy, opts, 'Gemini');
+  const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+  const usage = data.usageMetadata ? {
+    prompt_tokens: data.usageMetadata.promptTokenCount,
+    completion_tokens: data.usageMetadata.candidatesTokenCount,
+  } : null;
+  return { text, toolCalls: [], assistantMessage: { role: 'assistant', content: text }, textMode: true, ...(usage ? { usage } : {}) };
+}
+
+/* ---------- Cohere v2/chat — text-only; content returns as an array of parts ---------- */
+
+async function callCohere(model, messages, env, protocol = '', opts = {}) {
+  // Whole conversation, not just the last user message: a multi-step
+  // tool task is meaningless without the earlier results.
+  const t = toTextTranscript(messages);
+  const policy = policyFor(opts, env);
+
+  const res = await fetchWithTimeout(urlFor(model, env), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${keyFor(model, env)}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: model.id,
+      max_tokens: MAX_TOKENS,
+      messages: [{ role: 'system', content: t.system + protocol }, ...t.messages],
+    }),
+    signal: opts.signal,
+  }, policy.connectMs, { policy, signal: opts.signal, onRetry: opts.onRetry, label: 'Cohere' });
+
+  if (!res.ok) throw new Error(`Cohere ${res.status}: ${(await readErrorBody(res, policy, opts)).slice(0, 300)}`);
+  const data = await readJsonBody(res, policy, opts, 'Cohere');
+  const parts = data?.message?.content || [];
+  const text = parts.map((p) => p.text || '').join('').trim();
+  return { text, toolCalls: [], assistantMessage: { role: 'assistant', content: text }, textMode: true };
+}
+
+/* ---------- AI Horde — async submit-then-poll queue, last resort, no tools ---------- */
+
+/** Pick the uncensored Horde workers to ask for: online workers only,
+ * fastest-queue first. All of them, not just the top 3: anonymous jobs
+ * sit at the back of Horde's queue, so one slow worker must not be the
+ * only chance the job has. Empty when nothing uncensored is online.
+ * Admission is the shared uncensored policy, not a bare marker test, so
+ * marker-less workers verified uncensored (Qwen4-35B-A3B,
+ * Cydonia-24B, Skyfall-31B and the Dec 17 8B rungs, allowlisted in
+ * lib/uncensored.mjs) are picked and a
+ * marker-less aligned worker is still dropped — same rule as the CLI
+ * chain in lib/models.mjs. */
+export function pickHordeUncensoredModels(rows) {
+  if (!Array.isArray(rows)) return [];
+  // One entry per worker model: the feed repeats a model on padded /
+  // unpadded rows (gemma-4-31B-heretic twice live 2026-12-17), and
+  // each duplicate burned one of the ten submit slots. Keep the
+  // best (lowest-eta) row per trimmed name, workers summed.
+  const byName = new Map();
+  for (const r of rows) {
+    if (typeof r?.name !== 'string' || (r.count || 0) <= 0) continue;
+    const name = r.name.trim();
+    if (!isUncensoredModel({ provider: 'horde', id: name })) continue;
+    const eta = Number.isFinite(Number(r.eta)) && Number(r.eta) >= 0 ? Number(r.eta) : Infinity;
+    const hit = byName.get(name);
+    if (hit) { hit.count += r.count || 0; hit.eta = Math.min(hit.eta, eta); continue; }
+    byName.set(name, { name, count: r.count || 0, eta });
+  }
+  const preferred = new Map(HORDE_PREFERRED_ORDER.map((id, i) => [id, i]));
+  return [...byName.values()]
+    // Idle bucket first (eta past the idle line is busy), then the
+    // flagship-first preferred order, then biggest, then most
+    // workers. Pure eta order seated idle 1-2B rungs ahead of every
+    // flagship on the guest submit list; weak rungs stay on the list
+    // as depth, never as the head of it.
+    .sort((x, y) =>
+      hordeEtaBucket(x.eta) - hordeEtaBucket(y.eta) ||
+      (preferred.get(x.name) ?? Infinity) - (preferred.get(y.name) ?? Infinity) ||
+      (hordeParams(y.name) ?? 0) - (hordeParams(x.name) ?? 0) ||
+      y.count - x.count)
+    .slice(0, 10)
+    // Horde's status/models returns names padded with a leading space in the
+    // live feed (" koboldcpp/..."). Sent back verbatim in a models-restricted
+    // submit, the padded name is not a worker Horde knows, so the request was
+    // rejected and the route dropped to any-worker — losing the uncensored
+    // targeting that the whole route exists for.
+    .map((r) => r.name.trim());
+}
+
+/**
+ * The live worker list is a big JSON feed, and it used to be fetched before
+ * EVERY completion — one extra mobile round trip per tool step on a route
+ * that is already a queue. Worker availability does not change second to
+ * second, so a non-empty answer is reused for 90s. An empty answer is never
+ * cached (a route that was down must recover the moment a worker appears),
+ * and a failed fetch is not remembered either.
+ */
+const HORDE_PROBE_TTL_MS = 90_000;
+const hordeProbes = new Map(); // status URL -> { at, models }
+
+/** Test seam: forget the cached worker list so a stubbed fetch is asked again. */
+export function clearHordeProbeCache() {
+  hordeProbes.clear();
+}
+
+async function fetchHordeUncensoredModels(asyncUrl, headers, signal) {
+  const statusUrl = asyncUrl.replace('/generate/text/async', '/status/models?type=text');
+  const hit = hordeProbes.get(statusUrl);
+  if (hit && Date.now() - hit.at < HORDE_PROBE_TTL_MS) return hit.models;
+  // A health probe is one quick question, not a generation: no retry storm on
+  // a busy or broken status endpoint. A rate/quota answer still has to reach
+  // the caller so it can park the route instead of submitting a job.
+  // The 10s deadline covers the body too: through Tor a stalled body
+  // otherwise holds the worker check for the whole route budget
+  // (live stub-Tor run hung 180s here, 2026-12-17).
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 10_000);
+  const probeSignal = signal && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([signal, ctl.signal])
+    : ctl.signal;
+  let res;
+  try {
+    res = await fetchWithTimeout(statusUrl, { headers, signal: probeSignal }, 10_000, { maxAttempts: 1 });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err?.status === 429 || err?.status === 402) throw err;
+    return null;
+  }
+  if (!res.ok) { clearTimeout(timer); return null; }
+  const rows = await res.json().catch(() => null);
+  clearTimeout(timer);
+  if (!Array.isArray(rows)) return null;
+  const models = pickHordeUncensoredModels(rows);
+  if (models.length) hordeProbes.set(statusUrl, { at: Date.now(), models });
+  return models;
+}
+
+/** Horde's anonymous key: the keyless route needs no account at all. */
+export const HORDE_ANON_KEY = '0000000000';
+
+/**
+ * How long one Horde job may sit in the anonymous queue before the turn
+ * gives up on it. Fast used to mean 20s, which never completes a Horde
+ * job — the queue alone takes longer than that on a busy night, so every
+ * fast turn paid a guaranteed timeout per Horde model. Fast still means a
+ * quick turn, but Horde gets a real chance (60s) instead of a certain
+ * failure; balanced and deep get headroom to match.
+ */
+export const HORDE_QUEUE_BUDGET_MS = { fast: 180_000, balanced: 180_000, deep: 180_000 };
+/** Default queue budget: separate from HTTP/route transport timeouts. */
+export const HORDE_QUEUE_BUDGET_DEFAULT_MS = 180_000;
+/**
+ * A longer explicit route timeout (`--timeout 300`) must also move the Horde
+ * queue budget: the old fixed 180s cap abandoned a job whose Horde ETA was
+ * 213s after 2s, even though the caller had allowed 300s (live 2026-12-19).
+ * The provider-wait limit stays the outer bound so the queue cannot outlive
+ * the whole completion window.
+ */
+export function hordeQueueBudgetMs(effort, timeouts = null) {
+  const base = HORDE_QUEUE_BUDGET_MS[effort] ?? HORDE_QUEUE_BUDGET_DEFAULT_MS;
+  const routeMs = Number(timeouts?.firstTokenMs);
+  const providerMs = Number(timeouts?.providerWaitMs);
+  let budget = Number.isFinite(routeMs) && routeMs > base ? routeMs : base;
+  if (Number.isFinite(providerMs) && providerMs > 0) budget = Math.min(budget, providerMs);
+  return Math.max(5_000, Math.round(budget));
+}
+/** Capped backoff between Horde queue status polls: ~2s start, x1.35, cap 15s. */
+export function hordePollDelayMs({ poll = 0, failures = 0 } = {}) {
+  const n = Math.max(0, Number(poll) || 0, Number(failures) || 0);
+  const delay = 2_000 * (1.35 ** Math.min(n, 40));
+  return Math.min(15_000, Math.max(2_000, Math.round(delay)));
+}
+
+/**
+ * How long the second-chance pass may keep polling an already-submitted
+ * Horde job. The job keeps its queue position server-side while the chain
+ * tries other routes, so by the time the chain comes back to it the wait
+ * is usually nearly over — 120s is enough to finish it or prove it stuck.
+ */
+export const HORDE_RESUME_BUDGET_MS = 180_000;
+export function hordeResumeBudgetMs(timeouts = null) {
+  return hordeQueueBudgetMs('deep', timeouts);
+}
+/**
+ * Early-abandon test: a job a worker is already generating is never dropped;
+ * an impossible job is dropped at once; a queued job is dropped only when
+ * Horde's own ETA cannot fit the remaining queue budget. The grace used to be
+ * 30s, which abandoned a 99s ETA with 122s left after 58s of waiting
+ * (live 2026-12-19); 10s keeps safety without throwing away fitted jobs.
+ */
+export function hordeShouldAbandon({ processing = false, isPossible = true, waitSeconds = NaN, remainingMs = 0 } = {}) {
+  if (processing) return false;
+  if (isPossible === false) return true;
+  const eta = Number(waitSeconds);
+  return Number.isFinite(eta) && eta + HORDE_WAIT_GRACE_SECONDS > Number(remainingMs) / 1000;
+}
+
+function hordeQueueTimeoutError(jobId, elapsedMs = null) {
+  const seconds = Number.isFinite(Number(elapsedMs)) ? Math.max(0, Number(elapsedMs) / 1000) : null;
+  const timeout = new Error(
+    `Horde job_id=${jobId || 'unknown'} timed out waiting in the queue` +
+    (seconds != null ? ` after ${seconds.toFixed(1)}s.` : '.'));
+  timeout.retryable = false;
+  timeout.queueTimeout = true;
+  // The job is still queued server-side: the id rides on the error so the
+  // failover chain can resume polling this exact job later in the turn,
+  // instead of submitting a fresh job to the back of the same backlog.
+  if (jobId) timeout.hordeJobId = jobId;
+  if (seconds != null) {
+    timeout.elapsedMs = Math.max(0, Number(elapsedMs));
+    timeout.elapsedSeconds = seconds;
+  }
+  return timeout;
+}
+
+/**
+ * Poll one submitted Horde job until it finishes or the budget runs out.
+ * Returns { reply } on a usable generation, { unusable } when the worker
+ * finished but the text cannot be used (empty / prompt echo / degenerate
+ * repeat), or { timedOut: true } when the budget expired with the job
+ * still queued. A faulted job throws at once instead of burning the
+ * budget on a job that can never complete.
+ *
+ * Early abandon: the status body carries wait_time (Horde's own
+ * seconds-to-answer estimate), queue_position and processing. A job
+ * nobody has picked up whose wait_time already exceeds the remaining
+ * budget cannot finish inside it — live 2026-12-12 a job on the busy
+ * E4B rung reported wait_time 246-264s at queue_position 8 with
+ * processing 0, while the feed eta had said 65s, and the old loop
+ * still polled the full 60-120s budget before giving up. Abandoning
+ * as soon as the maths says impossible hands the chain back minutes
+ * sooner; the job stays queued server-side, so the second-chance
+ * resume can still collect it. A job a worker is already processing
+ * is never abandoned on wait_time: it is progress, not queue.
+ * is_possible false (no eligible worker can ever serve it) abandons
+ * at once for the same reason.
+ */
+export const HORDE_WAIT_GRACE_SECONDS = 10;
+
+async function pollHordeJob(statusUrl, headers, prompt, budgetMs, signal, onProviderStatus = null) {
+  const startedAt = Date.now();
+  let deadline = startedAt + budgetMs;
+  let generationExtended = false;
+  const report = (info) => {
+    try { onProviderStatus?.(info); } catch { /* narration must not break polling */ }
+  };
+  let nextDelayMs = 2_000;
+  let pollFailures = 0;
+  let pollCount = 0;
+  while (Date.now() < deadline) {
+    // Queue-aware cadence (hordePollDelayMs): tight
+    // while a worker is processing, looser while Horde's own
+    // wait_time says the job is minutes out, exponential with jitter
+    // after consecutive poll failures. A fixed 1.2s poll against a
+    // 2-minute queue was ~100 status reads for no information.
+    await sleepAbortable(Math.min(nextDelayMs, Math.max(1, deadline - Date.now())), signal, 'the Horde queue');
+    signal?.throwIfAborted();
+    // The poll loop owns its cadence: a busy status endpoint must not add
+    // its own retry backoff on top of the wait between polls.
+    let poll;
+    try {
+      poll = await fetchWithTimeout(statusUrl, { headers, signal }, 15_000, { maxAttempts: 1 });
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
+      // A 429/503 on the status read is the endpoint asking for
+      // space, not a dead job: honour Retry-After (or jittered
+      // backoff) inside the budget and keep polling the same job.
+      // This used to throw and kill a job a worker was generating.
+      if (err?.status === 429 || err?.status === 503) {
+        pollFailures += 1;
+        const hinted = Number(err.retryAfterMs) > 0 ? Number(err.retryAfterMs) : 0;
+        // A Retry-After longer than the remaining budget is not a
+        // wait this poll can serve: surface the 429 itself (with its
+        // retry-after) so the chain parks the route, instead of
+        // sleeping out the budget and reporting a queue timeout.
+        if (hinted > deadline - Date.now()) throw err;
+        nextDelayMs = Math.max(hinted, hordePollDelayMs({ failures: pollFailures }));
+        continue;
+      }
+      // A socket hang-up polling status (live 2026-12-16, VM egress
+      // proxy) must not kill a job a worker is already generating:
+      // the status read is idempotent, the job keeps its place.
+      // Retry the poll until the budget runs out; aborts still throw.
+      if (!/socket|hang up|fetch failed|network|ECONN|ETIMEDOUT|timed out|EAI_AGAIN/i.test(String(err?.message ?? err))) throw err;
+      pollFailures += 1;
+      nextDelayMs = hordePollDelayMs({ failures: pollFailures });
+      continue;
+    }
+    if (poll.status === 429 || poll.status === 503) {
+      pollFailures += 1;
+      const hinted = Number(poll.headers?.get?.('retry-after')) > 0
+        ? Number(poll.headers.get('retry-after')) * 1000 : 0;
+      if (hinted > deadline - Date.now()) {
+        const err = await hordeHttpError(poll);
+        err.retryAfterMs = hinted;
+        throw err;
+      }
+      nextDelayMs = Math.max(hinted, hordePollDelayMs({ failures: pollFailures }));
+      try { void poll.body?.cancel?.().catch?.(() => {}); } catch { /* ignore */ }
+      continue;
+    }
+    pollFailures = 0;
+    // A rejected status read is not a pending job. In particular, don't
+    // treat an expired job as resumable.
+    if (poll.status >= 400 && poll.status < 500 && poll.status !== 408) {
+      const err = await hordeHttpError(poll);
+      err.retryable = false;
+      throw err;
+    }
+    const body = await poll.json().catch(() => ({}));
+    // A faulted job never completes: fail fast with what Horde said
+    // instead of polling a dead job for the full budget.
+    if (body.faulted) {
+      throw new Error(`Horde: job faulted in the queue${body.generations?.[0]?.state ? ` (${body.generations[0].state})` : ''}.`);
+    }
+    if (!body.done) {
+      // Surface the queue facts Horde already sends: position, its own
+      // wait estimate, whether a worker picked the job up, and how much
+      // of this route's queue budget is left. The job id never rides
+      // along; it is a resume handle, not display text.
+      const waitSeconds = Number(body.wait_time);
+      const remainingMs = Math.max(0, deadline - Date.now());
+      const processing = Number(body.processing) > 0;
+      pollCount += 1;
+      nextDelayMs = hordePollDelayMs({ poll: pollCount });
+      // A worker picked the job up: generation is the slow part and
+      // Horde eta runs to ~300s on big models. Abandoning a generating
+      // job at the queue budget throws away the one route that was
+      // actually answering (live 2026-12-16). Extend once.
+      if (processing && !generationExtended) {
+        generationExtended = true;
+        // Extend once, but never reset the clock outright: the old
+        // now+240s pushed the deadline a full four minutes past
+        // whenever processing started, however long the queue wait
+        // already was (2026-12-17 stall audit). Cap the total poll
+        // at queue budget + 180s generation; the route stall budget
+        // above this still switches sooner on no progress.
+        deadline = Math.max(deadline, Math.min(Date.now() + 240_000, startedAt + budgetMs + 180_000));
+      }
+      // Queue wait plus expected generation must fit the budget.
+      // Old maths (wait > remaining + 30 grace) polled doomed jobs
+      // the full budget: wait 100s on 90s left cannot finish.
+      const earlyAbandon = hordeShouldAbandon({
+        processing,
+        isPossible: body.is_possible !== false,
+        waitSeconds,
+        remainingMs,
+      });
+      report({
+        status: processing ? 'processing' : 'queued',
+        queuePosition: Number.isFinite(Number(body.queue_position)) ? Number(body.queue_position) : null,
+        waitSeconds: Number.isFinite(waitSeconds) ? waitSeconds : null,
+        processing,
+        isPossible: body.is_possible !== false,
+        elapsedMs: Date.now() - startedAt,
+        budgetMs,
+        remainingMs,
+        earlyAbandon,
+      });
+      if (earlyAbandon) return { timedOut: true, earlyAbandon: true, elapsedMs: Date.now() - startedAt };
+    }
+    if (body.done) {
+      const raw = body.generations?.[0]?.text?.trim() || '';
+      const clean = raw ? cutAtNextTurn(stripThinking(raw)) : '';
+      if (!clean) return { unusable: 'job finished with an empty generation' };
+      if (isPromptEcho(clean, prompt)) return { unusable: 'job finished by replaying the prompt instead of answering' };
+      if (isDegenerateRepeat(clean)) return { unusable: 'job collapsed into repeating the same lines' };
+      return { reply: { text: clean, toolCalls: [], assistantMessage: { role: 'assistant', content: clean }, textMode: true } };
+    }
+  }
+  return { timedOut: true, elapsedMs: Date.now() - startedAt };
+}
+
+/**
+ * Resume polling a Horde job this turn already submitted, identified by
+ * the job id a queue-timeout error carried. No probe, no fresh submit:
+ * the job keeps its queue position, so polling it again is the only
+ * Horde retry that does not go to the back of the queue. Used by the
+ * failover chain's second-chance pass, after the non-Horde routes have
+ * had their turn. Throws the same queue-timeout error (id attached) when
+ * the resume budget runs out too.
+ */
+/**
+ * Poll a job that was already submitted. Any throw from here (a socket
+ * hang-up mid-poll, live 2026-12-15) happened AFTER Horde accepted the
+ * job, so it is tagged hordeReachedApi: the failover chain must read
+ * it as a transient flap, not proof the shared Horde route is dead,
+ * or it skips the whole Horde family for the step.
+ */
+async function pollSubmittedHordeJob(statusUrl, headers, prompt, budgetMs, signal, onProviderStatus) {
+  try {
+    return await pollHordeJob(statusUrl, headers, prompt, budgetMs, signal, onProviderStatus);
+  } catch (err) {
+    if (err && typeof err === 'object') err.hordeReachedApi = true;
+    throw err;
+  }
+}
+
+export async function resumeHordeJob(model, messages, env, protocol, jobId, opts = {}) {
+  const prompt = hordePrompt(messages, protocol, TEXT_SYSTEM_PROMPT);
+  const configuredKey = typeof env.AIHORDE_API_KEY === 'string' && env.AIHORDE_API_KEY ? env.AIHORDE_API_KEY : null;
+  const headers = { apikey: configuredKey || HORDE_ANON_KEY, 'Content-Type': 'application/json', 'Client-Agent': GENERIC_CLIENT_AGENT };
+  const statusUrl = urlFor(model, env).replace('/async', `/status/${jobId}`);
+  const budgetMs = opts.hordeResumeBudgetMs ?? hordeResumeBudgetMs(opts.timeouts);
+  try { opts.onProviderStatus?.({ status: 'resuming', budgetMs }); } catch { /* display only */ }
+  try { opts.onHordeJob?.({ jobId, status: 'resuming', provider: model.provider, modelId: model.id, budgetMs }); } catch { /* diagnostics only */ }
+  const polled = await pollSubmittedHordeJob(statusUrl, headers, prompt, budgetMs, opts.signal, opts.onProviderStatus);
+  if (polled.reply) return polled.reply;
+  if (polled.unusable) throw new Error(`Horde: ${polled.unusable}.`);
+  throw hordeQueueTimeoutError(jobId, polled?.elapsedMs);
+}
+
+/**
+ * One Horde submit attempt. On rejection the thrown error carries
+ * Horde's OWN response (status, rc, message) — the old code threw a
+ * generic "queue rejected the job" for every non-2xx, which hid the
+ * actual cause (a flagged key, an upfront-kudos gate, a bad payload)
+ * behind the same words and made a live 403 undiagnosable.
+ */
+async function hordeSubmitOnce(url, headers, body, signal) {
+  // A quota 429 from Horde means the account is parked, not a burst: retrying
+  // with backoff just makes the user wait a minute for the same answer. The
+  // poll loop and the failover chain already handle the route from here.
+  const res = await fetchWithTimeout(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal,
+  }, null, { retryStatuses: false });
+  if (res.ok) {
+    const data = await res.json().catch(() => ({}));
+    if (!data?.id) throw new Error('Horde: no job id returned.');
+    return data.id;
+  }
+  throw await hordeHttpError(res);
+}
+
+async function hordeHttpError(res) {
+  const raw = await res.text().catch(() => '');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    /* non-JSON error body — the raw text below still carries it */
+  }
+  const rc = typeof parsed?.rc === 'string' ? parsed.rc : null;
+  const message =
+    (typeof parsed?.message === 'string' && parsed.message) || raw.slice(0, 200) || 'queue rejected the job.';
+  const err = new Error(`Horde ${res.status}${rc ? ` (${rc})` : ''}: ${message}`);
+  err.status = res.status;
+  err.rc = rc;
+  return err;
+}
+
+async function callHorde(model, messages, env, protocol = '', opts = {}) {
+  const prompt = hordePrompt(messages, protocol, TEXT_SYSTEM_PROMPT);
+  const configuredKey = typeof env.AIHORDE_API_KEY === 'string' && env.AIHORDE_API_KEY ? env.AIHORDE_API_KEY : null;
+  const headersFor = (key) => ({ apikey: key, 'Content-Type': 'application/json', 'Client-Agent': GENERIC_CLIENT_AGENT });
+
+  // Horde is the keyless uncensored route now that HF's endpoint is dead,
+  // and every submit names the uncensored workers that are online right now
+  // (Stheno/Heretic/Rocinante lineage). There is deliberately NO any-worker
+  // rung: an unrestricted job lands on whatever worker is free, which can
+  // be an aligned model — the exact fallback this pool forbids. If no
+  // uncensored worker is online, or the status feed will not answer, the
+  // route fails and the chain moves on to another uncensored route.
+  const probeHeaders = headersFor(configuredKey || HORDE_ANON_KEY);
+  try { opts.onProviderStatus?.({ status: 'checking-workers' }); } catch { /* display only */ }
+  const uncensored = await fetchHordeUncensoredModels(urlFor(model, env), probeHeaders, opts.signal).catch(err => {
+    if (err?.status === 429) throw err;
+    return null;
+  });
+  opts.signal?.throwIfAborted();
+  if (uncensored === null) throw new Error('AI Horde: worker status unavailable; availability could not be verified.');
+  if (!uncensored.length) {
+    throw new Error('AI Horde: no uncensored workers online (refusing an any-worker job).');
+  }
+
+  // A model picked from /models names one worker: restrict the job to it.
+  // If that worker has left the feed since it was listed, the job falls back
+  // to the full uncensored restriction — never to an any-worker job, which
+  // could be served by aligned weights.
+  const pinned = typeof model.id === 'string' && model.id !== 'any' && uncensored.includes(model.id) ? [model.id] : null;
+
+  const baseBody = {
+    prompt,
+    // 1024 new tokens: 512 was too small to write a file — a write_file
+    // with a real file in it was cut off mid-content, so the call could
+    // never complete. 1024 fits a small file in one generation.
+    // Per-size sampling (efficiency 2026-12-19): temp 0.7 for every
+    // rung was a tool-JSON error source. 100B+ planners run cool and
+    // short; 31-35B executors get a full chunk; small rungs tight.
+    // Context 8192: the 11k-char prompt alone is ~2.8k tokens, so
+    // 4096 truncated prompt+reply against each other.
+    params: (() => {
+      const sizeB = pinned ? hordeParams(pinned[0]) : null;
+      const tuned = modelParamsFor({ paramsB: sizeB, role: opts.role });
+      return {
+        max_length: Math.max(512, Math.min(1024, tuned.maxTokens)),
+        max_context_length: 8192,
+        temperature: tuned.temperature,
+        top_p: tuned.topP,
+        stop_sequence: ['\n### Human:', '\n### User:'],
+      };
+    })(),
+    models: pinned || uncensored,
+  };
+
+  // Submit ladder: one rung per key, the model restriction on all of them.
+  // Only an explicitly invalid API key can fall back to the public route.
+  // Quota, account restrictions and ambiguous transport failures must stop
+  // the submit ladder, not trigger another submission under another identity.
+  // Nothing here relaxes the model restriction: a gated restricted submit
+  // (e.g. 403 KudosUpfront from workers demanding upfront kudos) surfaces
+  // its error instead of turning into an any-worker job. The last error
+  // (with Horde's own rc and message, via hordeSubmitOnce) is what surfaces
+  // if all rungs fail.
+  // An empty generation is a flaky worker, not a dead provider: the job
+  // finished but the worker returned no text (seen live 2026-11-20 — it
+  // killed a turn whose resend had only Horde left to try), and a cold
+  // worker can hand the prompt back instead of answering (seen live
+  // 2026-11-22). Resubmit once as a fresh job, which lands on a different
+  // worker, instead of failing the only keyless route or showing the prompt
+  // to the user as a reply. Submit rejections, faulted jobs and queue
+  // timeouts still fail immediately: those are auth/gating or queue-health
+  // problems a resubmit would not fix.
+  const keys = configuredKey && configuredKey !== HORDE_ANON_KEY ? [configuredKey, HORDE_ANON_KEY] : [HORDE_ANON_KEY];
+  for (let attempt = 0; attempt < (opts.effort === 'fast' ? 1 : 2); attempt++) {
+    let id = null;
+    let winHeaders = null;
+    let lastErr = null;
+    for (const key of keys) {
+      try {
+        id = await hordeSubmitOnce(urlFor(model, env), headersFor(key), baseBody, opts.signal);
+        winHeaders = headersFor(key);
+        break;
+      } catch (err) {
+        opts.signal?.throwIfAborted();
+        lastErr = err;
+        // KudosUpfront: the eligible workers serve fewer tokens than
+        // the 1024 asked for anonymously (live 2026-12-16: "serve up
+        // to 512", rung after rung rejected). That is a size the
+        // request can shrink to, not a dead rung: resubmit once at
+        // the cap the error names (512 when it names none), same
+        // model restriction, same key. A smaller generation that
+        // lands beats a bigger one no worker will take.
+        if (err?.rc === 'KudosUpfront' && baseBody.params.max_length > 256) {
+          const named = Number(/serve up to (\d+)/i.exec(err.message || '')?.[1]);
+          const cap = Number.isFinite(named) && named >= 128 ? Math.min(named, 512) : 512;
+          try {
+            id = await hordeSubmitOnce(urlFor(model, env), headersFor(key), {
+              ...baseBody,
+              params: { ...baseBody.params, max_length: cap },
+            }, opts.signal);
+            winHeaders = headersFor(key);
+            break;
+          } catch (retryErr) {
+            opts.signal?.throwIfAborted();
+            lastErr = retryErr;
+            if (retryErr?.status !== 401 || retryErr?.rc !== 'InvalidAPIKey') throw retryErr;
+            continue;
+          }
+        }
+        if (err?.status !== 401 || err?.rc !== 'InvalidAPIKey') throw err;
+      }
+    }
+    if (!id) throw lastErr || new Error('Horde: queue rejected the job.');
+
+    const statusUrl = urlFor(model, env).replace('/async', `/status/${id}`);
+    // Horde generation takes a while; 45s almost never completed a
+    // 512-token job, so the uncensored route gets real headroom. The
+    // budget is effort-based but floored at 60s even on fast: 20s never
+    // completed a job, so fast turns paid a guaranteed timeout per model.
+    // opts.hordeQueueBudgetMs is a test override, not a user knob.
+    const queueBudgetMs = opts.hordeQueueBudgetMs ?? hordeQueueBudgetMs(opts.effort, opts.timeouts);
+    try {
+      opts.onProviderStatus?.({ status: attempt === 0 ? 'submitted' : 'resubmitted', budgetMs: queueBudgetMs });
+    } catch { /* display only */ }
+    try {
+      opts.onHordeJob?.({ jobId: id, status: attempt === 0 ? 'submitted' : 'resubmitted', provider: model.provider, modelId: model.id, budgetMs: queueBudgetMs });
+    } catch { /* diagnostics only */ }
+    const polled = await pollSubmittedHordeJob(statusUrl, winHeaders, prompt, queueBudgetMs, opts.signal, opts.onProviderStatus);
+    if (polled.reply) return polled.reply;
+    if (polled.unusable && attempt === 0) {
+      try { opts.onProviderStatus?.({ status: 'resubmit' }); } catch { /* display only */ }
+      continue;
+    }
+    if (polled.unusable) throw new Error(`Horde: ${polled.unusable}.`);
+    // Queue timeout. Marked non-retryable: the job was never picked, so a
+    // resubmit lands at the back of the same anonymous backlog and the chain
+    // would pay this poll budget a second time for the same timeout. The
+    // chain moves on to another uncensored route instead — and the job id
+    // rides on the error, so the second-chance pass can resume polling
+    // this same job (keeping its queue position) once the other routes
+    // have had their turn.
+    throw hordeQueueTimeoutError(id, polled?.elapsedMs);
+  }
+  throw new Error('Horde: queue rejected the job.');
+}
+
+/* ---------- Hugging Face, error-inbox catalog shape — text-only, keyless ---------- */
+
+/**
+ * Mirrors error-inbox's huggingfaceChat adapter (lib/llm/adapters.ts)
+ * exactly: same endpoint, same { inputs, parameters } body, same optional
+ * bearer (HF_TOKEN / HUGGINGFACE_API_KEY upgrade the quota; the call works
+ * with neither set), same generated_text parsing. Two deliberate
+ * differences, both for chat use: max_new_tokens is 1024 instead of 512,
+ * and the echoed prompt is stripped off generated_text (the text-generation
+ * API returns prompt + completion; error-inbox only keeps the last 2000
+ * chars, which for a chatbot would read as the conversation repeated back).
+ */
+async function callHuggingFaceEI(model, messages, env, protocol = '', opts = {}) {
+  const policy = policyFor(opts, env);
+  const headers = { 'Content-Type': 'application/json' };
+  const tok = env.HF_TOKEN || env.HUGGINGFACE_API_KEY;
+  if (tok) headers.Authorization = `Bearer ${tok}`;
+  // Same short brief as Horde: these checkpoints answer the loudest text in
+  // the prompt, and the full Termux notes are not what was asked for.
+  const transcript = toTextTranscript(messages);
+  const inputs = transcriptToPrompt({
+    ...transcript,
+    system: compactTaskSystem(transcript.system, TEXT_SYSTEM_PROMPT) + protocol,
+  });
+
+  const res = await fetchWithTimeout(`${urlFor(model, env)}/${model.id}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ inputs, parameters: { max_new_tokens: 1024 } }),
+    signal: opts.signal,
+  }, policy.connectMs, { policy, signal: opts.signal, onRetry: opts.onRetry, label: 'Hugging Face' });
+
+  if (!res.ok) {
+    throw new Error(`Hugging Face ${res.status}: ${(await readErrorBody(res, policy, opts)).slice(0, 300)}`);
+  }
+  const d = await readJsonBody(res, policy, opts, 'Hugging Face').catch(() => null);
+  if (d?.error) throw new Error(`Hugging Face: ${renderError(d.error).slice(0, 300)}`);
+  let text = Array.isArray(d) ? d[0]?.generated_text : d?.generated_text;
+  if (typeof text !== 'string' || !text) throw new Error('Hugging Face: empty response');
+  if (isDegenerateRepeat(text)) throw new Error('Hugging Face: degenerate repetition');
+  if (text.startsWith(inputs)) text = text.slice(inputs.length);
+  text = cutAtNextTurn(stripThinking(text).replace(/^(assistant|model)\s*:\s*/i, ''));
+  return { text: text.slice(0, 8000), toolCalls: [], assistantMessage: { role: 'assistant', content: text }, textMode: true };
+}
+
+/* ---------- Venice guest (workers/venice-guest) — text-only, keyless ---------- */
+
+/** One Venice guest call takes about a minute (browser launch + page boot
+ *  + reply), so the timeout is generous: a short one would burn the
+ *  guest's daily budget on a call that was still working. */
+export const VENICE_GUEST_TIMEOUT_MS = 240_000;
+/** The Worker rejects prompts over 12,000 chars; stay under it. */
+export const VENICE_GUEST_PROMPT_CHARS = 11_000;
+
+/**
+ * Venice's public guest chat via the venice-guest Worker: the Worker mints
+ * the guest in Cloudflare Browser Rendering and chats on the agent page.
+ * The endpoint takes one rendered prompt (the full transcript, like
+ * Horde) and returns the reply text. Text-only: the reply goes through
+ * the text tool protocol in complete(), so <tool_call> blocks still
+ * become real tool calls.
+ *
+ * A spent daily budget comes back as { ok: false, capped: true } and
+ * throws with capped set, so the failover chain can tell a spent budget
+ * (try another backend) from a broken endpoint.
+ */
+async function callVeniceGuest(model, messages, env, protocol = '', opts = {}) {
+  // VENICE_GUEST_ENDPOINT overrides the baked-in default URL (model.url).
+  const endpoint = String(env.VENICE_GUEST_ENDPOINT || model.url || '').replace(/\/$/, '');
+  if (!endpoint) throw new Error('Venice guest: no endpoint configured (set VENICE_GUEST_ENDPOINT).');
+  // A spent daily budget parks the route across restarts: no request is
+  // sent at all while the persisted park runs, so re-walks, outage
+  // cycles and fresh sessions cannot burn browser launches (or credits)
+  // re-asking a capped route. The chain walks on to Horde.
+  const parkedMs = veniceGuestParkRemainingMs(readVeniceGuestState({ env }));
+  if (parkedMs > 0) {
+    const until = Date.now() + parkedMs;
+    const err = new Error(
+      `Venice guest: daily guest credits spent; parked until ${new Date(until).toISOString()} (no request sent).`);
+    err.capped = true;
+    err.cappedUntil = until;
+    throw err;
+  }
+  const prompt = veniceGuestPrompt(messages, protocol, TEXT_SYSTEM_PROMPT);
+  // A steady generic browser UA: Cloudflare in front of workers.dev
+  // answers a bare Node/python UA with 403 "error code: 1010" before the
+  // Worker ever runs (probed 2026-12-17), which read as "venice guest
+  // doesn't even work". Same endpoint, same shared budget — this names
+  // no app and rotates nothing. Untrackable mode replaces it with the
+  // session device identity in the proxy layer, held steady as always.
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'User-Agent': GENERIC_USER_AGENT,
+  };
+  if (env.VENICE_GUEST_ACCESS_CODE) headers.Authorization = `Bearer ${env.VENICE_GUEST_ACCESS_CODE}`;
+  let res;
+  try {
+    // maxAttempts 1: the shared HTTP layer otherwise retries a timeout,
+    // a dropped socket or a 429/5xx up to four times, and every retry
+    // is another POST that can spend another guest credit. One attempt
+    // per chain attempt, ever — the failover park is the retry policy.
+    res = await fetchWithTimeout(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ prompt }),
+      signal: opts.signal,
+    }, VENICE_GUEST_TIMEOUT_MS, { label: 'Venice guest', maxAttempts: 1, retryStatuses: false });
+  } catch (err) {
+    // A caller abort spent nothing we can prove; anything else is the
+    // broken reason doctor shows without probing.
+    if (!err?.aborted && err?.name !== 'AbortError') {
+      recordVeniceGuestState({ state: 'broken', reason: String(err?.message || err).slice(0, 200) }, { env });
+    }
+    throw err;
+  }
+  const rawBody = await res.text().catch(() => '');
+  let data = {};
+  try { data = JSON.parse(rawBody); } catch { /* non-JSON: Cloudflare edge page */ }
+  const fail = (message, { capped = false, rateLimited = false, status = null } = {}) => {
+    const err = new Error(message);
+    if (status) err.status = status;
+    if (capped) {
+      err.capped = true;
+      err.cappedUntil = veniceGuestCapUntil();
+      recordVeniceGuestState({ state: 'capped', reason: message, cappedUntil: err.cappedUntil }, { env });
+    } else if (rateLimited) {
+      err.rateLimited = true;
+      recordVeniceGuestState({ state: 'broken', reason: message }, { env });
+    } else {
+      recordVeniceGuestState({ state: 'broken', reason: message }, { env });
+    }
+    return err;
+  };
+  if (!res.ok) {
+    const detail = String(data?.error || rawBody || '').trim().slice(0, 200);
+    const capped = data?.capped === true || isVeniceGuestCapText(detail);
+    const rateLimited = res.status === 429 || data?.rateLimited === true;
+    const hint = res.status === 401 || res.status === 403
+      ? ' (access code mismatch or the endpoint blocked the request; check VENICE_GUEST_ACCESS_CODE)'
+      : '';
+    throw fail(`Venice guest: HTTP ${res.status}${detail ? ` — ${detail}` : ''}${hint}`,
+      { capped, rateLimited, status: res.status });
+  }
+  if (!data?.ok) {
+    const detail = String(data?.error || 'endpoint returned no reply').slice(0, 200);
+    const capped = data?.capped === true || isVeniceGuestCapText(detail);
+    const rateLimited = data?.rateLimited === true || /rate.?limit|too many (?:launches|requests)/i.test(detail);
+    throw fail(`Venice guest: ${detail}`,
+      { capped, rateLimited, status: rateLimited ? 429 : null });
+  }
+  let text = String(data.text || '');
+  if (!text.trim()) throw fail('Venice guest: empty reply');
+  // The prompt that spends the last credit can come back as the cap
+  // notice itself when the Worker scraped it as the reply. That is a
+  // spent budget, not an answer: park for the day and walk on.
+  if (isVeniceGuestCapReply(text)) {
+    throw fail(`Venice guest: daily limit reached — ${text.trim().slice(0, 160)}`, { capped: true });
+  }
+  // The guest model can echo the prompt instead of answering it: keep
+  // only the answer after the last assistant header, and fail the turn
+  // (so the chain moves on) when the echo carries no answer at all.
+  const stripped = stripVeniceGuestEcho(text, prompt);
+  if (stripped === null) throw fail('Venice guest: reply echoed the prompt with no answer');
+  text = stripped;
+  recordVeniceGuestState({ state: 'ready' }, { env });
+  return { text, toolCalls: [], assistantMessage: { role: 'assistant', content: text }, textMode: true };
+}
+
+/* ---------- dispatch ---------- */
+
+/**
+ * `extraTools` carries MCP tools, already in this model's wire format. Only
+ * the two tool-calling paths receive them: Gemini, Cohere and Horde are
+ * text-only here, so passing tools they can't use would just waste tokens.
+ */
+/**
+ * Did a small worker stop at a plan instead of acting or answering?
+ *
+ * Live 2026-11-23, with the tool brief in the prompt, a Horde worker answered a
+ * script request with just "I'll write the script and save it to your home
+ * directory." — no call, no code — and another with "I'll help you create a
+ * Python script… Let me first check what tools are available". Neither is an
+ * answer, and the turn cannot continue from it. Such a reply is worth one
+ * retry with no tool list in the prompt, where these workers do answer.
+ *
+ * Kept narrow on purpose: a short first-person intent line, with no code and
+ * no tool call. Anything longer, or with a fence/block in it, is left alone.
+ */
+export function isStalledPreamble(text) {
+  const t = String(text ?? '').trim();
+  if (!t || t.length > 400) return false;
+  if (t.includes('```') || t.includes('<tool_call>')) return false;
+  return /^(?:sure[,:.! ]+)?(?:i'll|i will|let me|i'm going to|i am going to|i can|okay[,:.! ]+(?:i'll|let me|i can))\b/i.test(t);
+}
+
+export async function complete(model, messages, env = process.env, extraTools = [], opts = {}) {
+  // The text tool protocol for providers without native function calling.
+  // Empty when baseTools is false (the hosted chatbot): there are no phone
+  // tools to run there, and applyTextProtocol won't parse calls anyway, so
+  // describing tools would only produce <tool_call> text on screen.
+  //
+  //
+  // It is never dropped because of what the prompt looks like: a phone agent
+  // that answers "search the web for X" with "I can't browse" because the
+  // tool list was gated out is worse than one that rambles. A worker that
+  // stalls on a plan instead (isStalledPreamble) gets one retry without the
+  // brief, and that costs nothing when the first reply was fine.
+  extraTools = scoped(extraTools, opts);
+  // A turn interrupted mid-batch leaves unanswered tool_calls (or orphan
+  // results) in history; native routes 400 that on every attempt, which
+  // reads as every model unavailable. Repair pairing before any dispatch
+  // so one interrupted turn cannot poison the rest of the session.
+  messages = repairToolPairing(messages);
+  if (opts.allowedTool) {
+    messages = messages.map(m => m.role === 'system' && typeof m.content === 'string'
+      ? { ...m, content: m.content + TOOL_SCOPE_NOTE } : m);
+  }
+  const protocol = opts.baseTools === false ? '' : scopedTextProtocol(extraTools, opts);
+  // Horde and HF are the small-model routes: they get the trimmed protocol.
+  const toolBrief = opts.baseTools === false ? '' : textBrief(extraTools, opts);
+  let reply;
+  // Bro is OpenAI-shaped, but its gateway ignores the `tools` field, so
+  // native function calling can never come back through it. Force the
+  // text protocol (same as Horde): the model gets the <tool_call>
+  // instructions in the system prompt and applyTextProtocol turns its
+  // text back into real tool calls. Without this Bro would be chat-only.
+  if (model.provider === 'bro') {
+    reply = await callOpenAIShaped(model, messages, env, extraTools, { ...opts, textMode: true });
+    return applyTextProtocol(reply, opts);
+  }
+  switch (model.auth) {
+    case 'anthropic':
+      reply = await callAnthropic(model, messages, env, extraTools, opts);
+      break;
+    case 'gemini':
+      reply = await callGemini(model, messages, env, protocol, opts);
+      break;
+    case 'cohere':
+      reply = await callCohere(model, messages, env, protocol, opts);
+      break;
+    case 'horde': {
+      // A resumed job keeps its queue position: the failover chain hands
+      // back the id of a job this turn already submitted, and polling it
+      // again is the only Horde retry that does not go to the back of the
+      // queue. No probe, no fresh submit — resumeHordeJob polls only.
+      if (opts.resumeHordeJobId) {
+        reply = await resumeHordeJob(model, messages, env, toolBrief, opts.resumeHordeJobId, opts);
+        break;
+      }
+      // Text-only routes get the short brief, and only when tools are on.
+      reply = await callHorde(model, messages, env, toolBrief, opts);
+      // A worker that answered with only a plan gets one retry. Keep the
+      // tool list: the old rescue stripped it, silently turning a coding
+      // agent into chat-only precisely when the model needed a tool.
+      if (toolBrief && isStalledPreamble(reply.text)) {
+        try { opts.onProviderStatus?.({ status: 'rescue' }); } catch { /* display only */ }
+        const retry = [...messages, {
+          role: 'user',
+          content: opts.allowedTool ? 'Use an exact tool from the active tool list if needed. If it is unavailable, say so. Do not claim a tool ran.' : 'You described what you will do, but performed no action. If the task needs a file, shell command, browser or scan, send a single real <tool_call>{"name":"list_dir","args":{"path":"."}}</tool_call> (choose the appropriate available tool) and stop. Do not claim a tool ran. If this is only a question, give the answer now.',
+        }];
+        const rescued = opts.effort === 'fast' ? null : await callHorde(model, retry, env, toolBrief, opts).catch(() => null);
+        if (rescued?.text && !isStalledPreamble(rescued.text)) reply = rescued;
+      }
+      break;
+    }
+    case 'hf':
+      reply = await callHuggingFaceEI(model, messages, env, toolBrief, opts);
+      break;
+    case 'venice-guest': {
+      reply = await callVeniceGuest(model, messages, env, toolBrief, opts);
+      break;
+    }
+    default:
+      reply = await callOpenAIShaped(model, messages, env, extraTools, opts); // 'bearer' | 'none'
+  }
+  return applyTextProtocol(reply, opts);
+}
+
+/**
+ * Turn <tool_call> blocks in a reply's text into real toolCalls. Runs on
+ * every reply that came back without native calls — text-only providers,
+ * the text-mode retry, and native models that wrote the protocol anyway.
+ * The assistant message keeps the raw text (blocks included) so the next
+ * turn's history shows the model what it asked for; the calls carry
+ * textProtocol: true so appendToolResult answers them as text, never as
+ * an orphaned role:"tool" message.
+ */
+export function applyTextProtocol(reply, opts = {}) {
+  if (!reply || opts.baseTools === false) return reply;
+  if (Array.isArray(reply.toolCalls) && reply.toolCalls.length) return reply;
+  const raw = typeof reply.assistantMessage?.content === 'string' ? reply.assistantMessage.content : reply.text || '';
+  const { text, calls, errors, truncated } = parseTextToolCalls(raw);
+  if (!calls.length && !errors.length && !truncated) return reply;
+  const out = {
+    ...reply,
+    text,
+    toolCalls: calls,
+    textProtocol: true,
+    assistantMessage: { role: 'assistant', content: raw },
+  };
+  if (errors.length) out.textProtocolErrors = errors;
+  // Name the call the model was probably trying to make, so the turn
+  // loop's retry can tell it which call to re-send. Only a known tool
+  // name is ever attached — never the raw malformed text.
+  const intended = intendedToolName(errors);
+  if (intended) out.textProtocolIntendedTool = intended;
+  // An unclosed <tool_call> block means the generation hit the token limit
+  // mid-call. The turn loop asks the model to continue in smaller pieces
+  // instead of running a partial call.
+  if (truncated) out.truncated = true;
+  return out;
+}
+
+/** Cut a completion-style generation where the model starts writing the
+ *  next turn (the user's, or a fresh assistant header) or fabricates a
+ *  tool result. Seen live 2026-11-22: a Horde worker answered and then
+ *  restarted the transcript on its own `### Assistant:` line. */
+export function cutAtNextTurn(text) {
+  const s = String(text ?? '');
+  const m = s.search(/\n#{0,3}\s*(?:User|Assistant|System):|<tool_result\b/);
+  const cut = m === -1 ? s : s.slice(0, m);
+  // A reply that opens on a fabricated header carries no answer before it.
+  return cut.replace(/^\s*#{0,3}\s*(?:User|Assistant|System):\s*/i, '').trim();
+}
+
+/**
+ * A worker that hands a slice of the prompt back, instead of continuing past
+ * it, produced no answer. Seen live on a cold Horde worker (2026-11-22): the
+ * "generation" was the prompt's own tail, which the agent then showed as the
+ * reply. Short strings are ignored — they would match common phrases.
+ */
+function isPromptEcho(text, prompt) {
+  const t = String(text || '').trim();
+  if (t.length < 120) return false;
+  return prompt.trim().startsWith(t) || prompt.includes(t);
+}
+
+/**
+ * A generation that keeps repeating itself has collapsed rather than answered.
+ *
+ * Seen live 2026-11-23: a Horde worker handed back its own system
+ * instructions four times over, in a loop, and the CLI showed that as a
+ * successful answer. Any answer that says the same long sentence three times
+ * is degenerate — resubmit instead of presenting it as the reply. Short
+ * phrase repeats ("very very", a bulleted list) are ignored: the sentence has
+ * to be real prose, and the whole reply has to be long enough for repetition
+ * to mean collapse.
+ */
+export function isDegenerateRepeat(text) {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (s.length < 300) return false;
+  const counts = new Map();
+  for (const part of s.split(/(?<=[.!?])\s+/)) {
+    const p = part.trim();
+    if (p.length < 20) continue;
+    const n = (counts.get(p) ?? 0) + 1;
+    if (n >= 3) return true;
+    counts.set(p, n);
+  }
+  return false;
+}
+
+/**
+ * The output-format rule for a text-protocol prompt. It travels with the tool
+ * protocol, in the system block: appended to the user's turn ("Respond with
+ * <tool_call> blocks, then stop") it became the thing a small worker answered,
+ * and the ask got nothing. Told to run `echo hi`, one worker replied
+ * "Understood. I will adhere to the new format from now on." (live 2026-11-23).
+ * Written with both branches so a plain question is still answerable in prose.
+ */
+export const TEXT_FORMAT_NUDGE =
+  '\n\nIf a tool is needed, respond with <tool_call> JSON blocks (one per call), then stop. ' +
+  'If not, answer the question directly in plain text.';
+
+/** Horde prompt: system + protocol, then as much recent transcript as fits
+ *  a ~4k-token context window. Keeps the newest turns, drops the oldest.
+ *  `systemOverride` swaps the caller's system message for a shorter one —
+ *  the text-protocol routes send TEXT_SYSTEM_PROMPT. */
+
+/**
+ * Newest transcript messages that fit `budget`, with the current request
+ * pinned. Newest-only keeping dropped the original ask after a few
+ * chunked append_file steps (each chunk + result is ~2-3k chars against
+ * an ~8k transcript budget), so the model finished the file from fading
+ * memory and shrank it to a stub. The latest plain user message — not a
+ * tool result, not a bracketed loop nudge — is the task spec; it stays,
+ * clipped to a bounded share of the budget, and the newest turns fill
+ * the rest in chronological order.
+ */
+function keptWithinBudget(messages, budget) {
+  let pinnedIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'user' || typeof m.content !== 'string') continue;
+    const text = m.content.trimStart();
+    if (text.startsWith('<tool_result') || text.startsWith('[')) continue;
+    pinnedIdx = i;
+    break;
+  }
+  const pinnedCap = Math.min(1600, Math.floor(budget * 0.35));
+  const pinned = pinnedIdx >= 0 && pinnedIdx < messages.length - 1
+    ? { ...messages[pinnedIdx], content: messages[pinnedIdx].content.slice(0, pinnedCap) }
+    : null;
+  const room = budget - (pinned ? pinned.content.length : 0);
+  const kept = []; // [index, message], newest first while filling
+  let used = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (pinned && i === pinnedIdx) continue;
+    const m = messages[i];
+    let content = m.content;
+    if (used + content.length > room) {
+      if (kept.length) break;
+      content = content.slice(-room); // the newest message alone is over budget
+    }
+    kept.push([i, { ...m, content }]);
+    used += content.length;
+  }
+  if (pinned) kept.push([pinnedIdx, pinned]);
+  return kept.sort((a, b) => a[0] - b[0]).map(([, m]) => m);
+}
+
+const HORDE_PROMPT_CHARS = 11_000;
+export function hordePrompt(messages, protocol = textProtocolPrompt(), systemOverride = null) {
+  const t = toTextTranscript(messages);
+  const system = (systemOverride == null ? t.system : compactTaskSystem(t.system, systemOverride)) + protocol;
+  const budget = Math.max(2000, HORDE_PROMPT_CHARS - system.length);
+  const kept = keptWithinBudget(t.messages, budget);
+  // The output-format rule rides with the protocol, BEFORE the transcript, so
+  // the last thing the model reads is the user's actual ask. It used to be
+  // appended to the user turn, and a worker answered the rule instead of the
+  // request: asked to run `echo hi`, it replied "Understood. I will adhere to
+  // the new format from now on. Please go ahead with your next request."
+  // (live 2026-11-23). Prose instead of a call is recoverable — the turn asks
+  // for a resend — but an acknowledgement is a dead turn with no answer in it.
+  const systemWithFormat =
+    system + (protocol.trim() && !system.includes(TEXT_FORMAT_NUDGE.trim()) ? TEXT_FORMAT_NUDGE : '');
+  return transcriptToPrompt({ system: systemWithFormat, messages: kept });
+}
+
+/**
+ * Venice guest prompt: the same content as hordePrompt, framed as one
+ * message to answer instead of a transcript to continue.
+ *
+ * The Venice guest chat is a chat UI, not a completion endpoint, and
+ * transcriptToPrompt ends with "### Assistant:" — a completion-style
+ * prompt that invites the model to continue the document. Seen live
+ * 2026-12-09: asked to reply "OK", the model echoed the system prompt
+ * and the whole conversation from the top, then wrote "Assistant:\nOK",
+ * and the CLI looped on the echo for 14 tool calls. So this renders
+ * instructions first, the earlier turns as context, and the last user
+ * turn as the ask, ending on an explicit instruction to reply — never
+ * on an assistant header. Same budget as Horde (the Worker caps prompts
+ * at 12,000 chars).
+ */
+export function veniceGuestPrompt(messages, protocol = textProtocolPrompt(), systemOverride = null) {
+  const t = toTextTranscript(messages);
+  const system = (systemOverride == null ? t.system : compactTaskSystem(t.system, systemOverride)) + protocol;
+  const systemWithFormat =
+    system + (protocol.trim() && !system.includes(TEXT_FORMAT_NUDGE.trim()) ? TEXT_FORMAT_NUDGE : '');
+  // Framing ("Conversation so far:", "Current request:", the closing
+  // instruction, role labels) rides on top of system+transcript, so
+  // reserve room for it: the rendered prompt must never cross the
+  // Worker's 12,000-char reject line, and a system block that alone
+  // busts the budget keeps its tail (the tool protocol lives there).
+  const framing = 400;
+  let systemBlock = systemWithFormat;
+  if (systemBlock.length > VENICE_GUEST_PROMPT_CHARS - framing - 500) {
+    systemBlock = systemBlock.slice(-(VENICE_GUEST_PROMPT_CHARS - framing - 500));
+  }
+  const budget = Math.max(500, VENICE_GUEST_PROMPT_CHARS - framing - systemBlock.length);
+  // keptWithinBudget pins the original ask: newest-only keeping dropped
+  // it after a few chunked append_file steps and the model shrank the
+  // file to a stub from fading memory.
+  const kept = keptWithinBudget(t.messages, budget);
+  const lines = [];
+  if (systemBlock.trim()) lines.push(systemBlock.trim());
+  const history = kept.slice(0, -1);
+  if (history.length) {
+    lines.push('', 'Conversation so far:');
+    for (const m of history) lines.push(`${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content}`);
+  }
+  const last = kept[kept.length - 1];
+  if (last) lines.push('', `Current request:\n${last.content}`);
+  lines.push('', 'Answer the current request directly. Do not repeat the conversation above, do not continue it as a document, and do not restate these instructions.');
+  const rendered = lines.join('\n');
+  // Belt and braces: history labels can still push past the cap on a
+  // long transcript. Trim from the history middle, never the closing
+  // instruction or the current request at the tail.
+  if (rendered.length <= VENICE_GUEST_PROMPT_CHARS) return rendered;
+  const tail = rendered.slice(-Math.floor(VENICE_GUEST_PROMPT_CHARS / 2));
+  const head = rendered.slice(0, VENICE_GUEST_PROMPT_CHARS - tail.length - 20);
+  return `${head}\n[...trimmed...]\n${tail}`;
+}
+
+/**
+ * A Venice guest reply that echoes the prompt back instead of answering
+ * it carries no answer: take what follows the last assistant header, so
+ * the "Assistant:\nOK" tail of an echo becomes just "OK". Returns null
+ * when there is nothing after the header (an echo with no answer at all).
+ * An echo is recognised by the reply containing one of the prompt's own
+ * structural markers ("Current request:", "### User:", "### Assistant:"):
+ * a genuine answer never contains them. The echo is fuzzy (the model
+ * restarts the system prompt mid-word), so no exact-substring match is
+ * used.
+ */
+export function stripVeniceGuestEcho(text, prompt = null) {
+  const raw = String(text ?? '');
+  // With the prompt in hand, an echo is provable: the reply reproduces
+  // long prompt lines verbatim (the closing instruction, system lines,
+  // the current request). A genuine answer that merely contains a
+  // "User:"/"Assistant:" example line is NOT an echo and must survive
+  // whole — the old marker-only rule cut such answers to their tail.
+  if (typeof prompt === 'string' && prompt) {
+    const promptLines = [...new Set(prompt.split('\n').map((l) => l.trim()).filter((l) => l.length >= 40))];
+    const reproduced = promptLines.filter((l) => raw.includes(l)).length;
+    const instruction = 'Answer the current request directly';
+    if (reproduced < 2 && !raw.includes(instruction)) return raw;
+  } else {
+    // No prompt (legacy callers/tests): structural markers only, and
+    // only when they open the reply or stack up like a transcript.
+    const markers = raw.match(/(?:^|\n)#{0,3}\s*(?:User|Assistant|System):|Current request:/gi) || [];
+    const opensWithMarker = /^\s*(?:#{0,3}\s*(?:User|Assistant|System):|Current request:)/i.test(raw);
+    if (!markers.length || (markers.length < 2 && !opensWithMarker)) return raw;
+  }
+  const re = /(?:^|\n)#{0,3}\s*Assistant:\s*/gi;
+  let last = -1;
+  let m;
+  while ((m = re.exec(raw)) !== null) last = m.index;
+  if (last === -1) {
+    // Echo with no assistant header: the answer, if any, follows the
+    // reproduced closing instruction line.
+    const marker = 'do not restate these instructions.';
+    const at = raw.lastIndexOf(marker);
+    if (at === -1) return null;
+    return raw.slice(at + marker.length).trim() || null;
+  }
+  const tail = raw.slice(last).replace(/^(?:\n)?#{0,3}\s*Assistant:\s*/i, '').trim();
+  return tail || null;
+}
+
+/** Error Inbox's small free models sometimes emit reasoning tags; strip them. */
+export function stripThinking(text) {
+  return String(text)
+    // Zero-width garbage prefix (demigod-goliath-120b live probes
+    // 2026-12-18/19: hundreds of U+200B/U+200C/U+200D before the
+    // real reply) and a stray closing think tag with no opener
+    // (GLM-Steam-320B: "</think><tool_call>...").
+    .replace(/[\u200b\u200c\u200d\ufeff]/g, '')
+    .replace(/^\s*<\/think>\s*/i, '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+    // Small free models also leak channel/eom framing tokens into prose
+    // ("<|channel|>thought", a stray "<channel|>" line, "<|eom|>"): drop the
+    // marker and its channel name, never the text that follows it.
+    // <|message|> and <|call|> are KEPT: they frame the channel-style
+    // tool call (to=functions.x <|message|>{...}<|call|>) that
+    // parseTextToolCalls understands, and stripping them here would
+    // destroy the call before the parser ever sees it. The parser
+    // removes leftovers from the visible text itself.
+    .replace(/<\|channel\|>[a-z_]*\s*/gi, '')
+    .replace(/<channel\|>\s*/gi, '')
+    .replace(/<\|eom\|>/gi, '')
+    .replace(/<\|(?!(?:message|call)\|)[^|\s]+\|>/g, '')
+    .trim();
+}
+
+/**
+ * Map one OpenAI-shaped tool call to { id, name, args }, repairing its JSON.
+ *
+ * A model that writes raw newlines into `arguments` (file content in
+ * write_file, a multi-line command) produces JSON no parser accepts. That
+ * used to be swallowed into `{}`, so the tool ran with no arguments and the
+ * model was never told its JSON was bad. Repair it here (lib/text-tools.mjs
+ * parseToolArgs), and write the repaired string back onto the stored call so
+ * the invalid version is not replayed from history on the next turn.
+ */
+function nativeToolCall(c) {
+  const raw = c?.function?.arguments;
+  const args = parseToolArgs(raw);
+  const fixed = args ? JSON.stringify(args) : null;
+  if (fixed && typeof raw === 'string' && fixed !== raw && c.function) c.function.arguments = fixed;
+  // Unparseable arguments must not become {}: the tool would then run with
+  // nothing, or fail on a field the model did send, and the model would never
+  // learn its JSON was bad. Keep the raw text (bounded) so the loop can ask
+  // for exactly one corrected call with a minimal valid example.
+  if (!args && typeof raw === 'string' && raw.trim()) {
+    return { id: c?.id, name: c?.function?.name ?? '', args: { _invalidJson: raw.slice(0, 600) } };
+  }
+  return { id: c?.id, name: c?.function?.name ?? '', args: args ?? {} };
+}
+
+/**
+ * Map one tool call to { id, name, args }, whatever shape it arrived in.
+ *
+ * Local completions already normalise through nativeToolCall, but a
+ * gateway reply is trusted as-is: a gateway returning OpenAI-shaped
+ * calls ({ function: { name, arguments } }) instead of the real
+ * gateway's { name, args } shape used to crash the turn loop on
+ * `call.args.path` — an uncaught TypeError, no file written, no clean
+ * error. Malformed entries become a nameless call with empty args, which
+ * the loop reports as "Unknown tool" instead of crashing.
+ */
+export function normalizeToolCall(c) {
+  if (!c || typeof c !== 'object') return { id: '', name: '', args: {} };
+  if (c.function && typeof c.function === 'object') return nativeToolCall(c);
+  // Unparseable string arguments keep the _invalidJson marker, exactly
+  // like the native path: silently becoming {} ran the tool with nothing
+  // and the model never learned its JSON was bad. An array is positional
+  // arguments, kept for the schema gate to map in order.
+  const args =
+    typeof c.args === 'string'
+      ? (parseToolArgs(c.args) ?? (!c.args.trim() ? {} : !c.args.trim().startsWith('{') ? c.args : { _invalidJson: c.args.slice(0, 600) }))
+    : c.args && typeof c.args === 'object' ? c.args
+    : {};
+  return { id: c.id ?? '', name: c.name ?? '', args };
+}
+
+/** Append a tool result in whichever format this model speaks. */
+export function appendToolResult(messages, model, call, result) {
+  if (call?.textProtocol) {
+    // Text-protocol calls have no provider-side id to answer, so the
+    // result goes back as text. Several results in a row merge into one
+    // user message (strict-alternation providers reject two in a row).
+    const block = formatToolResult(call.name, result);
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'user' && typeof last.content === 'string' && last.content.startsWith('<tool_result')) {
+      last.content += `\n\n${block}`;
+    } else {
+      messages.push({ role: 'user', content: block });
+    }
+    return messages;
+  }
+  if (model.auth === 'anthropic') {
+    messages.push({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: call.id, content: String(result) }],
+    });
+  } else {
+    messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: String(result) });
+  }
+  return messages;
+}
+
+/**
+ * Send a message through error-inbox's own public agent instead of calling a
+ * provider directly. This is error-inbox's real programmatic endpoint
+ * (app/api/v1/message/route.ts) — same brains as its in-app DM, chief
+ * delegation included. It does NOT accept a chosen model: error-inbox routes
+ * internally across its own pool, and does NOT run termux-code's local tools
+ * (read/write/edit/grep/bash) — it has its own, separate, server-side tools.
+ * Use this for "ask my error-inbox agent" rather than "edit files on my phone".
+ */
+export async function sendToErrorInbox(message, { agent, baseUrl, apiKey } = {}) {
+  const url = (baseUrl || process.env.ERROR_INBOX_URL || 'https://error-inbox.onrender.com').replace(/\/$/, '');
+  const key = apiKey || process.env.ERROR_INBOX_KEY;
+  if (!key) throw new Error('No Error Inbox API key set (ERROR_INBOX_KEY, an eibx_... token from its Settings page).');
+
+  const res = await fetchWithTimeout(`${url}/api/v1/message`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, agent }),
+  }, ERROR_INBOX_TIMEOUT_MS);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) throw new Error(data.error ? renderError(data.error) : `Error Inbox returned ${res.status}.`);
+  return data.reply;
+}
