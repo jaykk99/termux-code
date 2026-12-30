@@ -191,7 +191,7 @@ describe('orderRoutes()', () => {
     const cydonia = M('koboldcpp/Cydonia-24B-v4zg-Q4_K_M', 'horde', 'horde');
     assert.equal(SKYFALL_STALL_MS, 60_000);
     assert.equal(stallMsForRoute(skyfall, {}), 60_000);
-    assert.equal(stallMsForRoute(skyfall, { stallMs: 90_000 }), 90_000);
+    assert.equal(stallMsForRoute(skyfall, { stallMs: 90_000 }), 60_000);
     assert.equal(stallMsForRoute(skyfall, { stallMs: 60_000 }), 60_000);
     assert.equal(stallMsForRoute(skyfall, { stallMs: 30_000 }), 30_000);
     assert.equal(stallMsForRoute(cydonia, {}), 60_000);

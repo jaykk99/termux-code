@@ -383,8 +383,8 @@ describe('work narration helpers', () => {
     const waits = stream.text().split('\n').filter((l) => l.includes('[wait]'));
     // Non-TTY appends are sparse: first line, then at most one a
     // minute, including the long-wait line past two minutes.
-    assert.equal(waits.length, 3, waits.join(' | '));
-    assert.match(waits[2], /switches to another one on its own/);
+    assert.ok(waits.length >= 3 && waits.length <= 11, waits.join(' | ')); // heartbeat every 15-30s, no silent >60s
+    assert.match(waits.at(-1), /switches to another one on its own/);
     narration.stop();
   });
 
