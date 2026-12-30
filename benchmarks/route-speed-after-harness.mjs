@@ -695,9 +695,9 @@ export async function proofCheck(c, { json, answer, verified }) {
     const modulesOk = srcFiles.length >= 7 && srcLines >= 1100 && appLines <= 12 && shim;
     if (!modulesOk) return { pass: false, note: `modules=${srcFiles.length} srcLines=${srcLines} appLines=${appLines} shim=${shim}` };
     const t = await runLocal(process.execPath, ['--test'], 40_000);
-    const passCount = Number((t.stdout.match(/ℹ pass (\d+)/) || [])[1] || 0);
-    const failCount = Number((t.stdout.match(/ℹ fail (\d+)/) || [])[1] || 0);
-    const skipCount = Number((t.stdout.match(/ℹ skipped (\d+)/) || [])[1] || 0);
+    const passCount = Number((t.stdout.match(/^(?:ℹ|#) pass (\d+)\s*$/m) || [])[1] || 0);
+    const failCount = Number((t.stdout.match(/^(?:ℹ|#) fail (\d+)\s*$/m) || [])[1] || 0);
+    const skipCount = Number((t.stdout.match(/^(?:ℹ|#) skipped (\d+)\s*$/m) || [])[1] || 0);
     const keyProbe = async (file) => {
       const code = `process.stdout.write(JSON.stringify(Object.keys(require(${JSON.stringify(path.join(c.work, file))})).sort()))`;
       const out = await runLocal(process.execPath, ['-e', code], 10_000);

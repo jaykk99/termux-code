@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { stageBigPrompt, buildFileFocusPrompt } from '../lib/prompt-input.mjs';
-import { verifyPhase, runWithHardTimeout, readPhaseCheckpoint } from '../lib/phase-checkpoint.mjs';
+import { verifyPhase, runWithHardTimeout, readPhaseCheckpoint, tailOutput } from '../lib/phase-checkpoint.mjs';
 import { runTool, run } from '../lib/tools.mjs';
 import { checkNamedBuiltinImports, moduleExportNames } from '../lib/import-check.mjs';
 import { fallbackHookwatchServer } from '../lib/hookwatch-server-fallback.mjs';
@@ -149,6 +149,41 @@ test('P5 rejects a 1-byte index.html write as a stub and retries with the real d
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('gate output compaction keeps the exact failure line under Node 20 TAP', () => {
+  // Node 20 CI (non-TTY) reports TAP: the error line sits early in the
+  // diagnostic block and a long stack + summary follow it, so a plain
+  // last-700-chars tail dropped EXACT_TEST_FAILURE_42 from the retry
+  // prompt. The compacted gate output must keep it, within budget.
+  const frames = Array.from({ length: 14 }, (_, i) =>
+    `    at fn${i} (/home/runner/work/termux-code/termux-code/hookwatch/test/hookwatch.test.mjs:${100 + i}:13)`).join('\n');
+  const tap = [
+    'TAP version 13', '# Subtest: fails exactly', 'not ok 1 - fails exactly', '  ---',
+    '  duration_ms: 1.5',
+    "  location: '/home/runner/work/termux-code/hookwatch/test/hookwatch.test.mjs:3:1'",
+    "  failureType: 'testCodeFailure'", "  error: 'EXACT_TEST_FAILURE_42'",
+    "  code: 'ERR_TEST_FAILURE'", '  stack: |-', '    Error: EXACT_TEST_FAILURE_42',
+    frames, '  ...', '# Subtest: second', 'ok 2 - second', '1..2',
+    '# tests 2', '# suites 0', '# pass 1', '# fail 1', '# cancelled 0',
+    '# skipped 0', '# todo 0', '# duration_ms 123.4',
+  ].join('\n');
+  const out = tailOutput(tap, '', 700);
+  assert.ok(out.length <= 700, `within budget, got ${out.length}`);
+  assert.match(out, /EXACT_TEST_FAILURE_42/);
+  assert.match(out, /not ok 1 - fails exactly/);
+  assert.match(out, /# fail 1/);
+
+  // Spec reporter shape, and a hung run whose marker precedes a flood:
+  // head + tail keeps the marker when there is no failure line.
+  const spec = ['✖ fails exactly (1ms)', 'ℹ tests 2', 'ℹ pass 1', 'ℹ fail 1',
+    '✖ failing tests:', '  Error: EXACT_TEST_FAILURE_42', frames].join('\n');
+  assert.match(tailOutput(spec, '', 700), /EXACT_TEST_FAILURE_42/);
+  const flood = `PENDING_OUTPUT_MARKER_123\n${Array.from({ length: 200 }, (_, i) => `noise ${i} ${'x'.repeat(40)}`).join('\n')}`;
+  const flooded = tailOutput(flood, '', 700);
+  assert.ok(flooded.length <= 700);
+  assert.match(flooded, /PENDING_OUTPUT_MARKER_123/);
+  assert.match(flooded, /noise 199/);
 });
 
 test('P4 hang gate captures pending output, kills the child group, and puts the exact failure in the retry prompt', async () => {
