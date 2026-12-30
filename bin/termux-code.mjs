@@ -3082,6 +3082,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         : `skipping ${skippedRoute}: ${skipReason}`);
     } else if (event.type === 'catalogue-refresh') {
       workStatus.waiting('refreshing the free model list');
+    } else if (event.type === 'waiting') {
+      workStatus.waiting(event.line || 'waiting on a model');
+      narration.note?.(event.line || 'Still working: waiting on a model.');
     }
     if (!agent.verbose) {
       startWorkWait();
@@ -16590,9 +16593,16 @@ async function main(workspaceOverride = null) {
           },
         ),
         {
-          ms: waitForCall().ms,
-          ceilingMs: waitForCall().ceilingMs,
+          ms: Math.min(waitForCall().ms, 120_000),
+          ceilingMs: Math.min(waitForCall().ceilingMs || 180_000, 180_000),
           parentSignal: activeTurnSignal ?? activeTurnAbort?.signal,
+          heartbeatMs: Math.min(30_000, Math.max(15_000, timeouts.heartbeatMs || 15_000)),
+          onHeartbeat: ({ elapsedMs, capMs }) => {
+            const line = `Still working: waiting on a model ${Math.round(elapsedMs/1000)}s, switches/fallback by ${Math.round(capMs/1000)}s if no answer.`;
+            if (typeof narrationOpts?.onProviderEvent === 'function') {
+              try { narrationOpts.onProviderEvent({ type: 'waiting', elapsedMs, capMs, line }); } catch {}
+            } else console.error(`  ${line}`);
+          },
         },
       );
       callOutcome = {
@@ -16621,7 +16631,7 @@ async function main(workspaceOverride = null) {
       // failed/stuck call, not a healthy queue wait, so its time still counts
       // against the task clock and the run stops instead of looping forever.
       const providerWaitEndedMs = sessionSwarmTiming.endProviderWait();
-      const excludedWaitMs = callOutcome?.err instanceof ProviderWaitLimitError ? 0 : providerWaitEndedMs;
+      const excludedWaitMs = callOutcome?.err instanceof ProviderWaitLimitError ? 0 : Math.min(providerWaitEndedMs, 60_000); // total task budget enforced: queue wait past 60s/step counts
       extendBuildClockBy(excludedWaitMs);
       // Per-call wait line (owner brief round 4): every model call prints
       // how long it waited and which route answered or why it failed.
