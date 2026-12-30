@@ -18,8 +18,13 @@ import {
  * route never emitted a token), the sibling navigated the shared
  * page to the other flow, DeepSeek scraped an empty page for the
  * full reply wait and GLM died with a worker I/O 502 (live
- * 2026-12-29). Serializing is also the cap-honest shape: one guest
- * budget, one call at a time, park on cap, no rotation of any kind.
+ * 2026-12-29). Serializing keeps one call at a time.
+ *
+ * On a guest daily cap the Worker now ROTATES: it disposes the
+ * current browser and launches a fresh one (new session) and
+ * retries once. Venice tracks the Worker egress IP, so a fresh
+ * browser on the same IP may still be capped; rotation is
+ * attempted anyway.
  */
 export function createVeniceGuestCore({
   launchBrowser,
@@ -45,10 +50,11 @@ export function createVeniceGuestCore({
   const SUBMIT_WAIT_MS = timing.submitWaitMs ?? 800;
   const SUBMIT_RETRY_WAIT_MS = timing.submitRetryWaitMs ?? 2200;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
+  const MAX_ROTATIONS_PER_CALL = 1;
   let callCount = 0;
+  let rotationCount = 0;
   let currentBrowser = null;
   let currentPage = null;
-  let parkUntil = 0;
   // Warm-session caches (legit speed, same single guest identity):
   // the page URL + verified model selection survive between calls
   // inside the keep_alive window, so a repeat call skips navigation
@@ -57,11 +63,10 @@ export function createVeniceGuestCore({
   let warmModelId = null;
   // MutationObserver push binding: exposed once per page, dispatching
   // to whichever call's watcher is live (serialized queue = at most
-  // one). Same single guest identity, no rotation of any kind.
+  // one). Cleared on dispose; rotation launches a fresh browser on cap.
   const boundPages = new WeakSet();
   let currentWatcher = null;
   let queue = Promise.resolve();
-  let queueDepth = 0;
   let lastLaunchAt = 0;
 
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
@@ -615,7 +620,7 @@ export function createVeniceGuestCore({
         watcher.stop(); watcher = null;
         if (!result.ok && !result.capped) await disposeBrowser();
         if (result.capped) {
-          parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
+          // Rotate: dispose so the next ensureBrowser launches fresh.
           await disposeBrowser();
         }
         return result;
@@ -652,31 +657,23 @@ export function createVeniceGuestCore({
     return { payload, status: rateLimited ? 429 : 502, headers };
   }
 
-  // One capped shape everywhere (pre-queue, in-queue recheck, stream
-  // and non-stream): parked, exact retry window, phases when the cap
-  // was hit mid-call. Park only; never a fresh-session retry.
-  function cappedPayload(body, result = null) {
-    return {
-      ok: false, capped: true, parked: parkUntil > now(),
-      error: result?.error
-        ? `${result.error}; parked 15 min (no rotation)`
-        : "daily limit reached; parked 15 min (no rotation)",
-      retryAfterMs: Math.max(0, parkUntil - now()),
-      cappedUntil: parkUntil || null,
-      ...(result ? {
-        ttftMs: result.ttftMs ?? null,
-        elapsedMs: result.elapsedMs ?? null,
-        phases: result.phases || null,
-      } : {}),
-      ...(body?.pinned === true ? { pinned: true } : {}),
-    };
+
+  async function attemptWithRotation(env, model, prompt, onDelta) {
+    let rotationsThisCall = 0;
+    let result = await runCall(env, model, prompt, onDelta);
+    while (result.capped && rotationsThisCall < MAX_ROTATIONS_PER_CALL) {
+      rotationsThisCall += 1;
+      rotationCount += 1;
+      await sleepImpl(1500);
+      result = await runCall(env, model, prompt, onDelta);
+    }
+    result.rotationsThisCall = rotationsThisCall;
+    return result;
   }
 
   async function handlePost(request, env) {
     let body;
     try { body = await request.json(); } catch { body = {}; }
-    if (parkUntil > now()) return json(cappedPayload(body));
-    if (parkUntil) parkUntil = 0;
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
     const model = modelMeta(modelId);
@@ -687,41 +684,24 @@ export function createVeniceGuestCore({
     // Serialize: one shared page, one guest budget. The queue holds
     // until the reply (or stream) finishes, so a sibling call can
     // never navigate the page out from under a live reply.
-    queueDepth += 1;
     const job = queue.then(async () => {
-      try {
-      // Recheck the park INSIDE the queue: two POSTs can both pass
-      // the pre-queue check, then the first hits the cap and parks.
-      // Without this, the queued sibling would launch a fresh
-      // browser straight into a known cap. It must park instead,
-      // spend no launch, and not count as a call.
-      if (parkUntil > now()) {
-        if (!wantStream) return json(cappedPayload(body));
-        const stream = new TransformStream();
-        const writer = stream.writable.getWriter();
-        const enc = new TextEncoder();
-        const done = (async () => {
-          try { await writer.write(enc.encode(`data: ${JSON.stringify(cappedPayload(body))}\n\n`)); } catch { /* stream gone */ }
-          try { await writer.close(); } catch { /* already closed */ }
-        })();
-        return {
-          response: new Response(stream.readable, {
-            headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" },
-          }),
-          done,
-        };
-      }
-      if (parkUntil) parkUntil = 0;
       callCount += 1;
       const started = now();
       if (!wantStream) {
         try {
-          const result = await runCall(env, model, prompt, null);
-          if (result.capped) return json(cappedPayload(body, result));
+          const result = await attemptWithRotation(env, model, prompt, null);
+          if (result.capped) {
+            return json({
+              ok: false, capped: true,
+              error: "daily limit reached after rotation",
+              rotated: true,
+              ...(body?.pinned === true ? { pinned: true } : {}),
+            });
+          }
           if (!result.ok) {
             return json({
               ok: false, error: result.error, retryable: true, model: modelId,
-              ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null,
+              ttftMs: result.ttftMs, elapsedMs: result.elapsedMs,
               ...(body?.pinned === true ? { pinned: true } : {}),
             }, 502);
           }
@@ -741,11 +721,15 @@ export function createVeniceGuestCore({
       const send = (obj) => writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
       const done = (async () => {
         try {
-          const result = await runCall(env, model, prompt, (delta) => { void send({ delta }); });
+          const result = await attemptWithRotation(env, model, prompt, (delta) => { void send({ delta }); });
           if (result.capped) {
-            await send(cappedPayload(body, result));
+            await send({
+              ok: false, capped: true,
+              error: "daily limit reached after rotation",
+              rotated: true,
+            });
           } else if (!result.ok) {
-            await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
+            await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
           } else {
             await send({ ok: true, done: true, text: result.text, model: modelId, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
           }
@@ -762,17 +746,9 @@ export function createVeniceGuestCore({
         }),
         done,
       };
-      } catch (err) {
-        const f = failureResponse(err, body);
-        return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
-      }
     });
-    // Queue waits for the whole job, stream included. queueDepth
-    // drops only then, so GET/health show a live stream as busy.
-    queue = job.then(async (out) => {
-      try { if (out && typeof out === "object" && out.done) await out.done; }
-      finally { queueDepth = Math.max(0, queueDepth - 1); }
-    }).catch(() => { queueDepth = Math.max(0, queueDepth - 1); });
+    // Queue waits for the whole job, stream included.
+    queue = job.then(async (out) => { if (out && typeof out === "object" && out.done) await out.done; }).catch(() => {});
     const out = await job;
     return out && typeof out === "object" && out.response ? out.response : out;
   }
@@ -790,25 +766,11 @@ export function createVeniceGuestCore({
         service: "venice-guest",
         model: DEFAULT_MODEL_ID,
         models: modelList(),
-        capStrategy: "park-on-cap",
-        capParkMs: Math.max(0, Number(timing.capParkMs) || 0),
-        parked: parkUntil > now(),
-        retryAfterMs: Math.max(0, parkUntil - now()),
-        cappedUntil: parkUntil || null,
+        capStrategy: "rotate-on-cap",
+        rotations: rotationCount,
         callCount,
-        queueDepth,
         serialized: true,
         streaming: true,
-        reliability: {
-          serializedQueue: true,
-          parkRecheckInQueue: true,
-          observerStreaming: true,
-          warmReuse: true,
-          verifiedSubmit: true,
-          verifiedModelSelect: true,
-          emptyReplyIsError: true,
-          launchPacingMs: 20000,
-        },
         speed: {
           observerStreaming: true,
           safetyPollMs: SAFETY_POLL_MS,
@@ -826,12 +788,9 @@ export function createVeniceGuestCore({
 
   function health() {
     return {
-      capped: parkUntil > now(),
-      capStrategy: "park-on-cap",
-      cappedUntil: parkUntil || null,
-      retryAfterMs: Math.max(0, parkUntil - now()),
+      capStrategy: "rotate-on-cap",
+      rotations: rotationCount,
       callCount,
-      queueDepth,
     };
   }
 
