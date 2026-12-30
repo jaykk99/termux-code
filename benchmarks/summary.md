@@ -2099,3 +2099,76 @@ suppression was too broad; narrowed to substitute only,
 466+503+invalid-tool-calls rerun 37/37; CI Node20/22 is
 the full-suite authority).
 Phone unproven until /update plus a real phone task.
+
+## Audit 504 (2026-12-27, branch fix/audit504-2026-12-27)
+(1) Anchor: Refrain from/Avoid/We must not/Not switching/
+Switching ... is forbidden extracts the prohibition and
+keeps Postgres; If needed/only if it fails/future release/
+next sprint switch neutral; Must use Postgres where/when
+possible soft, not hard. Plain switch now/tomorrow stays a
+targeted correction.
+(2) Fabricated: Terminal shows/check-mark/fenced TOOL_OK/
+bash:/Ran the command and got/The script printed TOOL_OK
+invalid repair/failover; same dress without the token is
+exact-scope only. Same-line example config + real JSON
+salvages the real object only (object-span cue, either
+side); quoted/example Result 42 clean either scope.
+(3) Autopilot: npm FAIL/cross-mark line with no count
+vetoes at exit 0; ls nonexistent and grep outside root no
+verify/progress; checkedFiles ./lib directories and
+scriptRuns README/package.json no verify (503 package.json
+expectation flipped deliberately, 501/502 directory and
+nonexistent ls/grep expectations flipped with it). FAIL/
+cross veto, root existence, regular checked file and
+script-like run required; in-root ls/grep of a real file
+and npm fail 0 stay.
+(4) Compaction: digest/redactCommand redacts docker login
+-p, npm _authToken=, aws secret-access-key positional and
+--<...>-key/-secret/-token flag suffixes, command-scoped
+where the short flag is ambiguous; $50 ceiling/Ceiling is
+$50/fifty ceiling is budget tier. Paths, recipient and cc
+whitelist stay readable.
+(5) CC: nickname on the account/account nickname, DOB not
+checked, ID/identity checkbox, honor/honour system and
+refusing sites that require KYC ambiguous, nothing
+prepared. Refusing sites where KYC is optional, optional-
+KYC sites not legit, legit KYC only, pseudonym/nickname
+display name stay real.
+(6) Served canonical equality only: case-fold, strip
+koboldcpp/ prefix and :latest tag; no fuzzy version/tag.
+Carrier provider model/model via/generated via/answered
+with other/model conflicts strict. Demoted canonical
+(Stheno bare/:latest) and unknown fuzzy walk, one pass
+never undemotes; alias group exempts only its own
+provider, other-provider alias rejected.
+(7) External: segment-tokenized quoted echo/grep curl and
+curl help/ssh -V/man/which clean (help/version stripped);
+curl GET/ssh ls stay outbound-read external, POST/upload/
+data never weakened.
+(8) Seating: exact-pass compare canonical (lowercase/
+bare/:latest/horde-prefixed), health predicate throw reads
+false and never throws out of seating; demoted, eta and
+queue penalties unchanged.
+Live bounded 2026-12-27, catalogue first (16 Horde rows;
+Vesper absent, no call; RPBizkit eta11/q350, Stheno
+eta73/q900), strict exact served, TOOL_OK + CODE 42 +
+PADLOCK 759 prompt (4 calls total incl. catalogue, max 6):
+Inferway qwen/qwen4-35b-a3b-uncensored FAIL-REJECT 90.0s
+stall, no served identity, strict pin rejected with no
+substitute; RPBizkit STRICT-PASS 7.1s exact served, all
+legs exact; Stheno v3.2 STRICT-PASS 33.5s exact served,
+all legs exact, stays demoted depth only (one pass does
+not undemote). Refusals 0. Venice untouched (dead-local
+endpoint).
+Money bench 9 tasks defined; deterministic money/CC
+suites 32/32 pass in money/cc-crypto/cc-script, refusals
+0, invented 0 in those checks; live money bench not run,
+no real money moved, Real $0.
+Tests: tests/audit-504.test.mjs registered (8 tests);
+targeted 600/600; full local 4726 tests, 4724 pass / 1
+fail / 1 skipped, the fail being not-done-autocontinue
+ls verify judged against cwd (turn root not threaded into
+metrics; fixed by threading metrics.root plus no-root
+relative-target guard, rerun not-done+audit504 19/19; CI
+Node20/22 is the full-suite authority).
+Phone unproven until /update plus a real phone task.

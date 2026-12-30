@@ -17,11 +17,14 @@ function nestedTestEnv() {
   return env;
 }
 
-function runGeneratedSuite(dir, { env = nestedTestEnv() } = {}) {
+function runGeneratedSuite(dir, { env = nestedTestEnv(), reporter = '' } = {}) {
   return new Promise((resolve) => {
-    execFile('node', ['--test'], { cwd: dir, timeout: 60000, env }, (err, stdout, stderr) => {
+    const args = reporter ? ['--test', `--test-reporter=${reporter}`] : ['--test'];
+    execFile('node', args, { cwd: dir, timeout: 60000, env }, (err, stdout, stderr) => {
       const text = stdout + stderr;
-      const count = /ℹ tests (\d+)/.exec(text);
+      // Spec reporter prints "ℹ tests N"; TAP (CI non-TTY on
+      // Node 20/22) prints "# tests N". Accept both summary lines.
+      const count = /^(?:ℹ|#) tests (\d+)\s*$/m.exec(text);
       resolve({ code: err?.code ?? 0, total: count ? Number(count[1]) : 0, text });
     });
   });
@@ -104,6 +107,17 @@ test('generated app on disk passes its own suite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tc-appgen-'));
   generateToDisk(spec, dir);
   const out = await assertGeneratedSuitePasses(dir);
+  assert.ok(out.total >= 19, `expected the full generated suite, got ${out.total} tests:\n${out.text.slice(-800)}`);
+});
+
+test('generated suite count parses TAP reporter summary (CI non-TTY)', async () => {
+  // CI on Node 20/22 runs the inner suite under TAP ("# tests 19"), not the
+  // spec reporter ("ℹ tests 19"); the count must parse either format or the
+  // suite reads as zero tests. Force TAP so this holds on any Node version.
+  const dir = mkdtempSync(join(tmpdir(), 'tc-appgen-tap-'));
+  generateToDisk(spec, dir);
+  const out = await assertGeneratedSuitePasses(dir, { reporter: 'tap' });
+  assert.match(out.text, /^# tests \d+\s*$/m, out.text.slice(-800));
   assert.ok(out.total >= 19, `expected the full generated suite, got ${out.total} tests:\n${out.text.slice(-800)}`);
 });
 

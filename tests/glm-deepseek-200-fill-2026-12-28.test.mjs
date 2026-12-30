@@ -41,9 +41,14 @@ import {
 async function withTempEnv(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tc-fill-cap-'));
   const caps = path.join(dir, 'caps.json');
-  const env = { ...process.env, TERMUX_CODE_NO_SIGNUP_CAPS_FILE: caps };
+  // Isolate the live-task lock too: the default lock path is shared via
+  // os.tmpdir(), so a parallel test file's one-shot CLI (CI concurrency 4)
+  // holding it makes every filler call yield and completed come back 0.
+  const env = { ...process.env, TERMUX_CODE_NO_SIGNUP_CAPS_FILE: caps, TERMUX_CODE_LIVE_TASK_LOCK: path.join(dir, 'live-task.lock') };
   const prev = process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE;
+  const prevLock = process.env.TERMUX_CODE_LIVE_TASK_LOCK;
   process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE = caps;
+  process.env.TERMUX_CODE_LIVE_TASK_LOCK = env.TERMUX_CODE_LIVE_TASK_LOCK;
   delete env.TERMUX_CODE_HORDE_GLM_LEDGER_FILE;
   delete env.TERMUX_CODE_OVH_PACE_MS;
   delete env.TERMUX_CODE_HORDE_GLM_CONCURRENCY;
@@ -53,6 +58,8 @@ async function withTempEnv(fn) {
   } finally {
     if (prev === undefined) delete process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE;
     else process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE = prev;
+    if (prevLock === undefined) delete process.env.TERMUX_CODE_LIVE_TASK_LOCK;
+    else process.env.TERMUX_CODE_LIVE_TASK_LOCK = prevLock;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }

@@ -1747,7 +1747,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   delete metrics.wallBudgetReached;
   delete metrics.budgetResume;
   delete metrics.budgetLimitMs;
-  Object.assign(metrics, { completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: carriedChecks, summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
+  // Audit 504: thread the turn root so recorded ls/grep checks bind to it.
+  Object.assign(metrics, { root: root || null, completionCalls: 0, toolResults: 0, verification: 'not_run', stopReason: 'incomplete', summaryFiles: [], summaryChecks: carriedChecks, summaryPlan: [], summaryPrinted: false, reportSteps: [], reportRoutes: [], reportSideWork: [], reportStartedAt: Date.now(), pathMisses: [], pathMissCount: 0, argRepairs: [], searchGap: null, fileLines: {}, routesUsed: [] });
   if (resumedTask?.realTx && typeof resumedTask.realTx === 'object') {
     metrics.realTx = { ...resumedTask.realTx };
   }
@@ -6645,12 +6646,16 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                   if (capTimer) clearTimeout(capTimer);
                   capTimer = null;
                   if (timersPaused) return;
+                  // Ref'd on purpose: cap/global timers are the only
+                  // rejecters racing a route that never answers; unref'd,
+                  // the event loop can resolve with the race still pending
+                  // (CI cancelledByParent). Cleared in the finally below
+                  // and on pause, so they never outlive the call.
                   capTimer = setTimeout(() => {
                     const e = new Error(`model call cap ${Math.round(callCapMs / 1000)}s reached`);
                     e.code = 'MODEL_CALL_CAP'; e.capMs = callCapMs;
                     capReject?.(e);
                   }, Math.max(50, callCapMs + 150));
-                  capTimer.unref?.();
                 };
                 const armGlobalTimer = () => {
                   if (globalTimer) clearTimeout(globalTimer);
@@ -6662,7 +6667,6 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
                     e.code = 'BUILD_BUDGET';
                     globalReject?.(e);
                   }, Math.max(1, deadlineMs - Date.now() + 10));
-                  globalTimer.unref?.();
                 };
                 try {
                   const races = [
@@ -15417,10 +15421,15 @@ async function main(workspaceOverride = null) {
   const armBuildBudgetTimer = () => {
     pauseBuildBudgetTimer();
     if (!Number.isFinite(activeBuildDeadlineMs) || !oneShotCtl) return;
+    // Ref'd on purpose (same class as cap/global timers above): this is
+    // the deadline aborter for the awaited one-shot turn; unref'd, a
+    // never-answering route with no other ref'd handles lets the event
+    // loop resolve before the budget fires. Cleared by
+    // pauseBuildBudgetTimer on re-arm, provider wait, and in the
+    // one-shot finally, so it never outlives the turn.
     buildBudgetTimer = setTimeout(() => {
       try { oneShotCtl.abort(new Error('build wall-clock budget reached')); } catch { /* already aborted */ }
     }, Math.max(0, activeBuildDeadlineMs - Date.now()));
-    buildBudgetTimer.unref?.();
   };
   // Provider queue wait is not task time: shift the wall deadline, the
   // runTurn deadline/proof-window, and the abort timer by the wait just spent.
@@ -17484,7 +17493,9 @@ async function main(workspaceOverride = null) {
           finishOneShot(1);
         });
       }, Math.max(0, activeBuildDeadlineMs - Date.now() + 3000));
-      budgetExitTimer.unref?.();
+      // Ref'd for the same reason as buildBudgetTimer: the forced-exit
+      // backstop must fire even if nothing else holds the loop. Cleared
+      // in finishOneShot and by pauseBuildBudgetTimer (one-shot finally).
     };
     if (buildDeadlineMs !== null) {
       rescheduleBudgetExitTimer = armBudgetExitTimer;

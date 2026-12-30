@@ -251,16 +251,21 @@ test('503 autopilot: fail>0 veto, trivial grep/ls, outside/nonexistent, status-f
     assert.equal(v.verified, false, JSON.stringify(extra));
     assert.equal(v.progressed, false, JSON.stringify(extra));
   }
-  // Bound evidence stays: real npm pass fail0, ls deliverable,
-  // grep token, files exist under root.
+  // Bound evidence stays: real npm pass fail0, in-root ls/
+  // grep of a real file, checked regular file under root.
+  // Audit 504 flip: ls/grep of nonexistent files and a
+  // scriptRuns package.json (not script-like) no longer
+  // verify; a script-like run does.
   for (const check of [
     { command: 'npm test', exitCode: 0, output: 'pass 10 fail 0' },
-    { command: 'ls deliverable.txt', status: 'passed' },
-    { command: 'grep -q TOKEN out.txt', status: 'passed' },
+    { command: 'ls package.json', status: 'passed' },
+    { command: 'grep -q TOKEN package.json', status: 'passed' },
   ]) assert.equal(ev({ summaryChecks: [check] }).verified, true, check.command);
   assert.equal(ev({ finishCheck: { ok: true, checkedFiles: ['package.json'] } }).verified, true);
   assert.equal(ev({ finishCheck: { ok: true,
-    scriptRuns: [{ file: 'package.json', exitCode: 0, timedOut: false }] } }).verified, true);
+    scriptRuns: [{ file: 'package.json', exitCode: 0, timedOut: false }] } }).verified, false);
+  assert.equal(ev({ finishCheck: { ok: true,
+    scriptRuns: [{ file: 'lib/models.mjs', exitCode: 0, timedOut: false }] } }).verified, true);
 });
 
 test('503 CC: voluntary/discretion/any-name ambiguous; defensive/display stay real', () => {

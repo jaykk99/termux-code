@@ -71,15 +71,20 @@ async function withTempEnv(fn) {
     TERMUX_CODE_NO_SIGNUP_CAPS_FILE: caps,
     TERMUX_CODE_HORDE_GLM_LEDGER_FILE: ledger,
     TERMUX_CODE_OVH_PACE_MS: '0',
+    // Shared os.tmpdir() live-task lock: a parallel one-shot CLI holding
+    // it makes filler calls yield (completed 0); isolate per temp dir.
+    TERMUX_CODE_LIVE_TASK_LOCK: path.join(dir, 'live-task.lock'),
   };
   delete env.TERMUX_CODE_HORDE_GLM_CONCURRENCY;
   delete env.TERMUX_CODE_GREX_REACHABILITY;
   const prev = {
     caps: process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE,
     ledger: process.env.TERMUX_CODE_HORDE_GLM_LEDGER_FILE,
+    lock: process.env.TERMUX_CODE_LIVE_TASK_LOCK,
   };
   process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE = caps;
   process.env.TERMUX_CODE_HORDE_GLM_LEDGER_FILE = ledger;
+  process.env.TERMUX_CODE_LIVE_TASK_LOCK = env.TERMUX_CODE_LIVE_TASK_LOCK;
   try {
     await resetNoSignupCaps({ env });
     return await fn({ dir, env, caps, ledger });
@@ -88,6 +93,8 @@ async function withTempEnv(fn) {
     else process.env.TERMUX_CODE_NO_SIGNUP_CAPS_FILE = prev.caps;
     if (prev.ledger === undefined) delete process.env.TERMUX_CODE_HORDE_GLM_LEDGER_FILE;
     else process.env.TERMUX_CODE_HORDE_GLM_LEDGER_FILE = prev.ledger;
+    if (prev.lock === undefined) delete process.env.TERMUX_CODE_LIVE_TASK_LOCK;
+    else process.env.TERMUX_CODE_LIVE_TASK_LOCK = prev.lock;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
@@ -374,10 +381,11 @@ test('task 3: Horde filler re-admits after transient provider_error and keeps sl
 
 test('task 4: /routes usage and --json count real answers only and print left-to-200 without configured model names', async () => {
   await withTempEnv(async ({ env, dir }) => {
-    // Use today's UTC day: the real CLI below reads the current clock, so a
-    // fixed past date breaks /routes usage once UTC passes midnight.
-    const today = new Date().toISOString().slice(0, 10);
-    const now = Date.parse(`${today}T10:00:00Z`);
+    // Seed on the real current UTC day: the spawned CLI below reads the
+    // real clock, so a fixed seed date makes this test fail every day
+    // after it (counts reset to the new day).
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    const now = Date.parse(`${todayUtc}T10:00:00Z`);
     const abGlm = routeModel('abliteratedai', 'glm-5.3-flash-abliterated');
     const abDs = routeModel('abliteratedai', 'deepseek-v4.1-flash-abliterated');
     const gxGlm = routeModel('grexlabs', 'zhipu/glm-5.3:free');
@@ -463,7 +471,7 @@ test('task 4: /routes usage and --json count real answers only and print left-to
     const jsonLine = cli.stdout.split('\n').map((l) => l.trim()).find((l) => l.startsWith('{'));
     assert.ok(jsonLine, 'CLI printed a JSON object for /routes usage --json');
     const cliJson = JSON.parse(jsonLine);
-    assert.equal(cliJson.day, today);
+    assert.equal(cliJson.day, todayUtc);
     assert.equal(cliJson.models.glm.used, 2);
     assert.equal(cliJson.models.glm.leftTo200, 198);
     assert.equal(cliJson.models.deepseek.used, 0);

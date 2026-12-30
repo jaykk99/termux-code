@@ -18,6 +18,7 @@ import { runHordeGlmFillerCall } from '../lib/model-daily-plan.mjs';
 import { acquireLiveTaskLock, liveTaskActive, liveTaskLockPath } from '../lib/live-task-priority.mjs';
 import { buildThinkingNotes, thinkingNotesPrompt, persistenceIdempotencyRequired, PERSISTENCE_IDEMPOTENCY_REQUIREMENT } from '../lib/thinking-system.mjs';
 import { checkFinishDeliverables, hasFinishContract, scraperPersistenceTaskRequested, sqliteInvoiceTaskRequested } from '../lib/finish-checks.mjs';
+import { execSqliteScript } from '../lib/sqlite-verify.mjs';
 import { turn } from '../bin/termux-code.mjs';
 import { runTool } from '../lib/tools.mjs';
 
@@ -243,29 +244,23 @@ test('round7 c2 deterministic gate checks the real SQLite schema, rows and integ
     await fs.writeFile(path.join(root, 'migrate.sql'), schema);
     await fs.writeFile(path.join(root, 'seed.py'), 'import sqlite3\n# INSERT INTO rows\n');
     await fs.writeFile(path.join(root, 'run.py'), 'import sqlite3\n# SELECT outstanding balance per customer, revenue by month, overdue\n# Independent verification: recompute totals and mismatch check\n');
-    const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(path.join(root, 'billing.db'));
-    db.exec(schema);
-    const insC = db.prepare('INSERT INTO customers(id,name) VALUES (?,?)');
-    const insI = db.prepare('INSERT INTO invoices(id,customer_id,amount_cents,status,issued_date,due_date) VALUES (?,?,?,?,?,?)');
-    const insL = db.prepare('INSERT INTO line_items(id,invoice_id,quantity,unit_price_cents) VALUES (?,?,?,?)');
-    db.exec('BEGIN');
+    // Build the fixture through execSqliteScript so this test also
+    // runs on Node 20, where node:sqlite does not exist.
+    const seedRows = [schema];
     for (let i = 1; i <= 500; i += 1) {
-      insC.run(i, `Customer ${i}`);
-      insI.run(i, i, 1000 + i, i % 3 === 0 ? 'overdue' : 'paid', '2026-01-15', '2026-02-15');
+      seedRows.push(`INSERT INTO customers(id,name) VALUES (${i}, 'Customer ${i}');`);
+      seedRows.push(`INSERT INTO invoices(id,customer_id,amount_cents,status,issued_date,due_date) VALUES (${i}, ${i}, ${1000 + i}, '${i % 3 === 0 ? 'overdue' : 'paid'}', '2026-01-15', '2026-02-15');`);
     }
-    for (let i = 1; i <= 20; i += 1) insL.run(i, i, 2, 500);
-    db.exec('COMMIT');
-    db.close();
+    for (let i = 1; i <= 20; i += 1) seedRows.push(`INSERT INTO line_items(id,invoice_id,quantity,unit_price_cents) VALUES (${i}, ${i}, 2, 500);`);
+    await execSqliteScript(path.join(root, 'billing.db'), seedRows.join('\n'));
     const good = await checkFinishDeliverables(root, C2, { changed: ['migrate.sql', 'seed.py', 'run.py', 'billing.db'] });
     assert.equal(good.ok, true, JSON.stringify(good.issues));
     assert.equal(good.deterministicProves, true);
     assert.ok(good.checkedFiles.includes('billing.db'));
 
     // Real (non-integer) money fails the integer-cent gate.
-    const db2 = new DatabaseSync(path.join(root, 'billing.db'));
-    db2.exec('UPDATE invoices SET amount_cents = 12.5 WHERE id = 1');
-    db2.close();
+    await execSqliteScript(path.join(root, 'billing.db'),
+      'UPDATE invoices SET amount_cents = 12.5 WHERE id = 1');
     const bad = await checkFinishDeliverables(root, C2, { changed: ['migrate.sql', 'seed.py', 'run.py', 'billing.db'] });
     assert.equal(bad.ok, false);
     assert.ok(bad.issues.some((i) => i.code === 'money-not-integer-cents'));
@@ -343,6 +338,47 @@ test('round7 self-review research nudge does not loop when web search is unavail
     assert.ok(requests.length >= 2);
     assert.ok(!requests.some((r) => r.includes('[Self-review]')), 'no research self-review nudge when search is already unavailable');
     assert.equal(metrics.selfReviewNudges || 0, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('round7 filler yield poller keeps the event loop alive in a bare child process', async () => {
+  // Regression for CI cancelledByParent ("Promise resolution still pending
+  // but event loop resolved"): in-process, unrelated ref'd handles mask an
+  // unref'd yield poller. In a bare child whose only pending work is the
+  // filler awaiting a never-answering completeImpl, an unref'd poller lets
+  // the loop resolve and the child exits silently without yielding.
+  const root = await temp('tc-r7-bare-');
+  try {
+    const lockPath = path.join(root, 'live-task.lock');
+    const libUrl = new URL('../lib/model-daily-plan.mjs', import.meta.url).href;
+    const lockUrl = new URL('../lib/live-task-priority.mjs', import.meta.url).href;
+    const childPath = path.join(root, 'child.mjs');
+    await fs.writeFile(childPath, [
+      `import { runHordeGlmFillerCall } from ${JSON.stringify(libUrl)};`,
+      `import { acquireLiveTaskLock } from ${JSON.stringify(lockUrl)};`,
+      `const lockPath = ${JSON.stringify(lockPath)};`,
+      `const env = { ...process.env, TERMUX_CODE_LIVE_TASK_LOCK: lockPath, HOME: ${JSON.stringify(root)} };`,
+      `const pending = runHordeGlmFillerCall({`,
+      `  env,`,
+      `  cancelJobImpl: async () => ({ cancelled: true }),`,
+      `  completeImpl: async (model, messages, e, tools, opts) => {`,
+      `    opts.onJobId?.('job-bare-1');`,
+      `    return await new Promise((resolve, reject) => {`,
+      `      opts.signal?.addEventListener('abort', () => reject(new Error('aborted for live task')));`,
+      `    });`,
+      `  },`,
+      `});`,
+      `setTimeout(() => acquireLiveTaskLock({ env, lockPath, reason: 'bare child live task' }), 30);`,
+      `const result = await pending;`,
+      `console.log('YIELDED=' + String(result.yielded === true));`,
+      '',
+    ].join('\n'));
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const { stdout } = await promisify(execFile)(process.execPath, [childPath], { timeout: 20_000 });
+    assert.match(stdout, /YIELDED=true/, 'filler yielded instead of the event loop resolving under it');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

@@ -84,7 +84,8 @@ test('diagnostics distinguish actual calls from budget and count returned result
   assert.equal(r.result,'Listed.');
   // Full-report recording rides on metrics now: prompt, steps, routes.
   // Large-write seams ride too: per-file lines and routes used.
-  const {reportStartedAt,reportPath,runErrors,runId,phaseTiming,...rest}=metrics;
+  const {reportStartedAt,reportPath,runErrors,runId,phaseTiming,root,...rest}=metrics;
+  assert.equal(typeof root,'string');
   assert.equal(typeof phaseTiming?.phaseMs?.toolMs, 'number');
   assert.equal(typeof phaseTiming?.routeMs, 'object');
   assert.equal(typeof reportStartedAt,'number');

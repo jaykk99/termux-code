@@ -55,6 +55,9 @@ async function withTempEnv(fn) {
     ...process.env,
     HOME: dir,
     TERMUX_CODE_NO_SIGNUP_CAPS_FILE: caps,
+    // Shared os.tmpdir() live-task lock: a parallel one-shot CLI holding
+    // it makes filler calls yield (completed 0); isolate per temp dir.
+    TERMUX_CODE_LIVE_TASK_LOCK: path.join(dir, 'live-task.lock'),
   };
   delete env.TERMUX_CODE_HORDE_GLM_LEDGER_FILE;
   delete env.TERMUX_CODE_GREX_REACHABILITY;
