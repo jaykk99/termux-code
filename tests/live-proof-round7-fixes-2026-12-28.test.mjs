@@ -342,3 +342,44 @@ test('round7 self-review research nudge does not loop when web search is unavail
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('round7 filler yield poller keeps the event loop alive in a bare child process', async () => {
+  // Regression for CI cancelledByParent ("Promise resolution still pending
+  // but event loop resolved"): in-process, unrelated ref'd handles mask an
+  // unref'd yield poller. In a bare child whose only pending work is the
+  // filler awaiting a never-answering completeImpl, an unref'd poller lets
+  // the loop resolve and the child exits silently without yielding.
+  const root = await temp('tc-r7-bare-');
+  try {
+    const lockPath = path.join(root, 'live-task.lock');
+    const libUrl = new URL('../lib/model-daily-plan.mjs', import.meta.url).href;
+    const lockUrl = new URL('../lib/live-task-priority.mjs', import.meta.url).href;
+    const childPath = path.join(root, 'child.mjs');
+    await fs.writeFile(childPath, [
+      `import { runHordeGlmFillerCall } from ${JSON.stringify(libUrl)};`,
+      `import { acquireLiveTaskLock } from ${JSON.stringify(lockUrl)};`,
+      `const lockPath = ${JSON.stringify(lockPath)};`,
+      `const env = { ...process.env, TERMUX_CODE_LIVE_TASK_LOCK: lockPath, HOME: ${JSON.stringify(root)} };`,
+      `const pending = runHordeGlmFillerCall({`,
+      `  env,`,
+      `  cancelJobImpl: async () => ({ cancelled: true }),`,
+      `  completeImpl: async (model, messages, e, tools, opts) => {`,
+      `    opts.onJobId?.('job-bare-1');`,
+      `    return await new Promise((resolve, reject) => {`,
+      `      opts.signal?.addEventListener('abort', () => reject(new Error('aborted for live task')));`,
+      `    });`,
+      `  },`,
+      `});`,
+      `setTimeout(() => acquireLiveTaskLock({ env, lockPath, reason: 'bare child live task' }), 30);`,
+      `const result = await pending;`,
+      `console.log('YIELDED=' + String(result.yielded === true));`,
+      '',
+    ].join('\n'));
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const { stdout } = await promisify(execFile)(process.execPath, [childPath], { timeout: 20_000 });
+    assert.match(stdout, /YIELDED=true/, 'filler yielded instead of the event loop resolving under it');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
