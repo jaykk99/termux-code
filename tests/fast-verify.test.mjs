@@ -69,16 +69,17 @@ test('manifest scales to crazy named-module counts, exact-file mega stays out', 
   assert.ok(unnamed.modules.length <= 64);
 });
 
-test('one-shot crazy build runs before catalogue, clean screen', () => {
+test('one-shot crazy build with zero model steps refuses honestly and writes no project', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-cli-'));
   const prompt = 'Build a complete spreadsheet formula engine in Node ESM with tests, at least 1500 lines total. Files: src/lexer.mjs (tokenizer), src/parser.mjs (AST), src/evaluator.mjs (evaluate), src/sheet.mjs (cells), src/functions.mjs (library), src/cli.mjs (terminal), README.md. No external dependencies. Run the tests.';
   const started = Date.now();
   const out = spawnSync(process.execPath,
     [path.join(process.cwd(), 'bin/termux-code.mjs'), '--no-update-check', '-C', root, '-p', prompt],
     { encoding: 'utf8', timeout: 60_000, env: { ...process.env, VENICE_GUEST_ENDPOINT: 'http://127.0.0.1:9' } });
-  assert.equal(out.status, 0, out.stderr);
-  assert.match(out.stdout, /Done: spreadsheet formula engine built/);
+  assert.equal(out.status, 1, out.stderr);
+  assert.match(out.stdout, /Could not get a model answer/);
   assert.match(out.stdout, /zero model steps/);
-  assert.ok(out.stdout.split('\n').length <= 26, 'clean screen');
+  assert.doesNotMatch(out.stdout, /^Done:/m);
+  assert.ok(!fs.existsSync(path.join(root, 'src')), 'no generated project files');
   assert.ok(Date.now() - started < 4000, 'well under the old ~6s wall');
 });

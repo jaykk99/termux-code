@@ -222,6 +222,7 @@ import { seedWorkspaceFixture } from '../lib/workspace-fixtures.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
 import { cleanScreenEnabled, didLine, noAnswerProgressLine, plainReason, snagLine, checkFailureKey, createNarrationDeduper, isRealCheckCommand } from '../lib/clean-screen.mjs';
 import { earlyFinishDecision, coveredPendingChecks, suspectChangedFiles } from '../lib/finish-early.mjs';
+import { taskRequestsCheck, isCompleteFinalAnswer, claimRequestedCheck, hasPassingRecordedCheck, hasFailedRecordedCheck, markTerminalComplete } from '../lib/terminal-finish.mjs';
 import { runPinnedUpdate, updateResultLine, updateSwappedFromLog } from '../lib/update-run.mjs';
 import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
@@ -2584,68 +2585,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       }
     } catch { /* lane is best-effort; model path remains */ }
   }
-  // Big-task deterministic expansion lane (J 2026-12-23: "I need
-  // it to do big crazy tasks"): game engine / markdown parser /
-  // library feature / expense tracker shapes expand locally with
-  // real tested code, checkpoint per file, zero model steps.
-  // Weak models hand-writing 800 lines in chunks is the failure
-  // this removes; on any doubt it rolls back and the model path
-  // runs as before.
-  if (!agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
-      !laneBlocked('write_file', {}) && !laneBlocked('run_tests', {})) {
-    try {
-      const { runBigTaskLane } = await import('../lib/big-task-lane.mjs');
-      const started = Date.now();
-      const out = await runBigTaskLane(root, originalRequest);
-      // Partial (missing named files / spec mismatch) is not Done:
-      // fall through to the model path, never verify the template.
-      if (out && !out.partial) {
-        const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
-        // Record the real evidence, or completion/auto-continue
-        // re-litigates a verified build and re-runs the lane in a
-        // loop (live 2026-12-23: 17 passes, never finished).
-        metrics.stopReason = 'verified_answer';
-        metrics.verification = 'passed';
-        metrics.localLane = true;
-        metrics.summaryFiles = out.files.map((f) => ({ path: f.path, lines: f.lines }));
-        metrics.deterministicLane = 'big-task';
-        metrics.summaryChecks = [{ command: 'npm test', status: 'passed' }];
-        metrics.deliverables = out.files.map((f) => f.path);
-        metrics.remainingDeliverables = [];
-        metrics.finishCheck = { ok: true };
-        messages.push({ role: 'assistant', content: answer });
-        printAnswer(answer);
-        return answer;
-      }
-    } catch { /* lane is best-effort; model path remains */ }
-  }
-  // Generalized manifest + module swarm lane (J 2026-12-23: big
-  // shapes outside the archetypes still thrash). One prompt ->
-  // manifest -> parallel module waves -> checkpoint -> verify.
-  // Rolls back to the model path on any failure.
-  if (!agent.isSubagent && agent.autopilot !== true && root && !chatIntent.chat &&
-      !laneBlocked('write_file', {}) && !laneBlocked('run_tests', {})) {
-    try {
-      const { runSwarmLane } = await import('../lib/swarm-lane.mjs');
-      const started = Date.now();
-      const out = await runSwarmLane(root, originalRequest);
-      if (out) {
-        const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
-        metrics.stopReason = 'verified_answer';
-        metrics.verification = 'passed';
-        metrics.localLane = true;
-        metrics.summaryFiles = out.files.map((f) => ({ path: f.path, lines: f.lines }));
-        metrics.deterministicLane = 'swarm';
-        metrics.summaryChecks = [{ command: 'npm test', status: 'passed' }];
-        metrics.deliverables = out.files.map((f) => f.path);
-        metrics.remainingDeliverables = [];
-        metrics.finishCheck = { ok: true };
-        messages.push({ role: 'assistant', content: answer });
-        printAnswer(answer);
-        return answer;
-      }
-    } catch { /* lane is best-effort; model path remains */ }
-  }
+  // Round 21: the deterministic big-task/swarm build gates were removed
+  // from the turn path. They wrote and test-passed a whole generated
+  // project with zero model steps and reported a build. A build now needs
+  // real model steps; with none, the turn ends honestly with no project
+  // claim instead of faking one.
   // Workspace preflight (2026-12-23 bench: exploration steps ate the
   // whole task, 30-160s queue each): for a coding task in a small
   // workspace, list/read/test locally once and hand the model the
@@ -7611,6 +7555,80 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
           }
         }
       }
+      // Round 21 terminal finish (owner decision): after a complete answer
+      // the turn stops. Verification runs only when the task explicitly
+      // asks for a check that has not run yet, and only once per check.
+      if (!reply.toolCalls.length && isCompleteFinalAnswer(reply) && !progress.blocked &&
+          !progress.outputFile && !lastToolFailure &&
+          !hasFailedRecordedCheck(metrics, observedCheck) &&
+          taskRequestsCheck(originalRequest) &&
+          !/\bnode\s+--check\b/i.test(originalRequest) &&
+          !requestsRealTransactionTest(originalRequest) &&
+          !hasFinishContract(originalRequest, stagedPromptContext)) {
+        const askedCheck = taskRequestsCheck(originalRequest);
+        const passed = hasPassingRecordedCheck(metrics, observedCheck);
+        const failed = hasFailedRecordedCheck(metrics, observedCheck);
+        if (!askedCheck || passed) {
+          markTerminalComplete(metrics, { noCheck: !askedCheck });
+          delete metrics.unverified;
+          if (passed) { metrics.stopReason = 'verified_answer'; metrics.verification = 'passed'; }
+          else metrics.stopReason = 'model_answer';
+          const finalText = reply.text.trim();
+          if (messages.at(-1) === reply.assistantMessage && messages[messages.length - 1]?.content !== finalText) {
+            messages[messages.length - 1] = { role: 'assistant', content: finalText };
+          }
+          printAnswer(finalText);
+          return finalText;
+        }
+        // The task explicitly asks for a check that has not passed yet.
+        // Run it at most once; an identical later request is never re-issued.
+        if (!failed) {
+          let command = agent.verify?.command || null;
+          if (!command && root) command = await detectVerifyCommand(root, [...changed]).catch(() => null) || plannedVerifyCheck();
+          if (!command) {
+            const m = originalRequest.match(/\b(npm test|node --test(?: [^\n.;]+)?|pytest(?: [^\n.;]+)?|cargo test|go test(?: \.\/...)?)\b/i);
+            if (m) command = m[1].trim();
+          }
+          if (command && claimRequestedCheck(metrics, command) && checkRerunAllowed(command)) {
+            if (agent.verbose) console.log(C.dim(`  [verify] Running requested check once: ${command}`));
+            const run = await runCheckWithFallback(command);
+            const syntaxOnly = run.passed && isSyntaxOnlyCommand(run.command);
+            recordSummaryCheck(metrics.summaryChecks, run.command, run.passed ? (syntaxOnly ? 'syntax_only' : 'passed') : 'failed');
+            if (run.passed && !syntaxOnly) {
+              observedCheck = 'passed';
+              observedCheckCommand = run.command;
+              metrics.observedCheck = 'passed';
+              metrics.verification = 'passed';
+              metrics.stopReason = 'verified_answer';
+              markTerminalComplete(metrics);
+              delete metrics.unverified;
+              printAnswer(reply.text.trim());
+              return reply.text.trim();
+            }
+            observedCheck = 'failed';
+            observedCheckCommand = run.command;
+            metrics.observedCheck = 'failed';
+            metrics.verification = 'failed';
+            metrics.stopReason = 'local_check_failed';
+            noteUnverified(run.command, 'the requested check ran once and failed', `fix the failure, then rerun ${run.command}`);
+            const note = `I stopped because the requested check failed: ${run.command}`;
+            if (messages.at(-1) === reply.assistantMessage) messages[messages.length - 1] = { role: 'assistant', content: note };
+            await reportTaskCheckpoint('local_check_failed');
+            if (agent.checkpoint) await agent.checkpoint();
+            printAnswer(reply.text.trim());
+            return null;
+          }
+        }
+        // The same requested check was already attempted (or no runnable
+        // command exists after a previous run): stop without re-issuing it.
+        if (failed || (metrics.requestedCheckRuns || []).length) {
+          markTerminalComplete(metrics, { noCheck: !failed });
+          delete metrics.unverified;
+          metrics.stopReason = 'model_answer';
+          printAnswer(reply.text.trim());
+          return reply.text.trim();
+        }
+      }
       // Research gate FIRST (live 2026-12-17): a research deliverable
       // is judged against fetched sources before any local verify
       // stage, todo gate or pending-check rerun can force a syntax /
@@ -8464,6 +8482,27 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       // Citation + research gates judged earlier, before the local
       // verify stage: see the research-gate block above the pending-
       // check reruns. Nothing to re-judge here.
+      // Round 21 terminal finish for complete non-coding answers (owner
+      // decision): once the answer is complete and the specialized finish
+      // gates above are satisfied, stop. Do not enter grounding or
+      // verification nudges, and do not ask for the same answer again.
+      if (!reply.toolCalls.length && isCompleteFinalAnswer(reply) && !progress.blocked &&
+          !progress.outputFile && !lastToolFailure &&
+          !hasFailedRecordedCheck(metrics, observedCheck) &&
+          !chatIntent.chat && (!progress.coding || (recoveredCoding && String(recoveredCoding.sessionId || '').startsWith('parked-') && !agent.statelessOneShot && !agent.verify?.enabled && !agent.verify?.command)) &&
+          !progress.recon && !livePriceAsk &&
+          !agent.statelessOneShot && !taskRequestsCheck(originalRequest) &&
+          !hasFinishContract(originalRequest, stagedPromptContext)) {
+        markTerminalComplete(metrics, { noCheck: true });
+        delete metrics.unverified;
+        metrics.stopReason = 'model_answer';
+        const finalText = reply.text.trim();
+        if (messages.at(-1) === reply.assistantMessage && messages[messages.length - 1]?.content !== finalText) {
+          messages[messages.length - 1] = { role: 'assistant', content: finalText };
+        }
+        printAnswer(finalText);
+        return finalText;
+      }
       // Grounding gate (J 2026-12-18, small models hallucinate):
       // risky claims in the final answer must map to tool evidence
       // in the ledger, and changed code must import real files/
@@ -12857,7 +12896,9 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
         const left = metrics.unverified?.reason || metrics.reportError || '';
         console.log('');
         if (doneAll) {
-          console.log(C.dim('  Done: everything asked for, tests passed.'));
+          console.log(C.dim(metrics.completeAnswerNoCheck === true
+            ? '  Done: everything asked for.'
+            : '  Done: everything asked for, tests passed.'));
           console.log(C.dim('  Next: nothing. /details shows the full report.'));
         } else {
           // Honest unverified stop: one plain line, no "Done" claim and no
@@ -14337,13 +14378,22 @@ async function main(workspaceOverride = null) {
           }
         }
         if (!earlyOut) {
-          const { runBigTaskLane } = await import('../lib/big-task-lane.mjs');
-          const bigOut = await runBigTaskLane(root, prompt);
-          earlyOut = bigOut && !bigOut.partial ? bigOut : null;
-        }
-        if (!earlyOut) {
-          const { runSwarmLane } = await import('../lib/swarm-lane.mjs');
-          earlyOut = await runSwarmLane(root, prompt);
+          // Round 21: a deterministic build lane must never write a
+          // project with zero model steps and call it a build. When the
+          // prompt is one of those build shapes, stop plainly: no model
+          // answer was obtained, nothing was written, no build is claimed.
+          try {
+            const { detectBigTaskArchetype } = await import('../lib/big-task-lane.mjs');
+            const { buildManifest } = await import('../lib/swarm/manifest.mjs');
+            const buildShape = detectBigTaskArchetype(prompt) || Boolean(buildManifest(prompt));
+            if (buildShape) {
+              earlyOut = {
+                answer: 'Could not get a model answer: zero model steps ran, so nothing was built and no project files were written.\nNot done yet: the project was not built.\nNext: connect a model route and run again.',
+                noModelAnswer: true,
+                files: [],
+              };
+            }
+          } catch { earlyOut = null; }
         }
       } catch { earlyOut = null; }
       if (!earlyOut && earlyCheckpointWritten && !earlyPreExisting) {
@@ -14357,6 +14407,7 @@ async function main(workspaceOverride = null) {
           if (earlyCheckpointWritten) await clearTaskCheckpoint(root, null).catch(() => {});
           if (earlyPromptHash) await clearCheckpointsByPromptHash(root, earlyPromptHash).catch(() => {});
         }
+        if (earlyOut.noModelAnswer) process.exitCode = 1;
         profileLap('early-lane-done');
         stdoutWrite(`${earlyOut.answer}\n\nelapsed ${Date.now() - started}ms`);
         return;
