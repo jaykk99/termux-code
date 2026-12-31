@@ -20,7 +20,7 @@ test('round31 job1: plan time splits a multi-file prompt into 3 green slices', (
   const plan = buildSlicePlan(PROMPT);
   assert.ok(plan);
   assert.equal(plan.slices.length, 1);
-  assert.equal(plan.newLineTarget, 150);
+  assert.equal(plan.newLineTarget, 600);
   assert.equal(plan.sourceFile, 'src/shortener.mjs');
   assert.equal(plan.testFile, 'tests/shortener.test.js');
   assert.equal(plan.testCommand, 'node --test tests/shortener.test.js');
@@ -28,7 +28,7 @@ test('round31 job1: plan time splits a multi-file prompt into 3 green slices', (
   assert.equal(plan.exports.length, 5);
   assert.deepEqual(plan.slices.map((s) => s.exports.length), [5]);
   assert.match(plan.slices[0].prompt, /Slice 1 of 1/);
-  assert.match(plan.slices[0].prompt, /at most about 150 new source and test lines/);
+  assert.match(plan.slices[0].prompt, /at most about 600 new source and test lines/);
   assert.match(plan.slices[0].prompt, /End it only when the work is written and a real check passes/);
   assert.match(plan.slices[0].prompt, /README/);
   assert.match(plan.slices[0].prompt, /make it pass/);
@@ -56,7 +56,7 @@ test('round31 job2: slice and overall budgets are 480s and 1800s, settable by CL
   assert.match(line, /^Slices: 1 planned/);
   assert.match(line, /per-slice budget 4m/);
   assert.match(line, /overall wall 15m/);
-  assert.match(line, /max 150 new lines\/slice/);
+  assert.match(line, /max 600 new lines\/slice/);
   const parsed = parseArgs(['--slice-budget', '300', '--overall-wall', '1200']);
   assert.equal(parsed.sliceBudget, 300);
   assert.equal(parsed.overallWall, 1200);
