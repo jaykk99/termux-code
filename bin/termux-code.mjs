@@ -16729,7 +16729,7 @@ async function main(workspaceOverride = null) {
     const callToolList = Array.isArray(narrationOpts?.toolScope?.toolNames) ? narrationOpts.toolScope.toolNames : null;
     const noToolsScope = callToolList !== null && callToolList.length === 0;
     chainOpts.fastRoutePreference = sliceLease ? false : !chainOpts.manualModel;
-    if (sliceLease) { chainOpts.maxAttempts = Math.min(3, sliceLease.length); chainOpts.seatFirst = sliceLease[0]; }
+    if (sliceLease) { chainOpts.maxAttempts = Math.min(3, sliceLease.length); chainOpts.seatFirst = sliceLease[0]; chainOpts.parkUnavailableForSlice = true; }
     if (autoMode) {
       chainOpts.manualModel = false;
       chainOpts.pinSilentFallback = false;

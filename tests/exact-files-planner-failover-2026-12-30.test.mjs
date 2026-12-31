@@ -105,7 +105,7 @@ test('503 moves to next route once, parks dead route, seat cannot re-promote it'
     calls.push(`${m.provider}/${m.id}`);
     if (m.provider === 'flm') throw Object.assign(new Error('HTTP 503 rate limited'), { status: 503 });
     return { text: 'ok', toolCalls: [], assistantMessage: { role: 'assistant', content: 'ok' } };
-  }, tracker, { maxRetryDelayMs: 0, seatFirst: dead });
+  }, tracker, { maxRetryDelayMs: 0, seatFirst: dead, parkUnavailableForSlice: true });
   assert.equal(out.model.provider, 'kilo');
   assert.deepEqual(calls.filter((c) => c === 'flm/auto').length, 1, 'no same-route instant retry');
   assert.equal(tracker.isSliceParked('flm', 'auto'), true);
@@ -116,7 +116,7 @@ test('503 moves to next route once, parks dead route, seat cannot re-promote it'
   await completeWithFailover([dead, good], [{ role: 'user', content: 'repair' }], async (m) => {
     calls2.push(m.provider);
     return { text: 'ok', toolCalls: [], assistantMessage: { role: 'assistant', content: 'ok' } };
-  }, tracker, { maxRetryDelayMs: 0, seatFirst: dead });
+  }, tracker, { maxRetryDelayMs: 0, seatFirst: dead, parkUnavailableForSlice: true });
   assert.equal(calls2[0], 'kilo');
 });
 
