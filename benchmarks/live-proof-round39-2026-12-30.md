@@ -1,6 +1,6 @@
 # Live proof — round 39 (reliability on mechanical test-file mistakes)
 
-Date: 2026-12-30/31 UTC · base main: `e7f6a0f9fc5439c32ed96f52855db13ae4fea4e4` · work branch: `main`
+Date: 2026-12-30/31 UTC · base main: `e7f6a0f9fc5439c32ed96f52855db13ae4fea4e4` · work branch: `main` (after the owner merge `231cbc0`, base merge commit `d28cbca`)
 
 ## What changed
 
@@ -43,7 +43,7 @@ Shared test HOME: `/tmp/r39live/home`; fresh workspace per prompt; no `--wait-fo
 ## Checks
 
 - Focused: `node --test tests/round38-route-lease-2026-12-30.test.mjs tests/round39-reliability-2026-12-30.test.mjs` -> 8/8 pass; with round32/round33 included -> 19/19 pass.
-- Full suite (fresh test HOME at `/tmp/r39suite-home`, `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9`): **5306 tests, 643 suites, 5306 pass, 0 fail, exit 0** (`/tmp/r39suite.log`).
+- Full suite (fresh test HOME at `/tmp/r39suite-home`, `VENICE_GUEST_ENDPOINT=http://127.0.0.1:9`): **5321 tests, 643 suites, 5321 pass, 0 fail, exit 0** (`/tmp/r39suite.log`).
 - Real HOME hash after runs: **`6d3bcae66643db7005d003ff665b6d531d31bcdebf43975e6de3b8ac4055893b`** (unchanged; all tests and live runs used test HOMEs).
 
 ## Limits
