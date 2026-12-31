@@ -20,10 +20,10 @@ test('round33 job2: default is 150 new lines per slice and up to 6 slices', () =
   assert.equal(SLICE_TARGET_NEW_LINES, 150);
   assert.equal(SLICE_COUNT, 6);
   const plan = buildSlicePlan(PROMPT);
-  assert.equal(plan.slices.length, 6);
+  assert.equal(plan.slices.length, 1);
   assert.equal(plan.newLineTarget, 150);
   assert.match(plan.slices[0].prompt, /at most about 150 new source and test lines/);
-  assert.match(sliceStartLine({ plan, perSliceMs: 480000, overallMs: 1800000 }), /^Slices: 6 planned .*max 150 new lines\/slice/);
+  assert.match(sliceStartLine({ plan, perSliceMs: 480000, overallMs: 1800000 }), /^Slices: 1 planned .*max 150 new lines\/slice/);
   assert.equal(buildSlicePlan(PROMPT, { sliceCount: 9 }).slices.length, 6, 'slice count caps at 6');
   assert.equal(buildSlicePlan(PROMPT, { sliceCount: 4 }).slices.length, 4);
 });

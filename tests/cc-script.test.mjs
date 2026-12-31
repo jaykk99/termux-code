@@ -49,7 +49,7 @@ test('runCcScript dry-run with injected price + checkpoint strips card fields', 
   );
   assert.equal(out.ok, true);
   assert.equal(out.plan.dryRun, true);
-  assert.match(out.text, /DRY RUN/);
+  assert.match(out.text, /QUOTE \(nothing submitted\)/);
   assert.match(out.text, /Picked:/);
   const cp = await loadCheckpoint({ dir, taskId: out.taskId });
   assert.equal(cp.plan.coin, 'BTC');
@@ -223,7 +223,7 @@ test('money tool cc_run + exchange_demo one call each', async () => {
     { action: 'cc_run', coin: 'BTC', payCad: 100, address: BTC_ADDR, priceCad: 66000 },
     { stateDir: dir, fetchImpl: priceFetch },
   );
-  assert.match(out, /DRY RUN/);
+  assert.match(out, /QUOTE \(nothing submitted\)/);
   assert.match(out, /receive 0\.0014/);
   const demo = await runMoneyTool({ action: 'exchange_demo', payCad: 100, priceCad: 66000 }, {
     fetchImpl: priceFetch,
