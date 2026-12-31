@@ -919,7 +919,7 @@ export function createVeniceGuestCore({
           } else if (!result.ok) {
             await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
           } else {
-            recordSuccessfulModel(model);
+            if (body?.pinned !== true) recordSuccessfulModel(model);
             await send({ ok: true, done: true, text: result.text, model: model.id, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null, modelRotation: rotationSnapshot() });
           }
         } catch (err) {
@@ -969,7 +969,7 @@ export function createVeniceGuestCore({
             ...(body?.pinned === true ? { pinned: true } : {}),
           }, 502);
         }
-        recordSuccessfulModel(model);
+        if (body?.pinned !== true) recordSuccessfulModel(model);
         return json({
           ok: true, text: result.text, model: model.id, callCount,
           ttftMs: result.ttftMs, elapsedMs: result.elapsedMs ?? (now() - started), phases: result.phases || null,
