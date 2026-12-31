@@ -777,7 +777,8 @@ export function createVeniceGuestCore({
             let debug = null;
             if (body.debugFill === true) {
               await page.evaluate(() => { const el=document.querySelector("textarea, [contenteditable], input[type=text]"); if(el){el.focus(); if("value" in el) el.value="";} }).catch(()=>{});
-              await page.keyboard?.insertText?.("Reply with only the single word PONG.").catch(()=>{});
+              try { await page.type("textarea, [contenteditable], input[type=text]", "Reply with only the single word PONG."); }
+              catch { try { await page.keyboard?.type?.("Reply with only the single word PONG."); } catch { await page.keyboard?.insertText?.("Reply with only the single word PONG.").catch(()=>{}); } }
               await sleepImpl(500);
             }
             if (body.debug === true || body.debugFill === true) {
