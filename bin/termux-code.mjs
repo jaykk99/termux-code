@@ -18659,7 +18659,57 @@ async function main(workspaceOverride = null) {
           }));
           console.error(C.dim('  [gate] all routes capped; checkpoint saved, resume after the cap resets.'));
         } catch { /* checkpoint best effort; exit stays nonzero */ }
-        console.log(`Not done yet: all routes capped/unavailable; no slice ran. Files still owed: ${slicePlan.files.join(', ')}.\nNext: resume after the cap resets (checkpoint saved).`);
+        // Clean screen: json/stream-json callers still get one final
+        // result object on stdout, never zero bytes or plain text
+        // (live suite 2026-12-31: gate-capped resume in json mode
+        // exited 1 with empty stdout).
+        const gateError = 'all routes capped/unavailable at the route gate; no slice ran';
+        const gateUnmet = slicePlan.files.map((f) => `named file missing: ${f}`);
+        if (outputFormat === 'json') {
+          stdoutWrite(JSON.stringify({
+            ok: false,
+            answer: null,
+            error: gateError,
+            providerRoutes: (precheck.routes || []).map((r) => ({
+              route: r.name, status: r.ok ? 'used' : 'failed', reason: r.status || r.detail || '',
+            })),
+            model: model?.id ?? null,
+            provider: model?.provider ?? null,
+            source: model?.source ?? null,
+            answeredBy: null,
+            winningRoute: null,
+            completionState: 'partial',
+            completion: {
+              state: 'partial',
+              label: 'Partial \u2014 all routes capped/unavailable at the route gate',
+              verified: false,
+              unmet: gateUnmet,
+              verifiedBy: null,
+            },
+            unmetRequirements: gateUnmet,
+            savedSession: session.meta.id || null,
+          }));
+        } else if (outputFormat === 'stream-json' && headlessStream) {
+          headlessStream.result({
+            ok: false,
+            answer: null,
+            error: gateError,
+            stopReason: 'routes_capped',
+            completionState: 'partial',
+            completion: {
+              state: 'partial',
+              label: 'Partial \u2014 all routes capped/unavailable at the route gate',
+              verified: false,
+              unmet: gateUnmet,
+              verifiedBy: null,
+            },
+            unmetRequirements: gateUnmet,
+            sessionId: session.meta.id || null,
+            model,
+          });
+        } else {
+          console.log(`Not done yet: all routes capped/unavailable; no slice ran. Files still owed: ${slicePlan.files.join(', ')}.\nNext: resume after the cap resets (checkpoint saved).`);
+        }
         process.exitCode = 1;
         return;
       }
