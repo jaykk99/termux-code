@@ -732,7 +732,7 @@ export function createVeniceGuestCore({
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
     const model = modelMeta(modelId);
-    const prewarm = body.prewarm === true;
+    const prewarm = body.prewarm === true || body.debug === true;
     const prompt = String(body.prompt || "").slice(0, MAX_PROMPT_CHARS);
     if (!prewarm && !prompt) return json({ ok: false, error: "prompt required" }, 400);
     const wantStream = body.stream === true && !prewarm;
@@ -773,8 +773,27 @@ export function createVeniceGuestCore({
         const started = now();
         if (prewarm) {
           try {
-            const { warm, selectCached } = await preparePage(env, model, onStatus);
-            return json({ ok: true, prewarm: true, model: modelId, warm, selectCached, callCount, elapsedMs: now() - started });
+            const { page, warm, selectCached } = await preparePage(env, model, onStatus);
+            let debug = null;
+            if (body.debug === true) {
+              debug = await page.evaluate(() => {
+                const el = document.querySelector("textarea, [contenteditable], input[type=text]");
+                const btns = Array.from(document.querySelectorAll("button, [role=button]")).slice(0, 30).map((b) => ({
+                  text: (b.innerText || b.textContent || "").trim().slice(0, 60),
+                  label: b.getAttribute?.("aria-label") || b.getAttribute?.("title") || null,
+                  type: b.getAttribute?.("type") || null,
+                  disabled: !!b.disabled,
+                  svg: !!b.querySelector?.("svg"),
+                }));
+                return {
+                  url: location.href, title: document.title,
+                  composer: el ? { tag: el.tagName, placeholder: el.getAttribute?.("placeholder") || el.getAttribute?.("aria-label") || null, contentEditable: !!el.isContentEditable } : null,
+                  bodyHead: (document.body?.innerText || "").split("\n").filter(Boolean).slice(0, 25),
+                  buttons: btns,
+                };
+              }).catch((e) => ({ error: String(e?.message || e) }));
+            }
+            return json({ ok: true, prewarm: true, model: modelId, warm, selectCached, callCount, elapsedMs: now() - started, ...(debug ? { debug } : {}) });
           } catch (err) {
             const f = failureResponse(err, body);
             return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
