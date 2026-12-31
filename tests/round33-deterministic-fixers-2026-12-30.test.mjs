@@ -16,14 +16,14 @@ const PROMPT = `Build a working Node ESM URL shortener service in the current di
 Put ALL logic in src/shortener.mjs exporting: validateUrl(url) returning {ok, error}; class Shortener with shorten(url); resolve(code); stats(code); runCli(argv, io) supporting shorten/resolve.
 tests/shortener.test.js must use node:test with exactly 3 tests: validateUrl; Shortener shorten/resolve/stats; runCli output.`;
 
-test('round33 job2: default is 150 new lines per slice and up to 6 slices', () => {
-  assert.equal(SLICE_TARGET_NEW_LINES, 150);
+test('round33 job2: default is one larger slice, 600 new lines per slice, and up to 6 slices when asked', () => {
+  assert.equal(SLICE_TARGET_NEW_LINES, 600);
   assert.equal(SLICE_COUNT, 6);
   const plan = buildSlicePlan(PROMPT);
   assert.equal(plan.slices.length, 1);
-  assert.equal(plan.newLineTarget, 150);
-  assert.match(plan.slices[0].prompt, /at most about 150 new source and test lines/);
-  assert.match(sliceStartLine({ plan, perSliceMs: 480000, overallMs: 1800000 }), /^Slices: 1 planned .*max 150 new lines\/slice/);
+  assert.equal(plan.newLineTarget, 600);
+  assert.match(plan.slices[0].prompt, /at most about 600 new source and test lines/);
+  assert.match(sliceStartLine({ plan, perSliceMs: 480000, overallMs: 1800000 }), /^Slices: 1 planned .*max 600 new lines\/slice/);
   assert.equal(buildSlicePlan(PROMPT, { sliceCount: 9 }).slices.length, 6, 'slice count caps at 6');
   assert.equal(buildSlicePlan(PROMPT, { sliceCount: 4 }).slices.length, 4);
 });

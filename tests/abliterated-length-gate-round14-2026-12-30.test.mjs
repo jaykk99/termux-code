@@ -135,7 +135,8 @@ test('compact AbliteratedAI prompt stays under 3,000 chars, names every offered 
     { role: 'user', content: lastAsk },
   ], { tools: TOOL_SCHEMA });
   assert.equal(long.messages.at(-1).content, lastAsk, 'last message must be sent intact');
-  assert.ok(promptCharsOfMessages([{ role: 'system', content: long.system }, ...long.messages]) >= 3500);
+  assert.ok(promptCharsOfMessages([{ role: 'system', content: long.system }, ...long.messages]) <= 3400, 'old history is trimmed to the compact budget');
+  assert.ok(long.promptChars < ABLITERATED_PROMPT_LIMIT_CHARS);
   assert.ok(long.messages.length < old.length + 1, 'old history should be trimmed');
 
   const hugeAsk = `Real coding ask: ${'z'.repeat(6000)}`;

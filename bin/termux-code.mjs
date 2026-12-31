@@ -38,7 +38,8 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, gateRoutePriority } from '../lib/slices.mjs';
+import { gateCandidateAllowed } from '../lib/route-precheck.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -3655,7 +3656,11 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     : activeBuildState?.plan?.length
       ? `[Build state] Durable file plan: ${activeBuildState.plan.join(' -> ')}. No modules landed yet; start at ${activeBuildState.plan[0]}. Do not restart or skip planned modules.`
       : '';
-  const bigNoteBase = chatIntent.chat || resumedResearch || resumedContinuation ? null
+  // Round 37: slice mode already sends a complete task prompt with its own
+  // file and test instructions. Do not append the multi-thousand-character
+  // big-build note again; it pushed AbliteratedAI prompts far over the trial
+  // size limit. bigPlan and the finish gates still run unchanged.
+  const bigNoteBase = agent.sliceMode === true || chatIntent.chat || resumedResearch || resumedContinuation ? null
     : bigBuildNote(originalRequest) && bigPlan?.order.length
       ? `${bigBuildNote(originalRequest)} Build order: ${bigPlan.order.join(' -> ')}.`
       : bigBuildNote(originalRequest);
@@ -3668,7 +3673,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
   const money = chatIntent.chat || resumedContinuation ? null : moneyNote(originalRequest);
   const layered = [livePrice, money, anchorNote, specNote, buildStateNote, bigNote, howNote, fixNote].filter(Boolean).join('\n');
   if (chatIntent.chat && !livePriceAsk) messages.push({ role: 'user', content: CHAT_ONLY_NOTE });
-  else {
+  else if (agent.sliceMode !== true) {
     const startNote = integrationNote ? (layered ? `${integrationNote}\n${layered}` : integrationNote)
       : searchFirst ? '[Search first] ' + searchFirst + (layered ? `\n${layered}` : '')
         : layered;
@@ -18394,7 +18399,7 @@ async function main(workspaceOverride = null) {
       } catch { failoverPlan = []; }
       for (const m of [model, ...failoverPlan]) {
         if (!m || isAutoUncensoredModel(m) || isVeniceTwoModel(m)) continue;
-        if ((m.tools === false || /particle-1|nemotron-3\.5-lightning|nemotron-3-ultra/.test(String(m.id))) && m.provider !== 'horde') continue; // text-only winner cannot write files
+        if (!gateCandidateAllowed(m)) continue; // text-only winner cannot write files (AbliteratedAI text tools can)
         const key = `${m.provider}/${m.id}`;
         if (seenRoutes.has(key)) continue;
         seenRoutes.add(key);
@@ -18406,7 +18411,7 @@ async function main(workspaceOverride = null) {
         maxTokens: ROUTE_GATE_MAX_TOKENS, baseTools: false, stream: false, verbose: false,
         timeoutMs: ROUTE_GATE_TIMEOUT_MS, signal,
       });
-      const runGate = () => runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS });
+      const runGate = () => runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS, prefer: gateRoutePriority });
       const recordGateRows = (phase, result) => {
         sliceMode[phase] = result.routes.map((r) => ({ name: r.name, ok: r.ok, sentinel: r.sentinel, ms: r.ms, status: r.status }));
         for (const line of routePrecheckLines(result, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
