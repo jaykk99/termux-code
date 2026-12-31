@@ -6,7 +6,7 @@ import { callWithTransientRetry } from '../lib/failover.mjs';
 test('automatic effort tracks prompt complexity', () => {
   assert.equal(selectEffort('hi'), 'fast');
   assert.equal(selectEffort('What is a variable?'), 'fast');
-  assert.equal(selectEffort('Fix a broken module in this repo'), 'balanced');
+  assert.equal(selectEffort('Fix a broken module in this repo'), 'deep'); // repo+fix is deep regardless of terse wording
   assert.equal(selectEffort('Build an entire full-stack application with frontend backend and tests'), 'deep');
   assert.equal(selectEffort('Refactor this whole repository architecture'), 'deep');
   assert.equal(selectEffort('Read https://example.com and summarize'), 'balanced');

@@ -7,12 +7,12 @@ import {
 } from '../lib/route-precheck.mjs';
 import { nextUtcReset, resetWaitLine, waitForReset, RESET_JITTER_MAX_MS } from '../lib/reset-wait.mjs';
 
-test('round35: gate prompt asks for sumTo 1..n, one node:test and a done sentinel', () => {
-  assert.match(ROUTE_GATE_PROMPT, /sumTo\(n\)/);
-  assert.match(ROUTE_GATE_PROMPT, /sum of 1\.\.n/);
-  assert.match(ROUTE_GATE_PROMPT, /node:test/);
-  assert.match(ROUTE_GATE_PROMPT, /DONE/);
-  assert.equal(ROUTE_GATE_MAX_TOKENS, 200);
+test('round35: gate prompt is a real write/edit/test tool probe, not a toy sentinel', () => {
+  assert.match(ROUTE_GATE_PROMPT, /write_file/);
+  assert.match(ROUTE_GATE_PROMPT, /edit_file/);
+  assert.match(ROUTE_GATE_PROMPT, /run_tests/);
+  assert.doesNotMatch(ROUTE_GATE_PROMPT, /sumTo/);
+  assert.equal(ROUTE_GATE_MAX_TOKENS, 600);
   assert.equal(ROUTE_GATE_TIMEOUT_MS, 60_000);
 });
 
@@ -24,7 +24,7 @@ test('round35: sentinel must be at the end; missing or mid-text sentinel fails',
   assert.equal(hasDoneSentinel(''), false);
 });
 
-test('round35: a route passes only with sentinel within 60s and no error code', async () => {
+test('round35: a route passes only with valid tool calls within 60s and no error code', async () => {
   const candidates = [
     { provider: 'slow', id: 'late' },
     { provider: 'err', id: 'errored' },
@@ -34,8 +34,12 @@ test('round35: a route passes only with sentinel within 60s and no error code', 
   const out = await runRoutePrecheck(candidates, async (m) => {
     if (m.provider === 'slow') return new Promise((resolve) => setTimeout(() => resolve({ text: 'done' }), 80));
     if (m.provider === 'err') return { text: 'done', error: 'HTTP 403 trial_verification_required' };
-    if (m.provider === 'nosentinel') return { text: 'function sumTo(n) { return n; }' };
-    return { text: 'import test from "node:test";\nfunction sumTo(n){return n*(n+1)/2}\ntest("sum",()=>{});\ndone' };
+    if (m.provider === 'nosentinel') return { text: 'function sumTo(n) { return n; }\ndone' };
+    return { text: '', toolCalls: [
+      { name: 'write_file', args: { path: '.termux-code/gate-probe.mjs', content: 'export const probe = () => 1;\n' } },
+      { name: 'edit_file', args: { path: '.termux-code/gate-probe.mjs', old_string: '=> 1', new_string: '=> 2' } },
+      { name: 'run_tests', args: { command: 'node --test .termux-code/gate-probe.mjs' } },
+    ] };
   }, { perRouteMs: 30 });
   assert.equal(out.ok, true);
   assert.equal(out.chosen.name, 'good/real');
@@ -44,14 +48,15 @@ test('round35: a route passes only with sentinel within 60s and no error code', 
   assert.match(byName['slow/late'].status, /silent \(no reply in 30ms\)/);
   assert.equal(byName['err/errored'].sentinel, false, 'error code fails even with sentinel text');
   assert.match(byName['err/errored'].status, /403.*trial_verification_required/);
-  assert.equal(byName['nosentinel/short'].sentinel, false, 'missing sentinel fails');
-  assert.equal(byName['good/real'].sentinel, true);
+  assert.equal(byName['nosentinel/short'].ok, false, 'prose with sentinel but no tool calls fails');
+  assert.equal(byName['nosentinel/short'].validity, 0);
+  assert.equal(byName['good/real'].validity, 1);
   const lines = routePrecheckLines(out, { verbose: true }).join('\n');
   assert.match(lines, /slow\/late · status .* · \d+ms · sentinel no/);
   assert.match(lines, /err\/errored · status .*403.* · \d+ms · sentinel no/);
-  assert.match(lines, /nosentinel\/short · status 200 · \d+ms · sentinel no/);
-  assert.match(lines, /good\/real · status 200 · \d+ms · sentinel yes/);
-  assert.match(lines, /Route gate: use good\/real \(sentinel yes/);
+  assert.match(lines, /nosentinel\/short · status 200 · \d+ms · sentinel yes · tool validity 0\.00/);
+  assert.match(lines, /good\/real · status 200 · \d+ms · sentinel no · tool validity 1\.00/);
+  assert.match(lines, /Route gate: use good\/real \(tool validity 1\.00/);
 });
 
 test('round35: all routes failing prints All routes unavailable with every route and sentinel no', async () => {
@@ -62,7 +67,7 @@ test('round35: all routes failing prints All routes unavailable with every route
     if (m.provider === 'abliteratedai') {
       throw Object.assign(new Error('AbliteratedAI public trial 403: {"error":{"type":"trial_verification_required"}}'), { status: 403 });
     }
-    return { text: 'function sumTo(n){return n}' }; // 200 but no done sentinel
+    return { text: 'function sumTo(n){return n}\ndone' }; // 200 prose, no tool calls
   }, { perRouteMs: 100 });
   assert.equal(out.ok, false);
   const lines = routePrecheckLines(out, { verbose: true });
@@ -70,7 +75,7 @@ test('round35: all routes failing prints All routes unavailable with every route
   assert.equal(lines.length, 3, 'title plus every route');
   const text = lines.join('\n');
   assert.match(text, /abliteratedai\/deepseek-v4\.1-flash-abliterated · status HTTP 403: .*trial_verification_required.* · \d+ms · sentinel no/);
-  assert.match(text, /grexlabs\/glm-5\.3-flash · status 200 · \d+ms · sentinel no/);
+  assert.match(text, /grexlabs\/glm-5\.3-flash · status 200 · \d+ms · sentinel yes · tool validity 0\.00/);
 });
 
 test('round35: --wait-for-reset parses and resets at next 00:00 UTC plus 0-5 min jitter', () => {

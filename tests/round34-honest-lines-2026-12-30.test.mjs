@@ -90,7 +90,11 @@ test('round34: route pre-check uses and prints an answering route', async () => 
   ];
   const out = await runRoutePrecheck(candidates, async (m) => {
     if (m.provider === 'ovh') throw Object.assign(new Error('rate limited (HTTP 429)'), { status: 429 });
-    return { text: 'function sumTo(n) { return n * (n + 1) / 2; }\ndone', toolCalls: [] };
+    return { text: 'done', toolCalls: [
+      { name: 'write_file', args: { path: '.termux-code/gate-probe.mjs', content: 'export const probe = () => 1;\n' } },
+      { name: 'edit_file', args: { path: '.termux-code/gate-probe.mjs', old_string: '=> 1', new_string: '=> 2' } },
+      { name: 'run_tests', args: { command: 'node --test .termux-code/gate-probe.mjs' } },
+    ] };
   }, { budgetMs: 200, perRouteMs: 100 });
   assert.equal(out.ok, true);
   assert.equal(out.chosen.name, 'inferway/qwen');
