@@ -452,8 +452,9 @@ contribute 0 counted lines; their workspace lines stay in attempted lines.
 
 - `node --check` passed on `bin/termux-code.mjs`, `lib/slices.mjs` and the new
   round 36 test file; focused tests passed.
-- Full suite on the final code: **5,278 tests, 5,278 pass, 0 fail, 0 cancelled,
-  0 skipped** (fresh temp HOME `/tmp/r36full3`).
+- Full suite on the final merged code: **5,285 tests, 5,285 pass, 0 fail, 0
+  cancelled, 0 skipped** (fresh temp HOME `/tmp/r36full4`). The pre-merge base
+  suite was 5,278 pass, 0 fail (fresh temp HOME `/tmp/r36full3`).
 - `benchmarks/pentest-report.md` was reverted after the suite.
 - Real HOME hash before and after was unchanged:
   `6d3bcae66643db7005d003ff665b6d531d31bcdebf43975e6de3b8ac4055893b`.
