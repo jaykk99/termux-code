@@ -46,7 +46,7 @@ test('round35: a route passes only with sentinel within 60s and no error code', 
   assert.match(byName['err/errored'].status, /403.*trial_verification_required/);
   assert.equal(byName['nosentinel/short'].sentinel, false, 'missing sentinel fails');
   assert.equal(byName['good/real'].sentinel, true);
-  const lines = routePrecheckLines(out).join('\n');
+  const lines = routePrecheckLines(out, { verbose: true }).join('\n');
   assert.match(lines, /slow\/late · status .* · \d+ms · sentinel no/);
   assert.match(lines, /err\/errored · status .*403.* · \d+ms · sentinel no/);
   assert.match(lines, /nosentinel\/short · status 200 · \d+ms · sentinel no/);
@@ -65,7 +65,7 @@ test('round35: all routes failing prints All routes unavailable with every route
     return { text: 'function sumTo(n){return n}' }; // 200 but no done sentinel
   }, { perRouteMs: 100 });
   assert.equal(out.ok, false);
-  const lines = routePrecheckLines(out);
+  const lines = routePrecheckLines(out, { verbose: true });
   assert.equal(lines[0], 'All routes unavailable:');
   assert.equal(lines.length, 3, 'title plus every route');
   const text = lines.join('\n');

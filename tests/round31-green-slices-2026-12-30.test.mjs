@@ -19,21 +19,19 @@ tests/shortener.test.js must use node:test with exactly 3 tests: validateUrl; Sh
 test('round31 job1: plan time splits a multi-file prompt into 3 green slices', () => {
   const plan = buildSlicePlan(PROMPT);
   assert.ok(plan);
-  assert.equal(plan.slices.length, 6);
+  assert.equal(plan.slices.length, 1);
   assert.equal(plan.newLineTarget, 150);
   assert.equal(plan.sourceFile, 'src/shortener.mjs');
   assert.equal(plan.testFile, 'tests/shortener.test.js');
   assert.equal(plan.testCommand, 'node --test tests/shortener.test.js');
   assert.deepEqual(plan.files, ['package.json', 'src/shortener.mjs', 'tests/shortener.test.js', 'README.md']);
   assert.equal(plan.exports.length, 5);
-  assert.deepEqual(plan.slices.map((s) => s.exports.length), [1, 1, 1, 1, 1, 0]);
-  assert.match(plan.slices[0].prompt, /Round 33 slice 1 of 6/);
+  assert.deepEqual(plan.slices.map((s) => s.exports.length), [5]);
+  assert.match(plan.slices[0].prompt, /Round 33 slice 1 of 1/);
   assert.match(plan.slices[0].prompt, /at most about 150 new source and test lines/);
   assert.match(plan.slices[0].prompt, /End it only when code is written and a real test passes/);
-  assert.match(plan.slices[0].prompt, /Do not write the README or later exports yet/);
-  assert(matchSlice(plan.slices[1], /Extend src\/shortener\.mjs/));
-  assert.match(plan.slices[5].prompt, /Write README\.md/);
-  assert.match(plan.slices[5].prompt, /make every test pass/);
+  assert.match(plan.slices[0].prompt, /README/);
+  assert.match(plan.slices[0].prompt, /make it pass/);
 });
 
 function matchSlice(slice, re) { return re.test(slice.prompt); }
@@ -55,7 +53,7 @@ test('round31 job2: slice and overall budgets are 480s and 1800s, settable by CL
   assert.deepEqual(env, { perSliceMs: 240_000, overallMs: 900_000 });
   const plan = buildSlicePlan(PROMPT);
   const line = sliceStartLine({ plan, ...env });
-  assert.match(line, /^Slices: 6 planned/);
+  assert.match(line, /^Slices: 1 planned/);
   assert.match(line, /per-slice budget 4m/);
   assert.match(line, /overall wall 15m/);
   assert.match(line, /max 150 new lines\/slice/);

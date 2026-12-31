@@ -3,6 +3,7 @@
  * (ANSI colours, boxes, the tool-call tree, spinner, list picker).
  * Run: node --test tests/tui.test.mjs
  */
+process.env.FORCE_COLOR='1';
 const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
 import { describe, it } from 'node:test';
