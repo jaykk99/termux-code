@@ -63,6 +63,11 @@ export function createVeniceGuestCore({
   let queue = Promise.resolve();
   let queueDepth = 0;
   let lastLaunchAt = 0;
+  let limitsCache = null;
+  let limitsCacheAt = 0;
+  const LAUNCH_PACING_MS = timing.launchPacingMs ?? 20000;
+  const LIMITS_CACHE_MS = timing.limitsCacheMs ?? 15000;
+  const HEARTBEAT_MS = timing.heartbeatMs ?? 10000;
 
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
     status,
@@ -79,7 +84,7 @@ export function createVeniceGuestCore({
     warmModelId = null;
   }
 
-  async function ensureBrowser(env) {
+  async function ensureBrowser(env, onStatus = null) {
     if (currentBrowser && currentPage) {
       let closed = false;
       try { closed = typeof currentPage.isClosed === "function" && currentPage.isClosed(); } catch { closed = true; }
@@ -89,8 +94,9 @@ export function createVeniceGuestCore({
     if (!currentBrowser) {
       // Workers Free allows 1 new browser per 20s; pace launches
       // inside the serialized queue instead of eating a 429.
-      const waitMs = lastLaunchAt + 20000 - now();
-      if (lastLaunchAt && waitMs > 0) await sleepImpl(waitMs);
+      const waitMs = lastLaunchAt + LAUNCH_PACING_MS - now();
+      if (lastLaunchAt && waitMs > 0) { onStatus?.('launch-pacing'); await sleepImpl(waitMs); }
+      onStatus?.('launching');
       lastLaunchAt = now();
       currentBrowser = await launchBrowser(env, { keep_alive: KEEP_ALIVE_MS });
     }
@@ -542,6 +548,27 @@ export function createVeniceGuestCore({
     return { ok: true, text: reply, ttftMs, elapsedMs, polls };
   }
 
+  async function preparePage(env, model, onStatus = null) {
+    const page = await ensureBrowser(env, onStatus);
+    const url = model.flow === "agent" ? AGENT_URL : CLASSIC_URL;
+    let warm = warmUrl === url;
+    if (!warm) {
+      onStatus?.('booting');
+      try { await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 }); }
+      catch (err) { if (!(await waitForBoot(page))) throw err; }
+      warmUrl = url; warmModelId = null;
+      if (!(await waitForBoot(page))) throw Object.assign(new Error("page did not boot"), { preSubmit: true });
+    }
+    let selectCached = false;
+    if (warm && warmModelId === model.id) selectCached = true;
+    else {
+      onStatus?.('selecting-model');
+      if (!(await selectModel(page, model))) throw Object.assign(new Error(`model not selectable: ${model.label}`), { preSubmit: true });
+      warmModelId = model.id;
+    }
+    return { page, warm, selectCached };
+  }
+
   /**
    * One guest call. Pre-submit failures (browser launch, page boot,
    * model select, prompt never left the box) may retry ONCE: no
@@ -549,46 +576,20 @@ export function createVeniceGuestCore({
    * submit there is never a retry: that would spend a second credit
    * from the shared ~8/day budget.
    */
-  async function runCall(env, model, prompt, onDelta) {
+  async function runCall(env, model, prompt, onDelta, onStatus = null) {
     let lastError = null;
+    let launchRateLimitedRetry = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let submitted = false;
       let watcher = null;
       const callStartedAt = now();
       const phases = {};
       try {
-        const page = await ensureBrowser(env);
+        const { page, warm, selectCached } = await preparePage(env, model, onStatus);
         phases.browserMs = now() - callStartedAt;
-        const url = model.flow === "agent" ? AGENT_URL : CLASSIC_URL;
-        // Warm reuse: same page, same URL, composer already booted =
-        // skip navigation AND the boot probe entirely (the serialized
-        // queue guarantees no reply is mid-flight, and a dead page
-        // fails pre-submit into the one cold retry). Baseline scrape
-        // below isolates the new reply from the prior conversation.
-        // Quota math: the 60s keep_alive window is the warm budget;
-        // a warm call spends only its own generation seconds of the
-        // 600 browser-sec/day free cap, a cold call also spends
-        // launch + boot + select seconds.
-        let warm = warmUrl === url;
         phases.warm = warm;
-        if (!warm) {
-          try {
-            await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
-          } catch (err) {
-            if (!(await waitForBoot(page))) throw err;
-          }
-          warmUrl = url;
-          warmModelId = null;
-          if (!(await waitForBoot(page))) throw Object.assign(new Error("page did not boot"), { preSubmit: true });
-        }
         phases.bootMs = now() - callStartedAt;
-        if (warm && warmModelId === model.id) {
-          phases.selectCached = true;
-        } else if (!(await selectModel(page, model))) {
-          throw Object.assign(new Error(`model not selectable: ${model.label}`), { preSubmit: true });
-        } else {
-          warmModelId = model.id;
-        }
+        if (selectCached) phases.selectCached = true;
         phases.selectMs = now() - callStartedAt;
         // Baseline scrape and observer install in parallel: the
         // watcher must be live before submit so the first painted
@@ -600,20 +601,23 @@ export function createVeniceGuestCore({
           classic: model.flow === "classic", modelLabel: model.label,
         });
         const submitStartedAt = now();
+        onStatus?.('submitting');
         submitted = await sendPrompt(page, prompt);
         if (!submitted) throw Object.assign(new Error("prompt not submitted (composer never cleared)"), { preSubmit: true });
         phases.submitMs = now() - submitStartedAt;
-        const result = await waitForReply(page, prompt, model, baseline, onDelta, {
+        let firstDeltaSeen = false;
+        const result = await waitForReply(page, prompt, model, baseline, onDelta ? (d) => { if (!firstDeltaSeen) { firstDeltaSeen = true; onStatus?.('streaming'); } onDelta(d); } : null, {
           submittedAt: submitStartedAt, callStartedAt, watcher,
         });
         phases.replyMs = now() - submitStartedAt;
         phases.firstDeltaMs = result.ttftMs ?? null;
         phases.observerEvents = watcher.events;
         phases.polls = result.polls ?? null;
+        if (launchRateLimitedRetry) phases.launchRateLimitedRetry = true;
         phases.totalMs = now() - callStartedAt;
         result.phases = phases;
         watcher.stop(); watcher = null;
-        if (!result.ok && !result.capped) await disposeBrowser();
+        if (!result.ok && !result.capped) { let closed=false; try{closed=currentPage?.isClosed?.();}catch{closed=true;} if (closed) await disposeBrowser(); else { warmUrl=null; warmModelId=null; } }
         if (result.capped) {
           parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
           await disposeBrowser();
@@ -622,12 +626,22 @@ export function createVeniceGuestCore({
       } catch (err) {
         lastError = err;
         watcher?.stop(); watcher = null;
-        await disposeBrowser();
-        // A Browser Rendering 429 must NOT retry: an immediate second
-        // launch only deepens the launch rate limit. Park and report.
         const launchLimited = Number(err?.status || err?.code || 0) === 429
           || /code:\s*429|rate limit exceeded|browser time limit exceeded/i.test(String(err?.message || err));
-        const preSubmit = !submitted && !launchLimited && (err?.preSubmit === true || attempt === 0);
+        if (!submitted && launchLimited && attempt === 0) {
+          // Pre-submit launch 429: no guest credit spent. Wait the
+          // full pacing window once, announce it, retry once only.
+          launchRateLimitedRetry = true;
+          onStatus?.('launch-rate-limited');
+          currentBrowser = null; currentPage = null; warmUrl = null; warmModelId = null;
+          await sleepImpl(Math.max(0, lastLaunchAt + LAUNCH_PACING_MS - now()) || LAUNCH_PACING_MS);
+          continue;
+        }
+        // Reuse a live browser on pre-submit failure; dispose only
+        // when the page is actually dead. Cap path disposes above.
+        let closed = false; try { closed = currentPage?.isClosed?.(); } catch { closed = true; }
+        if (closed || !currentPage) await disposeBrowser(); else { warmUrl = null; warmModelId = null; }
+        const preSubmit = !submitted && (err?.preSubmit === true || attempt === 0);
         if (!preSubmit || attempt === 1) throw err;
         await sleepImpl(1200);
       }
@@ -672,6 +686,19 @@ export function createVeniceGuestCore({
     };
   }
 
+  async function cachedLimits(env) {
+    if (typeof browserLimits !== "function") return null;
+    if (limitsCache && now() - limitsCacheAt < LIMITS_CACHE_MS) return limitsCache;
+    try { limitsCache = await browserLimits(env); }
+    catch (err) { limitsCache = { error: String(err?.message || err).slice(0, 200) }; }
+    limitsCacheAt = now();
+    return limitsCache;
+  }
+  function quotaUsedSeconds(limits) {
+    const v = limits?.usedBrowserTimeSeconds ?? limits?.usedBrowserSeconds ?? limits?.browserSecondsUsed ?? limits?.usedSeconds ?? limits?.used;
+    const n = Number(v); return Number.isFinite(n) ? n : null;
+  }
+
   async function handlePost(request, env) {
     let body;
     try { body = await request.json(); } catch { body = {}; }
@@ -680,111 +707,98 @@ export function createVeniceGuestCore({
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
     const model = modelMeta(modelId);
+    const prewarm = body.prewarm === true;
     const prompt = String(body.prompt || "").slice(0, MAX_PROMPT_CHARS);
-    if (!prompt) return json({ ok: false, error: "prompt required" }, 400);
-    const wantStream = body.stream === true;
+    if (!prewarm && !prompt) return json({ ok: false, error: "prompt required" }, 400);
+    const wantStream = body.stream === true && !prewarm;
+    if (queueDepth >= (timing.queueMax ?? 2)) {
+      return json({ ok: false, error: "venice-guest queue full; retry shortly", retryable: true, queueDepth }, 429);
+    }
+    // Quota preflight (cached limits): at/over daily browser seconds
+    // park immediately, no launch, no guest credit spent.
+    const limits = await cachedLimits(env);
+    const used = quotaUsedSeconds(limits);
+    if (used !== null && used >= (timing.dailyBrowserSeconds ?? 600)) {
+      parkUntil = now() + Math.max(0, Number(timing.capParkMs) || 0);
+      return json({ ...cappedPayload(body), quotaExhausted: true, browserLimits: limits }, 429);
+    }
 
-    // Serialize: one shared page, one guest budget. The queue holds
-    // until the reply (or stream) finishes, so a sibling call can
-    // never navigate the page out from under a live reply.
+    // Immediate SSE stream: first byte is queued status, heartbeat
+    // every HEARTBEAT_MS, phase statuses, then deltas/done. No
+    // silent 20s launch-pacing wait ever again.
+    let stream = null, writer = null, send = null, heartbeat = null;
+    if (wantStream) {
+      stream = new TransformStream();
+      writer = stream.writable.getWriter();
+      const enc = new TextEncoder();
+      send = (obj) => writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
+      void send({ status: 'queued', model: modelId, queueDepth });
+      heartbeat = setInterval(() => { void send({ status: 'heartbeat', queueDepth }); }, HEARTBEAT_MS);
+    }
+    const onStatus = send ? (status) => { void send({ status, model: modelId }); } : null;
+
     queueDepth += 1;
     const job = queue.then(async () => {
       try {
-      // Recheck the park INSIDE the queue: two POSTs can both pass
-      // the pre-queue check, then the first hits the cap and parks.
-      // Without this, the queued sibling would launch a fresh
-      // browser straight into a known cap. It must park instead,
-      // spend no launch, and not count as a call.
-      if (parkUntil > now()) {
-        if (!wantStream) return json(cappedPayload(body));
-        const stream = new TransformStream();
-        const writer = stream.writable.getWriter();
-        const enc = new TextEncoder();
-        const done = (async () => {
-          try { await writer.write(enc.encode(`data: ${JSON.stringify(cappedPayload(body))}\n\n`)); } catch { /* stream gone */ }
-          try { await writer.close(); } catch { /* already closed */ }
-        })();
-        return {
-          response: new Response(stream.readable, {
-            headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" },
-          }),
-          done,
-        };
-      }
-      if (parkUntil) parkUntil = 0;
-      callCount += 1;
-      const started = now();
-      if (!wantStream) {
-        try {
-          const result = await runCall(env, model, prompt, null);
-          if (result.capped) return json(cappedPayload(body, result));
-          if (!result.ok) {
-            return json({
-              ok: false, error: result.error, retryable: true, model: modelId,
-              ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null,
-              ...(body?.pinned === true ? { pinned: true } : {}),
-            }, 502);
+        if (parkUntil > now()) {
+          if (send) { await send(cappedPayload(body)); return null; }
+          return json(cappedPayload(body));
+        }
+        if (parkUntil) parkUntil = 0;
+        const started = now();
+        if (prewarm) {
+          try {
+            const { warm, selectCached } = await preparePage(env, model, onStatus);
+            return json({ ok: true, prewarm: true, model: modelId, warm, selectCached, callCount, elapsedMs: now() - started });
+          } catch (err) {
+            const f = failureResponse(err, body);
+            return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
           }
-          return json({
-            ok: true, text: result.text, model: modelId, callCount,
-            ttftMs: result.ttftMs, elapsedMs: result.elapsedMs ?? (now() - started), phases: result.phases || null,
-          });
+        }
+        callCount += 1;
+        try {
+          const result = await runCall(env, model, prompt, send ? (delta) => { void send({ delta }); } : null, onStatus);
+          if (result.capped) {
+            if (send) { await send(cappedPayload(body, result)); return null; }
+            return json(cappedPayload(body, result));
+          }
+          if (!result.ok) {
+            const payload = { ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null, ...(body?.pinned === true ? { pinned: true } : {}) };
+            if (send) { await send(payload); return null; }
+            return json(payload, 502);
+          }
+          const payload = { ok: true, done: true, text: result.text, model: modelId, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs ?? (now() - started), phases: result.phases || null };
+          if (send) { await send(payload); return null; }
+          return json(payload);
         } catch (err) {
           const f = failureResponse(err, body);
+          if (send) { await send(f.payload); return null; }
           return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
         }
-      }
-      // SSE: delta events as the scraped reply grows, then done/error.
-      const stream = new TransformStream();
-      const writer = stream.writable.getWriter();
-      const enc = new TextEncoder();
-      const send = (obj) => writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
-      const done = (async () => {
-        try {
-          const result = await runCall(env, model, prompt, (delta) => { void send({ delta }); });
-          if (result.capped) {
-            await send(cappedPayload(body, result));
-          } else if (!result.ok) {
-            await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
-          } else {
-            await send({ ok: true, done: true, text: result.text, model: modelId, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
-          }
-        } catch (err) {
-          const f = failureResponse(err, body);
-          await send(f.payload);
-        } finally {
-          try { await writer.close(); } catch { /* already closed */ }
-        }
-      })();
-      return {
-        response: new Response(stream.readable, {
-          headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" },
-        }),
-        done,
-      };
       } catch (err) {
         const f = failureResponse(err, body);
+        if (send) { await send(f.payload); return null; }
         return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
+      } finally {
+        if (heartbeat) clearInterval(heartbeat);
+        if (writer) { try { await writer.close(); } catch { /* gone */ } }
       }
     });
-    // Queue waits for the whole job, stream included. queueDepth
-    // drops only then, so GET/health show a live stream as busy.
-    queue = job.then(async (out) => {
-      try { if (out && typeof out === "object" && out.done) await out.done; }
-      finally { queueDepth = Math.max(0, queueDepth - 1); }
-    }).catch(() => { queueDepth = Math.max(0, queueDepth - 1); });
-    const out = await job;
-    return out && typeof out === "object" && out.response ? out.response : out;
+    queue = job.then(() => { queueDepth = Math.max(0, queueDepth - 1); })
+      .catch(() => { queueDepth = Math.max(0, queueDepth - 1); });
+    if (wantStream) {
+      return new Response(stream.readable, {
+        headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+    return await job;
   }
 
   async function handleFetch(request, env) {
     if (request.method === "GET") {
       // puppeteer.limits() spends no browser time and names the exact
       // launch blocker (daily minutes vs concurrent vs acquisition).
-      let limits = null;
-      if (typeof browserLimits === "function") {
-        try { limits = await browserLimits(env); } catch (err) { limits = { error: String(err?.message || err).slice(0, 200) }; }
-      }
+      const limits = await cachedLimits(env);
       return json({
         ok: true,
         service: "venice-guest",
@@ -807,7 +821,13 @@ export function createVeniceGuestCore({
           verifiedSubmit: true,
           verifiedModelSelect: true,
           emptyReplyIsError: true,
-          launchPacingMs: 20000,
+          launchPacingMs: LAUNCH_PACING_MS,
+          statusEvents: true,
+          launchRateLimitRetryOnce: true,
+          prewarm: true,
+          limitsCacheMs: LIMITS_CACHE_MS,
+          heartbeatMs: HEARTBEAT_MS,
+          queueMax: timing.queueMax ?? 2,
         },
         speed: {
           observerStreaming: true,
@@ -817,7 +837,8 @@ export function createVeniceGuestCore({
           warmWindowMs: KEEP_ALIVE_MS,
           dailyBrowserSeconds: 600,
         },
-        ...(limits ? { browserLimits: limits } : {}),
+        warm: { browserAlive: !!currentBrowser, pageAlive: !!currentPage, url: warmUrl, modelId: warmModelId },
+        ...(limits ? { browserLimits: limits, browserLimitsAgeMs: Math.max(0, now() - limitsCacheAt) } : {}),
       });
     }
     if (request.method !== "POST") return json({ ok: false, error: "method not allowed" }, 405);
