@@ -30,7 +30,7 @@ import { listModels, directModels, capabilities, catalogueModels, modelSettingsF
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, buildFailoverPlan, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
-import { runRoutePrecheck, routePrecheckLines, ROUTE_GATE_TIMEOUT_MS, ROUTE_GATE_MAX_TOKENS, ROUTE_GATE_PROMPT } from '../lib/route-precheck.mjs';
+import { runRoutePrecheck, routePrecheckLines, routeFailureText, ROUTE_GATE_TIMEOUT_MS, ROUTE_GATE_MAX_TOKENS, ROUTE_GATE_PROMPT } from '../lib/route-precheck.mjs';
 import { waitForReset } from '../lib/reset-wait.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles, scaffoldAllowed } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
@@ -38,7 +38,7 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt } from '../lib/slices.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -1404,10 +1404,10 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     console.log(C.dim(`  [route] ${opts.routeClass} task (${opts.routeReason || 'classified'}): ${opts.routeClass === 'heavy' ? 'strongest uncensored routes first' : 'smallest/fastest uncensored routes first'}`));
   }
   const { model: winner, reply, swarm } = await completeWithFailover([model, ...rest], messages, completeOne, tracker, {
-    pinFirst: opts.manualModel ? model : undefined,
+    pinFirst: opts.manualModel ? model : (opts.pinFirst || undefined),
     // An explicit --model / /model pin is exact, never a preference
     // the chain may silently substitute away from.
-    pinStrict: Boolean(opts.manualModel),
+    pinStrict: Boolean(opts.manualModel || opts.pinStrict),
     // Keep the CLI's silent-pin fallback and staged big-prompt fallback
     // flags: dropping them here made a parked/silent pin stop the whole
     // task instead of moving on to the next working uncensored route.
@@ -16812,6 +16812,36 @@ async function main(workspaceOverride = null) {
       chainOpts.routeLineShown = state.routeLineFor === route;
       state.routeLineFor = route;
     }
+    // Round 36 per-step route re-pick: force exactly the picked gate route
+    // and give it 300s with no first byte before the step is failed.
+    if (narrationOpts?.sliceRoutePicked?.route) {
+      const forced = narrationOpts.sliceRoutePicked.route.model;
+      if (forced) {
+        primary = forced;
+        pool = [forced];
+        chain = [forced];
+        chainOpts.autoUncensored = false;
+        chainOpts.autoOrder = null;
+        chainOpts.veniceTwo = false;
+        chainOpts.veniceTwoOrder = null;
+        chainOpts.uncensoredOnly = false;
+        chainOpts.manualModel = false;
+        chainOpts.pinSilentFallback = false;
+        chainOpts.pinFirst = forced;
+        chainOpts.pinStrict = false;
+        chainOpts.fastRoutePreference = false;
+        chainOpts.maxAttempts = 1;
+        chainOpts.queueRace = undefined;
+        chainOpts.routeTimeoutMs = SLICE_STEP_FIRST_BYTE_MS;
+        chainOpts.timeouts = {
+          ...callTimeouts,
+          connectMs: SLICE_STEP_FIRST_BYTE_MS,
+          firstTokenMs: SLICE_STEP_FIRST_BYTE_MS,
+          streamIdleMs: SLICE_STEP_FIRST_BYTE_MS,
+          callWaitMs: SLICE_STEP_FIRST_BYTE_MS,
+        };
+      }
+    }
     const excerpts = msgs === messages ? chatContinuity : [];
     const compactContext = activeBigPrompt;
     // One shared prepared prompt per message list: every racer/swarm member
@@ -16910,7 +16940,7 @@ async function main(workspaceOverride = null) {
             // switch, failure surfaces. Only the pin candidate
             // itself gets the flag, never a fallback rung.
             pinStrict: chainOpts.manualModel === true && m.provider === primary.provider
-              && String(m.id).trim() === String(primary.id).trim(), onProviderStatus: extra?.onProviderStatus, onHordeJob: (ev) => { if (ev?.jobId) hordeJobId = ev.jobId; try { narrationOpts?.onHordeJob?.(ev); } catch { /* narration only */ } }, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) extra?.onProgress?.('token'); if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { extra?.onProgress?.('tool'); if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
+              && String(m.id).trim() === String(primary.id).trim(), onProviderStatus: extra?.onProviderStatus, onHordeJob: (ev) => { if (ev?.jobId) hordeJobId = ev.jobId; try { narrationOpts?.onHordeJob?.(ev); } catch { /* narration only */ } }, bigPrompt: bigForCall, onDelta: chunk => { if (chunk) { extra?.onProgress?.('token'); if (!signal.aborted) outputStarted(); } if (activeStreamDelta && !signal.aborted) { outputStarted(); activeStreamDelta?.(chunk); } }, onToolDelta: delta => { if (delta) { extra?.onProgress?.('tool'); if (!signal.aborted) outputStarted(); } if (activeToolDelta && !signal.aborted) { outputStarted(); activeToolDelta?.(delta); } }, resumeHordeJobId: extra?.resumeHordeJobId, onJobId: extra?.onJobId, signal: extra?.signal ?? signal });
           if (bigForCall) bigForCall.ingested = true;
           if (autoMode && m.provider === 'horde') {
             return pending.then(async (reply) => {
@@ -16978,8 +17008,61 @@ async function main(workspaceOverride = null) {
     return fn;
   };
   const mainToolScope = allowedToolsRun ? inToolScope(allowedToolsRun) : undefined;
+  // Round 36: active per-slice gate state for per-step route re-pick. The
+  // route list and failure counts are run-level; step number is per slice.
+  let activeSliceGate = null;
   const completeFor = async (msgs, preferredModel = null, toolScope = mainToolScope, narrationOpts = null) => {
     const effectiveToolScope = toolScope ?? activeTaskToolScope ?? undefined;
+    const slicePicked = narrationOpts?.sliceRoutePicked || null;
+    if (activeSliceGate && !slicePicked && narrationOpts?.internal !== true && msgs === messages) {
+      const gate = activeSliceGate;
+      const route = pickGateRoute(gate.routes);
+      if (!route) {
+        const noRoute = new Error('no gate-passing route left for this run (all routes dropped after 2 failures)');
+        noRoute.code = 'SLICE_NO_ROUTE';
+        throw noRoute;
+      }
+      gate.step = (Number(gate.step) || 0) + 1;
+      const stepNo = gate.step;
+      const stepStartedAt = Date.now();
+      const picked = { route, stepNo, sliceIndex: gate.sliceIndex, startedAt: stepStartedAt, firstByteTimedOut: false, abortedByBudget: false };
+      try {
+        const reply = await completeFor(msgs, route.model, toolScope, { ...(narrationOpts || {}), sliceRoutePicked: picked });
+        const ms = Date.now() - stepStartedAt;
+        route.lastMs = ms;
+        route.lastResult = 'answered';
+        const line = sliceStepLine({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: 'answered' });
+        gate.rows.push({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: 'answered', gateMs: route.gateMs });
+        gate.lastStep = { step: stepNo, route: route.name, reason: null, ok: true, ms, at: Date.now() };
+        console.error(C.dim('  ' + line));
+        return reply;
+      } catch (err) {
+        const ms = Date.now() - stepStartedAt;
+        const aborted = picked.abortedByBudget || (activeTurnAbort?.signal?.aborted === true && !picked.firstByteTimedOut);
+        const attemptErr = Array.isArray(err?.attempts)
+          ? err.attempts.find((a) => a && !a.ok && a.error)?.error
+          : null;
+        const detail = picked.firstByteTimedOut
+          ? `silence (no first byte in ${Math.round(SLICE_STEP_FIRST_BYTE_MS / 1000)}s)`
+          : routeFailureText(attemptErr || err, { timeoutMs: SLICE_STEP_FIRST_BYTE_MS });
+        const resultText = aborted ? 'stopped (slice budget or cancel)' : `failed: ${detail}`;
+        route.lastMs = ms;
+        route.lastResult = aborted ? 'stopped' : 'failed';
+        const line = sliceStepLine({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: resultText });
+        gate.rows.push({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: resultText, gateMs: route.gateMs });
+        gate.lastStep = { step: stepNo, route: route.name, reason: detail, ok: false, aborted, ms, at: Date.now() };
+        gate.lastFailure = gate.lastStep;
+        console.error(C.dim('  ' + line));
+        if (!aborted) {
+          const drop = recordGateStepFailure(gate.routes, route.name, detail);
+          if (drop.dropped) {
+            console.error(C.dim(`  [gate] dropped route ${route.name} after 2 failures: ${detail}`));
+            (gate.dropped ||= []).push({ route: route.name, reason: detail, at: Date.now() });
+          }
+        }
+        throw err;
+      }
+    }
     // A staged file step gets one bounded provider wait, not the whole task
     // provider window: a busy queue must fail fast and let the next step retry.
     // The staged cap applies even when a phase passes maxCallMs (old bug: the
@@ -17048,8 +17131,47 @@ async function main(workspaceOverride = null) {
     const callTimingStarted = Date.now();
     let callOutcome = null;
     try {
-      const reply = await withProviderWaitLimit(
-        (signal, outputStarted) => retryChainWalk(
+      let reply;
+      if (slicePicked) {
+        // Round 36: one selected gate route per step. No chain re-walk and no
+        // outer 120s wait limit. The step gets 300s with no first byte; the
+        // slice budget signal still stops it at 480s overall.
+        const parentSignal = activeTurnSignal ?? activeTurnAbort?.signal;
+        const stepCtl = new AbortController();
+        let firstByteSeen = false;
+        let firstByteTimer = null;
+        const abortStep = (reason) => { try { stepCtl.abort(reason instanceof Error ? reason : new Error(String(reason || 'aborted'))); } catch { /* already aborted */ } };
+        if (parentSignal?.aborted) {
+          slicePicked.abortedByBudget = true;
+          abortStep(parentSignal.reason || 'slice budget reached');
+        } else if (parentSignal?.addEventListener) {
+          parentSignal.addEventListener('abort', () => {
+            slicePicked.abortedByBudget = true;
+            abortStep(parentSignal.reason || 'slice budget reached');
+          }, { once: true });
+        }
+        firstByteTimer = setTimeout(() => {
+          if (firstByteSeen || stepCtl.signal.aborted) return;
+          slicePicked.firstByteTimedOut = true;
+          const timeoutErr = new Error(`no first byte in ${Math.round(SLICE_STEP_FIRST_BYTE_MS / 1000)}s`);
+          timeoutErr.code = 'SLICE_FIRST_BYTE_TIMEOUT';
+          timeoutErr.sliceFirstByteTimeout = true;
+          abortStep(timeoutErr);
+        }, SLICE_STEP_FIRST_BYTE_MS);
+        firstByteTimer.unref?.();
+        try {
+          reply = await completeForUnderLimit(
+            msgs, preferredModel, stepCtl.signal,
+            () => { firstByteSeen = true; if (firstByteTimer) { clearTimeout(firstByteTimer); firstByteTimer = null; } },
+            failure => completedFailures.push(failure), effectiveToolScope,
+            { ...(narrationOpts || {}), guestAttempted, seedHordeJobs: [] },
+          );
+        } finally {
+          if (firstByteTimer) clearTimeout(firstByteTimer);
+        }
+      } else {
+        reply = await withProviderWaitLimit(
+          (signal, outputStarted) => retryChainWalk(
           () => {
             const optsForWalk = { ...(narrationOpts || {}), guestAttempted,
               ...(seedSpent && narrationOpts ? { seedHordeJobs: [] } : {}) };
@@ -17110,7 +17232,8 @@ async function main(workspaceOverride = null) {
             } else console.error(`  ${line}`);
           },
         },
-      );
+        );
+      }
       callOutcome = {
         model: reply?.model ?? reply?.responseRoute ?? null,
         answer: String(reply?.text ?? '').trim(),
@@ -18323,16 +18446,38 @@ async function main(workspaceOverride = null) {
         timeoutMs: ROUTE_GATE_TIMEOUT_MS, signal,
       });
       const runGate = () => runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS });
-      let precheck = await runGate();
-      for (const line of routePrecheckLines(precheck, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
-      if (!precheck.ok && args.waitForReset) {
-        // Round 35 --wait-for-reset: wait until 00:00 UTC plus 0-5 min jitter,
-        // then run the gate once more. The build wall starts after this wait.
-        await waitForReset({
-          onLine: (line) => console.error(C.dim('  [gate] ' + line)),
-        });
+      const recordGateRows = (phase, result) => {
+        sliceMode[phase] = result.routes.map((r) => ({ name: r.name, ok: r.ok, sentinel: r.sentinel, ms: r.ms, status: r.status }));
+        for (const line of routePrecheckLines(result, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
+      };
+      let precheck;
+      if (!args.waitForReset) {
         precheck = await runGate();
-        for (const line of routePrecheckLines(precheck, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
+        recordGateRows('gateBefore', precheck);
+      } else {
+        // Round 36 --wait-for-reset: gate before 00:00 UTC, then wait until
+        // 00:00 UTC plus 0-5 min jitter and gate again after the reset. The
+        // build wall starts after this wait. If this process starts after
+        // the reset window (00:00 + max jitter), do the post-reset gate now
+        // instead of waiting a full day.
+        const nowUtc = new Date();
+        const midnightUtc = Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth(), nowUtc.getUTCDate(), 0, 0, 0, 0);
+        const afterResetWindow = Date.now() - midnightUtc >= 5 * 60_000;
+        if (!afterResetWindow) {
+          precheck = await runGate();
+          recordGateRows('gateBefore', precheck);
+          await waitForReset({
+            onLine: (line) => console.error(C.dim('  [gate] ' + line)),
+          });
+          precheck = await runGate();
+          recordGateRows('gateAfter', precheck);
+        } else {
+          precheck = await runGate();
+          recordGateRows('gateAfter', precheck);
+        }
+        if (!precheck.ok) {
+          console.error(C.dim('  [gate] no route passed after the reset; stopping with the real codes printed above.'));
+        }
       }
       if (!precheck.ok) {
         // All routes capped: honest nonzero, checkpoint preserved so
@@ -18351,8 +18496,11 @@ async function main(workspaceOverride = null) {
         process.exitCode = 1;
         return;
       }
-      if (precheck.chosen?.model && precheck.chosen.model !== model) {
-        model = precheck.chosen.model;
+      sliceMode.gateState = createGateRouteState(precheck.routes);
+      sliceMode.resumes = [];
+      const fastestGateRoute = sliceMode.gateState.routes[0];
+      if (fastestGateRoute?.model && fastestGateRoute.model !== model) {
+        model = fastestGateRoute.model;
         modelManuallyChosen = false;
       }
       activeSliceRoutes = (precheck.passers || [precheck.chosen]).map((r) => r.model).filter(Boolean);
@@ -18684,6 +18832,12 @@ async function main(workspaceOverride = null) {
             if (testRun.error?.code === 'ETIMEDOUT') test.timedOut = true;
             return { test, testOutput };
           };
+          const runSliceTestIfExists = (slice, budgetMs) => {
+            if (!existsSync(path.join(root, slice.testFile))) {
+              return { test: { ok: false, skipped: true, tests: 0, pass: 0, fail: 0 }, testOutput: '' };
+            }
+            return runSliceTest(slice, budgetMs);
+          };
           for (let si = 0; si < slicePlan.slices.length; si += 1) {
             const slice = slicePlan.slices[si];
             const remainingBefore = overallDeadline - Date.now();
@@ -18707,7 +18861,49 @@ async function main(workspaceOverride = null) {
             const beforeFiles = workspaceSnapshots(root);
             console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} started · budget ${sliceMsLabel(sliceBudget)} · overall left ${sliceMsLabel(Math.max(0, remainingBefore))} · ${slice.title}`));
             console.error(C.dim(`  [slice] Slice ${slice.index}/${slice.total} will create or change: ${slice.files.join(', ')}`));
-            let sliceAnswer = await runTurnSlice({
+            // Round 36: run-level gate routes and failures, per-slice step
+            // counter and step rows. The slice resumes from disk after a step
+            // failure instead of restarting.
+            const sliceGate = {
+              routes: sliceMode.gateState?.routes || [],
+              dropped: sliceMode.gateState?.dropped || (sliceMode.gateState.dropped = []),
+              sliceIndex: slice.index,
+              step: 0,
+              rows: [],
+              lastStep: null,
+              lastFailure: null,
+            };
+            activeSliceGate = sliceGate;
+            const sliceResumes = [];
+            let pendingResume = null;
+            const noteSliceTurnFailure = (stepsBefore, err) => {
+              const fresh = sliceGate.step > stepsBefore ? sliceGate.lastStep : null;
+              if (fresh && fresh.ok === false && !fresh.aborted) {
+                pendingResume = { step: fresh.step, route: fresh.route, reason: fresh.reason };
+              } else if (err) {
+                const aborted = err?.name === 'AbortError' || err?.name === 'TimeoutError' || activeTurnAbort?.signal?.aborted === true;
+                if (!aborted) {
+                  pendingResume = {
+                    step: sliceGate.step || 1,
+                    route: sliceGate.lastStep?.route || pickGateRoute(sliceGate.routes)?.name || 'none',
+                    reason: routeFailureText(err, { timeoutMs: SLICE_STEP_FIRST_BYTE_MS }),
+                  };
+                }
+              }
+            };
+            const callSliceTurn = async (overrides = {}) => {
+              const stepsBefore = sliceGate.step || 0;
+              let result = null;
+              let err = null;
+              try {
+                result = await runTurnSlice(overrides);
+              } catch (caught) {
+                err = caught;
+              }
+              noteSliceTurnFailure(stepsBefore, err);
+              return result;
+            };
+            let sliceAnswer = await callSliceTurn({
               deadlineMs: sliceDeadline,
               buildBudgetMs: sliceBudget,
               hardWallBudget: false,
@@ -18715,7 +18911,7 @@ async function main(workspaceOverride = null) {
               autoContinue: false,
               sliceMode: true,
             });
-            let testState = runSliceTest(slice, sliceBudget);
+            let testState = runSliceTestIfExists(slice, sliceBudget);
             const repairs = [];
             const fixers = [];
             const fixerAttempts = new Set();
@@ -18820,7 +19016,7 @@ async function main(workspaceOverride = null) {
                     const fixerFile = `${file}:${failure.line ?? '?'}:${failure.column ?? '?'}`;
                     messages.push({ role: 'user', content: buildSyntaxRewritePrompt({ slice, failure }) });
                     resetAbortSignalForSlice(budgetLeft);
-                    sliceAnswer = await runTurnSlice({
+                    sliceAnswer = await callSliceTurn({
                       deadlineMs: Math.min(sliceDeadline, overallDeadline),
                       buildBudgetMs: budgetLeft,
                       hardWallBudget: false,
@@ -18844,17 +19040,43 @@ async function main(workspaceOverride = null) {
               }
             };
             await runFixers();
-            // Round 32: model repair steps for failures the fixers did not clear.
-            for (let attempt = 1; (!testState.test.ok || specDefNow().length) && attempt <= MAX_REPAIR_STEPS; attempt += 1) {
+            // Round 32/36: model repair steps for failures the fixers did not
+            // clear, and resume steps after a provider step failure. A resume
+            // keeps files already written, re-runs the slice test if it exists
+            // and records the real result. Route failures do not consume the
+            // 3 repair attempts; every live gate route can be tried twice.
+            let repairAttempt = 0;
+            for (let guard = 0; (!testState.test.ok || specDefNow().length) && guard < 32; guard += 1) {
               const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
               if (budgetLeft <= 2000) break;
+              if (!pickGateRoute(sliceGate.routes)) break;
               if (leaseAllParked()) break; // capped: never hammer a dead route per repair
-              const failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
+              const isResume = Boolean(pendingResume);
+              if (!isResume && repairAttempt >= MAX_REPAIR_STEPS) break;
+              let failure = null;
+              let attempt = 0;
+              let promptContent = '';
+              if (isResume) {
+                const resume = pendingResume;
+                pendingResume = null;
+                const resumeLineText = sliceResumeLine(resume);
+                console.error(C.dim('  ' + resumeLineText));
+                sliceResumes.push({ ...resume });
+                (sliceMode.resumes ||= []).push({ slice: slice.index, ...resume });
+                promptContent = buildSliceResumePrompt({ slice, ...resume });
+                failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
+                attempt = Math.max(1, repairAttempt);
+              } else {
+                repairAttempt += 1;
+                attempt = repairAttempt;
+                failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
+                promptContent = buildRepairPrompt({ slice, failure, attempt, maxAttempts: MAX_REPAIR_STEPS });
+              }
               const defs = specDefNow();
-              messages.push({ role: 'user', content: buildRepairPrompt({ slice, failure, attempt, maxAttempts: MAX_REPAIR_STEPS })
+              messages.push({ role: 'user', content: promptContent
                 + (defs.length ? `\nSpec deficiencies that must all be fixed for this slice to count:\n- ${defs.join('\n- ')}` : '') });
               resetAbortSignalForSlice(budgetLeft);
-              sliceAnswer = await runTurnSlice({
+              sliceAnswer = await callSliceTurn({
                 deadlineMs: Math.min(sliceDeadline, overallDeadline),
                 buildBudgetMs: budgetLeft,
                 hardWallBudget: false,
@@ -18862,18 +19084,22 @@ async function main(workspaceOverride = null) {
                 autoContinue: false,
                 sliceMode: true,
               });
-              testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+              testState = runSliceTestIfExists(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
               const test = testState.test;
               const repairResult = test.ok ? 'passed' : 'failed';
-              console.error(C.dim('  ' + repairLine({
-                sliceIndex: slice.index, sliceTotal: slice.total, attempt, maxAttempts: MAX_REPAIR_STEPS,
-                failure, result: testResultLabel(test),
-              })));
-              repairs.push({
-                step: attempt, file: failure.file, line: failure.line, kind: failure.kind,
-                expected: failure.expected, actual: failure.actual, message: failure.message,
-                result: repairResult, testLabel: testResultLabel(test),
-              });
+              if (!isResume) {
+                console.error(C.dim('  ' + repairLine({
+                  sliceIndex: slice.index, sliceTotal: slice.total, attempt, maxAttempts: MAX_REPAIR_STEPS,
+                  failure, result: testResultLabel(test),
+                })));
+                repairs.push({
+                  step: attempt, file: failure.file, line: failure.line, kind: failure.kind,
+                  expected: failure.expected, actual: failure.actual, message: failure.message,
+                  result: repairResult, testLabel: testResultLabel(test),
+                });
+              } else {
+                console.error(C.dim(`  [slice] resume attempt after step ${attempt} · test ${testResultLabel(test)}`));
+              }
               if (!testState.test.ok || specDefNow().length) await runFixers();
             }
             if (slice.readmeFile && slice.files?.includes(slice.readmeFile)) {
@@ -18925,12 +19151,15 @@ async function main(workspaceOverride = null) {
               repairs,
               fixers,
               deficiencies: specDef,
+              resumed: sliceResumes,
+              steps: sliceGate.rows,
               files: slice.files,
               test,
               testLabel: testResultLabel(test),
               elapsedMs: elapsedSliceMs,
             };
             recordSlice(slice, result);
+            activeSliceGate = null;
             for (const f of metrics?.summaryFiles || []) if (f?.path) priorFiles.set(f.path, f);
             for (const c of metrics?.summaryChecks || []) if (c?.command) priorChecks.set(c.command, c);
             if (Array.isArray(metrics?.summaryPlan) && metrics.summaryPlan.length) priorPlan = metrics.summaryPlan;
@@ -18948,6 +19177,7 @@ async function main(workspaceOverride = null) {
             }
             answer = sliceAnswer;
           }
+          activeSliceGate = null;
           if (priorFiles.size) metrics.summaryFiles = [...priorFiles.values()];
           if (priorChecks.size) metrics.summaryChecks = [...priorChecks.values()];
           if (!metrics.summaryPlan?.length && priorPlan.length) metrics.summaryPlan = priorPlan;
