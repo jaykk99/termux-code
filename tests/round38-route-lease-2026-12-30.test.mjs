@@ -197,7 +197,11 @@ test('round38: AbliteratedAI trial models are reserved for the real slice, not s
   const ds = abliteratedModel(DS, 'http://127.0.0.1:9/unused');
   const probed = await runRoutePrecheck([fast], async () => {
     probes += 1;
-    return { text: 'function sumTo(n){return n}\nDONE' };
+    return { text: 'DONE', toolCalls: [
+      { name: 'write_file', args: { path: '.termux-code/gate-probe.mjs', content: 'export const probe = () => 1;\n' } },
+      { name: 'edit_file', args: { path: '.termux-code/gate-probe.mjs', old_string: '=> 1', new_string: '=> 2' } },
+      { name: 'run_tests', args: { command: 'node --test .termux-code/gate-probe.mjs' } },
+    ] };
   }, { perRouteMs: 100, prefer: gateRoutePriority });
   assert.equal(probes, 1, 'only the non-trial route is probed');
   const out = addReservedTrialRoutes(probed, [ds], { prefer: gateRoutePriority, blocked: new Set() });

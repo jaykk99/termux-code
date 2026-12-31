@@ -27,9 +27,9 @@ test('round31 job1: plan time splits a multi-file prompt into 3 green slices', (
   assert.deepEqual(plan.files, ['package.json', 'src/shortener.mjs', 'tests/shortener.test.js', 'README.md']);
   assert.equal(plan.exports.length, 5);
   assert.deepEqual(plan.slices.map((s) => s.exports.length), [5]);
-  assert.match(plan.slices[0].prompt, /Round 33 slice 1 of 1/);
+  assert.match(plan.slices[0].prompt, /Slice 1 of 1/);
   assert.match(plan.slices[0].prompt, /at most about 600 new source and test lines/);
-  assert.match(plan.slices[0].prompt, /End it only when code is written and a real test passes/);
+  assert.match(plan.slices[0].prompt, /End it only when the work is written and a real check passes/);
   assert.match(plan.slices[0].prompt, /README/);
   assert.match(plan.slices[0].prompt, /make it pass/);
 });

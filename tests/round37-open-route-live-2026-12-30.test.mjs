@@ -59,12 +59,17 @@ test('round37: gate preference chooses a slow live abliterated route first and k
     if (m.provider === 'abliteratedai') {
       await new Promise((r) => setTimeout(r, m.id === DEEPSEEK ? 10 : 20));
     }
-    return { text: 'function sumTo(n){return n*(n+1)/2}\nDONE' };
+    return { text: '', toolCalls: [
+      { name: 'write_file', args: { path: '.termux-code/gate-probe.mjs', content: 'export const probe = () => 1;\n' } },
+      { name: 'edit_file', args: { path: '.termux-code/gate-probe.mjs', old_string: '=> 1', new_string: '=> 2' } },
+      { name: 'run_tests', args: { command: 'node --test .termux-code/gate-probe.mjs' } },
+    ] };
   }, { perRouteMs: 100, prefer: gateRoutePriority });
   assert.equal(out.ok, true);
   assert.equal(out.chosen.name, `abliteratedai/${DEEPSEEK}`);
+  // Cap-aware sequential gate: stops at 2 passers, third route not burned.
   assert.deepEqual(out.passers.map((r) => r.name), [
-    `abliteratedai/${DEEPSEEK}`, `abliteratedai/${GLM}`, 'flm/auto',
+    `abliteratedai/${DEEPSEEK}`, 'flm/auto',
   ]);
 });
 
