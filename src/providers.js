@@ -5,6 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 export const TARGET_UNCENSORED_MODEL = 'deepseek-v4-1-flash-uncensored';
 export const MAX_POOL_SLOTS = 12;
@@ -12,10 +13,16 @@ const DEFAULT_VENICE_BASE = 'https://api.venice.ai/api/v1';
 const DEFAULT_LATENCY_MS = 1000;
 const DEFAULT_QUOTA_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
 const MAX_BACKOFF_MS = 10 * 60 * 1000; // 10 minutes
+const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000; // identical final replies are reused
+const CACHE_MAX_ENTRIES = 50;
 
 const cooldowns = new Map(); // providerId -> timestamp (ms)
 const latencies = new Map(); // providerId -> EWMA ms
 const failures = new Map(); // providerId -> consecutive failure count
+const replyCache = new Map(); // request hash -> { at, result }
+const toolRejections = new Map(); // providerId -> Set of models that rejected tools
+const inflight = new Map(); // request hash -> in-flight promise
+let cacheHits = 0;
 let stateLoaded = false;
 
 function statusFile() {
@@ -163,6 +170,10 @@ export function resetProviderStats({ clearDisk = true } = {}) {
   latencies.clear();
   cooldowns.clear();
   failures.clear();
+  replyCache.clear();
+  toolRejections.clear();
+  inflight.clear();
+  cacheHits = 0;
   stateLoaded = false;
   if (clearDisk) {
     try {
@@ -296,6 +307,57 @@ async function postChatCompletion(provider, url, headers, payload, timeoutMs) {
   }
 }
 
+function cacheTtlMs() {
+  const raw = process.env.TERMUX_CODE_CACHE_TTL_MS;
+  if (raw === undefined || raw === '') return DEFAULT_CACHE_TTL_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_CACHE_TTL_MS;
+}
+
+function requestKey(model, messages, tools) {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ model: model || '', messages, tools: tools || [] }))
+    .digest('hex');
+}
+
+function cacheGet(key) {
+  const hit = replyCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > cacheTtlMs()) {
+    replyCache.delete(key);
+    return null;
+  }
+  return hit.result;
+}
+
+/**
+ * Only final replies (no tool calls) are cached, so a stale tool decision is
+ * never replayed against files that may have changed since.
+ */
+function cacheSet(key, result) {
+  if (cacheTtlMs() <= 0) return;
+  if (Array.isArray(result?.message?.tool_calls) && result.message.tool_calls.length > 0) return;
+  if (replyCache.has(key)) replyCache.delete(key);
+  replyCache.set(key, { at: Date.now(), result });
+  while (replyCache.size > CACHE_MAX_ENTRIES) replyCache.delete(replyCache.keys().next().value);
+}
+
+function toolsRejectedFor(providerId, model) {
+  const set = toolRejections.get(providerId);
+  return Boolean(set && set.has(String(model || '')));
+}
+
+function markToolsRejected(providerId, model) {
+  if (!toolRejections.has(providerId)) toolRejections.set(providerId, new Set());
+  toolRejections.get(providerId).add(String(model || ''));
+}
+
+/** Cache and request-coalescing counters for tests and diagnostics. */
+export function getCacheStats() {
+  return { entries: replyCache.size, hits: cacheHits, ttlMs: cacheTtlMs() };
+}
+
 /**
  * Call the Venice-compatible chat completions endpoint.
  * If the gateway rejects `tools` (400/422), transparently retries as plain chat.
@@ -306,7 +368,7 @@ async function callOpenAICompatible(provider, model, messages, tools, timeoutMs)
   const token = getApiKey(provider);
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const useTools = tools && tools.length > 0;
+  const useTools = tools && tools.length > 0 && !toolsRejectedFor(provider.id, model);
   const payload = {
     model,
     messages: useTools ? messages : flattenMessagesForPlainChat(messages),
@@ -323,6 +385,9 @@ async function callOpenAICompatible(provider, model, messages, tools, timeoutMs)
     const toolsRejected =
       useTools && (err.status === 400 || err.status === 422) && /tool|function/i.test(err.message || '');
     if (!toolsRejected) throw err;
+    // Remember this slot/model rejects tools so later turns go straight to
+    // plain chat instead of spending a request on a doomed tools call.
+    markToolsRejected(provider.id, model);
 
     const plainPayload = {
       model: payload.model,
@@ -387,24 +452,46 @@ export async function probeSlot(provider, timeoutMs = 10_000) {
   }
 }
 
-/** Probe every slot in the pool (batched), updating cooldown/latency state. */
-export async function probePool({ concurrency = 4, timeoutMs = 10_000 } = {}) {
+/**
+ * Probe the pool (batched). Parked slots are reported from local state without
+ * spending a request on them; pass { includeParked: true } to force-probe all.
+ */
+export async function probePool({ concurrency = 4, timeoutMs = 10_000, includeParked = false } = {}) {
+  ensureLoaded();
   const slots = poolProviders();
-  const results = [];
-  for (let i = 0; i < slots.length; i += concurrency) {
-    const batch = slots.slice(i, i + concurrency);
-    results.push(...(await Promise.all(batch.map((s) => probeSlot(s, timeoutMs)))));
+  const ready = [];
+  const parked = [];
+  for (const s of slots) {
+    if (!includeParked && isOnCooldown(s.id)) {
+      parked.push({
+        id: s.id,
+        name: s.name,
+        baseUrl: s.baseUrl,
+        status: 'parked',
+        cooldownMs: Math.max(0, (cooldowns.get(s.id) || 0) - Date.now()),
+      });
+    } else {
+      ready.push(s);
+    }
   }
-  return results;
+  const probed = [];
+  for (let i = 0; i < ready.length; i += concurrency) {
+    const batch = ready.slice(i, i + concurrency);
+    probed.push(...(await Promise.all(batch.map((s) => probeSlot(s, timeoutMs)))));
+  }
+  const byId = new Map([...probed, ...parked].map((r) => [r.id, r]));
+  return slots.map((s) => byId.get(s.id));
 }
 
 export function formatProbeReport(results) {
-  const lines = ['Usage probe (one minimal request per slot):'];
+  const lines = ['Usage probe (one minimal request per ready slot; parked slots cost nothing):'];
   for (const r of results) {
     if (r.status === 'ok') {
       lines.push(`  [OK]        ${r.name} — ${r.latencyMs} ms`);
     } else if (r.status === 'exhausted') {
       lines.push(`  [EXHAUSTED] ${r.name} — HTTP ${r.httpStatus}; parked for ${Math.round(quotaCooldownMs() / 60000)} min`);
+    } else if (r.status === 'parked') {
+      lines.push(`  [PARKED]    ${r.name} — cooling down (${Math.ceil((r.cooldownMs || 0) / 60000)} min left), no request sent`);
     } else {
       lines.push(`  [ERROR]     ${r.name} — ${r.httpStatus ? `HTTP ${r.httpStatus}` : r.detail}`);
     }
@@ -438,45 +525,69 @@ export async function completeWithFailover({
     );
   }
 
-  const errors = [];
   const wanted = normalizeModelId(requestedModel);
+  const cacheModel = wanted && wanted !== 'auto' ? requestedModel.trim() : 'auto';
 
-  for (const provider of candidates) {
-    const modelToUse =
-      wanted && wanted !== 'auto' ? requestedModel.trim() : provider.defaultModel;
-
-    const attempt = () => callOpenAICompatible(provider, modelToUse, messages, tools, timeoutMs);
-
-    try {
-      const started = Date.now();
-      let result;
-      try {
-        result = await attempt();
-      } catch (firstErr) {
-        const status = firstErr?.status || 0;
-        const transient =
-          status === 429 || status >= 500 || firstErr?.name === 'AbortError' || firstErr?.name === 'TypeError';
-        if (!transient) throw firstErr;
-        const waitMs = Math.min(firstErr.retryAfterMs || 350, 1500);
-        await new Promise((r) => setTimeout(r, waitMs));
-        result = await attempt();
-      }
-      recordLatency(provider.id, Date.now() - started);
-      clearCooldown(provider.id);
-      return result;
-    } catch (err) {
-      const status = err?.status || 0;
-      if (status === 401 || status === 402 || status === 403 || status === 429) {
-        // Guest slot is used up: park it long-term so the pool rotates.
-        markCooldown(provider.id, quotaCooldownMs());
-      } else {
-        // Transient/other failure: exponential backoff circuit breaker.
-        const n = recordFailure(provider.id);
-        markCooldown(provider.id, backoffMsFor(n));
-      }
-      errors.push(`${provider.name}: ${err.message}`);
-    }
+  // Identical request already answered recently: reuse it, spend no request.
+  const cacheKey = requestKey(cacheModel, messages, tools);
+  const cached = cacheGet(cacheKey);
+  if (cached) {
+    cacheHits += 1;
+    return { ...cached, cached: true };
   }
 
-  throw new Error(`All Venice guest slots failed:\n- ${errors.join('\n- ')}`);
+  // Identical request in flight right now: share that one instead of sending two.
+  const pending = inflight.get(cacheKey);
+  if (pending) return pending;
+
+  const run = (async () => {
+    const errors = [];
+    for (const provider of candidates) {
+      const modelToUse = wanted && wanted !== 'auto' ? requestedModel.trim() : provider.defaultModel;
+      const attempt = () => callOpenAICompatible(provider, modelToUse, messages, tools, timeoutMs);
+
+      try {
+        const started = Date.now();
+        let result;
+        try {
+          result = await attempt();
+        } catch (firstErr) {
+          const status = firstErr?.status || 0;
+          // One retry only for transient server/network trouble. A 429 is this
+          // slot's quota or rate limit: rotate instead of spending a second
+          // request on the same slot.
+          const transient =
+            status >= 500 || (!status && (firstErr?.name === 'AbortError' || firstErr?.name === 'TypeError'));
+          if (!transient) throw firstErr;
+          const waitMs = Math.min(firstErr.retryAfterMs || 350, 1500);
+          await new Promise((r) => setTimeout(r, waitMs));
+          result = await attempt();
+        }
+        recordLatency(provider.id, Date.now() - started);
+        clearCooldown(provider.id);
+        cacheSet(cacheKey, result);
+        return result;
+      } catch (err) {
+        const status = err?.status || 0;
+        if (status === 401 || status === 402 || status === 403 || status === 429) {
+          // Guest slot is used up: park it long-term so the pool rotates.
+          markCooldown(provider.id, quotaCooldownMs());
+        } else {
+          // Transient/other failure: exponential backoff circuit breaker.
+          const n = recordFailure(provider.id);
+          markCooldown(provider.id, backoffMsFor(n));
+        }
+        errors.push(`${provider.name}: ${err.message}`);
+      }
+    }
+
+    throw new Error(`All Venice guest slots failed:\n- ${errors.join('\n- ')}`);
+  })();
+
+  inflight.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    inflight.delete(cacheKey);
+  }
 }
