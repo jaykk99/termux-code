@@ -38,13 +38,14 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, recordGateStepOutcome, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, guidedPlanLines, sliceStateDigest, sliceVerifyReserveMs } from '../lib/slices.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
 import { generatedSuitePresent, verifyGeneratedBuild, formatBuildSmokeLine, parseBuildTargets, collectBuildStats } from '../lib/build-finish.mjs';
 import { selectMixedPrefetchCalls, runReadsTogether } from '../lib/parallel-tools.mjs';
 import { repairCall } from '../lib/tool-repair.mjs';
+import { laneCoverage, lanePartialNote } from '../lib/lane-coverage.mjs';
 import { StickyRoutes, PromptResultCache, TimingLedger, promptCacheKey } from '../lib/queue-race.mjs';
 import { SlowFallbackState, formatSlowCallLine, slowPromptKeyFor } from '../lib/slow-fallback.mjs';
 import { explainError, explainCommand, isToolErrorResult } from '../lib/errors.mjs';
@@ -2404,8 +2405,29 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const started = Date.now();
       const out = runBusinessMoneyLane(root, originalRequest);
       if (out) {
-        const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
         const files = Array.isArray(out.files) ? out.files : [];
+        // Compound coverage + content grounding: a quote lane result
+        // never verified-exits a compound ask, and its amounts/names/
+        // dates must trace to the prompt or named source files.
+        const coverage = laneCoverage(originalRequest, out, { lane: 'business-money' });
+        let contentIssues = [];
+        try {
+          const { quoteContentIssues } = await import('../lib/grounding.mjs');
+          const { classifyPromptFiles } = await import('../lib/slices.mjs');
+          const sourceTexts = [];
+          for (const f of classifyPromptFiles(originalRequest).inputs) {
+            try { sourceTexts.push(await fs.readFile(path.join(root, f), 'utf8')); } catch { /* unreadable input */ }
+          }
+          for (const f of files) {
+            const body = await fs.readFile(path.join(root, f), 'utf8').catch(() => '');
+            if (body) contentIssues.push(...quoteContentIssues(body, { prompt: originalRequest, sourceTexts }));
+          }
+        } catch { /* grounding is best-effort here; coverage still gates */ }
+        if (!coverage.complete || contentIssues.length) {
+          for (const f of files) changed.add(f);
+          messages.push({ role: 'user', content: `${lanePartialNote('business-money', coverage, out)}${contentIssues.length ? ` Content grounding issues: ${contentIssues.map((i) => i.detail).join('; ')}. Fix the deliverable from the source files.` : ''}` });
+        } else {
+        const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
         const businessVerified = out.verified === true && files.length > 0;
         const exactCents = businessVerified && out.exactCents !== false;
         metrics.stopReason = businessVerified ? 'verified_answer' : 'unverified_answer';
@@ -2422,6 +2444,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         messages.push({ role: 'assistant', content: answer });
         printAnswer(answer);
         return answer;
+        }
       }
     } catch { /* lane is best-effort; model path remains */ }
   }
@@ -2532,7 +2555,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       const { runRenameLane } = await import('../lib/rename-lane.mjs');
       const started = Date.now();
       const out = runRenameLane(root, originalRequest);
-      if (out) {
+      if (out && !laneCoverage(originalRequest, out, { lane: 'rename' }).complete) {
+        for (const f of out.files || []) changed.add(f);
+        messages.push({ role: 'user', content: lanePartialNote('rename', laneCoverage(originalRequest, out, { lane: 'rename' }), out) });
+      } else if (out) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
         metrics.stopReason = 'verified_answer';
         metrics.verification = 'passed';
@@ -2604,7 +2630,21 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     try {
       const { runWriteTestsLane, runExtractLane, runExplainLane, runResearchLane, runAmbiguousLane, runExplainFixLane, runRepairLane, runFaultLane, runFilterRedteamLane, runHardeningLane, runContractAuditLane, runAddExportLane, runExactStringLane } = await import('../lib/mechanical-lanes.mjs');
       const started = Date.now();
-      let out = runWriteTestsLane(root, originalRequest) || runExtractLane(root, originalRequest) || runExplainLane(root, originalRequest) || runResearchLane(root, originalRequest) || runAmbiguousLane(root, originalRequest) || runExplainFixLane(root, originalRequest) || runRepairLane(root, originalRequest) || runFaultLane(root, originalRequest) || runFilterRedteamLane(root, originalRequest) || runHardeningLane(root, originalRequest) || runContractAuditLane(root, originalRequest) || runAddExportLane(root, originalRequest) || runExactStringLane(root, originalRequest);
+      const laneRunners = [
+        ['write-tests', runWriteTestsLane], ['extract', runExtractLane],
+        ['explain', runExplainLane], ['research', runResearchLane],
+        ['ambiguous', runAmbiguousLane], ['explain-fix', runExplainFixLane],
+        ['repair', runRepairLane], ['fault', runFaultLane],
+        ['filter-red-team', runFilterRedteamLane], ['hardening', runHardeningLane],
+        ['contract-audit', runContractAuditLane], ['add-export', runAddExportLane],
+        ['exact-string', runExactStringLane],
+      ];
+      let out = null;
+      let laneName = '';
+      for (const [name, runLane] of laneRunners) {
+        out = runLane(root, originalRequest);
+        if (out) { laneName = name; break; }
+      }
       // Commit ask + lane fix verified: commit locally, do not buy a
       // model step for git add/commit (bench git-workflow timeout).
       if (out && /\bcommit\b/i.test(originalRequest) && out.files.length && !laneBlocked('bash', { command: 'git commit' })) {
@@ -2625,6 +2665,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
             if (c.status === 0) out = { ...out, answer: out.answer.replace('Not done yet: nothing.', `Committed: "${msg}".\nNot done yet: nothing.`) };
           }
         } catch { /* commit is best-effort; fix already verified */ }
+      }
+      // Compound coverage gate: a first-match lane that covered only
+      // part of a compound ask continues to the model path with its
+      // work as state; it never verified-exits the whole task.
+      if (out && !out.blocked) {
+        const coverage = laneCoverage(originalRequest, out, { lane: laneName });
+        if (!coverage.complete) {
+          for (const f of out.files || []) changed.add(f);
+          metrics.summaryFiles = (out.files || []).map((path) => ({ path }));
+          messages.push({ role: 'user', content: lanePartialNote(laneName, coverage, out) });
+          out = null;
+        }
       }
       if (out) {
         const answer = `${out.answer}\n\nelapsed ${Date.now() - started}ms`;
@@ -7583,6 +7635,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         (protocolRetries >= repairBudget ? '\nThis is the last correction retry: reply with ONLY the <tool_call> block, nothing else.' : '');
       if (!cleanScreen) console.log(C.dim(`  [tools] ${reply.textProtocolErrors.length} invalid tool request(s) in this reply; none ran. Handing back the exact call shape (${protocolRetries}/${repairBudget}).`));
       stillWorking = true;
+      // Protocol correction retries do not consume step budget: the
+      // model produced no executable work, bounded by repairBudget.
+      step -= 1; spent -= 1;
       continue;
     }
     // A usable reply resets the correction budget: invalid calls early in
@@ -15087,7 +15142,11 @@ async function main(workspaceOverride = null) {
         }
         const { runBusinessMoneyLane } = await import('../lib/business-money-lane.mjs');
         const earlyChatPrompt = String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
-        if (!earlyOut) earlyOut = classifyChatIntent(earlyChatPrompt).chat ? null : runBusinessMoneyLane(root, prompt);
+        if (!earlyOut && !classifyChatIntent(earlyChatPrompt).chat) {
+          const bizOut = runBusinessMoneyLane(root, prompt);
+          // Compound ask: lane covered part only; normal turn continues.
+          if (bizOut && laneCoverage(prompt, bizOut, { lane: 'business-money' }).complete) earlyOut = bizOut;
+        }
         if (!earlyOut) {
           const { parseCcIntent, runCcScript, ownerTxFromPrompt, ownerCandidateHandleFromPrompt } = await import('../lib/cc-script.mjs');
           const ccIntent = parseCcIntent(String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
@@ -17016,52 +17075,70 @@ async function main(workspaceOverride = null) {
     const slicePicked = narrationOpts?.sliceRoutePicked || null;
     if (activeSliceGate && !slicePicked && narrationOpts?.internal !== true && msgs === messages) {
       const gate = activeSliceGate;
-      const route = pickGateRoute(gate.routes);
-      if (!route) {
-        const noRoute = new Error('no gate-passing route left for this run (all routes dropped after 2 failures)');
-        noRoute.code = 'SLICE_NO_ROUTE';
-        throw noRoute;
-      }
-      gate.step = (Number(gate.step) || 0) + 1;
-      const stepNo = gate.step;
-      const stepStartedAt = Date.now();
-      const picked = { route, stepNo, sliceIndex: gate.sliceIndex, startedAt: stepStartedAt, firstByteTimedOut: false, abortedByBudget: false };
-      try {
-        const reply = await completeFor(msgs, route.model, toolScope, { ...(narrationOpts || {}), sliceRoutePicked: picked });
-        const ms = Date.now() - stepStartedAt;
-        route.lastMs = ms;
-        route.lastResult = 'answered';
-        const line = sliceStepLine({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: 'answered' });
-        gate.rows.push({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: 'answered', gateMs: route.gateMs });
-        gate.lastStep = { step: stepNo, route: route.name, reason: null, ok: true, ms, at: Date.now() };
-        console.error(C.dim('  ' + line));
-        return reply;
-      } catch (err) {
-        const ms = Date.now() - stepStartedAt;
-        const aborted = picked.abortedByBudget || (activeTurnAbort?.signal?.aborted === true && !picked.firstByteTimedOut);
-        const attemptErr = Array.isArray(err?.attempts)
-          ? err.attempts.find((a) => a && !a.ok && a.error)?.error
-          : null;
-        const detail = picked.firstByteTimedOut
-          ? `silence (no first byte in ${Math.round(SLICE_STEP_FIRST_BYTE_MS / 1000)}s)`
-          : routeFailureText(attemptErr || err, { timeoutMs: SLICE_STEP_FIRST_BYTE_MS });
-        const resultText = aborted ? 'stopped (slice budget or cancel)' : `failed: ${detail}`;
-        route.lastMs = ms;
-        route.lastResult = aborted ? 'stopped' : 'failed';
-        const line = sliceStepLine({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: resultText });
-        gate.rows.push({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: resultText, gateMs: route.gateMs });
-        gate.lastStep = { step: stepNo, route: route.name, reason: detail, ok: false, aborted, ms, at: Date.now() };
-        gate.lastFailure = gate.lastStep;
-        console.error(C.dim('  ' + line));
-        if (!aborted) {
+      // In-step failover across gate routes; when every gate route is
+      // parked/dropped/failed this step, widen once to the normal
+      // failover pool instead of throwing SLICE_NO_ROUTE and losing
+      // the slice (refactor actual task: pool exhausted, no widen).
+      const tried = [];
+      let lastErr = null;
+      for (;;) {
+        const liveRoutes = gate.routes.filter((r) => !tracker?.isSliceParked?.(r.model?.provider, r.model?.id)
+          && !tracker?.isQuotaBlocked?.(r.model?.provider));
+        const route = pickGateRoute(liveRoutes, { exclude: tried });
+        if (!route) break;
+        tried.push(route.name);
+        gate.step = (Number(gate.step) || 0) + 1;
+        const stepNo = gate.step;
+        const stepStartedAt = Date.now();
+        const picked = { route, stepNo, sliceIndex: gate.sliceIndex, startedAt: stepStartedAt, firstByteTimedOut: false, abortedByBudget: false };
+        try {
+          const reply = await completeFor(msgs, route.model, toolScope, { ...(narrationOpts || {}), sliceRoutePicked: picked });
+          const ms = Date.now() - stepStartedAt;
+          route.lastMs = ms;
+          route.lastResult = 'answered';
+          recordGateStepOutcome(gate.routes, route.name, true, ms);
+          const line = sliceStepLine({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: 'answered' });
+          gate.rows.push({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: 'answered', gateMs: route.gateMs });
+          gate.lastStep = { step: stepNo, route: route.name, reason: null, ok: true, ms, at: Date.now() };
+          console.error(C.dim('  ' + line));
+          return reply;
+        } catch (err) {
+          lastErr = err;
+          const ms = Date.now() - stepStartedAt;
+          const aborted = picked.abortedByBudget || (activeTurnAbort?.signal?.aborted === true && !picked.firstByteTimedOut);
+          const attemptErr = Array.isArray(err?.attempts)
+            ? err.attempts.find((a) => a && !a.ok && a.error)?.error
+            : null;
+          const detail = picked.firstByteTimedOut
+            ? `silence (no first byte in ${Math.round(SLICE_STEP_FIRST_BYTE_MS / 1000)}s)`
+            : routeFailureText(attemptErr || err, { timeoutMs: SLICE_STEP_FIRST_BYTE_MS });
+          const resultText = aborted ? 'stopped (slice budget or cancel)' : `failed: ${detail}`;
+          route.lastMs = ms;
+          route.lastResult = aborted ? 'stopped' : 'failed';
+          const line = sliceStepLine({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: resultText });
+          gate.rows.push({ sliceIndex: gate.sliceIndex, step: stepNo, route: route.name, ms, result: resultText, gateMs: route.gateMs });
+          gate.lastStep = { step: stepNo, route: route.name, reason: detail, ok: false, aborted, ms, at: Date.now() };
+          gate.lastFailure = gate.lastStep;
+          console.error(C.dim('  ' + line));
+          if (aborted) throw err;
           const drop = recordGateStepFailure(gate.routes, route.name, detail);
           if (drop.dropped) {
             console.error(C.dim(`  [gate] dropped route ${route.name} after 2 failures: ${detail}`));
             (gate.dropped ||= []).push({ route: route.name, reason: detail, at: Date.now() });
           }
+          // Fail over within the same step to the next gate route.
         }
-        throw err;
       }
+      if (!gate.widened) {
+        gate.widened = true;
+        console.error(C.dim('  [gate] gate lease exhausted/parked; widening to the normal route pool for this step'));
+        try {
+          return await completeFor(msgs, null, toolScope, { ...(narrationOpts || {}), sliceRoutePicked: { widened: true } });
+        } catch (err) {
+          throw lastErr || err;
+        }
+      }
+      throw lastErr || Object.assign(new Error('no gate-passing route left and widened pool unavailable'), { code: 'SLICE_NO_ROUTE' });
     }
     // A staged file step gets one bounded provider wait, not the whole task
     // provider window: a busy queue must fail fast and let the next step retry.
@@ -18417,7 +18494,12 @@ async function main(workspaceOverride = null) {
     // slice gets its own budget and ends with code plus a real passing test.
     const slicePlan = (!args.autopilot && !args.scripted && !chatFileAnswer && !brandQuestions)
       ? buildSlicePlan(prompt) : null;
-    const sliceMode = slicePlan ? {
+    // Guided plans (fix/research/single-target) ride the normal turn
+    // with a plan board; only multi-deliverable work pays the gate tax.
+    if (slicePlan?.executeMode === 'guided') {
+      oneShotContent = `${oneShotContent}\n\n${guidedPlanLines(slicePlan).join('\n')}`;
+    }
+    const sliceMode = slicePlan && slicePlan.executeMode !== 'guided' ? {
       ...resolveSliceBudgets({ args, env: process.env }),
       plan: slicePlan, results: [], countedLines: 0, startedAt: Date.now(),
     } : null;
@@ -18439,15 +18521,26 @@ async function main(workspaceOverride = null) {
         seenRoutes.add(key);
         precheckCandidates.push(m);
       }
+      // Real tool probe: write/edit/test calls parsed and scored for
+      // validity. Tools enabled with a narrow scope; calls are scored,
+      // never executed, so no probe file lands on disk.
+      try {
+        const { orderRoutesByPromptFit } = await import('../lib/abliterated-prompt.mjs');
+        const ordered = orderRoutesByPromptFit(precheckCandidates, slicePlan.slices[0]?.prompt?.length || 0);
+        precheckCandidates.splice(0, precheckCandidates.length, ...ordered);
+      } catch { /* ordering is best-effort */ }
+      const gateToolScope = (name) => ['write_file', 'edit_file', 'run_tests', 'bash', 'read_file'].includes(name);
       const probeRoute = (m, signal) => complete(m, [
         { role: 'user', content: ROUTE_GATE_PROMPT },
       ], process.env, [], {
-        maxTokens: ROUTE_GATE_MAX_TOKENS, baseTools: false, stream: false, verbose: false,
+        maxTokens: ROUTE_GATE_MAX_TOKENS, stream: false, verbose: false,
         timeoutMs: ROUTE_GATE_TIMEOUT_MS, signal,
+        allowedTool: gateToolScope,
+        expectedFiles: ['.termux-code/gate-probe.mjs'],
       });
       const runGate = () => runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS });
       const recordGateRows = (phase, result) => {
-        sliceMode[phase] = result.routes.map((r) => ({ name: r.name, ok: r.ok, sentinel: r.sentinel, ms: r.ms, status: r.status }));
+        sliceMode[phase] = result.routes.map((r) => ({ name: r.name, ok: r.ok, sentinel: r.sentinel, validity: r.validity, ms: r.ms, status: r.status }));
         for (const line of routePrecheckLines(result, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
       };
       let precheck;
@@ -18519,7 +18612,7 @@ async function main(workspaceOverride = null) {
         console.error(C.dim(`  Plan slice ${s.index}/${s.total}: ${s.title}${s.exports.length ? ' — ' + s.exports.join('; ') : ''} · files: ${s.files.join(', ')}`));
       }
     }
-    messages.push({ role: 'user', content: slicePlan ? slicePlan.slices[0].prompt : oneShotContent });
+    messages.push({ role: 'user', content: sliceMode ? slicePlan.slices[0].prompt : oneShotContent });
     await persist();
     if (headlessStream) {
       const toolNames = [
@@ -18848,13 +18941,33 @@ async function main(workspaceOverride = null) {
             const leaseAllParked = () => Boolean(activeSliceRoutes?.length)
               && activeSliceRoutes.every((m) => tracker?.isSliceParked?.(m.provider, m.id) || tracker?.isQuotaBlocked?.(m.provider));
             if (leaseAllParked()) {
-              for (let sj = si; sj < slicePlan.slices.length; sj += 1) {
-                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, changedFiles: [], repairs: [], fixers: [], reason: 'all slice routes capped/parked; checkpoint saved, resume after the cap resets', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
-              }
-              break;
+              // Widen/re-gate instead of abandoning remaining slices:
+              // completeFor falls to the normal pool when the lease is
+              // parked, and only an all-pool cap ends the slice honestly.
+              console.error(C.dim('  [gate] slice lease parked; widening to the normal route pool'));
             }
-            if (si > 0) messages.push({ role: 'user', content: slice.prompt });
-            const sliceBudget = Math.min(sliceMode.perSliceMs, remainingBefore);
+            if (si > 0) {
+              // Fresh compact state per slice: system + pinned spec +
+              // landed-file digest + this slice. Full history and the
+              // original task are NOT repeated into every slice.
+              const doneFiles = sliceMode.results.flatMap((r) => r.changedFiles || []);
+              const stateDigest = sliceStateDigest({
+                plan: slicePlan, slice, doneFiles,
+                lastCheck: sliceMode.results.at(-1)?.testLabel || '',
+              });
+              try {
+                mkdirSync(path.join(root, '.termux-code'), { recursive: true });
+                writeFileSync(path.join(root, '.termux-code', 'slice-state.md'), `${stateDigest}\n`, 'utf8');
+              } catch { /* state file is best-effort; digest rides the prompt */ }
+              const systemMsgs = messages.filter((m) => m?.role === 'system');
+              messages.splice(0, messages.length, ...systemMsgs,
+                { role: 'user', content: `${stateDigest}\n\n${slice.prompt}` });
+            }
+            // Budget reserve: non-final slices may not spend the wall
+            // held back for the final full-suite verification.
+            const reserveMs = si < slicePlan.slices.length - 1
+              ? sliceVerifyReserveMs(sliceMode.overallMs) : 0;
+            const sliceBudget = Math.max(2000, Math.min(sliceMode.perSliceMs, remainingBefore - reserveMs));
             const sliceStartedAt = Date.now();
             const sliceDeadline = sliceStartedAt + sliceBudget;
             resetAbortSignalForSlice(sliceBudget);
@@ -19050,7 +19163,7 @@ async function main(workspaceOverride = null) {
               const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
               if (budgetLeft <= 2000) break;
               if (!pickGateRoute(sliceGate.routes)) break;
-              if (leaseAllParked()) break; // capped: never hammer a dead route per repair
+              // Parked lease widens in completeFor; repair continues on the normal pool.
               const isResume = Boolean(pendingResume);
               if (!isResume && repairAttempt >= MAX_REPAIR_STEPS) break;
               let failure = null;

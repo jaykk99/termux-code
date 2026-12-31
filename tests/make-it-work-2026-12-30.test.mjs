@@ -11,14 +11,22 @@ import { nodeTestSourceHasCases } from '../lib/verify.mjs';
 import { redactDeep } from '../lib/secret-guard.mjs';
 import { buildSlicePlan } from '../lib/slices.mjs';
 
-test('gate chooses fastest passer and exposes lease passers, summary clean', async () => {
+test('gate scores tool validity, probes sequentially, stops when lease is full', async () => {
   const models = [{provider:'a',id:'slow'},{provider:'b',id:'fast'},{provider:'c',id:'bad'}];
+  const probed = [];
+  const calls = [
+    { name: 'write_file', args: { path: 'x.mjs', content: 'export const a = 1;' } },
+    { name: 'edit_file', args: { path: 'x.mjs', old_string: '1', new_string: '2' } },
+    { name: 'run_tests', args: { command: 'node --test x.mjs' } },
+  ];
   const out = await runRoutePrecheck(models, async (m) => {
+    probed.push(m.id);
     if (m.id==='slow') await new Promise(r=>setTimeout(r,30));
-    return { text: m.id==='bad' ? 'no' : 'code\nDONE' };
+    return m.id==='bad' ? { text: 'code\nDONE' } : { text: '', toolCalls: calls };
   });
   assert.equal(out.chosen.name, 'b/fast');
   assert.deepEqual(out.passers.map(r=>r.name), ['b/fast','a/slow']);
+  assert.deepEqual(probed, ['slow','fast'], 'third route not burned once 2 pass');
   assert.equal(routePrecheckLines(out).length, 2);
   assert.match(routePrecheckLines(out)[0], /2\/3 routes passed/);
 });
