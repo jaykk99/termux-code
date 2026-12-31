@@ -168,7 +168,10 @@ test('browser acquisition 429 returns a retryable response instead of Worker 110
   assert.match(body.error, /rate limit exceeded/i);
   assert.equal(body.rateLimitedUntil, 30_000);
   assert.equal(body.capped, undefined);
-  assert.equal(launches, 1, 'rate-limited launch must not retry into the limit');
+  // 2026-12-31: one pacing-spaced retry is allowed (pre-submit, no
+  // guest credit; live probe died on exactly this 429 after 20s of
+  // silence). A second 429 still reports rateLimited, never a third.
+  assert.equal(launches, 2, 'exactly one pacing-spaced launch retry, then report');
 });
 
 test('empty reply is a 502 failure, never ok:true', async () => {
@@ -382,7 +385,14 @@ test('reliability: GET advertises non-rotation reliability shape and queue depth
     assert.equal(body.rotations, 0);
     assert.equal(body.serialized, true);
     assert.equal(body.streaming, true);
-    assert.equal(body.reliability, undefined);
+    // Legit-speed health shape (2026-12-31) rides alongside the
+    // existing cap fields, which stay exactly as declared above.
+    assert.equal(body.reliability.serializedQueue, true);
+    assert.equal(body.reliability.statusEvents, true);
+    assert.equal(body.reliability.launchRateLimitRetryOnce, true);
+    assert.equal(body.reliability.limitsCacheMs, 15000);
+    assert.equal(body.reliability.prewarm, true);
+    assert.equal(body.warm.browserAlive, false);
     assert.equal(body.speed.observerStreaming, true);
   }
 });

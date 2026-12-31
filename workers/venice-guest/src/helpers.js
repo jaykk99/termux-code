@@ -55,6 +55,18 @@ export const WORKER_TIMING = Object.freeze({
   // day idle and hogs a concurrent slot across isolates (live 429s
   // 2026-12-30). 60s warm window only.
   keepAliveMs: 60000,
+  // Legit speed/reliability (2026-12-31): live probe measured health
+  // 2.1s (uncached puppeteer.limits() on every GET) and a POST that
+  // sat silent 20.07s then ate a Browser Rendering launch 429
+  // (allowedBrowserAcquisitions 1 = 1 new browser/20s account-wide,
+  // usedBrowserTimeSeconds only 9.168/600, so daily minutes were NOT
+  // the blocker). Fixes: cache limits, emit SSE status immediately
+  // (queued/pacing/boot), and retry a launch 429 ONCE after the
+  // pacing interval (pre-submit, no guest credit spent). Pacing
+  // itself stays 20s: lowering it only eats 429s.
+  launchPacingMs: 20000,
+  limitsCacheMs: 15000,
+  heartbeatMs: 10000,
   sessionIdleMs: 0,
   rateLimitCooldownMs: 60000,
   replyRetries: 1,

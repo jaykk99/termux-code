@@ -43,35 +43,71 @@ async function getLimits() {
   return { status: res.status, data };
 }
 
-async function probeModel(model) {
-  const started = Date.now();
+/**
+ * Incremental SSE collector: timestamps the FIRST delta as it
+ * arrives off the wire. The old probe awaited res.text() (full
+ * body) before looking for deltas, so its firstDeltaAt was really
+ * "when the whole reply finished" and true TTFT was unmeasurable
+ * from the client side. Status events are timed too, so a silent
+ * launch-pacing wait is visible instead of reading as a hang.
+ */
+export async function collectProbeStream(body, started = Date.now()) {
+  let firstByteAt = null;
   let firstDeltaAt = null;
   let deltas = 0;
+  let done = null;
+  const statuses = [];
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { done: readDone, value } = await reader.read();
+    if (readDone) break;
+    firstByteAt ??= Date.now();
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n\n')) >= 0) {
+      const frame = buf.slice(0, idx); buf = buf.slice(idx + 2);
+      for (const line of frame.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        let evt = null;
+        try { evt = JSON.parse(line.slice(5).trim()); } catch { continue; }
+        if (typeof evt?.delta === 'string' && evt.delta) {
+          deltas += 1;
+          firstDeltaAt ??= Date.now();
+        } else if (typeof evt?.status === 'string') {
+          statuses.push({ status: evt.status, atMs: Date.now() - started, ...(evt.waitMs ? { waitMs: evt.waitMs } : {}) });
+        } else if (evt && typeof evt === 'object') done = evt;
+      }
+    }
+  }
+  return { firstByteAt, firstDeltaAt, deltas, done, statuses };
+}
+
+async function probeModel(model) {
+  const started = Date.now();
   const res = await fetch(ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'User-Agent': UA },
     body: JSON.stringify({ prompt: 'Reply with only the single word PONG.', model, stream: true, pinned: true }),
   });
-  const text = await res.text();
-  let done = null;
-  for (const line of text.split('\n')) {
-    if (!line.startsWith('data:')) continue;
-    let evt = null;
-    try { evt = JSON.parse(line.slice(5).trim()); } catch { continue; }
-    if (typeof evt?.delta === 'string' && evt.delta) {
-      deltas += 1;
-      firstDeltaAt ??= Date.now();
-    } else if (evt && typeof evt === 'object') done = evt;
-  }
+  const headersMs = Date.now() - started;
+  const { firstByteAt, firstDeltaAt, deltas, done, statuses } = res.body
+    ? await collectProbeStream(res.body, started)
+    : { firstByteAt: null, firstDeltaAt: null, deltas: 0, done: null, statuses: [] };
   return {
     model,
     httpStatus: res.status,
+    headersMs,
+    firstByteWallMs: firstByteAt ? firstByteAt - started : null,
+    firstDeltaWallMs: firstDeltaAt ? firstDeltaAt - started : null,
+    statuses,
     ok: done?.ok === true,
     text: done?.text ?? null,
     capped: done?.capped === true,
     rateLimited: done?.rateLimited === true || res.status === 429,
     error: done?.error ?? null,
-    ttftMs: done?.ttftMs ?? (firstDeltaAt ? firstDeltaAt - started : null),
+    ttftMs: done?.ttftMs ?? null,
     elapsedMs: done?.elapsedMs ?? (Date.now() - started),
     wallMs: Date.now() - started,
     phases: done?.phases ?? null,
