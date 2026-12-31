@@ -101,7 +101,7 @@ function helpText() {
     '  /map                  Show the workspace map given to the model',
     '  /stats                Show provider latency and cooldown stats',
     '  /pool                 Show the guest pool slots and rotation state',
-    '  /usage                Probe each slot with a 1-token request and park any exhausted ones',
+    '  /usage                Probe ready slots with a 1-token request (parked slots are skipped; --all forces all)',
     '  /doctor               Run diagnostics',
     '  /clear                Clear chat history',
     '  /help                 Show this command list',
@@ -276,11 +276,15 @@ async function main() {
         console.log(formatPool() + '\n');
         continue;
       }
-      if (line === '/usage' || line === '/usage --probe') {
-        const slots = poolProviders();
-        console.log(`Probing ${slots.length} slot(s) with a minimal request...\n`);
+      if (line === '/usage' || line === '/usage --probe' || line === '/usage --all') {
+        const includeParked = line.endsWith('--all');
+        console.log(
+          includeParked
+            ? 'Probing every slot, including parked ones (spends one minimal request per slot)...\n'
+            : 'Checking ready slots with a minimal request; parked slots are reported without spending quota...\n'
+        );
         try {
-          const results = await probePool();
+          const results = await probePool({ includeParked });
           console.log(formatProbeReport(results) + '\n');
         } catch (err) {
           console.error(`Usage probe failed: ${err.message}\n`);
