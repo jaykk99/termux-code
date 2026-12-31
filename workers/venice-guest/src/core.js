@@ -219,45 +219,58 @@ export function createVeniceGuestCore({
    * (submitted) or a send control was clicked with text present.
    */
   async function sendPrompt(page, prompt) {
-    const filled = await page.evaluate((text) => {
-      const el = document.querySelector("textarea, [contenteditable], input[type=text]");
-      if (!el) return { ok: false, error: "prompt box not found" };
-      el.focus();
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-        if (setter) setter.call(el, text); else el.value = text;
-        el.dispatchEvent(typeof InputEvent === "function"
-          ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
-          : new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        return { ok: el.value === text, length: el.value.length };
-      }
-      const sel = getSelection();
-      sel.selectAllChildren(el);
-      let ok = false;
-      try { ok = document.execCommand("insertText", false, text); } catch { ok = false; }
-      if (!ok) {
-        el.textContent = text;
-        el.dispatchEvent(typeof InputEvent === "function"
-          ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
-          : new Event("input", { bubbles: true }));
-      }
-      return { ok: (el.innerText || el.textContent || "").includes(text.slice(0, 40)), length: (el.innerText || "").length };
-    }, prompt).catch((err) => ({ ok: false, error: String(err?.message || err) }));
-
-    if (!filled?.ok) {
-      // Real keystrokes via CDP insertText (no per-char delay).
-      if (typeof page.keyboard?.insertText === "function") {
-        await page.evaluate(() => {
+    // Real CDP insertText first: native value setter + synthetic
+    // InputEvent can leave React state empty on the agent composer
+    // (live 2026-12-31: filled DOM, Enter submitted nothing,
+    // composer never cleared, twice). insertText drives the same
+    // input pipeline as typing, so controlled state actually lands.
+    let filled = null;
+    if (typeof page.keyboard?.insertText === "function") {
+      const focused = await page.evaluate(() => {
+        const el = document.querySelector("textarea, [contenteditable], input[type=text]");
+        if (!el) return false;
+        el.focus();
+        if ("value" in el) el.value = ""; else el.textContent = "";
+        return true;
+      }).catch(() => false);
+      if (focused) {
+        await page.keyboard.insertText(prompt).catch(() => {});
+        filled = await page.evaluate((text) => {
           const el = document.querySelector("textarea, [contenteditable], input[type=text]");
-          if (el) { el.focus(); if ("value" in el) el.value = ""; else el.textContent = ""; }
-        }).catch(() => {});
-        await page.keyboard.insertText(prompt);
-      } else {
-        return false;
+          const value = el ? ("value" in el ? el.value : (el.innerText || el.textContent || "")) : "";
+          return { ok: value.includes(text.slice(0, 40)), length: value.length };
+        }, prompt).catch(() => null);
       }
     }
+    if (!filled?.ok) {
+      filled = await page.evaluate((text) => {
+        const el = document.querySelector("textarea, [contenteditable], input[type=text]");
+        if (!el) return { ok: false, error: "prompt box not found" };
+        el.focus();
+        if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+          const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+          if (setter) setter.call(el, text); else el.value = text;
+          el.dispatchEvent(typeof InputEvent === "function"
+            ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
+            : new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: el.value === text, length: el.value.length };
+        }
+        const sel = getSelection();
+        sel.selectAllChildren(el);
+        let ok = false;
+        try { ok = document.execCommand("insertText", false, text); } catch { ok = false; }
+        if (!ok) {
+          el.textContent = text;
+          el.dispatchEvent(typeof InputEvent === "function"
+            ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
+            : new Event("input", { bubbles: true }));
+        }
+        return { ok: (el.innerText || el.textContent || "").includes(text.slice(0, 40)), length: (el.innerText || "").length };
+      }, prompt).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+    }
+    if (!filled?.ok) return false;
     // One frame for React state to land, not a fixed 60ms.
     await sleepImpl(16);
     const head = prompt.slice(0, 40);
@@ -272,9 +285,21 @@ export function createVeniceGuestCore({
       && (state.cleared || state.capped || (!bodyHadHead && state.rendered)));
     if (submitted(await waitSubmitted(page, head, SUBMIT_WAIT_MS, bodyHadHead))) return true;
     await page.evaluate(() => {
-      const btn = document.querySelector(
+      let btn = document.querySelector(
         "button[type=submit], button[aria-label*='send' i], button[title*='send' i], [role=button][aria-label*='send' i]",
       );
+      if (!btn) {
+        // Icon-only send control near the composer: enabled button
+        // with an svg, closest to the composer, rightmost wins.
+        const el = document.querySelector("textarea, [contenteditable], input[type=text]");
+        const box = el?.getBoundingClientRect();
+        const cands = Array.from(document.querySelectorAll("button, [role=button]"))
+          .filter((b) => !b.disabled && b.querySelector?.("svg"))
+          .map((b) => ({ b, r: b.getBoundingClientRect() }))
+          .filter(({ r }) => r.width > 0 && r.height > 0 && (!box || Math.abs(r.top - box.top) < 160))
+          .sort((a, b2) => (b2.r.left - a.r.left) || (b2.r.top - a.r.top));
+        btn = cands[0]?.b || null;
+      }
       if (btn && !btn.disabled) btn.click();
     }).catch(() => {});
     return submitted(await waitSubmitted(page, head, SUBMIT_RETRY_WAIT_MS, bodyHadHead));
