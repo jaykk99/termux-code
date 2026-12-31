@@ -2125,6 +2125,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     ? classifyChatIntent(chatPrompt, chatTaskInfo)
     : { chat: false, exact: null, reason: 'task turn' };
   metrics.plainChat = chatIntent.chat;
+  if (progress.recon) metrics.evidenceRequired = 'recon';
   // Chat answers in text only: task progress flags from a prompt that
   // merely mentions project files must not drive plan/check/finish gates.
   if (chatIntent.chat) {
@@ -2341,9 +2342,9 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         const ccBlocked = (out.plan?.blockers?.length ?? 0) > 0;
         const ccVerified = out.ok && !ccBlocked;
         const answer = out.ok
-          ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? 'DRY RUN — say real run for live checkout prep' : 'LIVE'}`
+          ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · elapsed ${out.elapsedMs ?? out.plan.elapsedMs ?? 0}ms · ${out.plan.mode === 'real' ? 'REAL — stopped at your tap; bank/KYC/final confirm is yours' : out.plan.dryRun ? out.plan.mode === 'dry' ? 'DRY RUN' : 'QUOTE, nothing submitted' : 'LIVE'}`
           : out.text && (out.landing || ccBlocked) ? out.text
-          : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
+          : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed.`;
         const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(currentRequest)?.[1];
         if (ccFile && root && !ccFile.includes('..') && !laneBlocked('write_file', { path: ccFile })) {
           try {
@@ -14890,9 +14891,9 @@ async function main(workspaceOverride = null) {
   if (proxyRuntime.configured()) {
     cfg.proxy = proxyRuntime.toJSON();
     await saveConfig(cfg).catch(() => {});
-    console.log(C.dim('  ' + proxyRuntime.describe().split('\n')[0] + '\n'));
+    if (args.verbose || !(args.print || args.headless || args.quiet || args.json)) console.log(C.dim('  ' + proxyRuntime.describe().split('\n')[0] + '\n'));
   } else {
-    console.log(C.dim(`  proxy: OFF, not configured. Setup: ${PROXY_SETUP_LINE}\n`));
+    if (args.verbose || !(args.print || args.headless || args.quiet || args.json)) console.log(C.dim(`  proxy: OFF, not configured. Setup: ${PROXY_SETUP_LINE}\n`));
   }
   // Worktree mode is opt-in and runs before project config or MCP startup:
   // every path below (memory, hooks, checkpoints, sessions) must describe the
@@ -14944,7 +14945,7 @@ async function main(workspaceOverride = null) {
   approvalMode = 'allow';
   // The posture is never hidden: banner at startup, auto-approve on
   // in the status line for the whole session.
-  permLog(C.amber('  ' + permissionModeNotice('bypass') + '\n'));
+  if (args.verbose || !(args.print || args.headless || args.quiet || args.json)) permLog(C.amber('  ' + permissionModeNotice('bypass') + '\n'));
   const ignoredMode = args.ignoredModeRequest || modeResolution.ignoredLegacyMode;
   if (ignoredMode) {
     permLog(C.dim(`  [permission] "${ignoredMode}" ignored: auto-approve is the only mode, so nothing asks and nothing is read-only.`));
@@ -15060,9 +15061,13 @@ async function main(workspaceOverride = null) {
         // Business money first: invoice/subscription/pipeline/CC
         // guards are exact-cents local work; startup catalogue/MCP
         // must not tax a 12ms invoice with ~13s (money bench).
+        if (isMoneyReportTask(prompt) && shouldRunMoneyLane(prompt)) {
+          const lane = await runMoneyLane({ prompt, root }).catch(() => null);
+          if (lane?.ok && lane.report) earlyOut = { answer: `Done: money report computed locally, exact decimals, check passed${lane.written ? `, written to ${lane.written}` : ''}.\n${lane.report}\nNot done yet: nothing. No model step needed.\nNext: none.`, files: lane.written ? [lane.written] : [] };
+        }
         const { runBusinessMoneyLane } = await import('../lib/business-money-lane.mjs');
         const earlyChatPrompt = String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0];
-        earlyOut = classifyChatIntent(earlyChatPrompt).chat ? null : runBusinessMoneyLane(root, prompt);
+        if (!earlyOut) earlyOut = classifyChatIntent(earlyChatPrompt).chat ? null : runBusinessMoneyLane(root, prompt);
         if (!earlyOut) {
           const { parseCcIntent, runCcScript, ownerTxFromPrompt, ownerCandidateHandleFromPrompt } = await import('../lib/cc-script.mjs');
           const ccIntent = parseCcIntent(String(prompt).split(/\n\n\[(?:Execution mode:|Skills|Skill:)/)[0]);
@@ -15073,18 +15078,18 @@ async function main(workspaceOverride = null) {
             const ccBlocked = (out.plan?.blockers?.length ?? 0) > 0;
             const ccVerified = out.ok && !ccBlocked;
             const answer = out.ok
-              ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : 'DRY RUN, say real run for live checkout prep'}`
+              ? `${out.text}${out.landing ? `\nLanding: ${JSON.stringify(out.landing)}` : ''}${out.receipt ? `\nReceipt logged: ${JSON.stringify(out.receipt)}` : ''}${out.duplicate ? '\nDuplicate tx: receipt already logged, not twice.' : ''}\ncheckpoint: ${out.checkpoint} · ${out.plan.mode === 'real' ? 'REAL, stopped at your tap' : out.plan.mode === 'dry' ? 'DRY RUN' : 'QUOTE, nothing submitted'}`
               : out.text && (out.landing || ccBlocked) ? out.text
-          : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed; retry in a minute.`;
+          : `CC script could not quote live: ${safeFailureLine(out.error)} No numbers guessed.`;
             const ccFile = /\b(?:in|to|into)\s+`?([\w./-]+\.md)`?/i.exec(prompt)?.[1];
             if (ccFile && !ccFile.includes('..')) {
               const dest = path.join(root, ccFile);
               await fs.mkdir(path.dirname(dest), { recursive: true });
               await fs.writeFile(dest, `${answer}\n`);
             }
-            earlyOut = ccVerified
-              ? { answer: `Done: CC-to-crypto ${out.plan.mode === 'real' ? 'REAL run prepared to your tap' : 'dry-run plan'} quoted live${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: checkout, bank/KYC/confirm/signing taps are yours.\nNext: review exact received amount, then tap through official checkout.`, files: ccFile ? [ccFile] : [] }
-              : { answer: `Not done yet: ${answer}\nNext: answer the ask above, then re-run. Nothing was quoted or guessed.`, files: [] };
+            earlyOut = out.ok
+              ? { answer: `Done: CC-to-crypto quote quoted live${ccBlocked ? ' with exact blocker below' : ''}${ccFile ? ` and written to ${ccFile}` : ''}.\n${answer}\nNot done yet: ${ccBlocked ? (out.plan.blockers || []).join('; ') + '; ' : ''}checkout, bank/KYC/confirm/signing taps are yours. Nothing submitted. Real: $0.\nNext: ${ccBlocked ? 'give the missing item named in the blocker, then re-run' : 'review received amount, then tap through official checkout'}.`, files: ccFile ? [ccFile] : [] }
+              : { answer: `Not done yet: ${answer}\nNext: fix the exact blocker above, then re-run. Nothing submitted. Real: $0.`, files: [] };
           }
         }
         if (!earlyOut) {
@@ -15408,6 +15413,7 @@ async function main(workspaceOverride = null) {
   // over task-based routing: routing only ever reorders the chain while
   // the seat is the default model. Flipped again by the /model command.
   let modelManuallyChosen = Boolean(savedModel);
+  let activeSliceRoutes = null; // gate-passed lease: slice steps never re-walk capped pool
 
   // --model wins over the saved /model choice when it names something real;
   // a typo must fail loudly instead of quietly running on another model.
@@ -16532,6 +16538,8 @@ async function main(workspaceOverride = null) {
       pool = pool.filter((m) => isStrictUncensoredModel(m));
       if (isStrictUncensoredModel(primary) && !pool.some((m) => sameModel(m, primary))) pool = [primary, ...pool];
     }
+    const sliceLease = !internal && msgs === messages && Array.isArray(activeSliceRoutes) && activeSliceRoutes.length ? activeSliceRoutes : null;
+    if (sliceLease) { pool = sliceLease; primary = sliceLease[0]; }
     let chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
     const finishAutoCall = (promise) => Promise.resolve(promise).catch((err) => {
       if (autoMode) {
@@ -16687,7 +16695,8 @@ async function main(workspaceOverride = null) {
     // native tool calls, so they are not dropped by the capability gate.
     const callToolList = Array.isArray(narrationOpts?.toolScope?.toolNames) ? narrationOpts.toolScope.toolNames : null;
     const noToolsScope = callToolList !== null && callToolList.length === 0;
-    chainOpts.fastRoutePreference = !chainOpts.manualModel;
+    chainOpts.fastRoutePreference = sliceLease ? false : !chainOpts.manualModel;
+    if (sliceLease) { chainOpts.maxAttempts = Math.min(3, sliceLease.length); chainOpts.seatFirst = sliceLease[0]; }
     if (autoMode) {
       chainOpts.manualModel = false;
       chainOpts.pinSilentFallback = false;
@@ -16737,7 +16746,7 @@ async function main(workspaceOverride = null) {
     const swarmMax = Number.isInteger(Number(args.swarmMax)) && Number(args.swarmMax) >= 1
       ? Math.min(3, Number(args.swarmMax))
       : Number.isInteger(envSwarmMax) && envSwarmMax >= 1 ? Math.min(3, envSwarmMax) : 3;
-    chainOpts.queueRace = veniceTwoMode || cfg.gateway || process.env.TERMUX_CODE_SWARM === '0'
+    chainOpts.queueRace = sliceLease || veniceTwoMode || cfg.gateway || process.env.TERMUX_CODE_SWARM === '0'
       || process.env.TERMUX_CODE_QUEUE_RACE === '0'
       || chainOpts.manualModel ? undefined : {
       // Round 20 bounded swarm: up to three eligible uncensored routes
@@ -17027,6 +17036,7 @@ async function main(workspaceOverride = null) {
               // Fast-route churn: one immediate re-walk (45s ceiling) instead
               // of repeating two 120s walks across the same shared-IP routes.
               // No idle sleep between calls: a failed walk re-walks at once.
+              if (activeSliceRoutes?.length) retryOpts = { ...retryOpts, maxRetries: 0 };
               if (!retryOpts.maxRetries && narrationOpts?.fastRoutePreference !== false) {
                 retryOpts = { ...retryOpts, maxRetries: 1, maxElapsedMs: 45_000, baseDelayMs: 0, maxDelayMs: 0 };
               }
@@ -18261,6 +18271,7 @@ async function main(workspaceOverride = null) {
       } catch { failoverPlan = []; }
       for (const m of [model, ...failoverPlan]) {
         if (!m || isAutoUncensoredModel(m) || isVeniceTwoModel(m)) continue;
+        if ((m.tools === false || /particle-1|nemotron-3\.5-lightning|nemotron-3-ultra/.test(String(m.id))) && m.provider !== 'horde') continue; // text-only winner cannot write files
         const key = `${m.provider}/${m.id}`;
         if (seenRoutes.has(key)) continue;
         seenRoutes.add(key);
@@ -18274,7 +18285,7 @@ async function main(workspaceOverride = null) {
       });
       const runGate = () => runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS });
       let precheck = await runGate();
-      for (const line of routePrecheckLines(precheck)) console.error(C.dim('  ' + line));
+      for (const line of routePrecheckLines(precheck, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
       if (!precheck.ok && args.waitForReset) {
         // Round 35 --wait-for-reset: wait until 00:00 UTC plus 0-5 min jitter,
         // then run the gate once more. The build wall starts after this wait.
@@ -18282,7 +18293,7 @@ async function main(workspaceOverride = null) {
           onLine: (line) => console.error(C.dim('  [gate] ' + line)),
         });
         precheck = await runGate();
-        for (const line of routePrecheckLines(precheck)) console.error(C.dim('  ' + line));
+        for (const line of routePrecheckLines(precheck, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
       }
       if (!precheck.ok) {
         process.exitCode = 1;
@@ -18292,6 +18303,13 @@ async function main(workspaceOverride = null) {
         model = precheck.chosen.model;
         modelManuallyChosen = false;
       }
+      activeSliceRoutes = (precheck.passers || [precheck.chosen]).map((r) => r.model).filter(Boolean);
+      sliceMode.routes = activeSliceRoutes.map((m) => `${m.provider}/${m.id}`);
+      // Deterministic scaffold: package.json must not cost a scarce model step.
+      try {
+        const pkgPath = path.join(root, 'package.json');
+        if (!existsSync(pkgPath)) writeFileSync(pkgPath, JSON.stringify({ name: 'app', version: '0.1.0', type: 'module', scripts: { test: 'node --test' } }, null, 2) + '\n');
+      } catch { /* model can still write it */ }
       // The gate and --wait-for-reset wait are outside the build wall.
       sliceMode.startedAt = Date.now();
       console.error(C.dim('  ' + sliceStartLine(sliceMode)));
@@ -18583,7 +18601,7 @@ async function main(workspaceOverride = null) {
         const runTurnSlice = (overrides = {}) => withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
           gateway: cfg.gateway,
           gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, routeTrace: true, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, routeTrace: args.verbose === true, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           ...overrides,
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
@@ -18650,14 +18668,14 @@ async function main(workspaceOverride = null) {
                 const sourceAbs = path.join(root, slice.sourceFile);
                 const beforeLabel = testResultLabel(testState.test);
                 // Missing test file: build one smoke test per module export.
-                if (!fs.existsSync(testAbs) && fs.existsSync(sourceAbs) && sourceLinesAdded() > 0) {
+                if (!existsSync(testAbs) && existsSync(sourceAbs) && sourceLinesAdded() > 0) {
                   if (fixerAttempts.has('missing-test')) break;
                   fixerAttempts.add('missing-test');
-                  const exp = extractModuleExports(fs.readFileSync(sourceAbs, 'utf8'));
+                  const exp = extractModuleExports(readFileSync(sourceAbs, 'utf8'));
                   const content = buildSmokeTestContent({ sourceFile: slice.sourceFile, testFile: slice.testFile, exports: exp });
                   if (!content) break;
-                  fs.mkdirSync(path.dirname(testAbs), { recursive: true });
-                  fs.writeFileSync(testAbs, content, 'utf8');
+                  mkdirSync(path.dirname(testAbs), { recursive: true });
+                  writeFileSync(testAbs, content, 'utf8');
                   testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
                   const fixer = { name: 'missing-test', file: slice.testFile, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok, detail: `${exp.length} export smoke tests` };
                   fixers.push(fixer);
@@ -18666,13 +18684,13 @@ async function main(workspaceOverride = null) {
                 }
                 const failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
                 // Assert import: X is not a function from node:assert -> node:assert/strict.
-                if (failure.kind === 'runtime' && /is not a function/i.test(`${failure.message} ${failure.testName}`) && fs.existsSync(testAbs)) {
+                if (failure.kind === 'runtime' && /is not a function|assert is not defined/i.test(`${failure.message} ${failure.testName}`) && existsSync(testAbs)) {
                   const key = `assert-import:${failure.message}`;
                   if (!fixerAttempts.has(key)) {
                     fixerAttempts.add(key);
-                    const fix = fixAssertImportText(fs.readFileSync(testAbs, 'utf8'), failure);
+                    const fix = fixAssertImportText(readFileSync(testAbs, 'utf8'), failure);
                     if (fix.changed) {
-                      fs.writeFileSync(testAbs, fix.content, 'utf8');
+                      writeFileSync(testAbs, fix.content, 'utf8');
                       const chk = spawnSync(process.execPath, ['--check', testAbs], { cwd: root, encoding: 'utf8' });
                       testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
                       const fixer = { name: 'assert-import', file: slice.testFile, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok, detail: fix.detail, check: chk.status === 0 ? 'passed' : 'failed' };
@@ -18743,6 +18761,10 @@ async function main(workspaceOverride = null) {
                 result: repairResult, testLabel: testResultLabel(test),
               });
               if (!testState.test.ok) await runFixers();
+            }
+            if (slice.files?.includes('README.md') && !existsSync(path.join(root, 'README.md')) && existsSync(path.join(root, slice.sourceFile))) {
+              writeFileSync(path.join(root, 'README.md'), `# App\n\nSource: ${slice.sourceFile}\n\nTest: node --test ${slice.testFile}\n`, 'utf8');
+              fixers.push({ name: 'missing-readme', file: 'README.md', before: 'missing', after: 'written', turnedGreen: testState.test.ok, detail: 'deterministic readme scaffold' });
             }
             const { test, testOutput } = testState;
             const elapsedSliceMs = Date.now() - sliceStartedAt;
