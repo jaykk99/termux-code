@@ -1011,8 +1011,19 @@ async function handleSecretCommand(input) {
     if (extra.length) {
       console.log(C.amber('  Do not type the value on the command line — it lands in history. It was not stored; enter it at the hidden prompt instead.'));
     }
-    if (!(await ensureVaultOpen())) { console.log(''); return true; }
-    const value = await hiddenPrompt(`  Value for ${name} (hidden): `);
+    // Pause the REPL reader BEFORE opening the vault: a secret typed
+    // ahead (or pasted with the command) while the vault opens must
+    // land in the hidden prompt, never in the queued-chat reader
+    // where it would be sent to a model as a prompt (live suite
+    // 2026-12-31: typed-ahead vault value ran as a task).
+    vaultRl?.pause?.();
+    let value;
+    try {
+      if (!(await ensureVaultOpen())) { console.log(''); return true; }
+      value = await hiddenPrompt(`  Value for ${name} (hidden): `);
+    } finally {
+      vaultRl?.resume?.();
+    }
     if (!value) { console.log(C.dim('  Nothing stored.') + '\n'); return true; }
     const kind = detectSecrets(value).found[0]?.kind || 'secret';
     await vault().set(name, value, kind);
