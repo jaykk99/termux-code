@@ -32,13 +32,13 @@ import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, buildFailoverPlan, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { runRoutePrecheck, routePrecheckLines, routeFailureText, ROUTE_GATE_TIMEOUT_MS, ROUTE_GATE_MAX_TOKENS, ROUTE_GATE_PROMPT } from '../lib/route-precheck.mjs';
 import { waitForReset } from '../lib/reset-wait.mjs';
-import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles } from '../lib/spec-files.mjs';
+import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles, scaffoldAllowed } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
 import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt } from '../lib/slices.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
 import { detectExternalEffects, mergeExternalEffects, normalizeExternalEffects } from '../lib/recovery-effects.mjs';
@@ -959,6 +959,17 @@ async function scanPromptSecrets(input) {
  * value full and copy-ready on this terminal, explicit command only;
  * never into messages, history, narration, report, git or public. */
 async function handleSecretCommand(input) {
+  // Multi-command input (piped or -p with newlines): run every
+  // /vault|/secret line in order; anything else is named, never
+  // silently dropped. Extra tokens on one line warn below.
+  const rawLines = String(input ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (rawLines.length > 1) {
+    for (const line of rawLines) {
+      if (/^\/(?:vault|secret)(?:\s|$)/.test(line)) await handleSecretCommand(line);
+      else console.log(C.amber(`  Not run (not a /vault command): ${line.slice(0, 80)}`));
+    }
+    return true;
+  }
   const cmd = input.startsWith('/vault') ? '/vault' : '/secret';
   const parts = input.slice(cmd.length).trim().split(/\s+/).filter(Boolean);
   let [sub, name, ...extra] = parts;
@@ -967,7 +978,11 @@ async function handleSecretCommand(input) {
   if (sub === 'copy') sub = 'get';
   purgeHistorySecrets([]);
   const usage = '  usage: /vault list · /vault show <name> · /vault add <name> · /vault delete <name> · /vault lock';
+  const warnExtra = (count) => {
+    if (count > 0) console.log(C.amber(`  Ignored ${count} extra argument(s) after /vault ${sub}; one command per line, e.g. /vault list then /vault lock on the next line.`));
+  };
   if (!sub || sub === 'status') {
+    warnExtra(parts.length - (sub ? 1 : 0));
     const v = vault();
     const exists = await v.exists();
     console.log(C.dim(!exists
@@ -976,11 +991,13 @@ async function handleSecretCommand(input) {
     return true;
   }
   if (sub === 'lock') {
+    warnExtra(parts.length - 1);
     vault().lock();
     console.log(C.dim('  Vault locked for now; next use reopens it automatically, no passphrase.') + '\n');
     return true;
   }
   if (sub === 'list') {
+    warnExtra(parts.length - 1);
     if (!(await ensureVaultOpen())) { console.log(''); return true; }
     const names = vault().list();
     console.log(C.dim(names.length ? `  Saved secrets: ${names.join(', ')}` : '  No secrets saved yet.') + '\n');
@@ -1003,6 +1020,7 @@ async function handleSecretCommand(input) {
     return true;
   }
   if (sub === 'get') {
+    warnExtra(extra.length);
     if (!name) { console.log(C.dim(usage) + '\n'); return true; }
     if (!(await ensureVaultOpen())) { console.log(''); return true; }
     const resolved = vault().resolveName(name);
@@ -1015,6 +1033,7 @@ async function handleSecretCommand(input) {
     return true;
   }
   if (sub === 'delete' || sub === 'remove') {
+    warnExtra(extra.length);
     if (!name) { console.log(C.dim(usage) + '\n'); return true; }
     if (!(await ensureVaultOpen())) { console.log(''); return true; }
     const resolved = vault().resolveName(name);
@@ -14628,6 +14647,7 @@ async function main(workspaceOverride = null) {
         return heads.has(head);
       });
       if (commandOnly) {
+        if (prompt === '-') prompt = null;
         pipedCommandLines = lines;
         promptSource = 'stdin-commands';
         promptReceivedChars = [...piped.raw].length;
@@ -16538,7 +16558,20 @@ async function main(workspaceOverride = null) {
       pool = pool.filter((m) => isStrictUncensoredModel(m));
       if (isStrictUncensoredModel(primary) && !pool.some((m) => sameModel(m, primary))) pool = [primary, ...pool];
     }
-    const sliceLease = !internal && msgs === messages && Array.isArray(activeSliceRoutes) && activeSliceRoutes.length ? activeSliceRoutes : null;
+    const sliceLeaseAll = !internal && msgs === messages && Array.isArray(activeSliceRoutes) && activeSliceRoutes.length ? activeSliceRoutes : null;
+    // Lease routes that capped/503'd are parked for the slice: seat the
+    // first unparked lease route, never re-hit the dead lead on repair.
+    // All parked = honest capped stop, no provider call at all.
+    const sliceLease = sliceLeaseAll
+      ? sliceLeaseAll.filter((m) => !tracker?.isSliceParked?.(m.provider, m.id) && !tracker?.isQuotaBlocked?.(m.provider))
+      : null;
+    if (sliceLeaseAll && !sliceLease.length) {
+      const names = sliceLeaseAll.map((m) => `${m.provider}/${m.id}`).join(', ');
+      const err = new FailoverError(`all slice routes capped/parked (${names}); checkpoint saved, resume after the cap resets`, []);
+      err.capped = true;
+      err.sliceRoutesCapped = true;
+      throw err;
+    }
     if (sliceLease) { pool = sliceLease; primary = sliceLease[0]; }
     let chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
     const finishAutoCall = (promise) => Promise.resolve(promise).catch((err) => {
@@ -16696,7 +16729,7 @@ async function main(workspaceOverride = null) {
     const callToolList = Array.isArray(narrationOpts?.toolScope?.toolNames) ? narrationOpts.toolScope.toolNames : null;
     const noToolsScope = callToolList !== null && callToolList.length === 0;
     chainOpts.fastRoutePreference = sliceLease ? false : !chainOpts.manualModel;
-    if (sliceLease) { chainOpts.maxAttempts = Math.min(3, sliceLease.length); chainOpts.seatFirst = sliceLease[0]; }
+    if (sliceLease) { chainOpts.maxAttempts = Math.min(3, sliceLease.length); chainOpts.seatFirst = sliceLease[0]; chainOpts.parkUnavailableForSlice = true; }
     if (autoMode) {
       chainOpts.manualModel = false;
       chainOpts.pinSilentFallback = false;
@@ -17614,7 +17647,13 @@ async function main(workspaceOverride = null) {
         : isAutoUncensoredPin(query)
         ? autoUncensoredRow(models, { env: process.env })
         : pickModel(models.filter((m) => m && !m.disabled && isUncensoredModel(m)), query);
-      if (!next) { console.log(C.dim(`  No model matches "${query}". /models shows choices.`)); return; }
+      if (!next) {
+        const near = modelPinSuggestions(models.filter((m) => m && !m.disabled), query);
+        console.log(C.dim(near.length
+          ? `  No model matches ${JSON.stringify(query)}; keeping ${model.label}. Near matches: ${near.map((m) => `${m.provider}/${m.id}`).join('; ')}. Use /model to see all choices.`
+          : `  No model matches ${JSON.stringify(query)}; keeping ${model.label}. No near matches in the current catalogue. Use /model to see all choices.`));
+        return;
+      }
       model = next;
       modelManuallyChosen = true;
       Object.assign(cfg, { modelId: model.id, modelSource: model.source, modelProvider: model.provider });
@@ -18441,6 +18480,19 @@ async function main(workspaceOverride = null) {
         }
       }
       if (!precheck.ok) {
+        // All routes capped: honest nonzero, checkpoint preserved so
+        // /resume picks the exact task up after the cap resets.
+        try {
+          await writeTaskCheckpoint(root, checkpointSnapshot(createTaskProgress(prompt), {
+            prompt, stopReason: 'routes_capped', sessionId: session.meta.id ?? null,
+            plan: slicePlan.slices.map((sl) => ({ text: `slice ${sl.index}/${sl.total}: ${sl.title} (${sl.files.join(', ')})`, done: false })),
+            changedFiles: [], checks: [], verification: 'failed',
+            unverified: { check: slicePlan.testCommand, reason: 'all routes capped/unavailable at the route gate', nextStep: 'resume after the cap resets' },
+            completionState: 'partial',
+          }));
+          console.error(C.dim('  [gate] all routes capped; checkpoint saved, resume after the cap resets.'));
+        } catch { /* checkpoint best effort; exit stays nonzero */ }
+        console.log(`Not done yet: all routes capped/unavailable; no slice ran. Files still owed: ${slicePlan.files.join(', ')}.\nNext: resume after the cap resets (checkpoint saved).`);
         process.exitCode = 1;
         return;
       }
@@ -18453,10 +18505,12 @@ async function main(workspaceOverride = null) {
       }
       activeSliceRoutes = (precheck.passers || [precheck.chosen]).map((r) => r.model).filter(Boolean);
       sliceMode.routes = activeSliceRoutes.map((m) => `${m.provider}/${m.id}`);
-      // Deterministic scaffold: package.json must not cost a scarce model step.
+      // Deterministic scaffold: package.json must not cost a scarce model
+      // step, but an exact file set without it suppresses the scaffold:
+      // exactly-4-files must not gain a fifth file from us.
       try {
         const pkgPath = path.join(root, 'package.json');
-        if (!existsSync(pkgPath)) writeFileSync(pkgPath, JSON.stringify({ name: 'app', version: '0.1.0', type: 'module', scripts: { test: 'node --test' } }, null, 2) + '\n');
+        if (scaffoldAllowed(prompt, 'package.json') && !existsSync(pkgPath)) writeFileSync(pkgPath, JSON.stringify({ name: 'app', version: '0.1.0', type: 'module', scripts: { test: 'node --test' } }, null, 2) + '\n');
       } catch { /* model can still write it */ }
       // The gate and --wait-for-reset wait are outside the build wall.
       sliceMode.startedAt = Date.now();
@@ -18791,6 +18845,14 @@ async function main(workspaceOverride = null) {
               recordSlice(slice, { counted: false, lines: 0, changedFiles: [], repairs: [], fixers: [], reason: 'overall wall budget reached', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
               continue;
             }
+            const leaseAllParked = () => Boolean(activeSliceRoutes?.length)
+              && activeSliceRoutes.every((m) => tracker?.isSliceParked?.(m.provider, m.id) || tracker?.isQuotaBlocked?.(m.provider));
+            if (leaseAllParked()) {
+              for (let sj = si; sj < slicePlan.slices.length; sj += 1) {
+                recordSlice(slicePlan.slices[sj], { counted: false, lines: 0, changedFiles: [], repairs: [], fixers: [], reason: 'all slice routes capped/parked; checkpoint saved, resume after the cap resets', test: { skipped: true }, testLabel: 'not run', elapsedMs: 0 });
+              }
+              break;
+            }
             if (si > 0) messages.push({ role: 'user', content: slice.prompt });
             const sliceBudget = Math.min(sliceMode.perSliceMs, remainingBefore);
             const sliceStartedAt = Date.now();
@@ -18853,21 +18915,70 @@ async function main(workspaceOverride = null) {
             const repairs = [];
             const fixers = [];
             const fixerAttempts = new Set();
-            const sourceLinesAdded = () => addedLinesForFiles(beforeFiles, workspaceSnapshots(root), [slice.sourceFile]);
+            const sourceLinesAdded = () => addedLinesForFiles(beforeFiles, workspaceSnapshots(root), slice.sourceFiles?.length ? slice.sourceFiles : [slice.sourceFile]);
+            const specDefNow = () => {
+              const nowFiles = workspaceSnapshots(root);
+              return sliceSpecDeficiencies({
+                plan: slicePlan, slice, finalFiles: nowFiles,
+                changedFiles: changedFilesBetween(beforeFiles, nowFiles),
+                test: testState.test,
+              });
+            };
             // Round 33: deterministic pre-repair fixers run before any model
             // repair and after every failed independent test.
             const runFixers = async () => {
-              for (let guard = 0; guard < 4 && !testState.test.ok; guard += 1) {
+              for (let guard = 0; guard < 6 && (!testState.test.ok || specDefNow().length); guard += 1) {
                 const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
                 if (budgetLeft <= 2000) break;
                 const testAbs = path.join(root, slice.testFile);
                 const sourceAbs = path.join(root, slice.sourceFile);
                 const beforeLabel = testResultLabel(testState.test);
+                // Custom runner / missing node:test import: deterministic
+                // repair even when the custom runner "passed" 1 test.
+                let runnerFixed = false;
+                for (const tf of (slice.coveredTestFiles || [slice.testFile])) {
+                  const abs = path.join(root, tf);
+                  if (!existsSync(abs)) continue;
+                  const key = `test-runner:${tf}`;
+                  if (fixerAttempts.has(key)) continue;
+                  const fix = fixTestRunnerText(readFileSync(abs, 'utf8'));
+                  if (!fix.changed) continue;
+                  fixerAttempts.add(key);
+                  writeFileSync(abs, fix.content, 'utf8');
+                  testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+                  const fixer = { name: 'test-runner', file: tf, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok && !specDefNow().length, detail: fix.detail };
+                  fixers.push(fixer);
+                  console.error(C.dim('  ' + fixerLine(fixer)));
+                  runnerFixed = true;
+                  break;
+                }
+                if (runnerFixed) continue;
+                // README pins: write/repair only what the ask extracted;
+                // no pins -> leave missing honestly for the repair step.
+                if (slice.readmeFile && slice.files?.includes(slice.readmeFile) && !fixerAttempts.has('readme-pins')) {
+                  const readmeAbs = path.join(root, slice.readmeFile);
+                  const built = existsSync(readmeAbs)
+                    ? repairReadmeContent(readFileSync(readmeAbs, 'utf8'), slicePlan)
+                    : (() => { const c = buildReadmeContent(slicePlan); return c ? { changed: true, content: c, detail: 'written from requested title/usage/test count' } : { changed: false, content: '', detail: '' }; })();
+                  if (built.changed) {
+                    fixerAttempts.add('readme-pins');
+                    mkdirSync(path.dirname(readmeAbs), { recursive: true });
+                    writeFileSync(readmeAbs, built.content, 'utf8');
+                    const fixer = { name: 'missing-readme', file: slice.readmeFile, before: existsSync(readmeAbs) ? 'present' : 'missing', after: 'written', turnedGreen: testState.test.ok, detail: built.detail };
+                    fixers.push(fixer);
+                    console.error(C.dim('  ' + fixerLine(fixer)));
+                    continue;
+                  }
+                  fixerAttempts.add('readme-pins');
+                }
+                if (testState.test.ok) break;
                 // Missing test file: build one smoke test per module export.
                 if (!existsSync(testAbs) && existsSync(sourceAbs) && sourceLinesAdded() > 0) {
                   if (fixerAttempts.has('missing-test')) break;
                   fixerAttempts.add('missing-test');
                   const exp = extractModuleExports(readFileSync(sourceAbs, 'utf8'));
+                  const wantCount = slicePlan.testCounts?.[slice.testFile];
+                  if (wantCount !== undefined && exp.length !== wantCount) break; // smoke tests must not fake the exact count
                   const content = buildSmokeTestContent({ sourceFile: slice.sourceFile, testFile: slice.testFile, exports: exp });
                   if (!content) break;
                   mkdirSync(path.dirname(testAbs), { recursive: true });
@@ -18935,10 +19046,11 @@ async function main(workspaceOverride = null) {
             // and records the real result. Route failures do not consume the
             // 3 repair attempts; every live gate route can be tried twice.
             let repairAttempt = 0;
-            for (let guard = 0; !testState.test.ok && guard < 32; guard += 1) {
+            for (let guard = 0; (!testState.test.ok || specDefNow().length) && guard < 32; guard += 1) {
               const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
               if (budgetLeft <= 2000) break;
               if (!pickGateRoute(sliceGate.routes)) break;
+              if (leaseAllParked()) break; // capped: never hammer a dead route per repair
               const isResume = Boolean(pendingResume);
               if (!isResume && repairAttempt >= MAX_REPAIR_STEPS) break;
               let failure = null;
@@ -18960,7 +19072,9 @@ async function main(workspaceOverride = null) {
                 failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
                 promptContent = buildRepairPrompt({ slice, failure, attempt, maxAttempts: MAX_REPAIR_STEPS });
               }
-              messages.push({ role: 'user', content: promptContent });
+              const defs = specDefNow();
+              messages.push({ role: 'user', content: promptContent
+                + (defs.length ? `\nSpec deficiencies that must all be fixed for this slice to count:\n- ${defs.join('\n- ')}` : '') });
               resetAbortSignalForSlice(budgetLeft);
               sliceAnswer = await callSliceTurn({
                 deadlineMs: Math.min(sliceDeadline, overallDeadline),
@@ -18986,18 +19100,26 @@ async function main(workspaceOverride = null) {
               } else {
                 console.error(C.dim(`  [slice] resume attempt after step ${attempt} · test ${testResultLabel(test)}`));
               }
-              if (!testState.test.ok) await runFixers();
+              if (!testState.test.ok || specDefNow().length) await runFixers();
             }
-            if (slice.files?.includes('README.md') && !existsSync(path.join(root, 'README.md')) && existsSync(path.join(root, slice.sourceFile))) {
-              writeFileSync(path.join(root, 'README.md'), `# App\n\nSource: ${slice.sourceFile}\n\nTest: node --test ${slice.testFile}\n`, 'utf8');
-              fixers.push({ name: 'missing-readme', file: 'README.md', before: 'missing', after: 'written', turnedGreen: testState.test.ok, detail: 'deterministic readme scaffold' });
+            if (slice.readmeFile && slice.files?.includes(slice.readmeFile)) {
+              const readmeAbs = path.join(root, slice.readmeFile);
+              const built = existsSync(readmeAbs)
+                ? repairReadmeContent(readFileSync(readmeAbs, 'utf8'), slicePlan)
+                : (() => { const c = buildReadmeContent(slicePlan); return c ? { changed: true, content: c, detail: 'written from requested title/usage/test count' } : { changed: false, content: '', detail: '' }; })();
+              if (built.changed) {
+                writeFileSync(readmeAbs, built.content, 'utf8');
+                fixers.push({ name: 'missing-readme', file: slice.readmeFile, before: 'missing/incomplete', after: 'written', turnedGreen: testState.test.ok, detail: built.detail });
+              }
+              // No extracted pins: README stays missing and the slice is
+              // not counted, instead of a generic "# App" scaffold.
             }
             const { test, testOutput } = testState;
             const elapsedSliceMs = Date.now() - sliceStartedAt;
             const cs = completionState(metrics || {});
             const afterFiles = workspaceSnapshots(root);
             const linesAdded = addedLinesBetween(beforeFiles, afterFiles);
-            const codeLinesAdded = addedLinesForFiles(beforeFiles, afterFiles, [slice.sourceFile, slice.testFile]);
+            const codeLinesAdded = addedLinesForFiles(beforeFiles, afterFiles, [...(slice.sourceFiles || [slice.sourceFile]), ...(slice.testFiles || [slice.testFile])]);
             const changedFiles = changedFilesBetween(beforeFiles, afterFiles);
             const codeWritten = codeLinesAdded > 0;
             const emptySlice = codeLinesAdded <= 0;
@@ -19006,10 +19128,12 @@ async function main(workspaceOverride = null) {
             // source/test code was written in this slice.
             // Round 34: line counts are reconciled from final files on disk
             // after the loop; a rewrite replaces, never adds.
-            const counted = test.ok === true && codeWritten && linesAdded > 0;
+            const specDef = sliceSpecDeficiencies({ plan: slicePlan, slice, finalFiles: afterFiles, changedFiles, test });
+            const counted = test.ok === true && codeWritten && linesAdded > 0 && specDef.length === 0;
             let reason = '';
             if (!counted) {
-              if (emptySlice) {
+              if (specDef.length) reason = specDef.join('; ');
+              else if (emptySlice) {
                 const real = metrics?.phaseBlockedLine || metrics?.reportError || metrics?.stopReason || cs.state || 'no code written';
                 const testNote = test.ok ? '; test passed' : `; test ${testResultLabel(test)}`;
                 const changedNote = changedFiles.length ? `; changed: ${changedFiles.join(', ')}` : '';
@@ -19026,6 +19150,7 @@ async function main(workspaceOverride = null) {
               reason,
               repairs,
               fixers,
+              deficiencies: specDef,
               resumed: sliceResumes,
               steps: sliceGate.rows,
               files: slice.files,
@@ -19056,8 +19181,21 @@ async function main(workspaceOverride = null) {
           if (priorFiles.size) metrics.summaryFiles = [...priorFiles.values()];
           if (priorChecks.size) metrics.summaryChecks = [...priorChecks.values()];
           if (!metrics.summaryPlan?.length && priorPlan.length) metrics.summaryPlan = priorPlan;
-          // Round 34 honest counting: final files on disk, each counted once.
+          // Final spec gate: every named file present, exact set intact,
+          // exact test count ran. A final deficiency uncounts the last
+          // counted slice; Done is blocked, exit stays nonzero.
           const finalFiles = workspaceSnapshots(root);
+          const runChanged = [...new Set(sliceMode.results.flatMap((r) => r.changedFiles || []))];
+          const lastTest = [...sliceMode.results].reverse().find((r) => r.test && !r.test.skipped)?.test || null;
+          const finalDef = sliceSpecDeficiencies({ plan: slicePlan, finalFiles, changedFiles: runChanged, test: lastTest, final: true });
+          if (finalDef.length && sliceMode.results.length && sliceMode.results.every((r) => r.counted)) {
+            const last = sliceMode.results[sliceMode.results.length - 1];
+            last.counted = false;
+            last.reason = finalDef.join('; ');
+            last.deficiencies = finalDef;
+          }
+          sliceMode.deficiencies = finalDef;
+          // Round 34 honest counting: final files on disk, each counted once.
           const reconciled = reconcileCountedLines({ results: sliceMode.results, finalFiles });
           sliceMode.results = reconciled.results;
           sliceMode.countedLines = reconciled.countedLines;
@@ -19077,18 +19215,51 @@ async function main(workspaceOverride = null) {
             overallMs: sliceMode.overallMs,
             elapsedMs: Date.now() - sliceMode.startedAt,
           };
-          const allCounted = sliceMode.results.length === slicePlan.slices.length && sliceMode.results.every((r) => r.counted);
+          const allCounted = sliceMode.results.length === slicePlan.slices.length
+            && sliceMode.results.every((r) => r.counted) && !finalDef.length;
+          metrics.deliverables = slicePlan.files;
+          // Independent slice test is real check evidence for completion.
+          if (lastTest && !lastTest.skipped) {
+            metrics.summaryChecks = [
+              ...(metrics.summaryChecks || []).filter((c) => c?.command !== slicePlan.testCommand),
+              { command: slicePlan.testCommand, status: lastTest.ok ? 'passed' : 'failed' },
+            ];
+          }
+          metrics.summaryFiles = [
+            ...(metrics.summaryFiles || []).filter((f) => !slicePlan.files.includes(f?.path)),
+            ...slicePlan.files.filter((f) => String(finalFiles[f] ?? '').trim())
+              .map((f) => ({ path: f, action: 'written', detail: `${(finalFiles[f].match(/\n/g) || []).length} lines` })),
+          ];
           if (!allCounted) {
             const failedCount = sliceMode.results.filter((r) => !r.counted).length;
             metrics.stopReason = 'incomplete';
             metrics.verification = 'failed';
+            metrics.remainingDeliverables = [...new Set([
+              ...slicePlan.files.filter((f) => !String(finalFiles[f] ?? '').trim()),
+              ...finalDef,
+            ])];
             metrics.unverified = {
               check: slicePlan.testCommand,
-              reason: `${failedCount} of ${slicePlan.slices.length} slice(s) not counted`,
-              nextStep: 'run the failed slice again; each green slice counts on its own',
+              reason: finalDef.length ? finalDef.join('; ') : `${failedCount} of ${slicePlan.slices.length} slice(s) not counted`,
+              nextStep: 'resume the task; checkpoint is saved and each green slice counts on its own',
             };
-            answer = [...lineReport, ...slicesSummaryLines(sliceMode.results)].join('\n');
+            try {
+              await writeTaskCheckpoint(root, checkpointSnapshot(createTaskProgress(prompt), {
+                prompt, stopReason: 'incomplete', sessionId: session.meta.id ?? null,
+                plan: sliceMode.results.map((r) => ({ text: `slice ${r.index}/${r.total}: ${r.title}`, done: r.counted === true })),
+                changedFiles: runChanged,
+                checks: lastTest ? [{ command: slicePlan.testCommand, status: lastTest.ok ? 'passed' : 'failed' }] : [],
+                verification: 'failed', unverified: metrics.unverified, completionState: 'partial',
+              }));
+            } catch { /* checkpoint best effort; incomplete stays honest */ }
+          } else {
+            metrics.verification = 'passed';
+            metrics.stopReason = 'verified_answer';
           }
+          // Deterministic final answer: Done / Not done yet / Next naming
+          // every file (README included), never the model's prose alone.
+          answer = sliceFinalAnswer({ plan: slicePlan, results: sliceMode.results, deficiencies: finalDef, finalFiles })
+            + '\n' + slicesSummaryLines(sliceMode.results).join('\n');
           pauseBuildBudgetTimer();
           for (const line of lineReport) console.log(C.dim('  ' + line));
           const summaryLines = slicesSummaryLines(sliceMode.results);
@@ -19161,11 +19332,19 @@ async function main(workspaceOverride = null) {
     const runExitCode = autopilot
       ? ((okForRun && autopilot.complete) ? 0 : 1)
       : ((okForRun && (completion.state === 'verified' || answerOnlyAnswered) && metrics.finishCheck?.ok !== false) ? 0 : 1);
-    // Match the real exit path: run-tracking modes use runExitCode; plain
-    // --json/-p keeps the existing answer-present contract (exit 0).
     const stillMissingRejected = metrics?.sawUnfinishedReply === true || replySaysStillMissing(rawAnswer) ||
       (completion.unmet || []).some((u) => /final reply says work is still missing/i.test(String(u)));
-    const resultOk = ok && (!runTracking || runExitCode === 0) && !stillMissingRejected;
+    // Incomplete task endings exit nonzero in every mode, plain -p
+    // included: a slice not counted / verification failed / named
+    // deliverables unmet is not success just because an answer printed
+    // (human run: incomplete multi-file build exited 0). Pure answers
+    // (answerOnlyAnswered) keep exit 0.
+    const incompleteTask = !answerOnlyAnswered && completion.state !== 'verified' && (
+      (Array.isArray(metrics.sliceResults) && metrics.sliceResults.some((r) => !r.counted))
+      || metrics.stopReason === 'routes_capped'
+      || (metrics.stopReason === 'incomplete' && (metrics.deliverables?.length || 0) >= 2)
+    );
+    const resultOk = ok && (!runTracking || runExitCode === 0) && !stillMissingRejected && !incompleteTask;
     const plainStopLine = metrics.phaseBlocked?.line || metrics.phaseBlockedLine || metrics.stagedBudgetLine ||
       (metrics.stopReason === 'budget' ? (metrics.reportError || '') : '');
     if (oneShot && metrics.stopReason === 'budget' && plainStopLine) console.error(C.amber('  ' + plainStopLine));
@@ -19316,7 +19495,7 @@ async function main(workspaceOverride = null) {
         sessionId: session.meta.id || null,
       }).catch(() => null);
       if (process.exitCode !== 130) process.exitCode = stillMissingRejected ? 1 : runExitCode;
-    } else if ((!okForRun || stillMissingRejected || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
+    } else if ((!okForRun || stillMissingRejected || incompleteTask || (autopilot && !autopilot.complete)) && process.exitCode !== 130) process.exitCode = 1;
     await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'one_shot_end' }) }).catch(() => {});
     await flushAsyncHooks().catch(() => {});
     await closeAllOwnedSplits(root).catch(() => {});
@@ -19332,6 +19511,7 @@ async function main(workspaceOverride = null) {
   }
 
   let heldQueueNotice = '';
+  let replIncomplete = false; // queued/REPL task incomplete -> nonzero exit
   for (;;) {
     for (const t of taskManager?.drainCompleted() || []) {
       if (t.summary) {
@@ -19769,7 +19949,7 @@ async function main(workspaceOverride = null) {
         const near = modelPinSuggestions(visible, query);
         console.log(C.dim(near.length
           ? `  No configured free model matched ${JSON.stringify(query)}; keeping ${model.label}. Near matches: ${near.map((m) => `${m.provider}/${m.id}`).join('; ')}. Use /model to see all choices.\n`
-          : '  No configured free model matched. Use /model to see all choices.\n'));
+          : `  No configured free model matched ${JSON.stringify(query)}; keeping ${model.label}. No near matches in the current catalogue. Use /model to see all choices.\n`));
         continue;
       }
       // An exact pin spelling (venice-guest / "Venice guest" / an id)
@@ -21828,6 +22008,17 @@ async function main(workspaceOverride = null) {
       narration.setStatusProvider?.(null);
     }
     state.lastMetrics = metrics;
+    {
+      const cs = completionState(metrics || {});
+      const answerOnly = cs.state === 'partial' && cs.unmet.length === 0
+        && (turnOutcome(metrics)?.status === 'answered' || metrics.stopReason === 'model_answer');
+      if (!answerOnly && cs.state !== 'verified' && (
+        (Array.isArray(metrics.sliceResults) && metrics.sliceResults.some((r) => !r.counted))
+        || metrics.stopReason === 'routes_capped'
+        || (metrics.stopReason === 'incomplete' && (metrics.deliverables?.length || 0) >= 2)
+        || (metrics.verification === 'failed' && (metrics.remainingDeliverables?.length || 0) > 0)
+      )) replIncomplete = true;
+    }
     if (!metrics.summaryPrinted) {
       const line = outcomeLine(turnOutcome(metrics));
       if (line) console.log(C.dim(line));
@@ -21838,6 +22029,9 @@ async function main(workspaceOverride = null) {
     console.log('');
   }
 
+  if (replIncomplete || messageQueue.size) {
+    if (!process.exitCode) process.exitCode = 1;
+  }
   activeVault?.lock();
   await runHookEventWithLog('SessionEnd', { payload: eventPayload({ event: 'SessionEnd', sessionId: session.meta.id ?? null, cwd: root, reason: 'exit' }) }).catch(() => {});
   await flushAsyncHooks().catch(() => {});
