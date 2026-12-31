@@ -385,3 +385,55 @@ test('reliability: GET advertises non-rotation reliability shape and queue depth
     assert.equal(body.speed.observerStreaming, true);
   }
 });
+
+
+test('automatic rotation gives eight successful DeepSeek replies then eight GLM replies', async () => {
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser(),
+    timing: { ...fastTiming, modelRotateEvery: 8 },
+    sleep: async () => {},
+  });
+  const req = (extra = {}) => core.fetch(new Request('https://worker.test/', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt, ...extra }),
+  }));
+  const firstBatch = [];
+  for (let i = 0; i < 8; i += 1) {
+    const body = await (await req()).json();
+    assert.equal(body.ok, true);
+    firstBatch.push(body.model);
+  }
+  assert.ok(firstBatch.every((id) => id === 'deepseek-v4-1-flash-uncensored'));
+  const healthAfterDeepSeek = core.health();
+  assert.equal(healthAfterDeepSeek.modelRotation.activeModelId, 'olafangensan-glm-4.7-flash-heretic');
+  assert.equal(healthAfterDeepSeek.modelRotation.remainingInCurrentBatch, 8);
+
+  const secondBatch = [];
+  for (let i = 0; i < 8; i += 1) {
+    const body = await (await req()).json();
+    assert.equal(body.ok, true);
+    secondBatch.push(body.model);
+  }
+  assert.ok(secondBatch.every((id) => id === 'olafangensan-glm-4.7-flash-heretic'));
+  assert.equal(core.health().modelRotation.activeModelId, 'deepseek-v4-1-flash-uncensored');
+  assert.equal(core.health().modelRotation.successfulByModel['deepseek-v4-1-flash-uncensored'], 8);
+  assert.equal(core.health().modelRotation.successfulByModel['olafangensan-glm-4.7-flash-heretic'], 8);
+});
+
+test('pinned model calls bypass automatic rotation and do not consume its batch', async () => {
+  const core = createVeniceGuestCore({
+    launchBrowser: async () => fakeBrowser(),
+    timing: { ...fastTiming, modelRotateEvery: 8 },
+    sleep: async () => {},
+  });
+  const req = (extra) => core.fetch(new Request('https://worker.test/', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt, ...extra }),
+  }));
+  const pinned = await (await req({ model: 'olafangensan-glm-4.7-flash-heretic', pinned: true })).json();
+  assert.equal(pinned.model, 'olafangensan-glm-4.7-flash-heretic');
+  assert.equal(core.health().modelRotation.activeModelId, 'deepseek-v4-1-flash-uncensored');
+  assert.equal(core.health().modelRotation.successfulInCurrentBatch, 0);
+});
