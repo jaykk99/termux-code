@@ -732,7 +732,7 @@ export function createVeniceGuestCore({
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
     const model = modelMeta(modelId);
-    const prewarm = body.prewarm === true || body.debug === true;
+    const prewarm = body.prewarm === true || body.debug === true || body.debugFill === true;
     const prompt = String(body.prompt || "").slice(0, MAX_PROMPT_CHARS);
     if (!prewarm && !prompt) return json({ ok: false, error: "prompt required" }, 400);
     const wantStream = body.stream === true && !prewarm;
@@ -775,7 +775,12 @@ export function createVeniceGuestCore({
           try {
             const { page, warm, selectCached } = await preparePage(env, model, onStatus);
             let debug = null;
-            if (body.debug === true) {
+            if (body.debugFill === true) {
+              await page.evaluate(() => { const el=document.querySelector("textarea, [contenteditable], input[type=text]"); if(el){el.focus(); if("value" in el) el.value="";} }).catch(()=>{});
+              await page.keyboard?.insertText?.("Reply with only the single word PONG.").catch(()=>{});
+              await sleepImpl(500);
+            }
+            if (body.debug === true || body.debugFill === true) {
               debug = await page.evaluate(() => {
                 const el = document.querySelector("textarea, [contenteditable], input[type=text]");
                 const btns = Array.from(document.querySelectorAll("button, [role=button]")).slice(0, 30).map((b) => ({
@@ -787,7 +792,7 @@ export function createVeniceGuestCore({
                 }));
                 return {
                   url: location.href, title: document.title,
-                  composer: el ? { tag: el.tagName, placeholder: el.getAttribute?.("placeholder") || el.getAttribute?.("aria-label") || null, contentEditable: !!el.isContentEditable } : null,
+                  composer: el ? { tag: el.tagName, placeholder: el.getAttribute?.("placeholder") || el.getAttribute?.("aria-label") || null, contentEditable: !!el.isContentEditable, value: ("value" in el ? el.value : el.innerText || "").slice(0,80), focused: document.activeElement === el } : null,
                   bodyHead: (document.body?.innerText || "").split("\n").filter(Boolean).slice(0, 25),
                   buttons: btns,
                 };
