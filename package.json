@@ -537,6 +537,7 @@
     "tests/make-it-work-2026-12-30.test.mjs",
     "tests/exact-files-planner-failover-2026-12-30.test.mjs",
     "tests/complex-actual-tasks-2026-12-30.test.mjs",
-    "tests/router-served-widen-2026-12-31.test.mjs"
+    "tests/router-served-widen-2026-12-31.test.mjs",
+    "tests/at-least-test-count-2026-12-31.test.mjs"
   ]
 }
