@@ -25,7 +25,7 @@ import { routeTableLines, formatStepRouteLine, slowSliceReason, slowSlicePlanLin
 import { recordReportStep, recordReportRoute, recordReportSideWork, routeSkipReportReason, hasTaskReport, taskReportText, workspaceFilesSnapshot, REPORT_REL_PATH } from '../lib/task-report.mjs';
 import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource, testEvidenceWithSource } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
-import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs } from '../lib/agent.mjs';
+import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs, prewarmVeniceGuest } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities, uncensoredOnlyRoutes } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
@@ -62,9 +62,9 @@ import { docTaskRequested, writeRepoDocumentation } from '../lib/doc-from-source
 import { runModuleSwarm, moduleSwarmApplies } from '../lib/module-swarm.mjs';
 import { doctorChecks, doctorSummary } from '../lib/doctor.mjs';
 import { autoSetupPhone } from '../lib/phone-auto-setup.mjs';
-import { readVeniceGuestState, veniceGuestStatusLine, guestSwitchLine } from '../lib/venice-guest.mjs';
+import { readVeniceGuestState, veniceGuestStatusLine, guestSwitchLine, veniceGuestRemaining } from '../lib/venice-guest.mjs';
 import { TOOL_DOCS } from '../lib/tool-docs.mjs';
-import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError, stagedWaitPolicy, pinnedCallStepWaitMs } from '../lib/timeouts.mjs';
+import { resolveTimeouts, timeoutSummary, retryLine, withProviderWaitLimit, ProviderWaitLimitError, stagedWaitPolicy, pinnedCallStepWaitMs, alignVenicePinTimeouts, venicePinWaits, venicePhaseLine } from '../lib/timeouts.mjs';
 import { requestWithRetry, readBodyText, abortError, retryAfterMs, isNetworkError, sleepAbortable, setDefaultFetch } from '../lib/http-client.mjs';
 import { brandStudio, brandInterview, findBrandBrief } from '../lib/brand-studio.mjs';
 import { isHordeIpBlock, providerFailureKind, providerFailureSummary, routeRejectionNote, safeProviderAttemptLines, safeProviderFailureLines } from '../lib/provider-diagnostics.mjs';
@@ -15548,6 +15548,15 @@ async function main(workspaceOverride = null) {
       close: () => rl.close(),
     });
   }
+  // Venice pin chosen: warm the guest Worker health GET in the
+  // background (no guest reply spent) so the first ask does not pay
+  // the ~2.5s cold health check on its critical path.
+  const prewarmIfVenicePin = (m) => {
+    if (isGuestModel(m) || isVeniceTwoModel(m)) {
+      prewarmVeniceGuest(m?.url || models.find((r) => isGuestModel(r))?.url, process.env);
+    }
+  };
+  if (modelManuallyChosen) prewarmIfVenicePin(model);
 
   // The catalogue is a snapshot: Horde eta/workers move in minutes, so
   // a session open all evening must not walk the startup list forever.
@@ -16470,7 +16479,7 @@ async function main(workspaceOverride = null) {
     // so /status typed early still prints the live snapshot.
     if (!activeWorkStatus) {
       activeWorkStatus = createWorkStatus({
-        goal, stallMs: timeouts.stallMs ?? 105_000,
+        goal, stallMs: (isGuestModel(model) || isVeniceTwoModel(model)) ? venicePinWaits().callWaitMs : (timeouts.stallMs ?? 105_000),
         queuedCount: () => messageQueue.size,
       });
       activeWorkStatus.beginStep({ step: 1 });
@@ -16735,12 +16744,21 @@ async function main(workspaceOverride = null) {
         && String(m?.id || '').startsWith('GLM-Steam-320B')) || null
       : null;
     const autoGlmCallMs = autoGlmModel ? pinnedHordeCallBudgetMs(autoGlmModel, timeouts.providerWaitMs, 0) : 0;
-    const perCallWaitMs = modelManuallyChosen && !autoSeat
-      ? pinnedHordeCallBudgetMs(primary, timeouts.providerWaitMs, baseCallWaitMs)
-      : baseCallWaitMs;
+    // Venice pin/two: align every outer wait to the 240s guest call
+    // (generic first-token 60/call 55/stall 60/provider 120/step 180
+    // aborted the pinned browser session after its reply was spent).
+    const venicePinCall = !internal && (veniceTwoMode || isGuestModel(primary)
+      || (modelManuallyChosen && isGuestModel(model)));
+    const veniceWaits = venicePinCall ? venicePinWaits({ two: veniceTwoMode }) : null;
+    const perCallWaitMs = veniceWaits ? veniceWaits.callWaitMs
+      : modelManuallyChosen && !autoSeat
+        ? pinnedHordeCallBudgetMs(primary, timeouts.providerWaitMs, baseCallWaitMs)
+        : baseCallWaitMs;
     // Use this per-call bound inside the policy too: callHorde reads
     // opts.timeouts.callWaitMs for its queue budget, not routeTimeoutMs.
-    const callTimeouts = { ...timeouts, callWaitMs: perCallWaitMs };
+    const callTimeouts = veniceWaits
+      ? alignVenicePinTimeouts(timeouts, { two: veniceTwoMode })
+      : { ...timeouts, callWaitMs: perCallWaitMs };
     const chainOpts = {
       verbose: state.verbose, ...effortConfig(effort), signal,
       // Failover emits a retry event for narration; printing here too
@@ -16785,7 +16803,7 @@ async function main(workspaceOverride = null) {
         } catch { /* decision narration must not break a call */ }
         onProviderEvent?.(event);
       },
-      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: perCallWaitMs, timeouts: callTimeouts, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
+      onFailure, accessBlocks, gatewayBadModels, reportWinnerInTurn: Boolean(onProviderEvent), routeTimeoutMs: perCallWaitMs, timeouts: callTimeouts, onProgress: narrationOpts?.onProgress, onStallCheckpoint: narrationOpts?.onStallCheckpoint, seedHordeJobs: narrationOpts?.seedHordeJobs, promptHash: narrationOpts?.promptHash, onHordeJob: narrationOpts?.onHordeJob,
       onSwarmAttempt: (a) => sessionSwarmTiming.noteRouteCall({
         ok: a.ok,
         cancelled: /^cancelled|sibling won|aborted/i.test(String(a.error ?? '')),
@@ -17032,7 +17050,7 @@ async function main(workspaceOverride = null) {
                       const pending = complete(m, prepared, process.env, m.auth === 'anthropic' ? loadedMcpTools(mcpToolsAnthropic) : loadedMcpTools(mcpToolsOAI), { allowedTool: callToolScope, effort, reasoningEffort: cfg.reasoningEffort || process.env.TERMUX_CODE_REASONING_EFFORT, timeouts: chainOpts.timeouts, onRetry: info => {
             rememberQuotaBackoff(tracker, m.provider, info);
             retryFor(m)(info);
-          }, pinned: chainOpts.manualModel === true && isGuestModel(m),
+          }, pinned: extra?.pinned === true || (chainOpts.manualModel === true && isGuestModel(m)), veniceTwo: extra?.veniceTwo === true, onSubmitted: () => { try { extra?.onSubmitted?.(); } catch { /* display only */ } }, onProgress: (kind, chunk) => { try { extra?.onProgress?.(kind, chunk); } catch { /* display only */ } if (kind === 'token' && chunk && !signal.aborted) outputStarted(); },
             noSignupCapReserved: extra?.noSignupCapReserved === true,
             // Audit 476: manual/strict Horde pin dispatch is exact
             // inside complete() — restriction=[pin], no worker
@@ -17194,6 +17212,26 @@ async function main(workspaceOverride = null) {
     });
     const waitModel = preferredModel || model;
     const waitAuto = isAutoUncensoredModel(waitModel) || isAutoUncensoredModel(model);
+    // Venice pin/two outer waits align to the 240s guest call (see
+    // venicePinWaits): provider/step 300s single, 540s two, 5s phase
+    // heartbeat, and no chain re-walk (a re-walk could spend a
+    // second guest reply from the shared ~8/day budget).
+    const waitVeniceTwo = isVeniceTwoModel(waitModel) || isVeniceTwoModel(model)
+      || process.env.TERMUX_CODE_VENICE_TWO === '1';
+    const waitVenice = narrationOpts?.internal !== true && (waitVeniceTwo
+      || isGuestModel(waitModel) || (modelManuallyChosen && isGuestModel(model)));
+    const waitVeniceWaits = waitVenice ? venicePinWaits({ two: waitVeniceTwo }) : null;
+    let venicePhase = 'preparing';
+    let veniceFirstTokenMs = null;
+    const veniceProgress = (kind, chunk) => {
+      if (kind === 'submitted') venicePhase = 'submitted';
+      if (kind === 'token' && chunk) {
+        venicePhase = 'streaming';
+        if (veniceFirstTokenMs === null) veniceFirstTokenMs = Date.now() - callTimingStartedRef.at;
+      }
+      try { narrationOpts?.onProgress?.(kind, chunk); } catch { /* display only */ }
+    };
+    const callTimingStartedRef = { at: Date.now() };
     const pinnedHordeCall = modelManuallyChosen && !waitAuto
       ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, 0)
       : 0;
@@ -17202,28 +17240,32 @@ async function main(workspaceOverride = null) {
         && String(m?.id || '').startsWith('GLM-Steam-320B')) || null
       : null;
     const autoGlmCallMs = autoGlmModel ? pinnedHordeCallBudgetMs(autoGlmModel, timeouts.providerWaitMs, 0) : 0;
-    const callWaitMs = modelManuallyChosen && !waitAuto
-      ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, stagedWait.perCallWaitMs)
-      : stagedWait.perCallWaitMs;
+    const callWaitMs = waitVeniceWaits ? waitVeniceWaits.callWaitMs
+      : modelManuallyChosen && !waitAuto
+        ? pinnedHordeCallBudgetMs(waitModel, timeouts.providerWaitMs, stagedWait.perCallWaitMs)
+        : stagedWait.perCallWaitMs;
     // A pinned Horde call can legitimately wait its queue (raised callWaitMs),
     // so the staged 60s step wait must not cut the provider timer at 60s. Do
     // not raise unpinned routes: --provider-wait 5 must still end a turn in 5s.
     // Under auto the uncensored Horde GLM route gets the same real queue wait
     // without stretching the faster auto routes' own route timeouts.
-    const effectiveStepWaitMs = pinnedHordeCall > 0
-      ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, callWaitMs)
-      : autoGlmCallMs > 0
-        ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, autoGlmCallMs)
-        : stagedWait.stepWaitMs;
+    const effectiveStepWaitMs = waitVeniceWaits ? waitVeniceWaits.stepCeilingMs
+      : pinnedHordeCall > 0
+        ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, callWaitMs)
+        : autoGlmCallMs > 0
+          ? pinnedCallStepWaitMs(stagedWait.stepWaitMs, autoGlmCallMs)
+          : stagedWait.stepWaitMs;
     // Provider queue wait is outside the task clock, so the per-call wait is
     // not clamped to the remaining build deadline. The call's own provider /
     // call-wait limits bound it; extendBuildClockBy shifts the task clock after.
     const outerCallWaitMs = Math.max(callWaitMs, autoGlmCallMs);
-    const waitForCall = () => waitForBuildBudget({
-      providerWaitMs: Math.min(effectiveStepWaitMs, outerCallWaitMs + 30_000),
-      stepCeilingMs: Math.min(timeouts.stepCeilingMs, effectiveStepWaitMs),
-      deadlineMs: null,
-    });
+    const waitForCall = () => waitVeniceWaits
+      ? { ms: waitVeniceWaits.providerWaitMs, ceilingMs: waitVeniceWaits.stepCeilingMs }
+      : waitForBuildBudget({
+        providerWaitMs: Math.min(effectiveStepWaitMs, outerCallWaitMs + 30_000),
+        stepCeilingMs: Math.min(timeouts.stepCeilingMs, effectiveStepWaitMs),
+        deadlineMs: null,
+      });
     const completedFailures = [];
     const guestAttempted = narrationOpts?.guestAttempted || turnGuestAttempted;
     // A long turn or autopilot run outlives the startup catalogue:
@@ -17247,6 +17289,7 @@ async function main(workspaceOverride = null) {
     // job the first walk already consumed/faulted/preserved.
     let seedSpent = false;
     const callTimingStarted = Date.now();
+    callTimingStartedRef.at = callTimingStarted;
     let callOutcome = null;
     try {
       let reply;
@@ -17282,7 +17325,7 @@ async function main(workspaceOverride = null) {
             msgs, preferredModel, stepCtl.signal,
             () => { firstByteSeen = true; if (firstByteTimer) { clearTimeout(firstByteTimer); firstByteTimer = null; } },
             failure => completedFailures.push(failure), effectiveToolScope,
-            { ...(narrationOpts || {}), guestAttempted, seedHordeJobs: [] },
+            { ...(narrationOpts || {}), guestAttempted, seedHordeJobs: [], onProgress: veniceProgress },
           );
         } finally {
           if (firstByteTimer) clearTimeout(firstByteTimer);
@@ -17291,7 +17334,7 @@ async function main(workspaceOverride = null) {
         reply = await withProviderWaitLimit(
           (signal, outputStarted) => retryChainWalk(
           () => {
-            const optsForWalk = { ...(narrationOpts || {}), guestAttempted,
+            const optsForWalk = { ...(narrationOpts || {}), guestAttempted, onProgress: veniceProgress,
               ...(seedSpent && narrationOpts ? { seedHordeJobs: [] } : {}) };
             seedSpent = true;
             return completeForUnderLimit(
@@ -17309,8 +17352,8 @@ async function main(workspaceOverride = null) {
               // Fast-route churn: one immediate re-walk (45s ceiling) instead
               // of repeating two 120s walks across the same shared-IP routes.
               // No idle sleep between calls: a failed walk re-walks at once.
-              if (activeSliceRoutes?.length) retryOpts = { ...retryOpts, maxRetries: 0 };
-              if (!retryOpts.maxRetries && narrationOpts?.fastRoutePreference !== false) {
+              if (activeSliceRoutes?.length || waitVenice) retryOpts = { ...retryOpts, maxRetries: 0 };
+              if (!waitVenice && !retryOpts.maxRetries && narrationOpts?.fastRoutePreference !== false) {
                 retryOpts = { ...retryOpts, maxRetries: 1, maxElapsedMs: 45_000, baseDelayMs: 0, maxDelayMs: 0 };
               }
               const numOr = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
@@ -17339,12 +17382,15 @@ async function main(workspaceOverride = null) {
           },
         ),
         {
-          ms: Math.min(waitForCall().ms, 120_000),
-          ceilingMs: Math.min(waitForCall().ceilingMs || 180_000, 180_000),
+          ms: waitVeniceWaits ? waitForCall().ms : Math.min(waitForCall().ms, 120_000),
+          ceilingMs: waitVeniceWaits ? waitForCall().ceilingMs : Math.min(waitForCall().ceilingMs || 180_000, 180_000),
           parentSignal: activeTurnSignal ?? activeTurnAbort?.signal,
-          heartbeatMs: Math.min(30_000, Math.max(15_000, timeouts.heartbeatMs || 15_000)),
+          heartbeatMs: waitVeniceWaits ? waitVeniceWaits.heartbeatMs
+            : Math.min(30_000, Math.max(15_000, timeouts.heartbeatMs || 15_000)),
           onHeartbeat: ({ elapsedMs, capMs }) => {
-            const line = `Still working: waiting on a model ${Math.round(elapsedMs/1000)}s, switches/fallback by ${Math.round(capMs/1000)}s if no answer.`;
+            const line = waitVeniceWaits
+              ? venicePhaseLine({ elapsedMs, capMs, phase: venicePhase, firstTokenMs: veniceFirstTokenMs })
+              : `Still working: waiting on a model ${Math.round(elapsedMs/1000)}s, switches/fallback by ${Math.round(capMs/1000)}s if no answer.`;
             if (typeof narrationOpts?.onProviderEvent === 'function') {
               try { narrationOpts.onProviderEvent({ type: 'waiting', elapsedMs, capMs, line }); } catch {}
             } else console.error(`  ${line}`);
@@ -17355,6 +17401,7 @@ async function main(workspaceOverride = null) {
       callOutcome = {
         model: reply?.model ?? reply?.responseRoute ?? null,
         answer: String(reply?.text ?? '').trim(),
+        clientTiming: reply?.clientTiming ?? reply?.reply?.clientTiming ?? null,
       };
       return reply;
     } catch (err) {
@@ -17405,7 +17452,9 @@ async function main(workspaceOverride = null) {
         const answerPreview = callOutcome?.answer
           ? ` answer=${JSON.stringify(String(callOutcome.answer).replace(/\s+/g, ' ').trim().slice(0, 120))}`
           : '';
-        console.log(C.dim(`  [call] call=${narrationOpts?.callPurpose || (narrationOpts?.internal ? 'internal' : 'task')} wait=${waitS.toFixed(2)}s route=${route}${whyFull}${answerPreview}${slowLine}`));
+        const ct = callOutcome?.clientTiming;
+        const timingLine = ct ? ` venice submit=${ct.submitMs === null ? 'n/a' : `${(ct.submitMs / 1000).toFixed(1)}s`} first-token=${ct.firstTokenMs === null ? 'none (buffered)' : `${(ct.firstTokenMs / 1000).toFixed(1)}s`} ttft=${ct.ttftMs === null ? 'n/a' : `${(ct.ttftMs / 1000).toFixed(1)}s`} total=${(ct.totalMs / 1000).toFixed(1)}s` : '';
+        console.log(C.dim(`  [call] call=${narrationOpts?.callPurpose || (narrationOpts?.internal ? 'internal' : 'task')} wait=${waitS.toFixed(2)}s route=${route}${whyFull}${timingLine}${answerPreview}${slowLine}`));
       }
     }
   };
@@ -17777,6 +17826,7 @@ async function main(workspaceOverride = null) {
       Object.assign(cfg, { modelId: model.id, modelSource: model.source, modelProvider: model.provider });
       await saveConfig(cfg);
       console.log(C.dim(`  [model] switched to ${model.label || model.id}`));
+      prewarmIfVenicePin(model);
       if (isVeniceTwoModel(model)) console.log(C.dim('  ' + VENICE_TWO_WARNING));
       return;
     }
@@ -18533,14 +18583,23 @@ async function main(workspaceOverride = null) {
     }
     // Round 31: plan time slices for a multi-file deliverable build. Each
     // slice gets its own budget and ends with code plus a real passing test.
+    // Venice seat: slice planning checks the shared guest budget
+    // first (never plan more slices than replies left today; first
+    // slice small/fast with an excerpt prompt, not the full task).
+    const veniceSliceSeat = isGuestModel(model) || isVeniceTwoModel(model);
     const slicePlan = (!args.autopilot && !args.scripted && !chatFileAnswer && !brandQuestions)
-      ? buildSlicePlan(prompt) : null;
+      ? buildSlicePlan(prompt, veniceSliceSeat
+        ? { veniceGuest: true, guestBudgetRemaining: veniceGuestRemaining(null, readVeniceGuestState()) }
+        : {}) : null;
+    if (slicePlan?.guestBudget && !slicePlan.guestBudget.fits) {
+      console.error(C.dim(`  [slice] ${slicePlan.guestBudget.note}`));
+    }
     // Guided plans (fix/research/single-target) ride the normal turn
     // with a plan board; only multi-deliverable work pays the gate tax.
     if (slicePlan?.executeMode === 'guided') {
       oneShotContent = `${oneShotContent}\n\n${guidedPlanLines(slicePlan).join('\n')}`;
     }
-    const sliceMode = slicePlan && slicePlan.executeMode !== 'guided' ? {
+    const sliceMode = slicePlan && slicePlan.executeMode !== 'guided' && slicePlan.slices.length ? {
       ...resolveSliceBudgets({ args, env: process.env }),
       plan: slicePlan, results: [], countedLines: 0, startedAt: Date.now(),
     } : null;
