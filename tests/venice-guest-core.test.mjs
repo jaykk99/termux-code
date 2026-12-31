@@ -145,7 +145,10 @@ test('browser acquisition 429 returns a retryable response instead of Worker 110
   assert.match(body.error, /rate limit exceeded/i);
   assert.equal(body.rateLimitedUntil, 30_000);
   assert.equal(body.capped, undefined);
-  assert.equal(launches, 1, 'rate-limited launch must not retry into the limit');
+  // 2026-12-31: one pacing-spaced retry is allowed (pre-submit, no
+  // guest credit; live probe died on exactly this 429 after 20s of
+  // silence). A second 429 still reports rateLimited, never a third.
+  assert.equal(launches, 2, 'exactly one pacing-spaced launch retry, then report');
 });
 
 test('empty reply is a 502 failure, never ok:true', async () => {
