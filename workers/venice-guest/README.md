@@ -36,6 +36,24 @@ Omitting `model` (or sending an empty value) uses
 `deepseek-v4-1-flash-uncensored`, so existing callers keep working. An
 unsupported model returns 400 with the supported ids.
 
+## Automatic model rotation
+
+Normal (unpinned) POSTs automatically use eight successful replies on
+DeepSeek, then eight successful replies on GLM, then cycle back to DeepSeek.
+Failed, capped, and prewarm calls do not consume a batch. The response and
+health GET expose the active model, batch progress, per-model successful
+reply totals, and switch count. Send `"pinned": true` to request exactly the
+supplied model and bypass the automatic rotation counter.
+
+The rotation counter is currently in Worker-isolate memory. It resets when
+Cloudflare starts a fresh isolate or redeploys the Worker; it is not a durable
+daily quota ledger. Also, model rotation does **not** manufacture provider
+credits: the Worker still parks on a Venice daily guest cap because current
+live evidence indicates that cap is shared by the Worker egress IP. The
+eight-plus-eight behavior is available only if Venice accepts the second
+model's requests under its actual quota rules. If Venice returns the shared
+daily-cap message after the DeepSeek batch, GLM will not be able to bypass it.
+
 POSTs are serialized: one shared browser/page and one shared guest
 budget, so a second call queues instead of navigating the page out
 from under a live reply (the venice-two hedge bug, 2026-12-29).
