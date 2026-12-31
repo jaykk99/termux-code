@@ -8,7 +8,8 @@ Starting main: `149d44bb24465d7f718d4b58e1d1b64bdd9debd8` (round 36 push). Scope
 - **Counted lines on merged code (other routes): 144** (all from `p5`, slice counted by the app and verified by independent `node --test` 4/4 pass).
 - **Running total: 8,640 + 144 = 8,784 / 20,000** (11,216 short). AbliteratedAI contributed 0.
 - **Baseline (fresh checkout at `149d44b`):** exit 1, 5,285 tests, 643 suites, 5,284 pass, 1 fail (`tests/model-switch.test.mjs:113` timed out 90s under load; focused rerun in the same baseline worktree passed in 4.0s). Log `/tmp/r37baseline.log`.
-- **Final full suite (on the working tree below):** exit 0, **5,291 tests, 643 suites, 5,291 pass, 0 fail** (529.8s). Log `/tmp/r37full37.log`.
+- **Final full suite before the owner merge:** exit 0, **5,291 tests, 643 suites, 5,291 pass, 0 fail** (529.8s). Log `/tmp/r37full37.log`.
+- **Final full suite after merging owner main `ee329fc` (PR #538):** exit 0, **5,298 tests, 643 suites, 5,298 pass, 0 fail** (640.0s). Log `/tmp/r37full37c.log`. Merge commit `12a0b17`.
 - **Real HOME hash:** `6d3bcae66643db7005d003ff665b6d531d31bcdebf43975e6de3b8ac4055893b` before and after (matches baseline).
 - `git diff --stat -- workers/` empty.
 
@@ -63,7 +64,9 @@ p3 first pick and fall-through (real log):
 | Syntax | `node --check` on edited files | Pass. |
 | Focused regression tests | `node scripts/run-tests.mjs` on 11 related test files | 79/79 pass (log `/tmp/r37focused.log`). |
 | Baseline full suite | fresh temp worktree `/tmp/r37base` at `149d44b`, fresh HOME `/tmp/r37basehome` | Exit 1: 5,285 tests, 5,284 pass, 1 fail (`tests/model-switch.test.mjs:113` timeout; focused rerun passed 4.0s). Log `/tmp/r37baseline.log`. |
-| Final full suite | `env -u TMUX -u TMUX_PANE HOME=/tmp/r37full37 TMUX_TMPDIR=/tmp/r37full37 VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test` | **Exit 0: 5,291 tests, 643 suites, 5,291 pass, 0 fail** (529.8s). Log `/tmp/r37full37.log`. |
+| Final full suite, pre-owner-merge | `env -u TMUX -u TMUX_PANE HOME=/tmp/r37full37 TMUX_TMPDIR=/tmp/r37full37 VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test` | **Exit 0: 5,291 tests, 643 suites, 5,291 pass, 0 fail** (529.8s). Log `/tmp/r37full37.log`. |
+| Focused tests on merged code | `node scripts/run-tests.mjs` on round37, round31, round33, round14, round36, and owner `exact-files-planner-failover` tests | 34/34 pass. |
+| Final full suite after merging owner `ee329fc` | `env -u TMUX -u TMUX_PANE HOME=/tmp/r37full37c TMUX_TMPDIR=/tmp/r37full37c VENICE_GUEST_ENDPOINT=http://127.0.0.1:9 npm test` | **Exit 0: 5,298 tests, 643 suites, 5,298 pass, 0 fail** (640.0s). Log `/tmp/r37full37c.log`. |
 | Independent slice test p5 | `cd /tmp/r37live/ws/p5 && node --test tests/shortener.test.js` | Pass 4/4, 0 fail. |
 | Real HOME isolation | `find "$HOME/.termux-code" -type f -print0 \| sort -z \| xargs -0 sha256sum \| sha256sum` | `6d3bcae66643db7005d003ff665b6d531d31bcdebf43975e6de3b8ac4055893b` (matches baseline). |
 | Workers untouched | `git diff --stat -- workers/` | Empty. |
@@ -71,6 +74,6 @@ p3 first pick and fall-through (real log):
 ## Honest limits
 
 - Live counted lines from AbliteratedAI were not obtained: the one gate-200 real run (`p3`) got HTTP 403 `trial_verification_required` on step 1, then the trial returned 403 for both models.
-- The live proof ran on the code in this working tree before this report; the full suite above is the final check.
+- The live proof ran on the code in commit `8022002` (based on round 36 main `149d44b`). While this round was running, the owner pushed `ee329fc` (PR #538); it was merged in `12a0b17`, focused tests passed 34/34, and the post-merge full suite passed 5,298/5,298. Live prompts were not re-run after that owner merge; the merge kept the round 37 gate, priority and one-slice behavior.
 - `p5` counted 144 lines but the CLI exit code/report was inconsistent (`open_errors` / stale repair report); not fixed here.
 - Repair/side calls still probed AbliteratedAI after gate failure (observed, not fixed); follow-up needed to pin repair calls to the gate lease and record short-body 403 as a cap.
