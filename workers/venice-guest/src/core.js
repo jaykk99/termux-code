@@ -278,6 +278,19 @@ export function createVeniceGuestCore({
     await sleepImpl(16);
     const head = prompt.slice(0, 40);
     const bodyHadHead = await page.evaluate((h) => (document.body?.innerText || "").includes(h), head).catch(() => false);
+    // Send control can stay disabled briefly after typing (live:
+    // filled composer, Send message disabled at +500ms). Wait for
+    // it to enable before Enter/click, up to 5s, observer-driven.
+    await page.evaluate(async (timeoutMs) => {
+      const btn = () => document.querySelector("button[type=submit], button[aria-label*='send' i]");
+      if (!btn() || !btn().disabled) return true;
+      return await new Promise((resolve) => {
+        const done = (v) => { try { obs.disconnect(); } catch {} resolve(v); };
+        const timer = setTimeout(() => done(!btn()?.disabled), timeoutMs);
+        const obs = new MutationObserver(() => { if (btn() && !btn().disabled) { clearTimeout(timer); done(true); } });
+        obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+      });
+    }, 5000).catch(() => {});
     await page.keyboard.press("Enter");
     // Submitted = composer cleared, observed in-page the moment it
     // happens (was: 120ms polls, up to 25 CDP round-trips). If Enter
@@ -735,7 +748,7 @@ export function createVeniceGuestCore({
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
     const model = modelMeta(modelId);
-    const prewarm = body.prewarm === true || body.debug === true || body.debugFill === true;
+    const prewarm = body.prewarm === true;
     const prompt = String(body.prompt || "").slice(0, MAX_PROMPT_CHARS);
     if (!prewarm && !prompt) return json({ ok: false, error: "prompt required" }, 400);
     const wantStream = body.stream === true && !prewarm;
@@ -777,32 +790,7 @@ export function createVeniceGuestCore({
         if (prewarm) {
           try {
             const { page, warm, selectCached } = await preparePage(env, model, onStatus);
-            let debug = null;
-            if (body.debugFill === true) {
-              await page.evaluate(() => { const el=document.querySelector("textarea, [contenteditable], input[type=text]"); if(el){el.focus(); if("value" in el) el.value="";} }).catch(()=>{});
-              try { await page.type("textarea, [contenteditable], input[type=text]", "Reply with only the single word PONG."); }
-              catch { try { await page.keyboard?.type?.("Reply with only the single word PONG."); } catch { await page.keyboard?.insertText?.("Reply with only the single word PONG.").catch(()=>{}); } }
-              await sleepImpl(500);
-            }
-            if (body.debug === true || body.debugFill === true) {
-              debug = await page.evaluate(() => {
-                const el = document.querySelector("textarea, [contenteditable], input[type=text]");
-                const btns = Array.from(document.querySelectorAll("button, [role=button]")).slice(0, 30).map((b) => ({
-                  text: (b.innerText || b.textContent || "").trim().slice(0, 60),
-                  label: b.getAttribute?.("aria-label") || b.getAttribute?.("title") || null,
-                  type: b.getAttribute?.("type") || null,
-                  disabled: !!b.disabled,
-                  svg: !!b.querySelector?.("svg"),
-                }));
-                return {
-                  url: location.href, title: document.title,
-                  composer: el ? { tag: el.tagName, placeholder: el.getAttribute?.("placeholder") || el.getAttribute?.("aria-label") || null, contentEditable: !!el.isContentEditable, value: ("value" in el ? el.value : el.innerText || "").slice(0,80), focused: document.activeElement === el } : null,
-                  bodyHead: (document.body?.innerText || "").split("\n").filter(Boolean).slice(0, 25),
-                  buttons: btns,
-                };
-              }).catch((e) => ({ error: String(e?.message || e) }));
-            }
-            return json({ ok: true, prewarm: true, model: modelId, warm, selectCached, callCount, elapsedMs: now() - started, ...(debug ? { debug } : {}) });
+            return json({ ok: true, prewarm: true, model: modelId, warm, selectCached, callCount, elapsedMs: now() - started });
           } catch (err) {
             const f = failureResponse(err, body);
             return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
