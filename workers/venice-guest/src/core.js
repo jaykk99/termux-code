@@ -20,11 +20,10 @@ import {
  * full reply wait and GLM died with a worker I/O 502 (live
  * 2026-12-29). Serializing keeps one call at a time.
  *
- * On a guest daily cap the Worker now ROTATES: it disposes the
- * current browser and launches a fresh one (new session) and
- * retries once. Venice tracks the Worker egress IP, so a fresh
- * browser on the same IP may still be capped; rotation is
- * attempted anyway.
+ * On a guest daily cap the Worker PARKS until Venice's UTC-day reset.
+ * Disposing/relaunching a browser only changes the browser session; it
+ * does not change this Worker's egress IP or Venice's shared daily budget.
+ * Retrying on the same egress therefore cannot create more guest allowance.
  */
 export function createVeniceGuestCore({
   launchBrowser,
@@ -50,12 +49,12 @@ export function createVeniceGuestCore({
   const SUBMIT_WAIT_MS = timing.submitWaitMs ?? 800;
   const SUBMIT_RETRY_WAIT_MS = timing.submitRetryWaitMs ?? 2200;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
-  const MAX_ROTATIONS_PER_CALL = 1;
-  const LAUNCH_PACING_MS = timing.launchPacingMs ?? 20000;
+","  const LAUNCH_PACING_MS = timing.launchPacingMs ?? 20000;
   const LIMITS_CACHE_MS = timing.limitsCacheMs ?? 15000;
   const HEARTBEAT_MS = timing.heartbeatMs ?? 10000;
   let callCount = 0;
   let rotationCount = 0;
+  let guestCapUntil = 0;
   let currentBrowser = null;
   let currentPage = null;
   // Warm-session caches (legit speed, same single guest identity):
@@ -805,16 +804,13 @@ export function createVeniceGuestCore({
     return { limits, limitsAgeMs: limitsCache ? now() - limitsCache.at : null };
   }
 
-  async function attemptWithRotation(env, model, prompt, onDelta, onStatus = null) {
-    let rotationsThisCall = 0;
-    let result = await runCall(env, model, prompt, onDelta, onStatus);
-    while (result.capped && rotationsThisCall < MAX_ROTATIONS_PER_CALL) {
-      rotationsThisCall += 1;
-      rotationCount += 1;
-      await sleepImpl(1500);
-      result = await runCall(env, model, prompt, onDelta, onStatus);
+  async function attemptWithoutCapRotation(env, model, prompt, onDelta, onStatus = null) {
+    const result = await runCall(env, model, prompt, onDelta, onStatus);
+    if (result.capped) {
+      const d = new Date(now());
+      guestCapUntil = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
     }
-    result.rotationsThisCall = rotationsThisCall;
+    result.rotationsThisCall = 0;
     return result;
   }
 
@@ -828,6 +824,14 @@ export function createVeniceGuestCore({
     const wantPrewarm = body.prewarm === true && !prompt;
     if (!prompt && !wantPrewarm) return json({ ok: false, error: "prompt required" }, 400);
     const wantStream = body.stream === true && !wantPrewarm;
+    if (guestCapUntil > now() && !wantPrewarm) {
+      return json({
+        ok: false, capped: true, parked: true,
+        error: "Venice guest daily cap reached; this Worker shares one egress-IP allowance. Retry after the UTC-day reset or use another authorized provider.",
+        retryAfterMs: guestCapUntil - now(),
+        resetAt: guestCapUntil,
+      }, 429);
+    }
     // Cloudflare Browser quota preflight: 600 browser-sec/day free.
     // Exhausted = park immediately, no queue, no launch, no retry into quota.
     // Limits come through the 15s cache shared with health.
@@ -871,14 +875,16 @@ export function createVeniceGuestCore({
         try {
           await queue;
           callCount += 1;
-          const result = await attemptWithRotation(env, model, prompt,
+          const result = await attemptWithoutCapRotation(env, model, prompt,
             (delta) => { void send({ delta }); },
             (evt) => { void send(evt); });
           if (result.capped) {
             await send({
               ok: false, capped: true,
-              error: "daily limit reached after rotation",
-              rotated: true,
+              error: "Venice guest daily cap reached; this Worker shares one egress-IP allowance. Retry after the UTC-day reset or use another authorized provider.",
+              parked: true,
+              retryAfterMs: Math.max(1000, guestCapUntil - now()),
+              resetAt: guestCapUntil,
             });
           } else if (!result.ok) {
             await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
@@ -913,12 +919,14 @@ export function createVeniceGuestCore({
       callCount += 1;
       const started = now();
       try {
-        const result = await attemptWithRotation(env, model, prompt, null);
+        const result = await attemptWithoutCapRotation(env, model, prompt, null);
         if (result.capped) {
           return json({
             ok: false, capped: true,
-            error: "daily limit reached after rotation",
-            rotated: true,
+            error: "Venice guest daily cap reached; this Worker shares one egress-IP allowance. Retry after the UTC-day reset or use another authorized provider.",
+            parked: true,
+            retryAfterMs: Math.max(1000, guestCapUntil - now()),
+            resetAt: guestCapUntil,
             ...(body?.pinned === true ? { pinned: true } : {}),
           });
         }
@@ -955,7 +963,8 @@ export function createVeniceGuestCore({
         service: "venice-guest",
         model: DEFAULT_MODEL_ID,
         models: modelList(),
-        capStrategy: "rotate-on-cap",
+        capStrategy: "park-on-cap",
+        capParkMs: Math.max(0, guestCapUntil - now()),
         rotations: rotationCount,
         callCount,
         queueDepth,
@@ -996,7 +1005,8 @@ export function createVeniceGuestCore({
 
   function health() {
     return {
-      capStrategy: "rotate-on-cap",
+      capStrategy: "park-on-cap",
+      capParkMs: Math.max(0, guestCapUntil - now()),
       rotations: rotationCount,
       callCount,
     };
